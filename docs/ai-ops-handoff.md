@@ -34,6 +34,16 @@ https://zaomengai.icu
 
 
 
+
+### 2026-06-23 彩绘提取模型矩阵测试与最终方案
+
+- 按用户要求，用生产服务器真实上传图做只读矩阵测试；只通过 SSH 执行 `SELECT` 读取 `captured_images.image_url`，未写入生产数据库、未改生产服务、未扣生产用户积分。
+- 测试矩阵：同一张生产真实上传图分别跑 `rhart-image-g-2 + 固定提示词`、`rhart-image-g-2 + gpt5.5 动态补充提示词`、`rhart-image-n-g31-flash + 固定提示词`、`rhart-image-n-g31-flash + gpt5.5 动态补充提示词`。
+- 结论：`rhart-image-g-2` 在复杂动漫、人物、贴纸和浅色细节上整体更接近可用印刷稿；`g31` 速度快但更容易保留摄像头孔/壳体效果或细节不足，适合作兜底；动态提示词有时能补全元素，但更容易重新排版、改变位置或二创，不适合作默认主链路。
+- 当前正式方案：彩绘提取主通道为 `rhart-image-g-2` + 固定保真 `COLOR_EXTRACTION_PROMPT`；失败/超时才回退 `rhart-image-n-g31-flash`；不默认接入动态提示词。
+- 2026-06-23：按用户要求，彩绘提取扣费统一改为 15 积分；前后端均通过 `getColorExtractionPoints()` 读取，不应写死旧 30 积分。
+- 本地验收注意：本地 MySQL `127.0.0.1:3307` 不可用时，`/api/color-extraction/run` 仅在 localhost + 本地项目路径下使用 `.cache/material-preview.json` 预览用户跳过真实扣积分，方便模型链路验收；生产路径不会启用该兜底。
+
 ## 2026-06-10 18:23 CST 图市首页背景缩略图优化并部署生产
 
 本次按用户反馈继续调整 `https://zaomengai.icu/market` 首屏图市背景：

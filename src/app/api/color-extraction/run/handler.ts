@@ -1,10 +1,11 @@
 import { after, NextRequest, NextResponse } from 'next/server';
 import { userManager, transactionManager } from '@/storage/database';
 import { uploadFromUrlToCozeStorage, uploadToCozeStorage } from '@/lib/dualStorage';
-import { isImageEditTimeoutError, runPsydoImageEditFromUrl } from '@/lib/psydoImageEdits';
+import { isImageEditTimeoutError, runPsydoImageEditWithMetaFromUrl } from '@/lib/psydoImageEdits';
 import { getColorExtractionPoints, getGeneratePsdPoints } from '@/lib/pricing';
 import { tryCreateAndUploadResultThumbnailFromUrl } from '@/lib/resultThumbnail';
 import { getCookieUserId, isBodyUserMismatch } from '@/lib/serverAuth';
+import { readDevPreviewUser } from '@/lib/devPreviewUser';
 
 const COLOR_EXTRACTION_POINTS = getColorExtractionPoints();
 const PSD_POINTS = getGeneratePsdPoints();
@@ -37,6 +38,10 @@ function getErrorMessage(error: unknown) {
 }
 
 function getUserFacingExtractionMessage(error: unknown) {
+  if (isDatabaseUnavailable(error)) {
+    return '订单/积分服务暂时不可用，请稍后重试';
+  }
+
   if (isImageEditTimeoutError(error)) {
     return '处理时间较长，请稍后重试';
   }
@@ -44,60 +49,103 @@ function getUserFacingExtractionMessage(error: unknown) {
   return '暂时未能完成处理，请稍后重试';
 }
 
+function isDatabaseUnavailable(error: unknown) {
+  const message = [
+    error instanceof Error ? error.message : '',
+    error instanceof Error && error.cause instanceof Error ? error.cause.message : '',
+  ].join(' ');
+  return (
+    message.includes('ECONNREFUSED') ||
+    message.includes('ETIMEDOUT') ||
+    message.includes('connect ') ||
+    message.includes('数据库')
+  );
+}
+
+function isLocalPreviewRequest(request: NextRequest) {
+  const hostname = request.nextUrl.hostname;
+  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
+  return isLocalHost && isLocalWorkspace;
+}
+
+async function getColorExtractionUser(userId: string, request: NextRequest) {
+  try {
+    const user = await userManager.getUserById(userId);
+    return user ? { points: user.points || 0, preview: false } : null;
+  } catch (error) {
+    const previewUser = await readDevPreviewUser(isLocalPreviewRequest(request));
+    if (isDatabaseUnavailable(error) && previewUser?.id === userId) {
+      console.warn('[彩绘提取] 本地数据库不可用，使用 .cache/material-preview.json 预览用户继续测试:', error);
+      return { points: previewUser.points, preview: true };
+    }
+    throw error;
+  }
+}
+
 function isTimeoutLikeError(error: unknown) {
   return isImageEditTimeoutError(error)
     || (error instanceof Error && (error.message?.includes('超时') || error.name === 'AbortError'));
 }
 
-// 彩绘提取提示词（Psydo 图生图版）
-const COLOR_EXTRACTION_PROMPT = `你是手机壳彩绘生产稿提取助手。请从输入的商品图中提取手机壳背面真实印刷/彩绘内容，输出可用于工厂打印和人工修图的正视平面图。
+// 彩绘提取提示词（RunningHub g-2 保真提取版，失败时回退 g31）
+const COLOR_EXTRACTION_PROMPT = `任务：从手机壳商品图中提取和还原手机壳背面的彩绘印刷图案，输出可用于印刷生产的正视平面图。
 
-核心目标：生成一张完整、正视、平整、接近原始印刷素材的手机壳背面彩绘平面稿。最终用户更看重图案完整和可用性，不要输出手机壳商品图。
+最高优先级：
+1. 尽量 1:1 临摹原图案：构图、主体位置、文字相对位置、颜色、线条粗细、笔触、贴纸边缘、图案层次都要接近原图。
+2. 色彩要贴近原商品图中的印刷颜色：不要自动增强饱和度，不要改成更鲜艳，不要变灰，不要换色；保持原图红、黑、白、黄、紫、绿等真实观感。
+3. 不要重新设计，不要二创，不要新增原图没有的角色、文案、装饰、图标、边框。
+4. 不要把商品图变成新的手机壳效果图；最终只要平面印刷稿。
 
-必须执行：
-1. 识别手机壳背面所有真实印刷内容，包括背景底色、插画、贴纸、文字、线条、纹理、渐变和小装饰；
-2. 彻底删除非印刷内容：摄像头孔、镜头圈、壳体外轮廓、壳边、按键位、透明壳材质、反光、高光、阴影、手、桌面、布景、水印、商品拍摄背景；
-3. 将倾斜、透视、弯曲、手持角度校正为正视平整的二维印刷稿；
-4. 如果一张图里有多款手机壳，请分别提取每一款的背面图案，并以整齐的平面稿并排展示；不要合并成一款，也不要遗漏其中任何一款；
-5. 严格复刻原图案的构图、位置关系、颜色、线条粗细、笔触、文字和小元素；看不清的文字只能保留可见笔画特征，不要自造新文字；
-6. 保留原本属于印刷设计的背景颜色或背景图案；如果原本是透明壳且没有独立印刷背景，只在图案外使用干净白底承载；
-7. 输出画布四周保留自然安全边距，所有靠近底部、顶部、左右边缘的图案元素都必须完整落在画布内，禁止再次裁切；
-8. 如果图案因拍摄裁切、手机壳边框、手指、支架、摄像头区域或商品展示角度导致底部/边缘/局部不完整，可以根据同一图案风格做最小必要补全；
-9. 补全内容必须延续已有线条、颜色、角色比例、笔触、装饰规律和背景逻辑，优先保证整张图案视觉完整，避免底部空缺、硬裁切和断裂边缘；
-10. 输出应干净、清晰、无噪点、无压缩痕迹、无锯齿，适合后续喷绘、UV打印和彩绘生产使用。
+必须移除：
+- 手、手指、指甲、袖口、桌面、书本、背景、阴影、商品拍摄高光；
+- 手机壳实体外轮廓、厚边、透明壳材质、侧边、按键；
+- 摄像头孔、镜头、镜头圈、闪光灯、摄像头凸台；
+- 任何不属于印刷图案本身的硬件结构。
 
-严格禁止：
-- 禁止输出手机壳效果图、产品渲染图、带摄像头孔的壳体图或手持展示图；
-- 禁止保留手机壳硬件结构、壳体边框、孔位、阴影、高光和透明材质；
-- 禁止风格迁移、自动美化、扩写文字、增加无关主题、增加原图没有的新角色或新文案；
-- 禁止为了填满画布而拉伸、挤压或大幅改动原图案比例；
-- 禁止把最小必要补全变成重新设计，补全只能服务于图案边缘完整和生产可用。
+必须保留：
+- 原图中真实印在手机壳背面的所有彩绘和印刷内容，包括角色、插画、贴纸、文字、点阵、底纹、花草、小图标、边缘装饰和背景底色；
+- 如果文字清楚，尽量保留原文字形和排版；如果文字很小或模糊，只保留相似笔画和视觉占位，不要改成完全不同的新句子；
+- 如果一张图里有多款手机壳，请分别提取每一款的背面图案，并以整齐的平面稿并排展示，不要合并成一款，也不要遗漏。
 
-最终结果：一张完整、清晰、正视、平整、接近原始印刷素材的手机壳背面彩绘平面稿。`;
+遮挡和缺失处理：
+- 被摄像头、手指、壳体反光遮住的区域，只能根据周围已有图案做最小必要补全；
+- 补全的目标是让印刷稿完整，不是让画面更好看；禁止发挥创意；
+- 图案边缘要完整，四周留少量安全边距，禁止再次裁切。
+
+输出格式：
+- 正视、平整、二维、清晰；
+- 保持接近原手机壳背面长条比例；
+- 图案干净，无商品摄影感、无水印、无噪点、无压缩痕迹、无锯齿；
+- 不要出现手机壳孔位、壳体模型、摄像头区域或手持展示图。`;
 
 // ========== Psydo 图生图 API - 彩绘提取（唯一接口） ==========
 
 /**
- * 调用 RunningHub rhart-image-n-g31-flash 进行彩绘提取
+ * 调用 RunningHub rhart-image-g-2 进行保真彩绘提取，失败时回退 g31-flash
  */
 async function submitCozeWorkflowExtractionTask(imageUrl: string, localMaterialOrigin?: string): Promise<{ success: boolean; resultUrl?: string; errorMsg?: string; isTimeout?: boolean }> {
   console.log(`[Psydo彩绘提取] ========== 开始彩绘提取 ==========`);
   console.log(`[Psydo彩绘提取] 图片URL: ${imageUrl.substring(0, 80)}...`);
 
   try {
-    const resultBuffer = await runPsydoImageEditFromUrl({
+    const editResult = await runPsydoImageEditWithMetaFromUrl({
       imageUrl,
       prompt: COLOR_EXTRACTION_PROMPT,
       size: '1024x1792',
       quality: 'high',
       timeoutMs: COLOR_EXTRACTION_IMAGE_EDIT_TIMEOUT_MS,
+      runningHubRoute: 'color-extraction-fidelity',
+      runningHubRouteTimeoutMs: 180000,
       localMaterialOrigin,
     });
+    const resultBuffer = editResult.buffer;
 
     const fileName = `color-extraction/results/${Date.now()}-${Math.floor(Math.random() * 10000)}.png`;
     const persistedUrl = await uploadToCozeStorage(resultBuffer, fileName, 'image/png');
 
     console.log(`[Psydo彩绘提取] ========== 彩绘提取成功 ==========`);
+    console.log(`[Psydo彩绘提取] 实际模型: ${editResult.meta.model}`);
     console.log(`[Psydo彩绘提取] 提取图片URL: ${persistedUrl.substring(0, 80)}...`);
     return {
       success: true,
@@ -319,6 +367,7 @@ export async function POST(request: NextRequest) {
   let finalOrderId = '';
   let colorExtractionPointsCharged = false;
   let chargedRemainingPoints = 0;
+  let localPreviewMode = false;
 
   console.log('[彩绘提取2工作流] ========== 彩绘提取2工作流开始 ==========');
   console.log('[彩绘提取2工作流] 时间:', new Date(workflowStartTime).toISOString());
@@ -367,16 +416,9 @@ export async function POST(request: NextRequest) {
 
     userId = cookieUserId;
 
-    const finalPrompt = `专业提取手机壳表面的完整彩绘图案，执行以下强制要求：
-1. 移除所有手机硬件元素，仅保留手机壳上的彩绘图案本体，重点清除摄像头开孔、边框、按键、镜头圈、壳体轮廓与所有非图案结构；
-2. 保留原图案的构图、主体位置、比例、纹理、笔触、渐变、装饰元素、边缘细节和颜色准确性；
-3. 图案应完整落在最终画布内，四周保留自然安全边距，边缘清晰锐利，无硬裁切、无断裂、无模糊、无锯齿、无像素化；
-4. 如果图案因拍摄裁切、手机壳边框、手指、支架、摄像头区域或商品展示角度导致底部/边缘/局部不完整，可以根据同一图案风格做最小必要补全；
-5. 补全内容必须延续已有线条、颜色、角色比例、笔触、装饰规律和背景逻辑，优先保证整张图案视觉完整，不得新增无关主题、角色或文案；
-6. 若原手机壳为透明或半透明材质，图案外可以使用干净白底承载；若原本已有明确背景设计，则完整保留原背景设计；
-7. 最终输出图像无水印、无噪点、无压缩失真，可直接用于专业彩绘打印。`;
+    const finalPrompt = COLOR_EXTRACTION_PROMPT;
 
-    const user = await userManager.getUserById(userId);
+    const user = await getColorExtractionUser(userId, request);
 
     if (!user) {
       console.error(`[彩绘提取2工作流] 用户不存在，userId: ${userId}`);
@@ -387,6 +429,7 @@ export async function POST(request: NextRequest) {
     }
 
     currentPoints = user.points || 0;
+    localPreviewMode = user.preview;
 
     if (currentPoints < COLOR_EXTRACTION_POINTS) {
       return NextResponse.json(
@@ -406,6 +449,34 @@ export async function POST(request: NextRequest) {
     console.log(`[彩绘提取2工作流] 开始处理订单: ${finalOrderId}`);
     console.log(`[彩绘提取2工作流] 用户: ${userId}, 积分: ${currentPoints}`);
     console.log(`[彩绘提取2工作流] 图片URL: ${imageUrl.substring(0, 80)}...`);
+
+    if (localPreviewMode) {
+      chargedRemainingPoints = Math.max(0, currentPoints - COLOR_EXTRACTION_POINTS);
+      console.log(`[彩绘提取2工作流] 本地预览模式：跳过数据库订单和真实扣积分，直接执行模型验收`);
+      const extractionResult = await extractColorExtraction(imageUrl, request.nextUrl.origin);
+      if (!extractionResult.success || !extractionResult.resultUrl) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: extractionResult.errorMsg || '彩绘提取失败，请重试',
+            preview: true,
+            data: { orderId: finalOrderId, remainingPoints: currentPoints },
+          },
+          { status: extractionResult.isTimeout ? 504 : 500 }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: '彩绘提取完成（本地预览模式）',
+        preview: true,
+        data: {
+          orderId: finalOrderId,
+          imageUrl: extractionResult.resultUrl,
+          remainingPoints: chargedRemainingPoints,
+        },
+      });
+    }
 
     await transactionManager.createTransaction({
       userId: userId,
@@ -477,7 +548,7 @@ export async function POST(request: NextRequest) {
     console.error('[彩绘提取2工作流] 异常:', error);
 
     let refundedPoints: number | undefined;
-    if (finalOrderId && colorExtractionPointsCharged) {
+    if (finalOrderId && colorExtractionPointsCharged && !localPreviewMode) {
       try {
         const refundedUser = await userManager.addPointsAtomically(userId, COLOR_EXTRACTION_POINTS);
         refundedPoints = refundedUser?.points;
@@ -487,7 +558,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (finalOrderId) {
+    if (finalOrderId && !localPreviewMode) {
       await transactionManager.updateTransaction(finalOrderId, {
         status: '失败',
         resultData: JSON.stringify({

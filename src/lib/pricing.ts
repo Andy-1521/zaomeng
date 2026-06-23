@@ -6,7 +6,7 @@ export type PaidActionId = 'color-extraction' | 'generate-psd' | 'ai-generate' |
 
 type StandardResolution = SmartEditResolution;
 
-const COLOR_EXTRACTION_POINTS = 30;
+const COLOR_EXTRACTION_POINTS = 15;
 const GENERATE_PSD_POINTS = 20;
 const AI_GENERATE_POINTS: Record<StandardResolution, number> = {
   '1k': 20,

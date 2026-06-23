@@ -5,7 +5,7 @@ import { join } from 'path';
 import { marketManager, transactionManager, userManager } from '@/storage/database';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
-import { getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
+import { getAliyunOSSThumbnailUrlFromUrl, refreshAliyunOSSUrlFromUrl } from '@/lib/aliyunOSS';
 import { inspectMarketPsd, inspectMarketPsdFromUrl } from '@/lib/marketPsd';
 import { normalizeFileExtension } from '@/lib/localUploadStorage';
 import { isImageValidationError, validateUploadedImageBuffer } from '@/lib/serverImageValidation';
@@ -169,6 +169,36 @@ function parseTags(value: FormDataEntryValue | null) {
     .slice(0, 12);
 }
 
+
+type MarketListingWithUrls = Record<string, unknown> & {
+  sourceImageUrl?: string | null;
+  previewImageUrl?: string | null;
+  thumbnailUrl?: string | null;
+  psdUrl?: string | null;
+  psdLayers?: unknown;
+};
+
+async function refreshMarketListingUrls<T extends MarketListingWithUrls>(item: T): Promise<T> {
+  const [sourceImageUrl, previewImageUrl, thumbnailUrl, psdUrl] = await Promise.all([
+    refreshAliyunOSSUrlFromUrl(item.sourceImageUrl),
+    refreshAliyunOSSUrlFromUrl(item.previewImageUrl),
+    refreshAliyunOSSUrlFromUrl(item.thumbnailUrl),
+    refreshAliyunOSSUrlFromUrl(item.psdUrl),
+  ]);
+
+  return {
+    ...item,
+    sourceImageUrl: sourceImageUrl ?? item.sourceImageUrl,
+    previewImageUrl: previewImageUrl ?? item.previewImageUrl,
+    thumbnailUrl: thumbnailUrl ?? item.thumbnailUrl,
+    psdUrl: psdUrl ?? item.psdUrl,
+  };
+}
+
+async function refreshMarketListingsUrls<T extends MarketListingWithUrls>(items: T[]): Promise<T[]> {
+  return Promise.all(items.map((item) => refreshMarketListingUrls(item)));
+}
+
 function extractImageUrls(value: unknown): string[] {
   if (!value) return [];
   if (typeof value === 'string') {
@@ -217,11 +247,11 @@ export async function GET(request: NextRequest) {
 
   try {
     if (mode === 'mine' && userId) {
-      return NextResponse.json({ success: true, data: await marketManager.listUserItems(userId) });
+      return NextResponse.json({ success: true, data: await refreshMarketListingsUrls(await marketManager.listUserItems(userId)) });
     }
 
     if (mode === 'purchased' && userId) {
-      return NextResponse.json({ success: true, data: await marketManager.listPurchased(userId) });
+      return NextResponse.json({ success: true, data: await refreshMarketListingsUrls(await marketManager.listPurchased(userId)) });
     }
 
     if (mode === 'pending' && userId) {
@@ -229,12 +259,12 @@ export async function GET(request: NextRequest) {
       if (!admin?.isAdmin) {
         return NextResponse.json({ success: false, message: '无管理员权限' }, { status: 403 });
       }
-      return NextResponse.json({ success: true, data: await marketManager.listByStatus('pending', userId) });
+      return NextResponse.json({ success: true, data: await refreshMarketListingsUrls(await marketManager.listByStatus('pending', userId)) });
     }
 
     return NextResponse.json({
       success: true,
-      data: await marketManager.listApproved(userId, { keyword, limit: 120 }),
+      data: await refreshMarketListingsUrls(await marketManager.listApproved(userId, { keyword, limit: 120 })),
     });
   } catch (error) {
     const previewMode = mode === 'market' ? 'approved' : mode;

@@ -17,7 +17,8 @@ const IMAGE_SOURCE_DOWNLOAD_MAX_ATTEMPTS = 4;
 const IMAGE_SOURCE_DOWNLOAD_RETRY_DELAY_MS = 2000;
 const IMAGE_EDIT_PRIMARY_FALLBACK_TIMEOUT_MS = 60000;
 const RUNNINGHUB_MIN_FALLBACK_TIMEOUT_MS = 30000;
-const RUNNINGHUB_IMAGE_TO_IMAGE_URL = 'https://www.runninghub.cn/openapi/v2/rhart-image-n-g31-flash/image-to-image';
+const RUNNINGHUB_G31_IMAGE_TO_IMAGE_URL = 'https://www.runninghub.cn/openapi/v2/rhart-image-n-g31-flash/image-to-image';
+const RUNNINGHUB_G2_IMAGE_TO_IMAGE_URL = 'https://www.runninghub.cn/openapi/v2/rhart-image-g-2/image-to-image';
 const RUNNINGHUB_QUERY_URL = 'https://www.runninghub.cn/openapi/v2/query';
 const RUNNINGHUB_FALLBACK_CHECK_INTERVAL_MS = 5000;
 const RUNNINGHUB_QUERY_RETRY_DELAY_MS = 3000;
@@ -38,6 +39,8 @@ type ImageEditFormParams = {
   maskImageBase64?: string;
   maskImageBuffer?: Buffer;
   timeoutMs?: number;
+  runningHubRoute?: 'default' | 'color-extraction-fidelity';
+  runningHubRouteTimeoutMs?: number;
 };
 
 type ImageEditParams = ImageEditFormParams & {
@@ -53,6 +56,11 @@ type ImageEditResponse = {
 
 type ImageEditTargetName = ImageEditTarget['name'] | 'runninghub-primary' | 'runninghub-fallback';
 
+type RunningHubImageEditRoute = {
+  model: 'rhart-image-n-g31-flash' | 'rhart-image-g-2';
+  url: string;
+};
+
 type ImageEditMeta = {
   model: string;
   baseUrl: string;
@@ -67,6 +75,28 @@ type RunningHubImageToImageResponse = {
   results?: unknown;
   failedReason?: unknown;
 };
+
+export function getRunningHubImageEditRoutes(params: Pick<ImageEditFormParams, 'runningHubRoute'>): RunningHubImageEditRoute[] {
+  if (params.runningHubRoute === 'color-extraction-fidelity') {
+    return [
+      {
+        model: 'rhart-image-g-2',
+        url: RUNNINGHUB_G2_IMAGE_TO_IMAGE_URL,
+      },
+      {
+        model: 'rhart-image-n-g31-flash',
+        url: RUNNINGHUB_G31_IMAGE_TO_IMAGE_URL,
+      },
+    ];
+  }
+
+  return [
+    {
+      model: 'rhart-image-n-g31-flash',
+      url: RUNNINGHUB_G31_IMAGE_TO_IMAGE_URL,
+    },
+  ];
+}
 
 export class ImageEditTimeoutError extends Error {
   readonly code = 'IMAGE_EDIT_TIMEOUT';
@@ -266,13 +296,18 @@ function extractRunningHubResultUrls(value: unknown): string[] {
   return [];
 }
 
-async function createRunningHubImageToImageTask(params: ImageEditFormParams, imageUrl: string, normalizedBuffer: Buffer) {
+async function createRunningHubImageToImageTask(
+  params: ImageEditFormParams,
+  imageUrl: string,
+  normalizedBuffer: Buffer,
+  route: RunningHubImageEditRoute,
+) {
   const apiKey = getRunningHubApiKey();
   if (!apiKey) {
     throw new Error('缺少 RUNNINGHUB_API_KEY');
   }
 
-  const response = await fetch(RUNNINGHUB_IMAGE_TO_IMAGE_URL, {
+  const response = await fetch(route.url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -394,16 +429,15 @@ async function fetchSourceImageBufferWithRetry(imageUrl: string, localMaterialOr
   throw lastError instanceof Error ? lastError : new Error('源图下载失败');
 }
 
-async function runRunningHubFallbackFromUrl(
+async function runRunningHubRouteFromUrl(
   params: ImageEditFormParams,
   imageUrl: string,
   normalizedBuffer: Buffer,
+  route: RunningHubImageEditRoute,
+  deadlineAt: number,
 ): Promise<Buffer> {
-  const timeoutMs = params.timeoutMs || IMAGE_EDIT_TIMEOUT_MS;
-  const startedAt = Date.now();
-  const deadlineAt = startedAt + timeoutMs;
-  const taskId = await createRunningHubImageToImageTask(params, imageUrl, normalizedBuffer);
-  console.warn(`[RunningHub图像通道] 图像编辑任务已创建: ${taskId}`);
+  const taskId = await createRunningHubImageToImageTask(params, imageUrl, normalizedBuffer, route);
+  console.warn(`[RunningHub图像通道] ${route.model} 图像编辑任务已创建: ${taskId}`);
 
   while (Date.now() < deadlineAt) {
     const task = await queryRunningHubTask(taskId);
@@ -416,13 +450,47 @@ async function runRunningHubFallbackFromUrl(
     }
 
     if (task.status === 'FAILED') {
-      throw new Error(`RunningHub图像通道任务失败: ${task.errorMessage || '未知错误'}`);
+      throw new Error(`RunningHub图像通道 ${route.model} 任务失败: ${task.errorMessage || '未知错误'}`);
     }
 
     await sleep(task.errorMessage ? RUNNINGHUB_QUERY_RETRY_DELAY_MS : RUNNINGHUB_FALLBACK_CHECK_INTERVAL_MS);
   }
 
-  throw new ImageEditTimeoutError(`RunningHub图像通道超时（${timeoutMs}ms）`);
+  throw new ImageEditTimeoutError(`RunningHub图像通道 ${route.model} 超时`);
+}
+
+async function runRunningHubFallbackFromUrl(
+  params: ImageEditFormParams,
+  imageUrl: string,
+  normalizedBuffer: Buffer,
+): Promise<{ buffer: Buffer; route: RunningHubImageEditRoute }> {
+  const timeoutMs = params.timeoutMs || IMAGE_EDIT_TIMEOUT_MS;
+  const startedAt = Date.now();
+  const deadlineAt = startedAt + timeoutMs;
+  const routes = getRunningHubImageEditRoutes(params);
+  let lastError: unknown = null;
+
+  for (let index = 0; index < routes.length; index += 1) {
+    const route = routes[index];
+    if (!route) continue;
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) break;
+
+    const routeDeadlineAt = index < routes.length - 1 && params.runningHubRouteTimeoutMs
+      ? Math.min(deadlineAt, Date.now() + params.runningHubRouteTimeoutMs)
+      : deadlineAt;
+
+    try {
+      const buffer = await runRunningHubRouteFromUrl(params, imageUrl, normalizedBuffer, route, routeDeadlineAt);
+      return { buffer, route };
+    } catch (error) {
+      lastError = error;
+      if (index >= routes.length - 1) break;
+      console.warn(`[RunningHub图像通道] ${route.model} 失败，切换备用通道: ${getErrorMessage(error)}`);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new ImageEditTimeoutError(`RunningHub图像通道超时（${timeoutMs}ms）`);
 }
 
 
@@ -529,16 +597,16 @@ export async function runPsydoImageEditWithMetaFromUrl(params: ImageEditParams):
 
   if (shouldUseRunningHubPrimary()) {
     const fallbackTimeoutMs = getRemainingFallbackTimeoutMs(totalTimeoutMs, startedAt);
-    const buffer = await runRunningHubFallbackFromUrl({
+    const result = await runRunningHubFallbackFromUrl({
       ...params,
       timeoutMs: fallbackTimeoutMs,
     }, params.imageUrl, Buffer.alloc(1));
 
     return {
-      buffer,
+      buffer: result.buffer,
       meta: {
-        model: 'rhart-image-n-g31-flash',
-        baseUrl: RUNNINGHUB_IMAGE_TO_IMAGE_URL,
+        model: result.route.model,
+        baseUrl: result.route.url,
         targetName: 'runninghub-primary',
       },
     };
@@ -556,16 +624,16 @@ export async function runPsydoImageEditWithMetaFromUrl(params: ImageEditParams):
 
     console.warn(`[图像编辑] 源图下载/预处理失败，切换 RunningHub 通道: ${getErrorMessage(error)}`);
     const fallbackTimeoutMs = getRemainingFallbackTimeoutMs(totalTimeoutMs, startedAt);
-    const buffer = await runRunningHubFallbackFromUrl({
+    const result = await runRunningHubFallbackFromUrl({
       ...params,
       timeoutMs: fallbackTimeoutMs,
     }, params.imageUrl, Buffer.alloc(1));
 
     return {
-      buffer,
+      buffer: result.buffer,
       meta: {
-        model: 'rhart-image-n-g31-flash',
-        baseUrl: RUNNINGHUB_IMAGE_TO_IMAGE_URL,
+        model: result.route.model,
+        baseUrl: result.route.url,
         targetName: 'runninghub-fallback',
       },
     };
@@ -586,15 +654,15 @@ export async function runPsydoImageEditWithMetaFromPreparedBuffer(
       `runninghub-primary/inputs/${Date.now()}-${Math.floor(Math.random() * 10000)}.png`,
       'image/png',
     );
-    const buffer = await runRunningHubFallbackFromUrl({
+    const result = await runRunningHubFallbackFromUrl({
       ...params,
       timeoutMs: getRemainingFallbackTimeoutMs(totalTimeoutMs, startedAt),
     }, imageUrl, normalizedBuffer);
     return {
-      buffer,
+      buffer: result.buffer,
       meta: {
-        model: 'rhart-image-n-g31-flash',
-        baseUrl: RUNNINGHUB_IMAGE_TO_IMAGE_URL,
+        model: result.route.model,
+        baseUrl: result.route.url,
         targetName: 'runninghub-primary',
       },
     };
@@ -627,15 +695,15 @@ export async function runPsydoImageEditWithMetaFromPreparedBuffer(
       `runninghub-fallback/inputs/${Date.now()}-${Math.floor(Math.random() * 10000)}.png`,
       'image/png',
     );
-    const buffer = await runRunningHubFallbackFromUrl({
+    const result = await runRunningHubFallbackFromUrl({
       ...params,
       timeoutMs: fallbackTimeoutMs,
     }, imageUrl, normalizedBuffer);
     return {
-      buffer,
+      buffer: result.buffer,
       meta: {
-        model: 'rhart-image-n-g31-flash',
-        baseUrl: RUNNINGHUB_IMAGE_TO_IMAGE_URL,
+        model: result.route.model,
+        baseUrl: result.route.url,
         targetName: 'runninghub-fallback',
       },
     };

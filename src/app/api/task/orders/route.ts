@@ -5,7 +5,7 @@ import { getDb } from '@/storage/database/client';
 import { transactions } from '@/storage/database/shared/schema';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { reconcileProcessingTransactions } from '@/lib/reconcileProcessingTransactions';
-import { getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
+import { getAliyunOSSThumbnailUrlFromUrl, refreshAliyunOSSUrlFromUrl, refreshAliyunOSSUrlsInValue } from '@/lib/aliyunOSS';
 import { getCookieUserId } from '@/lib/serverAuth';
 
 
@@ -115,6 +115,29 @@ function clampInteger(value: string | null, fallback: number, min: number, max: 
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(parsed)));
+}
+
+
+async function refreshOrderImageUrls<T extends {
+  resultData?: unknown;
+  uploadedImage?: string | null;
+  psdUrl?: string | null;
+  requestParams?: unknown;
+}>(order: T): Promise<T> {
+  const [resultData, uploadedImage, psdUrl, requestParams] = await Promise.all([
+    refreshAliyunOSSUrlsInValue(order.resultData),
+    refreshAliyunOSSUrlFromUrl(order.uploadedImage),
+    refreshAliyunOSSUrlFromUrl(order.psdUrl),
+    refreshAliyunOSSUrlsInValue(order.requestParams),
+  ]);
+
+  return {
+    ...order,
+    resultData,
+    uploadedImage: uploadedImage ?? order.uploadedImage,
+    psdUrl: psdUrl ?? order.psdUrl,
+    requestParams,
+  };
 }
 
 function shouldUseProxyThumbnail(order: { orderNumber?: string | null; toolPage?: string | null; description?: string | null }) {
@@ -232,16 +255,20 @@ export async function GET(request: NextRequest) {
     });
 
     const data = await Promise.all(reconciledOrders.map(async (order) => {
-      const resultImageUrls = extractImageUrls(order.resultData);
-      const savedThumbnailUrls = extractThumbnailUrls(parseRequestParams(order.requestParams));
-      const useProxy = shouldUseProxyThumbnail(order);
-      const thumbnailUrls = savedThumbnailUrls.length > 0
-        ? savedThumbnailUrls
+      const refreshedOrder = await refreshOrderImageUrls(order);
+      const resultImageUrls = extractImageUrls(refreshedOrder.resultData);
+      const savedThumbnailUrls = extractThumbnailUrls(parseRequestParams(refreshedOrder.requestParams));
+      const refreshedSavedThumbnailUrls = await Promise.all(
+        savedThumbnailUrls.map((thumbnailUrl) => refreshAliyunOSSUrlFromUrl(thumbnailUrl).catch(() => thumbnailUrl)),
+      );
+      const useProxy = shouldUseProxyThumbnail(refreshedOrder);
+      const thumbnailUrls = refreshedSavedThumbnailUrls.length > 0
+        ? refreshedSavedThumbnailUrls
         : useProxy
-          ? resultImageUrls.map((imageUrl) => buildPersistedProxyThumbnailUrl(imageUrl, 512, order.orderNumber))
+          ? resultImageUrls.map((imageUrl) => buildPersistedProxyThumbnailUrl(imageUrl, 512, refreshedOrder.orderNumber))
           : await Promise.all(resultImageUrls.map((imageUrl) => getAliyunOSSThumbnailUrlFromUrl(imageUrl, 512).catch(() => null)));
       const resolvedThumbnailUrls = thumbnailUrls.map((thumbnailUrl) => thumbnailUrl || '');
-      return resolvedThumbnailUrls.some(Boolean) ? { ...order, thumbnailUrls: resolvedThumbnailUrls } : order;
+      return resolvedThumbnailUrls.some(Boolean) ? { ...refreshedOrder, thumbnailUrls: resolvedThumbnailUrls } : refreshedOrder;
     }));
 
     return NextResponse.json({

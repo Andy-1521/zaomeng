@@ -238,6 +238,54 @@ export function getAliyunOSSKeyFromUrl(url: string) {
   }
 }
 
+
+export async function refreshAliyunOSSUrlFromUrl(
+  imageUrl: string | null | undefined,
+  expireSeconds: number = 365 * 24 * 60 * 60
+): Promise<string | null> {
+  if (!imageUrl) return imageUrl ?? null;
+  const key = getAliyunOSSKeyFromUrl(imageUrl);
+  if (!key) return imageUrl;
+  return getAliyunOSSUrl(key, expireSeconds);
+}
+
+export async function refreshAliyunOSSUrlsInValue(value: unknown): Promise<unknown> {
+  if (!value) return value;
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return value;
+
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return refreshAliyunOSSUrlFromUrl(trimmed) ?? trimmed;
+    }
+
+    try {
+      const parsed = JSON.parse(trimmed);
+      const refreshed = await refreshAliyunOSSUrlsInValue(parsed);
+      return JSON.stringify(refreshed);
+    } catch {
+      return value;
+    }
+  }
+
+  if (Array.isArray(value)) {
+    return Promise.all(value.map((item) => refreshAliyunOSSUrlsInValue(item)));
+  }
+
+  if (typeof value === 'object') {
+    const entries = await Promise.all(
+      Object.entries(value as Record<string, unknown>).map(async ([key, entryValue]) => [
+        key,
+        await refreshAliyunOSSUrlsInValue(entryValue),
+      ] as const),
+    );
+    return Object.fromEntries(entries);
+  }
+
+  return value;
+}
+
 export async function getAliyunOSSProcessedUrl(
   key: string,
   processRule: string,
