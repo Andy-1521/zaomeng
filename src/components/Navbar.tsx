@@ -50,7 +50,8 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { user, logout } = useUser();
-  const [pluginReady, setPluginReady] = useState(false);
+  const [pluginConnection, setPluginConnection] = useState<"checking" | "connected" | "disconnected">("checking");
+  const pluginReady = pluginConnection === "connected";
   const [pluginVersion, setPluginVersion] = useState<string | null>(null);
   const [latestPluginVersion, setLatestPluginVersion] = useState<string | null>(
     null,
@@ -75,6 +76,10 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
     pluginReady &&
     latestPluginVersion &&
     (!pluginVersion || compareVersions(pluginVersion, latestPluginVersion) < 0);
+
+  const pluginStatus = pluginReady
+    ? (pluginNeedsUpdate ? "已连接 · 可更新" : "已连接")
+    : (pluginConnection === "checking" ? "检测中" : "未连接");
 
   const handleLogoClick = () => {
     const targetPath = user?.id ? "/home" : "/market";
@@ -106,8 +111,17 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
     router.prefetch("/market");
     router.prefetch("/market?tab=pending");
 
+    let connectionTimer: number;
+    const expireConnection = (delay: number) => {
+      window.clearTimeout(connectionTimer);
+      connectionTimer = window.setTimeout(() => setPluginConnection("disconnected"), delay);
+    };
+    const ping = () => {
+      window.postMessage({ source: "zaomeng-web", type: "ZAOMENG_EXTENSION_PING" }, window.location.origin);
+      expireConnection(2200);
+    };
     const handler = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
+      if (event.source !== window || event.origin !== window.location.origin) return;
       const data = event.data as {
         source?: string;
         type?: string;
@@ -117,7 +131,9 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
         data?.source === "zaomeng-extension" &&
         data.type === "ZAOMENG_EXTENSION_READY"
       ) {
-        setPluginReady(true);
+        setPluginConnection("connected");
+        // The extension also sends READY heartbeats while the page is open.
+        expireConnection(30000);
         setPluginVersion(data.payload?.version || null);
       }
     };
@@ -133,15 +149,15 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
         })
         .catch(() => undefined);
 
-      window.postMessage(
-        { source: "zaomeng-web", type: "ZAOMENG_EXTENSION_PING" },
-        window.location.origin,
-      );
     }, 1800);
 
     window.addEventListener("message", handler);
+    window.addEventListener("focus", ping);
+    ping();
     return () => {
       cancelDeferredPluginStatus();
+      window.clearTimeout(connectionTimer);
+      window.removeEventListener("focus", ping);
       window.removeEventListener("message", handler);
     };
   }, [router]);
@@ -176,10 +192,19 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
             </h1>
           </button>
 
-            <Link href="/plugin" aria-label="浏览器插件" title={pluginNeedsUpdate ? "插件有更新 · v" + latestPluginVersion : pluginReady ? "插件已连接" : "下载与安装插件"} className="relative grid h-8 w-8 place-items-center rounded-lg text-white/65 hover:bg-white/10 hover:text-white">
+            <div className="group/plugin relative">
+            <Link href="/plugin" aria-label={`浏览器插件，${pluginStatus}`} aria-describedby="navbar-plugin-tip"
+              className="relative grid h-8 w-8 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white">
               <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h5a2.5 2.5 0 1 1 5 0h5v5a2.5 2.5 0 1 1 0 5v4h-5a2.5 2.5 0 1 0-5 0H4v-5a2.5 2.5 0 1 0 0-5z"/></svg>
-              {(pluginReady || pluginNeedsUpdate) && <span className={"absolute right-0.5 top-0.5 h-2 w-2 rounded-full border border-slate-950 " + (pluginNeedsUpdate ? "bg-amber-300" : "bg-emerald-400")} />}
+              <span aria-hidden="true" className={`absolute right-0.5 top-0.5 h-2 w-2 rounded-full ring-2 ring-[#070d16] ${pluginReady ? "bg-emerald-400" : pluginConnection === "checking" ? "bg-slate-400" : "bg-rose-400"}`} />
             </Link>
+              <div id="navbar-plugin-tip" role="tooltip" className="invisible absolute left-0 top-full z-10 w-44 pt-2 opacity-0 transition-opacity group-hover/plugin:visible group-hover/plugin:opacity-100 group-focus-within/plugin:visible group-focus-within/plugin:opacity-100">
+                <div className="rounded-xl border border-white/12 bg-[#0b1522] px-3 py-2 text-xs leading-5 text-white/75 shadow-lg">
+                  <p className="font-medium text-white">采图插件 · {pluginStatus}</p>
+                  <p>{pluginNeedsUpdate ? "点击更新插件，获取最新版采图功能。" : pluginReady ? "右键网页图片，即可保存到造梦图库。" : "点击查看安装步骤，连接后即可右键采图。"}</p>
+                </div>
+              </div>
+            </div>
           </div>
 
           {/* 右侧用户菜单 */}
@@ -242,8 +267,13 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
                   <div role="menu" aria-label="个人菜单" className="max-h-[min(76vh,560px)] overflow-y-auto rounded-[1.25rem] border border-white/[0.12] bg-[#07111d]/96 text-white shadow-[0_22px_64px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
                     <div className="border-b border-white/10 px-4 py-3">
                       <div className="flex items-center justify-between gap-2">
-                        <Link href="/profile/recharge" className="flex min-w-0 items-center gap-2 text-cyan-50"><DiamondIcon className="h-7 w-7 shrink-0 drop-shadow-[0_2px_6px_rgba(130,200,255,.34)]" /><span><span className="block text-[10px] font-medium text-cyan-100/75">钻石</span><strong className="block text-lg tabular-nums leading-tight">{formatDiamonds((user.ordinaryCents || 0) + (user.vipCents || 0))}</strong></span></Link>
-                        <span className="flex items-center gap-1 text-xs text-white/65">积分 <PointsIconLabel points={user.points} /></span>
+                        <Link href="/profile/recharge" className="inline-flex items-center gap-1 whitespace-nowrap text-xs tabular-nums text-cyan-200">
+                          钻石 <span>{formatDiamonds((user.ordinaryCents || 0) + (user.vipCents || 0))}</span>
+                          <DiamondIcon className="h-3.5 w-3.5 shrink-0" />
+                        </Link>
+                        <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs tabular-nums text-amber-200">
+                          <span aria-hidden="true">积分</span><PointsIconLabel points={user.points} />
+                        </span>
                         <button type="button" aria-expanded={walletDetails} onMouseEnter={() => setWalletDetails(true)} onMouseLeave={() => setWalletDetails(false)} onFocus={() => setWalletDetails(true)} onBlur={() => setWalletDetails(false)} onClick={() => setWalletDetails(true)} className="rounded-full border border-white/15 px-2 py-1 text-xs text-amber-200">{user.vipCents ? "VIP" : "余额明细"}</button>
                       </div>
                       {walletDetails && <div className="mt-2 rounded-lg bg-white/[0.06] p-2.5 text-xs leading-5 text-white/75">VIP 余额 {formatDiamonds(user.vipCents || 0)} 钻 · 普通余额 {formatDiamonds(user.ordinaryCents || 0)} 钻<br />VIP 余额够付整单折后价时，派单、图市买图享九折。</div>}
