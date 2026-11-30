@@ -7,6 +7,7 @@ import {
   int,
   boolean,
   timestamp,
+  datetime,
   json,
   decimal,
 } from "drizzle-orm/mysql-core";
@@ -264,6 +265,24 @@ export const dispatchOrders = mysqlTable(
     uniqueIndex("dispatch_orders_order_number_unique").on(table.orderNumber),
     index("dispatch_orders_user_created_idx").on(table.userId, table.createdAt),
     index("dispatch_orders_status_created_idx").on(table.status, table.createdAt),
+  ],
+);
+
+export const dispatchRevisionMessages = mysqlTable(
+  "dispatch_revision_messages",
+  {
+    id: varchar("id", { length: 36 }).primaryKey(),
+    orderId: varchar("order_id", { length: 36 }).notNull(),
+    senderId: varchar("sender_id", { length: 36 }).notNull(),
+    role: varchar("sender_role", { length: 16 }).$type<"buyer" | "designer">().notNull(),
+    text: text("message_text").notNull(),
+    attachments: json("attachments").$type<{ name: string; url: string; size: number }[]>().notNull(),
+    clientId: varchar("client_id", { length: 64 }),
+    createdAt: datetime("created_at", { mode: "string", fsp: 3 }).notNull(),
+  },
+  (table) => [
+    uniqueIndex("dispatch_revision_client_unique").on(table.orderId, table.senderId, table.clientId),
+    index("dispatch_revision_order_time_idx").on(table.orderId, table.createdAt, table.id),
   ],
 );
 

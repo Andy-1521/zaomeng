@@ -1,71 +1,39 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getCookieUserId } from "@/lib/serverAuth";
-import { readDevPreviewUserById } from "@/lib/devPreviewUser";
-import { createDevPreviewSupportTicket } from "@/lib/devPreviewSupportTickets";
-import { isLocalDispatchPreviewRequest, listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
-import { dispatchOrderManager } from "@/storage/database/dispatchOrderManager";
-import { supportTicketManager } from "@/storage/database/supportTicketManager";
+import { getDispatchActor } from "@/lib/dispatchActor";
 import { isConfiguredAliyunOSSUrl } from "@/lib/aliyunOSS";
 import { normalizeDispatchRevisionSubmission } from "@/lib/dispatchRevision";
+import { RevisionAccessError } from "@/lib/dispatchRevisionConversation";
+import { previewRevisionConversation } from "@/lib/localPreviewRevisionMessages";
+import { databaseRevisionConversation } from "@/storage/database/dispatchRevisionManager";
 
-function isDatabaseUnavailable(error: unknown) {
-  const message = [error instanceof Error ? error.message : "", error instanceof Error && error.cause instanceof Error ? error.cause.message : ""].join(" ");
-  return /ECONNREFUSED|ETIMEDOUT|connect |缺少 MYSQL_URL/i.test(message);
-}
+type Context = { params: Promise<{ id: string }> };
 
-export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
-  const userId = getCookieUserId(request);
-  if (!userId) return NextResponse.json({ success: false, message: "请先登录" }, { status: 401 });
-  const { id } = await context.params;
-  const body = await request.json().catch(() => ({}));
-  let submission;
+async function handleConversation(request: NextRequest, context: Context) {
   try {
-    submission = normalizeDispatchRevisionSubmission(body, userId, isConfiguredAliyunOSSUrl);
-  } catch (error) {
-    return NextResponse.json({ success: false, message: error instanceof Error ? error.message : "提交内容无效" }, { status: 400 });
-  }
-
-  try {
-    const order = await dispatchOrderManager.getById(id);
-    if (!order || order.userId !== userId) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
-    if (order.status !== "delivered") return NextResponse.json({ success: false, message: "仅待确认的订单可以申请售后工单" }, { status: 409 });
-    const ticket = await supportTicketManager.createTicket({
-      userId,
-      type: "other",
-      title: `派单售后：${order.title}`,
-      description: submission.description,
-      attachments: submission.attachments,
-      priority: "normal",
-      relatedOrderNumber: order.orderNumber,
-      pageUrl: "/dispatch",
-    });
-    return NextResponse.json({ success: true, data: ticket });
-  } catch (error) {
-    if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
+    const actor = await getDispatchActor(request);
+    if (!actor) return NextResponse.json({ success: false, message: "请先登录" }, { status: 401 });
+    const { id } = await context.params;
+    let submission;
+    if (request.method === "POST") {
+      const body = await request.json().catch(() => null);
       try {
-        const previewUser = await readDevPreviewUserById(userId, true);
-        const orders = await listPreviewDispatchOrders(userId) || [];
-        const order = orders.find((item) => item.id === id);
-        if (!order) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
-        if (order.status !== "delivered") return NextResponse.json({ success: false, message: "仅待确认的订单可以申请售后工单" }, { status: 409 });
-        const ticket = await createDevPreviewSupportTicket({
-          userId,
-          username: previewUser?.username,
-          userEmail: previewUser?.email,
-          type: "other",
-          title: `派单售后：${order.title}`,
-          description: submission.description,
-          attachments: submission.attachments,
-          priority: "normal",
-          relatedOrderNumber: order.orderNumber,
-          pageUrl: "/dispatch",
-        });
-        return NextResponse.json({ success: true, data: ticket, preview: true });
-      } catch (previewError) {
-        console.error("[Dispatch] 创建本地修改工单失败", previewError);
+        submission = normalizeDispatchRevisionSubmission(body, actor.id, isConfiguredAliyunOSSUrl);
+      } catch (error) {
+        throw new RevisionAccessError(400, error instanceof Error ? error.message : "提交内容无效");
       }
     }
-    console.error("[Dispatch] 创建修改工单失败", error);
-    return NextResponse.json({ success: false, message: "工单提交失败，请稍后重试" }, { status: 500 });
+    const data = actor.preview
+      ? await previewRevisionConversation(id, actor, submission)
+      : await databaseRevisionConversation(id, actor, submission);
+    return NextResponse.json({ success: true, data }, { headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) {
+    if (error instanceof RevisionAccessError) {
+      return NextResponse.json({ success: false, message: error.message }, { status: error.status });
+    }
+    console.error("[Dispatch] 处理售后对话失败", error);
+    return NextResponse.json({ success: false, message: "处理售后对话失败，请稍后重试" }, { status: 500 });
   }
 }
+
+export const GET = handleConversation;
+export const POST = handleConversation;

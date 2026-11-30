@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getCookieUser } from "@/lib/serverAuth";
+import { getOrdersWithAfterSale } from "@/lib/dispatchAfterSale";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { canAccessDispatchView, isDispatchHallOrder } from "@/lib/dispatchPermissions";
 import { isAllowedDispatchAssetUrl } from "@/lib/dispatchAccess";
@@ -47,7 +47,10 @@ export async function GET(request: NextRequest) {
       if (extra && (dispatchView === "mine" ? extra.userId === actor.id :
         (extra.designerUserId === actor.id || (!extra.designerUserId && extra.designerName === actor.username)))) orders.push(extra);
     }
-    return NextResponse.json({ success: true, data: orders.map(hideSourceFileKey), serverTime: new Date().toISOString() });
+    const afterSale = await getOrdersWithAfterSale(orders);
+    return NextResponse.json({ success: true, data: orders.map(order => ({
+      ...hideSourceFileKey(order), hasAfterSale: afterSale.has(order.id),
+    })), serverTime: new Date().toISOString() });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
       const orders = dispatchView === "hall"
@@ -55,7 +58,10 @@ export async function GET(request: NextRequest) {
         : dispatchView === "accepted"
           ? await listPreviewDispatchOrders(undefined, undefined, { userId: actor.id, username: actor.username }) || []
           : await listPreviewDispatchOrders(actor.id) || [];
-      return NextResponse.json({ success: true, data: orders.map(hideSourceFileKey), preview: true, serverTime: new Date().toISOString() });
+      const afterSale = await getOrdersWithAfterSale(orders, true);
+      return NextResponse.json({ success: true, data: orders.map(order => ({
+        ...hideSourceFileKey(order), hasAfterSale: afterSale.has(order.id),
+      })), preview: true, serverTime: new Date().toISOString() });
     }
     console.error("[Dispatch] 查询用户派单失败", error);
     return NextResponse.json({ success: false, message: safeMessage(error) }, { status: 500 });

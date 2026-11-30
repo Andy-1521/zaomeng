@@ -5,6 +5,13 @@ import { supportTickets } from "./shared/schema";
 import type { SupportTicket } from "./shared/schema";
 import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 
+const generalFeedback = sql`NOT EXISTS (
+  SELECT 1 FROM dispatch_orders d
+  WHERE ${supportTickets.pageUrl} = '/dispatch'
+    AND d.order_number = ${supportTickets.relatedOrderNumber}
+    AND d.user_id = ${supportTickets.userId}
+)`;
+
 export const SUPPORT_TICKET_TYPES = ["payment", "points", "account", "generation", "plugin", "market", "other"] as const;
 export const SUPPORT_TICKET_PRIORITIES = ["normal", "urgent"] as const;
 export const SUPPORT_TICKET_STATUSES = ["pending", "processing", "resolved", "closed"] as const;
@@ -114,13 +121,13 @@ export class SupportTicketManager {
 
   async getTicketById(id: string): Promise<SupportTicket | null> {
     const db = await getDb();
-    const [ticket] = await db.select().from(supportTickets).where(eq(supportTickets.id, id)).limit(1);
+    const [ticket] = await db.select().from(supportTickets).where(and(eq(supportTickets.id, id), generalFeedback)).limit(1);
     return ticket ?? null;
   }
 
   async listTickets(options: ListSupportTicketsOptions = {}): Promise<SupportTicket[]> {
     const db = await getDb();
-    const conditions: SQL<unknown>[] = [];
+    const conditions: SQL<unknown>[] = [generalFeedback];
 
     if (options.userId) conditions.push(eq(supportTickets.userId, options.userId));
     if (options.status && options.status !== "all") conditions.push(eq(supportTickets.status, options.status));
@@ -138,11 +145,7 @@ export class SupportTicketManager {
     const query = db.select().from(supportTickets);
     const limit = Math.max(1, Math.min(200, options.limit || 80));
 
-    if (conditions.length > 0) {
-      return query.where(and(...conditions)).orderBy(order).limit(limit);
-    }
-
-    return query.orderBy(order).limit(limit);
+    return query.where(and(...conditions)).orderBy(order).limit(limit);
   }
 
   async updateTicket(data: UpdateSupportTicketInput): Promise<SupportTicket> {
@@ -157,7 +160,7 @@ export class SupportTicketManager {
     if (data.priority) updates.priority = data.priority;
     if (data.adminNote !== undefined) updates.adminNote = data.adminNote;
 
-    await db.update(supportTickets).set(updates).where(eq(supportTickets.id, data.id));
+    await db.update(supportTickets).set(updates).where(and(eq(supportTickets.id, data.id), generalFeedback));
 
     const updated = await this.getTicketById(data.id);
     if (!updated) throw new Error("问题反馈不存在");

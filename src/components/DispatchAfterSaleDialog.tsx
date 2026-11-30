@@ -1,0 +1,193 @@
+"use client";
+
+import Image from "next/image";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENTS, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE,
+  type DispatchRevisionAttachment as Attachment,
+} from "@/lib/dispatchRevision";
+
+type Role = "buyer" | "designer" | "admin";
+type Message = { id: string; role: Role; text: string; attachments: Attachment[]; createdAt: string };
+type Thread = { messages: Message[]; canSend: boolean };
+type Props = {
+  order: { id: string; title: string; sourceImageUrl: string; designerName: string | null; hasAfterSale?: boolean };
+  ownRole: Role;
+  close: () => void;
+  onSent: () => void;
+  upload: (file: File, folder: string) => Promise<Attachment>;
+};
+const roleNames = { buyer: "买家", designer: "画师", admin: "客服" };
+
+async function readThread(response: Response) {
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.success || !Array.isArray(result.data?.messages)) {
+    throw new Error(result?.message || "售后消息暂时无法加载，请重试");
+  }
+  return result.data as Thread;
+}
+
+export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent, upload }: Props) {
+  const endpoint = `/api/dispatch/orders/${encodeURIComponent(order.id)}/revision`;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const history = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  const picker = useRef<HTMLInputElement>(null);
+  const busy = useRef(false);
+  const loadSequence = useRef(0);
+  const retry = useRef({ payload: "", id: "" });
+  const [thread, setThread] = useState<Thread | null>(null);
+  const [text, setText] = useState("");
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [action, setAction] = useState<"" | "upload" | "send">("");
+  const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
+
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    if (busy.current) return;
+    const sequence = ++loadSequence.current;
+    try {
+      const data = await readThread(await fetch(endpoint, { cache: "no-store", signal }));
+      if (!signal?.aborted && sequence === loadSequence.current) {
+        setThread(data);
+        setLoadError("");
+      }
+    } catch (error) {
+      if (!signal?.aborted && sequence === loadSequence.current)
+        setLoadError(error instanceof Error ? error.message : "连接失败，请重试");
+    }
+  }, [endpoint]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const update = () => { if (document.visibilityState === "visible") void refresh(controller.signal); };
+    void refresh(controller.signal);
+    const timer = window.setInterval(update, 4000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [refresh]);
+
+  const inChat = Boolean(thread?.messages.length || order.hasAfterSale);
+  const latest = thread?.messages.at(-1)?.id;
+  useLayoutEffect(() => {
+    if (followLatest.current && history.current) history.current.scrollTop = history.current.scrollHeight;
+  }, [latest]);
+
+  async function addFiles(selection: File[]) {
+    if (busy.current || !selection.length) return;
+    if (files.length + selection.length > MAX_DISPATCH_REVISION_ATTACHMENTS) {
+      setActionError("每条消息最多添加 3 张图片"); return;
+    }
+    if (selection.some(f => !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(f.type) || !f.size || f.size > MAX_DISPATCH_REVISION_ATTACHMENT_SIZE)) {
+      setActionError("请选择 8MB 内的 JPG、PNG、WebP 或 GIF 图片"); return;
+    }
+    busy.current = true;
+    setAction("upload");
+    setActionError("");
+    try {
+      for (const file of selection) {
+        const attachment = await upload(file, DISPATCH_REVISION_UPLOAD_FOLDER);
+        setFiles(previous => [...previous, attachment]);
+      }
+    } catch { setActionError("图片上传失败，请重新添加"); }
+    finally { busy.current = false; setAction(""); }
+  }
+
+  async function send() {
+    if (busy.current || !thread?.canSend || (!text.trim() && !(inChat && files.length))) return;
+    busy.current = true;
+    ++loadSequence.current;
+    setAction("send");
+    setActionError("");
+    const body = { description: text.trim(), attachments: files };
+    const payload = JSON.stringify(body);
+    if (retry.current.payload !== payload) retry.current = { payload, id: crypto.randomUUID() };
+    try {
+      const next = await readThread(await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, clientId: retry.current.id }),
+      }));
+      followLatest.current = true;
+      setThread(next);
+      setText("");
+      setFiles([]);
+      retry.current = { payload: "", id: "" };
+      setLoadError("");
+      onSent();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "发送失败，请重试");
+    } finally { busy.current = false; setAction(""); }
+  }
+
+  return <dialog ref={dialog} aria-labelledby="dispatch-after-sale-title"
+    onCancel={event => { event.preventDefault(); if (!busy.current) close(); }}
+    onClick={event => { if (event.target === dialog.current && !busy.current) {
+      const rect = dialog.current.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) close();
+    } }}
+    className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_1.5rem)] max-w-[34rem] overflow-hidden rounded-2xl border border-white/15 bg-[#101522] p-0 text-white shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm">
+    <div className="flex max-h-[90dvh] flex-col">
+      <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-5 py-4">
+        <Image src={order.sourceImageUrl} alt="" width={44} height={44} unoptimized className="h-11 w-11 rounded-lg border border-white/10 object-cover" />
+        <div className="min-w-0 grow">
+          <h2 id="dispatch-after-sale-title" className="text-base font-semibold">{inChat ? "订单售后" : "申请售后工单"}</h2>
+          <p className="mt-0.5 truncate text-xs text-white/60">{order.title}</p>
+        </div>
+        <button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} className="grid size-8 place-items-center rounded-full text-xl text-white/65 hover:bg-white/10">×</button>
+      </header>
+      {inChat && thread && <div ref={history} role="log" aria-label="售后消息" aria-live="polite"
+        onScroll={event => { const el = event.currentTarget; followLatest.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72; }}
+        className="min-h-0 grow space-y-4 overflow-y-auto bg-[#0b101a] px-4 py-4 sm:px-5" style={{height:"min(42dvh, 340px)"}}>
+        {thread.messages.map(message => {
+          const own = message.role === ownRole;
+          const date = new Date(message.createdAt);
+          return <article key={message.id} className={own ? "flex flex-col items-end" : "flex flex-col items-start"}>
+            <div className="mb-1 flex items-baseline gap-2 text-[11px] text-white/55">
+              <span>{own ? "我" : (message.role === "designer" && order.designerName ? `画师 · ${order.designerName}` : roleNames[message.role])}</span>
+              {!Number.isNaN(date.getTime()) && <time dateTime={message.createdAt}>{date.toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>}
+            </div>
+            <div className={`max-w-[88%] space-y-2 rounded-xl px-3 py-2 ${own ? "rounded-tr-sm bg-indigo-400/20" : "rounded-tl-sm bg-white/[.08]"}`}>
+              {message.text && <p className="whitespace-pre-wrap break-words text-sm leading-6">{message.text}</p>}
+              {!!message.attachments?.length && <div className="flex flex-wrap gap-2">{message.attachments.map((item, i) =>
+                <a key={i} href={item.url} target="_blank" rel="noreferrer" aria-label={`查看图片 ${item.name}`}>
+                  <Image src={item.url} alt={item.name} width={104} height={96} unoptimized className="h-24 w-24 rounded-lg object-contain" />
+                </a>)}</div>}
+            </div>
+          </article>;
+        })}
+      </div>}
+      {!thread && !loadError && <p role="status" className="p-5 text-sm text-white/60">正在加载工单…</p>}
+      {loadError && <div role="status" className="flex items-center justify-between gap-3 px-5 py-2 text-xs text-amber-200">{loadError}<button type="button" onClick={() => void refresh()} className="underline">重试</button></div>}
+      {thread?.canSend && <form onSubmit={e => { e.preventDefault(); void send(); }} className="shrink-0 space-y-2 overflow-y-auto border-t border-white/[.07] px-4 py-3 sm:px-5">
+        <label htmlFor="dispatch-message-text" className={inChat ? "sr-only" : "text-xs text-white/70"}>{inChat ? "消息" : "问题描述"}</label>
+        <textarea id="dispatch-message-text" value={text} disabled={action === "send"} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
+          onPaste={e => { const images = Array.from(e.clipboardData.files); if (images.length) { e.preventDefault(); void addFiles(images); } }}
+          maxLength={3000} placeholder={inChat ? "写消息，或粘贴图片…" : "描述交付图中需要处理的地方，可粘贴图片…"}
+          className="zaomeng-input block w-full resize-none rounded-lg px-3 py-2 text-sm leading-6" />
+        {!!files.length && <div className="flex gap-2">{files.map((f, i) => <div key={i} className="relative">
+          <Image src={f.url} alt={f.name} width={52} height={52} unoptimized className="h-13 w-13 rounded-md object-cover" />
+          <button type="button" aria-label={`移除图片 ${f.name}`} disabled={!!action} onClick={() => setFiles(items => items.filter((_, n) => n !== i))} className="absolute right-0 top-0 rounded-full bg-black/85 px-1 text-xs">×</button>
+        </div>)}</div>}
+        {actionError && <p role="alert" className="text-xs text-rose-200">{actionError}</p>}
+        <div className="flex items-center justify-between gap-3">
+          <button type="button" aria-label="添加图片" disabled={!!action || files.length >= MAX_DISPATCH_REVISION_ATTACHMENTS} onClick={() => picker.current?.click()} title="最多 3 张，每张 8MB 以内" className="rounded-lg px-1.5 py-2 text-xs text-white/70 hover:bg-white/5 disabled:opacity-40">{action === "upload" ? "上传中…" : "＋ 添加图片"}</button>
+          <input ref={picker} aria-label="上传工单图片" type="file" hidden multiple accept="image/jpeg,image/png,image/webp,image/gif" onChange={e => {
+            const selected = Array.from(e.target.files || []); e.target.value = ""; void addFiles(selected);
+          }} />
+          <button type="submit" disabled={!!action || (!text.trim() && !(inChat && files.length))} className="zaomeng-primary-button rounded-full px-5 py-2 text-xs font-semibold disabled:opacity-40">{action === "send" ? "发送中…" : (inChat ? "发送" : "提交工单")}</button>
+        </div>
+      </form>}
+      {thread && !thread.canSend && <p className="border-t border-white/10 px-5 py-3 text-center text-xs text-white/55">当前会话仅供查看</p>}
+    </div>
+  </dialog>;
+}

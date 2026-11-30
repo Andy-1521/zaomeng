@@ -185,9 +185,7 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ success: true, message: '反馈状态已更新', data: enrichedTicket });
   } catch (error) {
     console.error('[AdminSupportTickets] 更新失败:', error);
-    return NextResponse.json(
-      { success: false, message: getSafeErrorMessage(error, '更新用户反馈失败，请稍后重试') },
-      { status: 500 },
-    );
+    const message = getSafeErrorMessage(error, '更新用户反馈失败，请稍后重试');
+    return NextResponse.json({ success: false, message }, { status: message === '问题反馈不存在' ? 404 : 500 });
   }
 }

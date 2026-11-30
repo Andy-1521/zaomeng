@@ -26,7 +26,10 @@ export function normalizeDispatchRevisionSubmission(
     ? value as Record<string, unknown>
     : {};
   const description = typeof body.description === "string" ? body.description.trim().slice(0, 3000) : "";
-  if (!description) throw new Error("请填写修改内容");
+  const clientId = body.clientId;
+  if (clientId !== undefined && (typeof clientId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(clientId))) {
+    throw new Error("消息标识无效");
+  }
 
   const rawAttachments = body.attachments === undefined ? [] : body.attachments;
   if (!Array.isArray(rawAttachments) || rawAttachments.length > MAX_DISPATCH_REVISION_ATTACHMENTS) {
@@ -46,5 +49,6 @@ export function normalizeDispatchRevisionSubmission(
     return { name, url, size };
   });
 
-  return { description, attachments };
+  if (!description && !attachments.length) throw new Error("请填写修改内容");
+  return { description, attachments, ...(typeof clientId === "string" ? { clientId } : {}) };
 }

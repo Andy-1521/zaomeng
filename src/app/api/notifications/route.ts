@@ -5,6 +5,7 @@ import { readDevPreviewUserById } from '@/lib/devPreviewUser';
 import { isLocalSupportPreviewRequest, listDevPreviewSupportTickets } from '@/lib/devPreviewSupportTickets';
 import { readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
 import { listPreviewDispatchOrders } from '@/lib/localPreviewDispatchOrders';
+import { listDispatchChatNotifications } from '@/lib/dispatchAfterSale';
 import { supportTicketManager } from '@/storage/database/supportTicketManager';
 import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
 import type { SupportTicket } from '@/storage/database/shared/schema';
@@ -269,6 +270,16 @@ async function collectFeed(request: NextRequest, userId: string) {
     listUserSupportNotifications(request, userId),
     listUserMarketNotifications(request, userId),
     listUserDispatchNotifications(request, userId),
+    (async () => {
+      const user = await actor;
+      if (!user) return [];
+      try {
+        return await listDispatchChatNotifications(user);
+      } catch (error) {
+        if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+        return listDispatchChatNotifications(user, true);
+      }
+    })(),
     (async () => {
       const user = await actor;
       if (!user?.isDesigner && !user?.isAdmin) return [];

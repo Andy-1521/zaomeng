@@ -295,6 +295,21 @@ export async function initializeDatabase() {
 
   await ensureColumn('dispatch_orders', 'designer_user_id', 'ALTER TABLE dispatch_orders ADD COLUMN designer_user_id VARCHAR(36) NULL');
 
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_revision_messages (
+      id VARCHAR(36) PRIMARY KEY NOT NULL,
+      order_id VARCHAR(36) NOT NULL,
+      sender_id VARCHAR(36) NOT NULL,
+      sender_role VARCHAR(16) NOT NULL,
+      message_text TEXT NOT NULL,
+      attachments JSON NOT NULL,
+      client_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+      created_at DATETIME(3) NOT NULL,
+      UNIQUE KEY dispatch_revision_client_unique (order_id, sender_id, client_id),
+      KEY dispatch_revision_order_time_idx (order_id, created_at, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
   await ensureColumn('captured_images', 'folder_id', 'ALTER TABLE captured_images ADD COLUMN folder_id VARCHAR(36) NULL');
   await ensureColumn('captured_images', 'is_favorite', 'ALTER TABLE captured_images ADD COLUMN is_favorite BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureIndex('captured_images', 'captured_images_user_folder_idx', 'CREATE INDEX captured_images_user_folder_idx ON captured_images (user_id, folder_id)');

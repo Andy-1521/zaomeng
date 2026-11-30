@@ -3,6 +3,7 @@ import { join } from 'path';
 import { randomUUID } from 'crypto';
 import type { SupportTicketPriority, SupportTicketStatus, SupportTicketType } from '@/storage/database/supportTicketManager';
 import type { DispatchRevisionAttachment } from '@/lib/dispatchRevision';
+import { listPreviewDispatchOrders } from './localPreviewDispatchOrders';
 
 export type DevPreviewSupportTicket = {
   id: string;
@@ -54,6 +55,23 @@ export function isLocalSupportPreviewRequest(url: { hostname: string }) {
   return isLocalHost && isLocalWorkspace;
 }
 
+async function partitionPreviewTickets() {
+  const [cache, orders] = await Promise.all([readCache(), listPreviewDispatchOrders()]);
+  const buyersByOrder = new Map((orders || []).map(order => [order.orderNumber, order.userId]));
+  const feedback: DevPreviewSupportTicket[] = [];
+  const dispatch: DevPreviewSupportTicket[] = [];
+  for (const ticket of cache.tickets || []) {
+    const isDispatch = ticket.pageUrl === '/dispatch' && ticket.relatedOrderNumber
+      && buyersByOrder.get(ticket.relatedOrderNumber) === ticket.userId;
+    (isDispatch ? dispatch : feedback).push(ticket);
+  }
+  return { feedback, dispatch };
+}
+
+export async function listLegacyDispatchPreviewTickets() {
+  return (await partitionPreviewTickets()).dispatch;
+}
+
 export async function listDevPreviewSupportTickets(options: {
   userId?: string;
   status?: SupportTicketStatus | 'all';
@@ -62,10 +80,10 @@ export async function listDevPreviewSupportTickets(options: {
   keyword?: string;
   limit?: number;
 }) {
-  const cache = await readCache();
+  const { feedback } = await partitionPreviewTickets();
   const keyword = (options.keyword || '').trim().toLowerCase();
   const limit = Math.max(1, Math.min(200, options.limit || 80));
-  return (cache.tickets || [])
+  return feedback
     .filter((ticket) => !options.userId || ticket.userId === options.userId)
     .filter((ticket) => !options.status || options.status === 'all' || ticket.status === options.status)
     .filter((ticket) => !options.priority || options.priority === 'all' || ticket.priority === options.priority)
@@ -125,6 +143,8 @@ export async function updateDevPreviewSupportTicket(data: {
   adminNote?: string | null;
   handledBy: string;
 }) {
+  const { feedback } = await partitionPreviewTickets();
+  if (!feedback.some(ticket => ticket.id === data.id)) throw new Error('问题反馈不存在');
   const cache = await readCache();
   const now = new Date().toISOString();
   let updated: DevPreviewSupportTicket | null = null;

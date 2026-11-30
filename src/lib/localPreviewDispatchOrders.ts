@@ -34,7 +34,7 @@ const LOCAL_PREVIEW_DEFAULT = process.env.NODE_ENV !== "production" || process.c
 type Entry = { userId: string; reference_id: string; kind: string; ordinary_delta: number; vip_delta: number; list_cents: number };
 type State = { orders: PreviewDispatchOrder[]; entries: Entry[] };
 const runtime = globalThis as typeof globalThis & { localDispatchQueue?: ReturnType<typeof createDispatchClaimQueue> };
-const queue = runtime.localDispatchQueue ??= createDispatchClaimQueue();
+export const previewDispatchQueue = runtime.localDispatchQueue ??= createDispatchClaimQueue();
 
 async function readState(): Promise<State> {
   try {
@@ -49,7 +49,7 @@ async function readState(): Promise<State> {
 
 function mutate<T>(operation: (state: State) => T) {
   if (!isAllowed(LOCAL_PREVIEW_DEFAULT)) throw new Error("仅支持本地预览");
-  return queue.run(async () => {
+  return previewDispatchQueue.run(async () => {
     const state = await readState();
     const result = operation(state);
     await mkdir(join(process.cwd(), ".cache"), { recursive: true });

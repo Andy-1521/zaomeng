@@ -1,0 +1,103 @@
+import type { RowDataPacket } from "mysql2/promise";
+import { getMysqlPool } from "@/storage/database/client";
+import { listPreviewDispatchOrders } from "./localPreviewDispatchOrders";
+import { listLegacyDispatchPreviewTickets } from "./devPreviewSupportTickets";
+import { listPreviewRevisionMessages } from "./localPreviewRevisionMessages";
+import { sortFeed, type NotificationItem } from "./notificationFeed";
+
+type Order = { id: string; orderNumber: string; userId: string };
+type Actor = { id: string; username: string; isDesigner: boolean; isAdmin: boolean };
+
+export async function getOrdersWithAfterSale(orders: Order[], preview = false) {
+  if (!orders.length) return new Set<string>();
+  if (preview) {
+    const [messages, tickets] = await Promise.all([listPreviewRevisionMessages(), listLegacyDispatchPreviewTickets()]);
+    const numbers = new Set(tickets.map(ticket => ticket.relatedOrderNumber));
+    const ids = new Set(messages.map(message => message.orderId));
+    return new Set(orders.filter(order => ids.has(order.id) || numbers.has(order.orderNumber)).map(order => order.id));
+  }
+
+  const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(`
+    SELECT d.id FROM dispatch_orders d WHERE d.id IN (?) AND (
+      EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = d.id)
+      OR EXISTS (SELECT 1 FROM support_tickets t WHERE t.page_url = '/dispatch'
+        AND t.related_order_number = d.order_number AND t.user_id = d.user_id)
+    )`, [orders.map(order => order.id)]);
+  return new Set<string>(rows.map(row => row.id));
+}
+
+type Event = {
+  id: string;
+  orderId: string;
+  title: string;
+  view: "mine" | "accepted";
+  text: string;
+  createdAt: string;
+};
+
+function notification(event: Event): NotificationItem {
+  return {
+    id: "dispatch-chat-" + event.id,
+    kind: "dispatch",
+    title: "订单售后新消息",
+    description: event.title + " · " + (event.text.slice(0, 100) || "图片消息"),
+    href: "/dispatch?view=" + event.view + "&order=" + encodeURIComponent(event.orderId) + "&chat=1",
+    tone: "info",
+    createdAt: event.createdAt,
+    actionable: true,
+  };
+}
+
+export async function listDispatchChatNotifications(actor: Actor, preview = false) {
+  if (preview) {
+    const [orders, messages, tickets] = await Promise.all([
+      listPreviewDispatchOrders(), listPreviewRevisionMessages(), listLegacyDispatchPreviewTickets(),
+    ]);
+    const byId = new Map((orders || []).map(order => [order.id, order]));
+    const byNumber = new Map((orders || []).map(order => [order.orderNumber, order]));
+    const events: Event[] = [];
+    function append(order: NonNullable<typeof orders>[number] | undefined, role: string, id: string, text: string, createdAt: string) {
+      if (!order) return;
+      const buyer = order.userId === actor.id;
+      const designer = order.designerUserId ? order.designerUserId === actor.id :
+        (actor.isAdmin || actor.isDesigner) && !!actor.username && order.designerName === actor.username;
+      if ((role === "buyer" && designer) || (role !== "buyer" && buyer)) {
+        events.push({ id, text, createdAt, title: order.title, orderId: order.id, view: role === "buyer" ? "accepted" : "mine" });
+      }
+    }
+    for (const message of messages) {
+      if (message.senderId !== actor.id) append(byId.get(message.orderId), message.role, message.id, message.text, message.createdAt);
+    }
+    for (const ticket of tickets) {
+      const order = byNumber.get(ticket.relatedOrderNumber || "");
+      if (ticket.userId !== actor.id) append(order, "buyer", "legacy-" + ticket.id, ticket.description, ticket.createdAt);
+      if (ticket.adminNote && ticket.handledBy !== actor.id) append(order, "admin", "legacy-reply-" + ticket.id, ticket.adminNote, ticket.handledAt || ticket.updatedAt || ticket.createdAt);
+    }
+    return sortFeed(events.map(notification)).slice(0, 24);
+  }
+
+  const [rows] = await (await getMysqlPool()).query<(RowDataPacket & Event)[]>(`
+    WITH scoped AS (
+      SELECT id, user_id, order_number, title,
+        CASE WHEN user_id = ? THEN 'mine' ELSE 'accepted' END AS view
+      FROM dispatch_orders
+      WHERE user_id = ? OR designer_user_id = ? OR
+        (designer_user_id IS NULL AND ? AND BINARY designer_name = BINARY ?)
+    ), events AS (
+      SELECT m.id, d.id AS orderId, d.title, d.view, m.message_text AS text, m.created_at AS createdAt
+      FROM scoped d JOIN dispatch_revision_messages m ON m.order_id = d.id
+      WHERE m.sender_id <> ? AND m.sender_role = IF(d.view = 'mine', 'designer', 'buyer')
+      UNION ALL
+      SELECT CONCAT('legacy-', t.id), d.id, d.title, d.view, t.description, t.created_at
+      FROM scoped d JOIN support_tickets t ON t.related_order_number = d.order_number AND t.user_id = d.user_id
+      WHERE t.page_url = '/dispatch' AND d.view = 'accepted'
+      UNION ALL
+      SELECT CONCAT('legacy-reply-', t.id), d.id, d.title, d.view, t.admin_note, COALESCE(t.handled_at,t.updated_at,t.created_at)
+      FROM scoped d JOIN support_tickets t ON t.related_order_number = d.order_number AND t.user_id = d.user_id
+      WHERE t.page_url = '/dispatch' AND d.view = 'mine' AND COALESCE(t.admin_note,'') <> ''
+        AND (t.handled_by IS NULL OR t.handled_by <> ?)
+    )
+    SELECT id,orderId,title,view,text,createdAt FROM events ORDER BY createdAt DESC, id LIMIT 24`,
+    [actor.id, actor.id, actor.id, Boolean((actor.isDesigner || actor.isAdmin) && actor.username), actor.username, actor.id, actor.id]);
+  return rows.map(row => notification({ ...row, createdAt: new Date(row.createdAt).toISOString() }));
+}
