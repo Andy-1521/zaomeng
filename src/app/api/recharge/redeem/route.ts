@@ -4,7 +4,7 @@ import { getCookieUserId } from '@/lib/serverAuth';
 
 function getSafeRedeemError(error: unknown) {
   const message = error instanceof Error ? error.message : '';
-  if (message.includes('不存在') || message.includes('已被使用')) {
+  if (message.includes('不存在') || message.includes('已被使用') || message.endsWith('页兑换此码')) {
     return { message, status: 400 };
   }
 
@@ -34,7 +34,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, message: '请输入兑换码' }, { status: 400 });
     }
 
-    const result = await rechargeCodeManager.redeemCode({ code, userId });
+    const wallet = body.wallet;
+    if (wallet !== undefined && wallet !== 'diamonds' && wallet !== 'points') {
+      return NextResponse.json({ success: false, message: '请选择有效的充值账户' }, { status: 400 });
+    }
+    const result = await rechargeCodeManager.redeemCode({ code, userId, wallet });
 
     return NextResponse.json({
       success: true,

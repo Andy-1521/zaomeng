@@ -472,9 +472,9 @@ export default function ProfilePage() {
         <Navbar />
 
         <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8">
-          <div className="mb-6 flex items-end justify-between gap-4 px-1">
+          <div className={`mb-5 flex items-end justify-between gap-4 px-1 ${activeTab === "recharge" ? "mx-auto max-w-4xl" : ""}`}>
             <div>
-              <p className="text-xs font-medium uppercase tracking-[0.18em] text-white/30">ACCOUNT</p>
+              {activeTab !== "recharge" && <p className="text-xs font-medium uppercase tracking-[0.18em] text-white/30">ACCOUNT</p>}
               <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white">
                 {activeTab === "info" ? "个人资料" : activeTab === "security" ? "安全中心" : activeTab === "transactions" ? "积分明细" : "充值中心"}
               </h1>

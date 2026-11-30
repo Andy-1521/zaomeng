@@ -267,16 +267,22 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
                   <div role="menu" aria-label="个人菜单" className="max-h-[min(76vh,560px)] overflow-y-auto rounded-[1.25rem] border border-white/[0.12] bg-[#07111d]/96 text-white shadow-[0_22px_64px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
                     <div className="border-b border-white/10 px-4 py-3">
                       <div className="flex items-center justify-between gap-2">
-                        <Link href="/profile/recharge" className="inline-flex items-center gap-1 whitespace-nowrap text-xs tabular-nums text-cyan-200">
+                        <button type="button" aria-expanded={walletDetails} aria-controls="diamond-balance-help"
+                          onPointerEnter={e => { if (e.pointerType === "mouse") setWalletDetails(true); }}
+                          onPointerLeave={e => { if (e.pointerType === "mouse") setWalletDetails(false); }}
+                          onFocus={() => setWalletDetails(true)} onBlur={() => setWalletDetails(false)} onClick={() => setWalletDetails(true)}
+                          onKeyDown={e => { if (e.key === "Escape") setWalletDetails(false); }}
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded py-1 text-xs tabular-nums text-cyan-200 hover:text-cyan-50">
                           钻石 <span>{formatDiamonds((user.ordinaryCents || 0) + (user.vipCents || 0))}</span>
                           <DiamondIcon className="h-3.5 w-3.5 shrink-0" />
-                        </Link>
+                          {!!user.vipCents && <span className="ml-1 text-[10px] font-medium text-amber-200">VIP</span>}
+                        </button>
                         <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs tabular-nums text-amber-200">
                           <span aria-hidden="true">积分</span><PointsIconLabel points={user.points} />
                         </span>
-                        <button type="button" aria-expanded={walletDetails} onMouseEnter={() => setWalletDetails(true)} onMouseLeave={() => setWalletDetails(false)} onFocus={() => setWalletDetails(true)} onBlur={() => setWalletDetails(false)} onClick={() => setWalletDetails(true)} className="rounded-full border border-white/15 px-2 py-1 text-xs text-amber-200">{user.vipCents ? "VIP" : "余额明细"}</button>
+
                       </div>
-                      {walletDetails && <div className="mt-2 rounded-lg bg-white/[0.06] p-2.5 text-xs leading-5 text-white/75">VIP 余额 {formatDiamonds(user.vipCents || 0)} 钻 · 普通余额 {formatDiamonds(user.ordinaryCents || 0)} 钻<br />VIP 余额够付整单折后价时，派单、图市买图享九折。</div>}
+                      {walletDetails && <div id="diamond-balance-help" className="mt-2 rounded-lg bg-white/[0.06] p-2.5 text-xs leading-5 text-white/75">VIP 余额 {formatDiamonds(user.vipCents || 0)} 钻 · 普通余额 {formatDiamonds(user.ordinaryCents || 0)} 钻<br />VIP 余额够付整单折后价时，派单、图市买图享九折。</div>}
                     </div>
                     <div className="flex items-center gap-3 border-b border-white/[0.08] px-4 py-3">
                       <SafeImage src={user.avatar || "/images/avatar.png"} alt="" width={40} height={40} className="h-10 w-10 shrink-0 rounded-full border border-white/10 object-cover" />

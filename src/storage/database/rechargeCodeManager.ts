@@ -145,7 +145,7 @@ export class RechargeCodeManager {
     return updated;
   }
 
-  async redeemCode(data: { code: string; userId: string }): Promise<{ points: number; diamonds: number; remainingPoints: number; transactionId: string }> {
+  async redeemCode(data: { code: string; userId: string; wallet?: "diamonds" | "points" }): Promise<{ points: number; diamonds: number; remainingPoints: number; transactionId: string }> {
     const pool = await getMysqlPool();
     const connection = await pool.getConnection();
 
@@ -168,6 +168,11 @@ export class RechargeCodeManager {
 
       if (rechargeCode.status !== "unused") {
         throw new Error("兑换码已被使用");
+      }
+
+      const wallet = rechargeCode.currency === "points" ? "points" : "diamonds";
+      if (data.wallet && data.wallet !== wallet) {
+        throw new Error(wallet === "points" ? "请在积分页兑换此码" : "请在钻石页兑换此码");
       }
 
       const [userRows] = await connection.query<(RowDataPacket & { points: number })[]>(

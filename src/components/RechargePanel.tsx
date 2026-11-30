@@ -1,6 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Image from 'next/image';
+import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS } from '@/lib/recharge';
+import styles from './RechargePanel.module.css';
 import { diamondPackages, formatDiamonds } from '@/lib/diamondWallet';
 import { showToast } from '@/lib/toast';
 import { useUser } from '@/contexts/UserContext';
@@ -10,12 +13,30 @@ import ContactAdminCard from './ContactAdminCard';
 type RechargeOrder = { orderNumber: string; description: string; status: string; points: number; diamonds?: number };
 type Entry = { reference_id: string; kind: string; ordinary_delta: number; vip_delta: number; list_cents: number };
 const labels: Record<string, string> = { redeem: '兑换码充值', exchange: '钻石换积分', dispatch: '派单', 'market-buy': '图市购买', 'market-sale': '图市收益' };
-const panel = 'rounded-2xl border border-white/10 bg-white/[0.035] p-4 sm:p-5';
-const input = 'mt-3 w-full rounded-xl border border-white/15 bg-black/25 px-3 py-2.5 text-sm text-white';
-const button = 'mt-3 rounded-xl bg-cyan-100 px-4 py-2.5 text-sm font-semibold text-slate-950 disabled:opacity-45';
+type Wallet = 'diamonds' | 'points';
+
+function WalletIcon({ wallet }: { wallet: Wallet }) {
+  return wallet === 'diamonds' ? <DiamondIcon className="h-4 w-4" /> : <Image src="/points-icon.png" width={16} height={16} alt="" />;
+}
+
+function VipBenefit({ amount }: { amount: number }) {
+  const [open, setOpen] = useState(false);
+  return <div className={styles.benefit} onPointerEnter={e => { if (e.pointerType === 'mouse') setOpen(true); }}
+    onPointerLeave={e => { if (e.pointerType === 'mouse') setOpen(false); }}>
+    <button type="button" aria-label={amount + ' 钻的 VIP 权益'} aria-expanded={open}
+      aria-describedby={open ? 'vip-tip-' + amount : undefined} onClick={() => setOpen(true)} onFocus={() => setOpen(true)}
+      onBlur={() => setOpen(false)} onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 7 5 4 4-7 4 7 5-4-2 10H5zM6 20h12"/></svg>
+    </button>
+    {open && <span id={'vip-tip-' + amount} role="tooltip" className={styles.tooltip}>此档充入 VIP 余额。余额够付整单折后价时，派单、图市买图享九折。</span>}
+  </div>;
+}
 
 export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated?: () => void | Promise<void> }) {
   const { user } = useUser();
+  const [wallet, setWallet] = useState<Wallet>('diamonds');
+  const diamonds = wallet === 'diamonds';
+  const unit = diamonds ? '钻石' : '积分';
   const [code, setCode] = useState('');
   const [amount, setAmount] = useState('1');
   const [busy, setBusy] = useState(false);
@@ -47,7 +68,7 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
       if (!requestId.current) requestId.current = crypto.randomUUID();
       const response = await fetch('/api/recharge/' + mode, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(mode === 'exchange' ? { amount: exchange, requestId: requestId.current } : { code: code.trim() }),
+        body: JSON.stringify(mode === 'exchange' ? { amount: exchange, requestId: requestId.current } : { code: code.trim(), wallet }),
       });
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.message || '兑换失败');
@@ -61,43 +82,74 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
     } finally { inFlight.current = false; setBusy(false); }
   }
 
-  return <div className="space-y-4">
-    <section className={panel}>
-      <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="text-lg font-semibold">钻石充值</h2><span className="inline-flex items-center gap-1.5 text-sm text-cyan-100"><DiamondIcon />可用 {formatDiamonds(balance)} 钻</span></div>
-      <p className="mt-1 text-sm text-white/60">选择面额前往链动小铺购买，付款后复制兑换码，回到这里兑换。</p>
-      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">{diamondPackages.map(pack =>
-        <a href={pack.url} key={pack.amount} target="_blank" rel="noopener noreferrer" className={'flex flex-col justify-between gap-2 rounded-xl border p-3 transition hover:bg-white/10 ' + (pack.vip ? 'border-amber-200/30 bg-amber-300/[.06]' : 'border-white/12 bg-white/[.025]')}>
-          <span className="inline-flex items-center gap-2 font-semibold text-white"><DiamondIcon />{pack.amount.toLocaleString()} 钻</span>
-          <span className="text-xs text-white/65">¥{pack.amount.toLocaleString()} ↗</span>
-          {pack.vip && <span className="text-xs text-amber-200">VIP · 派单 / 买图享 9 折</span>}
-        </a>
-      )}</div>
-    </section>
-    <div className="grid gap-4 md:grid-cols-2">
-      <form className={panel} onSubmit={e => { e.preventDefault(); void submit('redeem'); }}>
-        <label htmlFor="wallet-code" className="font-semibold">兑换码到账</label>
-        <p className="mt-1 text-xs text-white/55">小铺钻石码、已发行的积分码均可使用。</p>
-        <input id="wallet-code" className={input} value={code} onChange={e => setCode(e.target.value)} placeholder="粘贴兑换码" maxLength={64} autoComplete="off" />
-        <button className={button} disabled={busy || !code.trim()}>兑换到账</button>
-      </form>
-      <form className={panel} onSubmit={e => { e.preventDefault(); void submit('exchange'); }}>
-        <label htmlFor="wallet-exchange" className="font-semibold">钻石换积分</label>
-        <p className="mt-1 text-xs text-white/55">1 钻换 40 积分，优先使用普通余额。</p>
-        <input id="wallet-exchange" className={input} type="number" min="1" step="1" max="100000" value={amount} onChange={e => { requestId.current = ''; setAmount(e.target.value); }} />
-        <button className={button} disabled={busy || !validExchange || balance < exchange * 100}>换取 {validExchange ? exchange * 40 : 0} 积分</button>
-      </form>
-    </div>
-    <section className={panel}><div className="flex items-center justify-between"><h3 className="font-semibold">钱包明细</h3><button onClick={() => void loadHistory()} className="text-xs text-white/60">刷新</button></div>
-      {historyError ? <p className="mt-3 text-sm text-white/60">记录暂时无法加载，请刷新。</p> : !orders.length && !entries.length ? <p className="mt-3 text-sm text-white/55">暂无记录</p> : orders.map(order =>
-        <div key={order.orderNumber} className="mt-3 flex justify-between gap-3 border-t border-white/10 pt-3 text-sm"><span>{order.description} · {order.status}</span><span>{order.diamonds ? order.diamonds + ' 钻' : order.points + ' 积分'}</span></div>
+
+  const records = diamonds ? entries.map(entry => {
+    const delta = Number(entry.ordinary_delta) + Number(entry.vip_delta);
+    return {
+      id: entry.kind + entry.reference_id,
+      label: (labels[entry.kind] || entry.kind) + (entry.kind === 'redeem' && entry.vip_delta > 0 ? ' · VIP' : ''),
+      value: (delta > 0 ? '+' : '') + formatDiamonds(delta) + ' 钻',
+    };
+  }) : orders.map(order => ({
+    id: order.orderNumber, label: order.description + ' · ' + order.status,
+    value: order.points.toLocaleString('zh-CN') + ' 积分',
+  }));
+
+  return <div className={styles.center} data-wallet={wallet}>
+    <div className={styles.switcher} role="group" aria-label="充值账户">
+      {(['diamonds', 'points'] as const).map(key =>
+        <button type="button" key={key} aria-pressed={wallet === key} disabled={busy}
+          onClick={() => { if (key !== wallet) { setCode(''); setWallet(key); } }}>
+          <WalletIcon wallet={key} />{key === 'diamonds' ? '钻石账户' : '积分账户'}
+        </button>
       )}
-      {entries.map(entry => {
-        const delta = Number(entry.ordinary_delta) + Number(entry.vip_delta);
-        return <div key={entry.kind + entry.reference_id} className="mt-3 flex justify-between gap-3 border-t border-white/10 pt-3 text-sm">
-          <span>{labels[entry.kind] || entry.kind}{entry.kind === 'redeem' && entry.vip_delta > 0 ? ' · VIP' : ''}</span>
-          <span>{delta > 0 ? '+' : ''}{formatDiamonds(delta)} 钻</span>
-        </div>;
-      })}
+    </div>
+
+    <section className={styles.account} aria-label={unit + '账户'}>
+      <header className={styles.balance}>
+        <div><p>可用{unit}</p><strong>{diamonds ? formatDiamonds(balance) : (user?.points || 0).toLocaleString('zh-CN')}</strong></div>
+        <div className={styles.summary}>{diamonds ? <>
+          <span>普通余额 <b>{formatDiamonds(user?.ordinaryCents || 0)} 钻</b></span>
+          <span>VIP 余额 <b>{formatDiamonds(user?.vipCents || 0)} 钻</b></span>
+        </> : <span>可用于 AI 生图、彩绘提取等工具</span>}</div>
+      </header>
+
+      <div className={styles.content}>
+        <div className={styles.sectionHead}><h2>充值面额</h2><span>{diamonds ? '链动小铺购买' : '商品待上架'}</span></div>
+        <div className={styles.packs}>
+          {diamonds ? diamondPackages.map(pack => <div key={pack.amount} className={styles.pack}>
+            <a href={pack.url} target="_blank" rel="noopener noreferrer" aria-label={'前往链动小铺购买 ' + pack.amount + ' 钻'}>
+              <span className={styles.face}>{pack.amount.toLocaleString('zh-CN')} <small>钻</small></span>
+              <span className={styles.price}>¥{pack.amount.toLocaleString('zh-CN')} <span aria-hidden="true">↗</span></span>
+            </a>
+            {pack.vip && <VipBenefit amount={pack.amount} />}
+          </div>) : RECHARGE_PRESET_AMOUNTS.map(yuan => <div key={yuan} className={styles.unlisted}>
+            <span className={styles.face}>{calculateRechargePoints(yuan).toLocaleString('zh-CN')} <small>积分</small></span>
+            <span className={styles.price}>¥{yuan}</span>
+          </div>)}
+        </div>
+
+        <div className={styles.tools}>
+          <form onSubmit={e => { e.preventDefault(); void submit('redeem'); }}>
+            <label htmlFor="wallet-code">{unit}兑换码</label>
+            <p>{diamonds ? '购买后，将小铺发给你的兑换码粘贴到这里。' : '已领取的积分兑换码可在这里使用。'}</p>
+            <div className={styles.fields}><input id="wallet-code" value={code} onChange={e => setCode(e.target.value)} placeholder={'粘贴' + unit + '兑换码'} maxLength={64} autoComplete="off" required />
+              <button className={styles.action} disabled={busy || !code.trim()}>兑换到账</button></div>
+          </form>
+          {!diamonds && <form onSubmit={e => { e.preventDefault(); void submit('exchange'); }}>
+            <label htmlFor="wallet-exchange">钻石换积分</label><p>1 钻换 40 积分，优先使用普通余额。</p>
+            <div className={styles.fields}><input id="wallet-exchange" aria-label="使用钻石数量" type="number" min="1" step="1" max="100000" value={amount} onChange={e => { requestId.current = ''; setAmount(e.target.value); }} />
+              <button className={styles.action} disabled={busy || !validExchange || balance < exchange * 100}>换取 {validExchange ? (exchange * 40).toLocaleString('zh-CN') : 0} 积分</button></div>
+            <small>可用 {formatDiamonds(balance)} 钻{validExchange && balance < exchange * 100 ? ' · 余额不足' : ''}</small>
+          </form>}
+        </div>
+      </div>
+    </section>
+    <section className={styles.history}>
+      <div className={styles.sectionHead}><h2>{diamonds ? '钻石明细' : '积分充值记录'}</h2><button type="button" onClick={() => void loadHistory()}>刷新</button></div>
+      {historyError ? <p>记录暂时无法加载，请刷新。</p> : records.length === 0 ? <p>暂无{diamonds ? '钻石交易' : '积分充值'}记录</p> : records.map(row =>
+        <div key={row.id} className={styles.row}><span>{row.label}</span><b>{row.value}</b></div>
+      )}
     </section>
     <ContactAdminCard compact />
   </div>;
