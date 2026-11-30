@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getNotificationPanelClassName } from '@/lib/notificationPanelClassName';
 import { notificationTime, type InboxItem } from '@/lib/notificationFeed';
@@ -90,13 +89,13 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
         {!visible.length && (!warning || !loaded) && <p className="p-8 text-center text-sm text-white/55">{!loaded ? '正在加载通知…' : filter === 'todo' ? '没有待处理事项' : filter === 'unread' ? '未读消息已看完' : '暂无通知'}</p>}
         {visible.map(item => {
           const time = notificationTime(item.createdAt);
-          return <Link key={item.key} href={item.href} prefetch={false}
-            onClick={() => { if (!item.read) void markRead([item.key]); setOpen(false); }}
+          return <a key={item.key} href={item.href}
+            onClick={() => { if (!item.read) void markRead([item.key]); }}
             className="flex items-start gap-2 rounded-lg border-b border-white/[.06] px-2 py-3 hover:bg-white/[.06]">
             <span aria-hidden="true" className={'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ' + (item.read ? 'bg-transparent' : 'bg-cyan-300')} />
             <span className="min-w-0 flex-1"><span className="flex items-baseline justify-between gap-2 text-[11px] text-white/48"><span>{sourceLabel[item.kind]}{item.actionable ? ' · 待处理' : ''}</span>{!!time && <time dateTime={new Date(time).toISOString()}>{new Date(time).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})}</time>}</span>
             <span className={'mt-1 block text-sm font-medium ' + (item.read ? 'text-white/70' : 'text-white')}>{item.title}</span><span className="mt-0.5 line-clamp-2 block text-xs leading-5 text-white/55">{item.description}</span></span>
-          </Link>;
+          </a>;
         })}
       </div>
     </section>}
