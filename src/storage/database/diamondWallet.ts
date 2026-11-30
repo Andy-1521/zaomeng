@@ -1,5 +1,5 @@
 import type { PoolConnection, RowDataPacket } from 'mysql2/promise';
-import { quoteDiamonds } from '@/lib/diamondWallet';
+import { adjustmentDelta, quoteDiamonds, type DiamondAdjustment } from '@/lib/diamondWallet';
 import { getMysqlPool } from './client';
 
 export async function walletBalance(userId: string, connection?: PoolConnection) {
@@ -26,4 +26,28 @@ export async function payDiamonds(connection: PoolConnection, userId: string, re
   if (!quote.affordable) throw new Error('钻石余额不足，请前往充值中心');
   await postDiamonds(connection, userId, reference, kind, -quote.ordinary, -quote.vip, list);
   return quote;
+}
+
+export async function setDiamondBalance(userId: string, reference: string, change: DiamondAdjustment) {
+  const connection = await (await getMysqlPool()).getConnection();
+  try {
+    await connection.beginTransaction();
+    const balance = await walletBalance(userId, connection);
+    const [previous] = await connection.execute<RowDataPacket[]>(
+      "SELECT reference_id FROM diamond_entries WHERE user_id=? AND reference_id=? AND kind='admin-adjust'",
+      [userId, reference]
+    );
+    if (!previous.length) {
+      const { ordinary, vip } = adjustmentDelta(balance, change);
+      await postDiamonds(connection, userId, reference, 'admin-adjust', ordinary, vip, 0);
+      balance[change.pocket] = change.target;
+    }
+    await connection.commit();
+    return balance;
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }

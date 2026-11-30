@@ -7,6 +7,7 @@ import { isLocalDispatchPreviewRequest } from "@/lib/localPreviewDispatchOrders"
 export type DispatchActor = {
   id: string;
   username: string;
+  preview?: boolean;
   isAdmin: boolean;
   isDesigner: boolean;
 };
@@ -28,6 +29,6 @@ export async function getDispatchActor(request: NextRequest): Promise<DispatchAc
     if (!isDatabaseUnavailable(error) || !isLocalDispatchPreviewRequest(request.nextUrl)) throw error;
     const user = await readDevPreviewUserById(id, true);
     if (!user) return null;
-    return { id: user.id, username: user.username, isAdmin: user.isAdmin, isDesigner: user.isDesigner };
+    return { preview: true, id: user.id, username: user.username, isAdmin: user.isAdmin, isDesigner: user.isDesigner };
   }
 }

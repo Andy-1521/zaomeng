@@ -4,7 +4,7 @@ import { getDispatchActor } from "@/lib/dispatchActor";
 import { canAccessDispatchView, isDispatchHallOrder } from "@/lib/dispatchPermissions";
 import { isAllowedDispatchAssetUrl } from "@/lib/dispatchAccess";
 import { dispatchOrderManager, normalizeDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
-import { isLocalDispatchPreviewRequest, listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
+import { createPreviewDispatchOrder, isLocalDispatchPreviewRequest, listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
 
 function isDatabaseUnavailable(error: unknown) {
   const message = [error instanceof Error ? error.message : "", error instanceof Error && error.cause instanceof Error ? error.cause.message : ""].join(" ");
@@ -83,7 +83,9 @@ export async function POST(request: NextRequest) {
     if (attachmentUrls.some((url) => !isAllowedDispatchAssetUrl(url, allowPreviewAssets))) {
       return NextResponse.json({ success: false, message: "图片或附件需先上传到本站" }, { status: 400 });
     }
-    const order = await dispatchOrderManager.create(actor.id, input, body.expectedCents, body.requestId);
+    const order = actor.preview && allowPreviewAssets
+      ? await createPreviewDispatchOrder(actor.id, input, body.expectedCents, body.requestId)
+      : await dispatchOrderManager.create(actor.id, input, body.expectedCents, body.requestId);
     return NextResponse.json({ success: true, data: order });
   } catch (error) {
     console.error("[Dispatch] 创建派单失败", error);

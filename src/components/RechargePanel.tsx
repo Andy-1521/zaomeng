@@ -12,7 +12,7 @@ import ContactAdminCard from './ContactAdminCard';
 
 type RechargeOrder = { orderNumber: string; description: string; status: string; points: number; diamonds?: number };
 type Entry = { reference_id: string; kind: string; ordinary_delta: number; vip_delta: number; list_cents: number };
-const labels: Record<string, string> = { redeem: '兑换码充值', exchange: '钻石换积分', dispatch: '派单', 'market-buy': '图市购买', 'market-sale': '图市收益' };
+const labels: Record<string, string> = { 'admin-adjust': '管理员调整钻石', redeem: '兑换码充值', exchange: '钻石换积分', dispatch: '派单', 'market-buy': '图市购买', 'market-sale': '图市收益' };
 type Wallet = 'diamonds' | 'points';
 
 function WalletIcon({ wallet }: { wallet: Wallet }) {

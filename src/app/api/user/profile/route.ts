@@ -1,3 +1,4 @@
+import { previewWallet } from '@/lib/localPreviewDispatchOrders';
 import { NextRequest, NextResponse } from 'next/server';
 import { walletBalance } from "@/storage/database/diamondWallet";
 import { userManager } from '@/storage/database';
@@ -90,7 +91,7 @@ export async function GET(request: NextRequest) {
           email: previewUser.email,
           avatar: '/images/avatar.png',
           points: previewUser.points,
-          ordinaryCents: 0, vipCents: 0,
+          ...(await previewWallet(userId!)).balance,
           isAdmin: previewUser.isAdmin,
           isDesigner: previewUser.isDesigner,
           createTime: previewUser.createdAt,

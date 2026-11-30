@@ -5,6 +5,7 @@ import { diamondPackages, formatDiamonds } from "@/lib/diamondWallet";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter } from "next/navigation";
+import AdminDiamondEditor from "@/components/AdminDiamondEditor";
 import Navbar from "@/components/Navbar";
 import { showToast } from "@/lib/toast";
 import {
@@ -2638,6 +2639,7 @@ export default function AdminGenerationsPage() {
                             </div>
                           </div>
 
+                          <AdminDiamondEditor key={selectedUser.id} userId={selectedUser.id} />
                           <div className="grid gap-2">
                             <button
                               type="button"

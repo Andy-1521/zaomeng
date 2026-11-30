@@ -1,7 +1,8 @@
-import { mkdir, readFile, writeFile } from "fs/promises";
+import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { join } from "path";
 import { randomUUID } from "crypto";
 import type { NormalizedDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
+import { adjustmentDelta, dispatchPrice, quoteDiamonds, type DiamondAdjustment } from "./diamondWallet";
 import { getDispatchClaimError } from "./dispatchClaim";
 import { createDispatchClaimQueue } from "./dispatchClaimQueue";
 
@@ -29,22 +30,56 @@ function cachePath() {
 }
 
 const LOCAL_PREVIEW_DEFAULT = process.env.NODE_ENV !== "production" || process.cwd().startsWith("/Users/andy/Documents/zaomeng/");
-const previewClaimQueue = createDispatchClaimQueue();
+type Entry = { userId: string; reference_id: string; kind: string; ordinary_delta: number; vip_delta: number; list_cents: number };
+type State = { orders: PreviewDispatchOrder[]; entries: Entry[] };
+const runtime = globalThis as typeof globalThis & { localDispatchQueue?: ReturnType<typeof createDispatchClaimQueue> };
+const queue = runtime.localDispatchQueue ??= createDispatchClaimQueue();
 
-async function readAll(allow = LOCAL_PREVIEW_DEFAULT): Promise<PreviewDispatchOrder[] | null> {
-  if (!isAllowed(allow)) return null;
+async function readState(): Promise<State> {
   try {
-    const parsed = JSON.parse(await readFile(cachePath(), "utf8")) as { orders?: PreviewDispatchOrder[] };
-    return Array.isArray(parsed.orders) ? parsed.orders : [];
+    const data = JSON.parse(await readFile(cachePath(), "utf8"));
+    if (!Array.isArray(data.orders)) throw new Error("本地派单数据无效");
+    return { orders: data.orders, entries: data.entries ?? [] };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    return null;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { orders: [], entries: [] };
+    throw error;
   }
 }
 
-async function writeAll(orders: PreviewDispatchOrder[]) {
-  await mkdir(join(process.cwd(), ".cache"), { recursive: true });
-  await writeFile(cachePath(), JSON.stringify({ orders }, null, 2), "utf8");
+function mutate<T>(operation: (state: State) => T) {
+  if (!isAllowed(LOCAL_PREVIEW_DEFAULT)) throw new Error("仅支持本地预览");
+  return queue.run(async () => {
+    const state = await readState();
+    const result = operation(state);
+    await mkdir(join(process.cwd(), ".cache"), { recursive: true });
+    const temp = cachePath() + "." + randomUUID();
+    await writeFile(temp, JSON.stringify(state), "utf8");
+    await rename(temp, cachePath());
+    return result;
+  });
+}
+
+function wallet(state: State, userId: string) {
+  const entries = state.entries.filter(entry => entry.userId === userId);
+  return { balance: {
+    ordinaryCents: entries.reduce((sum, entry) => sum + entry.ordinary_delta, 0),
+    vipCents: entries.reduce((sum, entry) => sum + entry.vip_delta, 0),
+  }, entries: entries.slice(-50).reverse() };
+}
+
+export async function previewWallet(userId: string) {
+  if (!isAllowed(LOCAL_PREVIEW_DEFAULT)) throw new Error("仅支持本地预览");
+  return wallet(await readState(), userId);
+}
+
+export function setPreviewBalance(userId: string, reference: string, change: DiamondAdjustment) {
+  return mutate(state => {
+    const { balance } = wallet(state, userId);
+    if (state.entries.some(e => e.userId === userId && e.reference_id === reference && e.kind === "admin-adjust")) return balance;
+    const { ordinary, vip } = adjustmentDelta(balance, change);
+    state.entries.push({ userId, reference_id: reference, kind: "admin-adjust", ordinary_delta: ordinary, vip_delta: vip, list_cents: 0 });
+    return { ...balance, [change.pocket]: change.target };
+  });
 }
 
 export function isLocalDispatchPreviewRequest(url: { hostname: string }) {
@@ -52,49 +87,57 @@ export function isLocalDispatchPreviewRequest(url: { hostname: string }) {
     && process.cwd().startsWith("/Users/andy/Documents/zaomeng/");
 }
 
-export async function createPreviewDispatchOrder(userId: string, input: NormalizedDispatchOrderInput, allow = LOCAL_PREVIEW_DEFAULT) {
-  const orders = await readAll(allow);
-  if (!orders) return null;
-  const now = new Date().toISOString();
-  const order: PreviewDispatchOrder = {
-    ...input,
-    id: randomUUID(),
-    orderNumber: `DP${Date.now()}${randomUUID().slice(0, 6).toUpperCase()}`,
-    userId,
-    status: "pending_assignment",
-    designerName: null,
-    designerUserId: null,
-    comparisonImageUrl: null,
-    sourceFileKey: null,
-    deliveredAt: null,
-    confirmedAt: null,
-    createdAt: now,
-    updatedAt: null,
-  };
-  await writeAll([order, ...orders].slice(0, 300));
-  return order;
+export async function createPreviewDispatchOrder(userId: string, input: NormalizedDispatchOrderInput, expectedCents: number, requestId: string) {
+  return mutate(state => {
+    const existingCharge = state.entries.find(e => e.reference_id === requestId && e.kind === "dispatch" && e.userId === userId);
+    if (existingCharge) return state.orders.find(order => order.orderNumber === "DP" + requestId && order.userId === userId)!;
+    const { balance } = wallet(state, userId);
+    const price = dispatchPrice(input.deliveryHours);
+    const quote = quoteDiamonds(price, balance.ordinaryCents, balance.vipCents, true);
+    if (expectedCents !== quote.payable) throw new Error("实付金额已变化，请刷新后确认");
+    if (!quote.affordable) throw new Error("钻石余额不足，请前往充值中心");
+    state.entries.push({ userId, reference_id: requestId, kind: "dispatch", ordinary_delta: -quote.ordinary, vip_delta: -quote.vip, list_cents: price });
+    const now = new Date().toISOString();
+    const order: PreviewDispatchOrder = {
+      ...input,
+      id: randomUUID(),
+      orderNumber: "DP" + requestId,
+      userId,
+      status: "pending_assignment",
+      designerName: null,
+      designerUserId: null,
+      comparisonImageUrl: null,
+      sourceFileKey: null,
+      deliveredAt: null,
+      confirmedAt: null,
+      createdAt: now,
+      updatedAt: null,
+    };
+    state.orders.unshift(order);
+    return order;
+  });
 }
 
 export async function listPreviewDispatchOrders(userId?: string, allow = LOCAL_PREVIEW_DEFAULT, designer?: { userId: string; username: string }) {
-  const orders = await readAll(allow);
+  if (!isAllowed(allow)) return null;
+  const { orders } = await readState();
   return orders ? orders.filter((order) => (!userId || order.userId === userId) && (!designer || order.designerUserId === designer.userId || (!order.designerUserId && order.designerName === designer.username))) : null;
 }
 
 export async function updatePreviewDispatchOrder(id: string, patch: Partial<PreviewDispatchOrder>, allow = LOCAL_PREVIEW_DEFAULT) {
-  const orders = await readAll(allow);
-  if (!orders) return null;
-  const existing = orders.find((order) => order.id === id);
-  if (!existing) return null;
-  const updated: PreviewDispatchOrder = { ...existing, ...patch, updatedAt: new Date().toISOString() };
-  const next = orders.map((order) => order.id === id ? updated : order);
-  await writeAll(next);
-  return updated;
+  if (!isAllowed(allow)) return null;
+  return mutate(state => {
+    const order = state.orders.find(item => item.id === id);
+    if (!order) return null;
+    Object.assign(order, patch, { updatedAt: new Date().toISOString() });
+    return order;
+  });
 }
 
 export async function claimPreviewDispatchOrder(id: string, actorId: string, designerName: string, allow = LOCAL_PREVIEW_DEFAULT) {
-  return previewClaimQueue.run(async () => {
-    const orders = await readAll(allow);
-    if (!orders) return null;
+  if (!isAllowed(allow)) return null;
+  return mutate(state => {
+    const orders = state.orders;
     const existing = orders.find((order) => order.id === id);
     if (!existing) return null;
     const claimError = getDispatchClaimError(existing, actorId);
@@ -106,7 +149,7 @@ export async function claimPreviewDispatchOrder(id: string, actorId: string, des
       designerUserId: actorId,
       updatedAt: new Date().toISOString(),
     };
-    await writeAll(orders.map((order) => order.id === id ? updated : order));
+    state.orders = orders.map((order) => order.id === id ? updated : order);
     return updated;
   });
 }

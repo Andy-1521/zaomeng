@@ -1,3 +1,4 @@
+import { previewWallet } from '@/lib/localPreviewDispatchOrders';
 import { NextRequest, NextResponse } from 'next/server';
 import { getCookieUserId } from '@/lib/serverAuth';
 import type { RowDataPacket } from 'mysql2/promise';
@@ -253,7 +254,7 @@ export async function GET(request: NextRequest) {
       });
     } catch (error) {
       if (isDatabaseUnavailable(error) && isLocalRechargePreviewRequest(request)) {
-        return NextResponse.json({ success: true, data: [], preview: true });
+        return NextResponse.json({ success: true, data: [], entries: (await previewWallet(userId)).entries, preview: true });
       }
       throw error;
     }
