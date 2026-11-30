@@ -150,17 +150,41 @@ export class DispatchOrderManager {
       .limit(Math.max(1, Math.min(200, options.limit || 80)));
   }
 
-  async update(id: string, updates: Partial<Pick<DispatchOrder,
-    "status" | "designerName" | "designerUserId" | "comparisonImageUrl" | "sourceFileKey" | "deliveredAt" | "confirmedAt"
-  >>) {
+  async deliver(id: string, designerId: string, designerName: string, delivery: Pick<DispatchOrder,
+    "comparisonImageUrl" | "sourceFileKey"
+  >) {
     const db = await getDb();
-    await db.update(dispatchOrders).set({
-      ...updates,
+    const result = await db.update(dispatchOrders).set({
+      comparisonImageUrl: delivery.comparisonImageUrl,
+      sourceFileKey: delivery.sourceFileKey,
+      deliveredAt: sql`UTC_TIMESTAMP()`,
+      status: "delivered",
       updatedAt: sql`UTC_TIMESTAMP()` as unknown as string,
-    }).where(eq(dispatchOrders.id, id));
-    const updated = await this.getById(id);
-    if (!updated) throw new Error("派单不存在");
-    return updated;
+    }).where(and(
+      eq(dispatchOrders.id, id),
+      eq(dispatchOrders.status, "in_progress"),
+      or(
+        eq(dispatchOrders.designerUserId, designerId),
+        and(isNull(dispatchOrders.designerUserId), eq(dispatchOrders.designerName, designerName)),
+      ),
+    ));
+    if (!result[0]?.affectedRows) return null;
+    return this.getById(id);
+  }
+
+  async confirm(id: string, userId: string) {
+    const db = await getDb();
+    const result = await db.update(dispatchOrders).set({
+      status: "completed",
+      confirmedAt: sql`UTC_TIMESTAMP()`,
+      updatedAt: sql`UTC_TIMESTAMP()` as unknown as string,
+    }).where(and(
+      eq(dispatchOrders.id, id),
+      eq(dispatchOrders.userId, userId),
+      eq(dispatchOrders.status, "delivered"),
+    ));
+    if (!result[0]?.affectedRows) return null;
+    return this.getById(id);
   }
 
   async claim(id: string, actorId: string, designerName: string) {

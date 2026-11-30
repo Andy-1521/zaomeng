@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { Suspense, useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -101,6 +101,8 @@ type DispatchOrder = {
   designerName: string | null;
   designerUserId?: string | null;
   comparisonImageUrl: string | null;
+  deliveredAt?: string | null;
+  confirmedAt?: string | null;
   hasSourceFile: boolean;
   createdAt: string;
   userId?: string;
@@ -161,7 +163,11 @@ function DispatchPageContent() {
   const [hollowAttachments, setHollowAttachments] = useState<DispatchAttachment[]>([]);
   const [noteAttachments, setNoteAttachments] = useState<DispatchAttachment[]>([]);
   const [revisionFor, setRevisionFor] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [revisionText, setRevisionText] = useState("");
+  const [revisionAttachments, setRevisionAttachments] = useState<DispatchAttachment[]>([]);
+  const [revisionUploading, setRevisionUploading] = useState(false);
+  const [revisionSubmitting, setRevisionSubmitting] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [deliveryOrderId, setDeliveryOrderId] = useState<string | null>(null);
   const [sourceImagePreviewOpen, setSourceImagePreviewOpen] = useState(false);
@@ -189,10 +195,14 @@ function DispatchPageContent() {
   const mainImageRef = useRef<HTMLInputElement | null>(null);
   const hollowFileRef = useRef<HTMLInputElement | null>(null);
   const noteFileRef = useRef<HTMLInputElement | null>(null);
+  const revisionFileRef = useRef<HTMLInputElement | null>(null);
   const selectedOrder = orders.find((order) => order.id === selectedOrderId) || null;
   const linkedOrder = searchParams.get("order");
   useEffect(() => { setSelectedOrderId(linkedOrder); }, [linkedOrder]);
   const deliveryOrder = orders.find((order) => order.id === deliveryOrderId) || null;
+  const revisionOrder = orders.find((order) => order.id === revisionFor);
+  const reviewDelivery = selectedOrder?.status === "delivered" || selectedOrder?.status === "completed";
+  const compareImages = Boolean(reviewDelivery && selectedOrder?.comparisonImageUrl);
   const selectedOrderIsMine = selectedOrder?.userId === user?.id;
   const selectedOrderIsClaimedByMe = selectedOrder?.designerUserId
     ? selectedOrder.designerUserId === user?.id
@@ -296,13 +306,13 @@ function DispatchPageContent() {
   }, []);
 
   useEffect(() => {
-    if (!selectedOrderId) return;
+    if (!selectedOrderId || revisionFor || sourceImagePreviewOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setSelectedOrderId(null);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [selectedOrderId]);
+  }, [selectedOrderId, revisionFor, sourceImagePreviewOpen]);
 
   useEffect(() => {
     if (!deliveryOrderId || busyOrderId === deliveryOrderId) return;
@@ -312,6 +322,15 @@ function DispatchPageContent() {
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [busyOrderId, deliveryOrderId]);
+
+  useEffect(() => {
+    if (!revisionFor || revisionSubmitting || revisionUploading) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setRevisionFor(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [revisionFor, revisionSubmitting, revisionUploading]);
 
   useEffect(() => {
     if (!sourceImagePreviewOpen) return;
@@ -445,34 +464,88 @@ function DispatchPageContent() {
   };
 
   const confirmDelivery = async (orderId: string) => {
+    if (confirmingId) return;
+    setConfirmingId(orderId);
     try {
       const response = await fetch(`/api/dispatch/orders/${orderId}/confirm`, { method: "POST", credentials: "include" });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
       if (!response.ok || !result.success) throw new Error(result.message || "确认失败");
+      setOrders(current => current.map(order => order.id === orderId ? { ...order, status: "completed" } : order));
       refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
       showToast("已确认收货", "success");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "确认失败，请稍后重试", "error");
+    } finally {
+      setConfirmingId(null);
     }
   };
 
+  const openTicket = (orderId: string) => {
+    setRevisionFor(orderId);
+    setRevisionText("");
+    setRevisionAttachments([]);
+  };
+
   const submitRevision = async (order: DispatchOrder) => {
+    if (revisionSubmitting || revisionUploading) return;
+    if (!revisionText.trim()) {
+      showToast("请填写问题描述", "info");
+      return;
+    }
+    setRevisionSubmitting(true);
     try {
       const response = await fetch(`/api/dispatch/orders/${order.id}/revision`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description: revisionText }),
+        body: JSON.stringify({ description: revisionText, attachments: revisionAttachments }),
       });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
       if (!response.ok || !result.success) throw new Error(result.message || "工单提交失败");
       setRevisionFor(null);
       setRevisionText("");
+      setRevisionAttachments([]);
       window.dispatchEvent(new Event("supportTicketsChanged"));
-      showToast("修改申请已提交为售后工单", "success");
+      showToast("工单已提交，可在「我的反馈」查看进度", "success");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "工单提交失败，请稍后重试", "error");
+    } finally {
+      setRevisionSubmitting(false);
+    }
+  };
+
+  const uploadRevisionAttachments = async (files: File[]) => {
+    if (!files.length || revisionUploading || revisionSubmitting) return;
+    if (revisionAttachments.length + files.length > MAX_ATTACHMENTS) {
+      showToast(`最多添加 ${MAX_ATTACHMENTS} 张图片`, "info");
+      return;
+    }
+    const invalid = files.find((file) => !file.type.startsWith("image/") || file.size > MAX_ATTACHMENT_SIZE);
+    if (invalid) {
+      showToast("附件仅支持 8MB 内图片", "error");
+      return;
+    }
+    setRevisionUploading(true);
+    try {
+      const uploaded = await Promise.all(files.map((file) => uploadImage(file, "uploads/support-feedback")));
+      setRevisionAttachments((current) => [...current, ...uploaded].slice(0, MAX_ATTACHMENTS));
+      showToast("图片已添加", "success");
+    } catch (error) {
+      showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "图片上传失败，请重试"), "error");
+    } finally {
+      setRevisionUploading(false);
+    }
+  };
+
+  const pasteRevisionImages = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData.items)
+      .filter((item) => item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+    if (files.length) {
+      event.preventDefault();
+      void uploadRevisionAttachments(files);
     }
   };
 
@@ -626,7 +699,6 @@ function DispatchPageContent() {
       <main className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-9">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="text-xs font-medium uppercase tracking-[0.16em] text-white/32">PHONE CASE ARTWORK</p>
             <h1 className="mt-1 text-2xl font-semibold text-white">{user.isDesigner && !user.isAdmin ? "接单大厅" : "手机壳彩绘派单"}</h1>
           </div>
           {(!user.isDesigner || user.isAdmin) ? <button type="button" onClick={() => setPublishOpen(true)} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold">
@@ -674,11 +746,23 @@ function DispatchPageContent() {
                     <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/62">要求 {order.deliveryHours} 小时内交付</span></div></div>
                     <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
-                  <div className="mt-1 flex flex-col items-start gap-0 text-[11px]"><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">发布于 {formatDate(order.createdAt)}</span></div>
+                  <p className="mt-2 text-[11px] text-white/50">{order.confirmedAt ? `收货于 ${formatDate(order.confirmedAt)}` : order.deliveredAt ? `交付于 ${formatDate(order.deliveredAt)}` : `发布于 ${formatDate(order.createdAt)}`}</p>
                   {view !== "accepted" && order.designerName ? <p className="mt-0.5 text-[11px] text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : null}
                 </div>
               </div>
               {view === "accepted" && order.status === "in_progress" && (order.designerUserId ? order.designerUserId === user.id : order.designerName === user.username) ? <button type="button" title="提交交付" aria-label={`提交交付 ${order.orderNumber}`} onClick={(event) => { event.stopPropagation(); setDeliveryOrderId(order.id); }} className={`zaomeng-primary-button ${getDispatchCardDeliveryActionClassName()}`}>交付</button> : null}
+              {view === "mine" && order.userId === user.id && (order.status === "delivered" || order.status === "completed") ? <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.07] pt-3">
+                {order.comparisonImageUrl ? <button type="button" onClick={(event) => { event.stopPropagation(); setSelectedOrderId(order.id); }} className="group flex min-w-0 items-center gap-2 text-left" aria-label="查看交付效果图和原图对比">
+                  <span className="relative h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black/25"><Image src={order.comparisonImageUrl} alt={`${order.title}交付效果图缩略图`} fill unoptimized sizes="64px" className="object-cover transition group-hover:scale-105" /></span>
+                  <span className="text-xs text-white/55">查看交付效果</span>
+                </button> : <span className="text-xs text-white/42">PSD 源文件已交付</span>}
+                <div className="ml-auto flex shrink-0 items-center gap-2">
+                  {order.status === "delivered" ? <>
+                    <button type="button" onClick={(event) => { event.stopPropagation(); openTicket(order.id); }} className="zaomeng-ghost-button rounded-full px-3 py-2 text-xs">申请工单</button>
+                    <button type="button" disabled={Boolean(confirmingId)} onClick={(event) => { event.stopPropagation(); void confirmDelivery(order.id); }} className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold">确认收货</button>
+                  </> : <span className="text-xs text-emerald-200/70">订单已完成</span>}
+                </div>
+              </div> : null}
             </article>)}
           </div>}
         </section> : <section aria-label="接单大厅" className={getDispatchOrderListClassName()}>
@@ -716,20 +800,21 @@ function DispatchPageContent() {
           </div>}
         </section>}
 
-        {selectedOrder ? <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedOrderId(null); }}>
+        {selectedOrder && !revisionFor ? <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedOrderId(null); }}>
           <section id={`dispatch-order-details-${selectedOrder.id}`} role="dialog" aria-modal="true" aria-labelledby="dispatch-order-detail-title" className="zaomeng-glass-panel max-h-[min(92vh,820px)] w-full max-w-4xl overflow-y-auto rounded-2xl p-4 sm:p-6">
             <header className="mb-4 flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2"><p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-white/34">ORDER DETAIL</p><DispatchStatusBadge status={selectedOrder.status} /></div>
+                <div className="flex flex-wrap items-center gap-2"><DispatchStatusBadge status={selectedOrder.status} /></div>
                 <h2 id="dispatch-order-detail-title" className="mt-2 truncate text-lg font-semibold text-white sm:text-xl">{selectedOrder.title}</h2>
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]"><OrderNumber orderNumber={selectedOrder.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="text-white/38">发布于 {formatDate(selectedOrder.createdAt)}</span></div>
+                <div className="mt-1 text-xs text-white/55">{selectedOrder.confirmedAt ? `收货于 ${formatDate(selectedOrder.confirmedAt)}` : selectedOrder.deliveredAt ? `交付于 ${formatDate(selectedOrder.deliveredAt)}` : `发布于 ${formatDate(selectedOrder.createdAt)}`}</div>
               </div>
               <button type="button" aria-label="关闭订单详情" onClick={() => setSelectedOrderId(null)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 transition hover:bg-white/[0.1] hover:text-white">×</button>
             </header>
 
-            <div className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(290px,0.9fr)]">
-              <div className="group relative aspect-[4/3] overflow-hidden rounded-xl border border-white/[0.09] bg-black/25">
+            <div className={compareImages ? "grid grid-cols-2 gap-2 sm:gap-3" : "grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(290px,0.9fr)]"}>
+              <div className="group relative w-full aspect-square max-h-[36vh] overflow-hidden sm:aspect-[4/3] rounded-xl border border-white/[0.09] bg-black/25">
                 <Image src={selectedOrder.sourceImageUrl} alt={`${selectedOrder.title}主图`} fill unoptimized sizes="(max-width: 1024px) 100vw, 58vw" className="object-contain" />
+                <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white/75">需求原图</span>
                 <div className="absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border border-white/15 bg-black/65 p-1 opacity-90 shadow-lg backdrop-blur-md transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
                   <button type="button" title="查看主图" aria-label="查看主图" onClick={() => setSourceImagePreviewOpen(true)} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-2 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-3.5"><Icon name="image" /><span className="hidden sm:inline">查看</span></button>
                   <span aria-hidden="true" className="h-5 w-px bg-white/20" />
@@ -737,32 +822,80 @@ function DispatchPageContent() {
                 </div>
               </div>
 
-              <div className="flex min-w-0 flex-col gap-3">
-                <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3">
+              {compareImages && selectedOrder.comparisonImageUrl ? <a href={selectedOrder.comparisonImageUrl} target="_blank" rel="noreferrer" className="group relative block w-full aspect-square max-h-[36vh] overflow-hidden sm:aspect-[4/3] rounded-xl border border-white/[0.09] bg-black/25" aria-label="打开交付效果图">
+                <Image src={selectedOrder.comparisonImageUrl} alt={`${selectedOrder.title}交付效果图`} fill unoptimized sizes="(max-width: 640px) 50vw, 800px" className="object-contain" />
+                <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white/75">交付效果</span>
+              </a> : null}
+
+              <details open={reviewDelivery ? undefined : true} className={compareImages ? "col-span-2 min-w-0" : "min-w-0"}>
+                <summary className="cursor-pointer py-2 text-xs font-medium text-white/65">需求与订单信息</summary>
+                <div className="space-y-2">
+                  <OrderNumber orderNumber={selectedOrder.orderNumber} onCopy={(value) => void copyOrderNumber(value)} />
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3">
                   <div><p className="text-[10px] text-white/38">手机壳材质</p><p className="mt-1 truncate text-sm font-medium text-white/82">{selectedOrder.material === "自定义" ? selectedOrder.customMaterial : selectedOrder.material}</p></div>
                   <div><p className="text-[10px] text-white/38">期望交付</p><p className="mt-1 text-sm font-medium text-white/82">{selectedOrder.deliveryHours} 小时内</p></div>
                   {selectedOrder.status === "pending_assignment" ? <div><p className="text-[10px] text-white/38">已等待</p><p className="mt-1 text-sm font-medium text-amber-100">{formatDispatchWaitTime(selectedOrder.createdAt, clockNow)}</p></div> : null}
-                  <div><p className="text-[10px] text-white/38">接单设计师</p><div className="mt-1 inline-flex max-w-full items-center gap-2 rounded-lg border border-white/[0.09] bg-black/20 px-2.5 py-1.5"><span className="shrink-0 rounded-md border border-purple-300/20 bg-purple-400/[0.12] px-1.5 py-0.5 text-[10px] font-medium text-purple-100/85">账号</span><p className="truncate text-sm font-medium text-white/82">{getDispatchDesignerName(selectedOrder.designerName)}</p></div></div>
+                  <div><p className="text-[10px] text-white/38">接单设计师</p><div className="mt-1 inline-flex max-w-full items-center gap-2 rounded-lg border border-white/[0.09] bg-black/20 px-2.5 py-1.5"><p className="truncate text-sm font-medium text-white/82">{getDispatchDesignerName(selectedOrder.designerName)}</p></div></div>
                   {selectedOrder.hollow ? <div><p className="text-[10px] text-white/38">工艺</p><p className="mt-1 text-sm font-medium text-white/82">需要镂空</p></div> : null}
                 </div>
 
                 {selectedOrder.hollow ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">镂空位置</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.hollowDetails || "已勾选镂空"}</p>{selectedOrder.hollowAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2">{selectedOrder.hollowAttachments.map((file) => <a key={file.url} href={file.url} target="_blank" rel="noreferrer" className="rounded-lg border border-white/10 px-2 py-1 text-[11px] text-white/58 transition hover:bg-white/[0.06]">查看附件 · {file.name}</a>)}</div> : null}</div> : null}
 
-                <div className="min-h-20 rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">需求备注</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.note || "无额外备注"}</p>{selectedOrder.noteAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2">{selectedOrder.noteAttachments.map((file) => <a key={file.url} href={file.url} target="_blank" rel="noreferrer" className="rounded-lg border border-white/10 px-2 py-1 text-[11px] text-white/58 transition hover:bg-white/[0.06]">查看附件 · {file.name}</a>)}</div> : null}</div>
-              </div>
+                {(selectedOrder.note || selectedOrder.noteAttachments?.length) ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">需求备注</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.note}</p>{selectedOrder.noteAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2">{selectedOrder.noteAttachments.map((file) => <a key={file.url} href={file.url} target="_blank" rel="noreferrer" className="rounded-lg border border-white/10 px-2 py-1 text-[11px] text-white/58 transition hover:bg-white/[0.06]">查看附件 · {file.name}</a>)}</div> : null}</div> : null}
+                </div>
+              </details>
             </div>
 
             {selectedOrder.status === "in_progress" && selectedOrderIsClaimedByMe ? <section className="mt-4 border-t border-white/[0.08] pt-4"><div className="flex items-center justify-between gap-3"><div><h3 className="text-sm font-semibold text-white/82">交付文件</h3></div></div>{deliveryControls(selectedOrder)}</section> : null}
 
-            {(selectedOrder.status === "delivered" || selectedOrder.status === "completed") && (selectedOrderIsMine || selectedOrderIsClaimedByMe) ? <section className="mt-4 border-t border-white/[0.08] pt-4"><div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold text-white/82">交付结果</h3><span className="text-[11px] text-white/38">{selectedOrder.status === "delivered" ? "等待用户确认" : "已完成"}</span></div>{selectedOrder.comparisonImageUrl ? <a href={selectedOrder.comparisonImageUrl} target="_blank" rel="noreferrer" className="group relative mt-3 block aspect-[16/7] max-h-56 overflow-hidden rounded-xl border border-white/10 bg-black/20"><Image src={selectedOrder.comparisonImageUrl} alt={`${selectedOrder.title}交付对比图`} fill unoptimized sizes="(max-width: 768px) 100vw, 800px" className="object-contain" /><span className="absolute bottom-2 left-2 rounded-md bg-black/55 px-2 py-1 text-[11px] text-white/75">交付对比图</span></a> : null}{selectedOrder.hasSourceFile && selectedOrder.status === "delivered" && <p className="mt-2 text-xs text-white/65">PSD 源文件已交付</p>}<div className="mt-3 flex flex-wrap items-center gap-2">{selectedOrderIsMine ? selectedOrder.status === "delivered" ? <><button type="button" onClick={() => void confirmDelivery(selectedOrder.id)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold">确认收货</button><button type="button" onClick={() => { setRevisionFor(revisionFor === selectedOrder.id ? null : selectedOrder.id); setRevisionText(""); }} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">申请修改</button></> : selectedOrder.hasSourceFile ? <a href={`/api/dispatch/orders/${selectedOrder.id}/source`} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"><Icon name="download" />下载 PSD 源文件</a> : null : <span className="text-[11px] text-white/48">{selectedOrder.status === "delivered" ? "已提交交付，等待用户确认收货" : "用户已确认收货，订单已完成"}</span>}</div>{selectedOrderIsMine && revisionFor === selectedOrder.id ? <div className="mt-3 rounded-xl border border-white/10 bg-black/15 p-3"><textarea value={revisionText} onChange={(event) => setRevisionText(event.target.value)} rows={3} maxLength={3000} placeholder="描述需要修改的地方…" className="zaomeng-input w-full resize-y rounded-lg px-3 py-2 text-sm" /><div className="mt-2 flex justify-end"><button type="button" onClick={() => void submitRevision(selectedOrder)} className="zaomeng-primary-button rounded-full px-3 py-1.5 text-xs">提交售后工单</button></div></div> : null}</section> : null}
+            {reviewDelivery && (selectedOrderIsMine || selectedOrderIsClaimedByMe) && (
+              <footer className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4">
+                <p className="text-xs text-white/60">
+                  {selectedOrder.hasSourceFile ? (selectedOrder.status === "delivered" && selectedOrderIsMine ? "确认收货后可下载 PSD 源文件" : "已交付 PSD 源文件") :
+                    (selectedOrderIsClaimedByMe && selectedOrder.status === "delivered" ? "等待买家确认收货" : "已交付效果图")}
+                </p>
+                {selectedOrderIsMine && selectedOrder.status === "delivered" && <div className="ml-auto flex gap-2">
+                  <button type="button" onClick={() => openTicket(selectedOrder.id)} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">申请工单</button>
+                  <button type="button" disabled={Boolean(confirmingId)} onClick={() => void confirmDelivery(selectedOrder.id)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold">确认收货</button>
+                </div>}
+                {selectedOrderIsMine && selectedOrder.status === "completed" && selectedOrder.hasSourceFile &&
+                  <a href={`/api/dispatch/orders/${selectedOrder.id}/source`} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"><Icon name="download" />下载 PSD 源文件</a>}
+              </footer>
+            )}
 
             {view === "hall" && selectedOrder.status === "pending_assignment" && !selectedOrderIsMine ? <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4"><div><p className="text-sm font-medium text-white/82">自由接单</p><p className="mt-1 text-xs text-white/42">接单后即可开始制作，用户会看到你的画师用户名。</p></div><button type="button" disabled={claimingOrderId === selectedOrder.id} onClick={() => void claimHallOrder(selectedOrder)} className="zaomeng-primary-button shrink-0 rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50">{claimingOrderId === selectedOrder.id ? "接单中…" : "我要接单"}</button></div> : null}
           </section>
         </div> : null}
 
+        {revisionOrder ? <div className="fixed inset-0 z-[190] flex items-center justify-center bg-black/78 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget && !revisionSubmitting && !revisionUploading) setRevisionFor(null); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="dispatch-ticket-title" className="zaomeng-glass-panel max-h-[min(90dvh,680px)] w-full max-w-lg overflow-y-auto rounded-2xl p-4 sm:p-5">
+            <header className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
+              <div className="min-w-0"><h2 id="dispatch-ticket-title" className="mt-1 text-base font-semibold text-white">申请售后工单</h2><p className="mt-1 truncate text-xs text-white/45">{revisionOrder.title}</p></div>
+              <button type="button" aria-label="关闭工单窗口" disabled={revisionSubmitting || revisionUploading} onClick={() => setRevisionFor(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button>
+            </header>
+            <div className="mt-4">
+              <label htmlFor="dispatch-ticket-description" className="mb-1.5 block text-xs font-medium text-white/72">需要协助处理的内容</label>
+              <textarea id="dispatch-ticket-description" value={revisionText} onChange={(event) => setRevisionText(event.target.value)} onPaste={pasteRevisionImages} autoFocus rows={4} maxLength={3000} placeholder="例如：右下角的花瓣缺了一部分。" className="zaomeng-input w-full resize-y rounded-xl px-3 py-2.5 text-sm leading-6" />
+              <div className="mt-2 flex items-center justify-between gap-3">
+                <button type="button" onClick={() => revisionFileRef.current?.click()} disabled={revisionSubmitting || revisionUploading || revisionAttachments.length >= MAX_ATTACHMENTS} className="zaomeng-ghost-button inline-flex items-center gap-2 rounded-full px-3 py-2 text-xs disabled:opacity-45"><Icon name="upload" />{revisionUploading ? "图片上传中…" : "添加图片"}</button>
+                <span className="text-[11px] text-white/38">可粘贴图片 · 最多 3 张，每张 8MB</span>
+                <input ref={revisionFileRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple disabled={revisionSubmitting || revisionUploading} aria-label="上传工单图片" className="sr-only" onChange={(event) => { const files = Array.from(event.target.files || []); event.target.value = ""; void uploadRevisionAttachments(files); }} />
+              </div>
+              {revisionAttachments.length > 0 ? <div className="mt-3 grid grid-cols-3 gap-2">{revisionAttachments.map((file) => <div key={file.url} className="relative overflow-hidden rounded-xl border border-white/10 bg-black/25">
+                <div className="relative aspect-square"><Image src={file.url} alt={file.name} fill unoptimized sizes="120px" className="object-cover" /></div>
+                <button type="button" aria-label={`移除图片 ${file.name}`} onClick={() => setRevisionAttachments((items) => items.filter((item) => item.url !== file.url))} className="absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-full bg-black/70 text-sm text-white/80 hover:bg-black">×</button>
+              </div>)}</div> : null}
+            </div>
+            <footer className="mt-5 flex justify-end gap-2 border-t border-white/[0.08] pt-4">
+              <button type="button" onClick={() => setRevisionFor(null)} disabled={revisionSubmitting || revisionUploading} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">取消</button>
+              <button type="button" onClick={() => void submitRevision(revisionOrder)} disabled={revisionSubmitting || revisionUploading || !revisionText.trim()} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-45">{revisionSubmitting ? "提交中…" : "提交工单"}</button>
+            </footer>
+          </section>
+        </div> : null}
+
         {deliveryOrder ? <div className="fixed inset-0 z-[175] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget && busyOrderId !== deliveryOrder.id) setDeliveryOrderId(null); }}>
           <section role="dialog" aria-modal="true" aria-labelledby="dispatch-delivery-title" className="zaomeng-glass-panel w-full max-w-lg rounded-2xl p-4 sm:p-5">
-            <div className="flex items-start justify-between gap-4"><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[0.17em] text-white/34">SUBMIT DELIVERY</p><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">提交交付 · {deliveryOrder.title}</h2></div><button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => setDeliveryOrderId(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button></div>
+            <div className="flex items-start justify-between gap-4"><div className="min-w-0"><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">提交交付 · {deliveryOrder.title}</h2></div><button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => setDeliveryOrderId(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button></div>
             {deliveryControls(deliveryOrder, true)}
           </section>
         </div> : null}

@@ -244,6 +244,7 @@ export async function initializeDatabase() {
       type VARCHAR(40) NOT NULL,
       title VARCHAR(120) NOT NULL,
       description TEXT NOT NULL,
+      attachments JSON NULL,
       priority VARCHAR(20) NOT NULL DEFAULT 'normal',
       status VARCHAR(20) NOT NULL DEFAULT 'pending',
       related_order_number VARCHAR(80) NULL,
@@ -259,6 +260,8 @@ export async function initializeDatabase() {
       KEY support_tickets_created_at_idx (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await ensureColumn('support_tickets', 'attachments', 'ALTER TABLE support_tickets ADD COLUMN attachments JSON NULL');
 
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_orders (

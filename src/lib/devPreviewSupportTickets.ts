@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
 import type { SupportTicketPriority, SupportTicketStatus, SupportTicketType } from '@/storage/database/supportTicketManager';
+import type { DispatchRevisionAttachment } from '@/lib/dispatchRevision';
 
 export type DevPreviewSupportTicket = {
   id: string;
@@ -11,6 +12,7 @@ export type DevPreviewSupportTicket = {
   type: SupportTicketType;
   title: string;
   description: string;
+  attachments?: DispatchRevisionAttachment[] | null;
   priority: SupportTicketPriority;
   status: SupportTicketStatus;
   relatedOrderNumber: string | null;
@@ -84,6 +86,7 @@ export async function createDevPreviewSupportTicket(data: {
   type: SupportTicketType;
   title: string;
   description: string;
+  attachments?: DispatchRevisionAttachment[];
   priority: SupportTicketPriority;
   relatedOrderNumber?: string | null;
   pageUrl?: string | null;
@@ -99,6 +102,7 @@ export async function createDevPreviewSupportTicket(data: {
     type: data.type,
     title: data.title,
     description: data.description,
+    attachments: data.attachments?.length ? data.attachments : null,
     priority: data.priority,
     status: 'pending',
     relatedOrderNumber: data.relatedOrderNumber || null,

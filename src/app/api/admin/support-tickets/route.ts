@@ -59,6 +59,7 @@ async function enrichTicketsWithUserInfo(tickets: SupportTicket[]) {
     const user = userMap.get(ticket.userId);
     return {
       ...ticket,
+      attachments: ticket.attachments || [],
       username: user?.username || '未知用户',
       userEmail: user?.email || null,
     };
@@ -78,6 +79,7 @@ async function enrichDevPreviewTickets(tickets: DevPreviewSupportTicket[]) {
     const previewUser = await readDevPreviewUserById(ticket.userId, true);
     return {
       ...ticket,
+      attachments: ticket.attachments || [],
       username: ticket.username || previewUser?.username || '本地预览',
       userEmail: ticket.userEmail || previewUser?.email || null,
     };

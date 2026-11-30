@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE } from '@/lib/dispatchRevision';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
 import { capturedImageManager, materialFolderManager } from '@/storage/database';
@@ -46,6 +47,10 @@ export async function POST(request: NextRequest) {
         { success: false, message: '缺少文件' },
         { status: 400 }
       );
+    }
+
+    if (folder === DISPATCH_REVISION_UPLOAD_FOLDER && file.size > MAX_DISPATCH_REVISION_ATTACHMENT_SIZE) {
+      return NextResponse.json({ success: false, message: '单张图片大小不能超过 8MB' }, { status: 400 });
     }
 
     console.log(`[文件上传] 开始上传: ${file.name}, 大小: ${file.size} bytes`);

@@ -109,6 +109,7 @@ type SupportTicketRecord = {
   type: string;
   title: string;
   description: string;
+  attachments?: { name: string; url: string; size: number }[] | null;
   priority: "normal" | "urgent";
   status: "pending" | "processing" | "resolved" | "closed";
   relatedOrderNumber: string | null;
@@ -3184,6 +3185,15 @@ export default function AdminGenerationsPage() {
                                 <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-white/58">
                                   {ticket.description}
                                 </p>
+                                {ticket.attachments?.length ? (
+                                  <div className="mt-3 flex flex-wrap gap-2" aria-label="工单图片附件">
+                                    {ticket.attachments.map((attachment, index) => (
+                                      <a key={`${ticket.id}-${index}`} href={attachment.url} target="_blank" rel="noreferrer" className="group relative h-20 w-20 overflow-hidden rounded-lg border border-white/10 bg-black/30" title={attachment.name}>
+                                        <Image src={attachment.url} alt={attachment.name} fill unoptimized sizes="80px" className="object-cover transition group-hover:scale-105" />
+                                      </a>
+                                    ))}
+                                  </div>
+                                ) : null}
 
                                 <div className="mt-3 grid gap-2 text-xs text-white/42 md:grid-cols-2">
                                   <button

@@ -43,11 +43,11 @@ export async function GET(request: NextRequest) {
         const extra = await supportTicketManager.getTicketById(target);
         if (extra?.userId === userId) tickets.unshift(extra);
       }
-      return NextResponse.json({ success: true, data: tickets });
+      return NextResponse.json({ success: true, data: tickets.map((ticket) => ({ ...ticket, attachments: ticket.attachments || [] })) });
     } catch (error) {
       if (isDatabaseUnavailable(error) && isLocalSupportPreviewRequest(request.nextUrl)) {
         const tickets = await listDevPreviewSupportTickets({ userId, limit: 80 });
-        return NextResponse.json({ success: true, data: tickets, preview: true });
+        return NextResponse.json({ success: true, data: tickets.map((ticket) => ({ ...ticket, attachments: ticket.attachments || [] })), preview: true });
       }
       throw error;
     }
@@ -91,7 +91,7 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    return NextResponse.json({ success: true, message: '问题已提交', data: ticket });
+    return NextResponse.json({ success: true, message: '问题已提交', data: { ...ticket, attachments: ticket.attachments || [] } });
   } catch (error) {
     console.error('[SupportTickets] 创建失败:', error);
     const message = getSafeErrorMessage(error);

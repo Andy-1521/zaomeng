@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCookieUserId } from "@/lib/serverAuth";
 import { dispatchOrderManager } from "@/storage/database/dispatchOrderManager";
 import { isLocalDispatchPreviewRequest, listPreviewDispatchOrders, updatePreviewDispatchOrder } from "@/lib/localPreviewDispatchOrders";
+import { canConfirmDispatchOrder } from "@/lib/dispatchTransitions";
 
 function isDatabaseUnavailable(error: unknown) {
   const message = [error instanceof Error ? error.message : "", error instanceof Error && error.cause instanceof Error ? error.cause.message : ""].join(" ");
@@ -15,17 +16,22 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
   try {
     const order = await dispatchOrderManager.getById(id);
     if (!order || order.userId !== userId) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
-    if (order.status !== "delivered") return NextResponse.json({ success: false, message: "当前订单还不能确认收货" }, { status: 409 });
-    const { sourceFileKey: _sourceFileKey, ...data } = await dispatchOrderManager.update(id, { status: "completed", confirmedAt: new Date().toISOString() });
+    if (!canConfirmDispatchOrder(order, userId)) return NextResponse.json({ success: false, message: "当前订单还不能确认收货" }, { status: 409 });
+    const updated = await dispatchOrderManager.confirm(id, userId);
+    if (!updated) return NextResponse.json({ success: false, message: "订单状态已更新，请刷新后重试" }, { status: 409 });
+    const { sourceFileKey: _sourceFileKey, ...data } = updated;
     return NextResponse.json({ success: true, data });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
       const orders = await listPreviewDispatchOrders(userId) || [];
       const order = orders.find((item) => item.id === id);
       if (!order) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
-      if (order.status !== "delivered") return NextResponse.json({ success: false, message: "当前订单还不能确认收货" }, { status: 409 });
-      const updated = await updatePreviewDispatchOrder(id, { status: "completed", confirmedAt: new Date().toISOString() });
-      if (!updated) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
+      if (!canConfirmDispatchOrder(order, userId)) return NextResponse.json({ success: false, message: "当前订单还不能确认收货" }, { status: 409 });
+      const updated = await updatePreviewDispatchOrder(id, { status: "completed", confirmedAt: new Date().toISOString() }, undefined, {
+        status: "delivered",
+        userId,
+      });
+      if (!updated) return NextResponse.json({ success: false, message: "订单状态已更新，请刷新后重试" }, { status: 409 });
       const { sourceFileKey: _sourceFileKey, ...data } = updated;
       return NextResponse.json({ success: true, data, preview: true });
     }

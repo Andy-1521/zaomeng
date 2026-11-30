@@ -4,6 +4,7 @@ import { randomUUID } from "crypto";
 import type { NormalizedDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
 import { adjustmentDelta, dispatchPrice, quoteDiamonds, type DiamondAdjustment } from "./diamondWallet";
 import { getDispatchClaimError } from "./dispatchClaim";
+import { isDispatchTransitionAllowed } from "./dispatchTransitions";
 import { createDispatchClaimQueue } from "./dispatchClaimQueue";
 
 export type PreviewDispatchOrder = NormalizedDispatchOrderInput & {
@@ -124,11 +125,17 @@ export async function listPreviewDispatchOrders(userId?: string, allow = LOCAL_P
   return orders ? orders.filter((order) => (!userId || order.userId === userId) && (!designer || order.designerUserId === designer.userId || (!order.designerUserId && order.designerName === designer.username))) : null;
 }
 
-export async function updatePreviewDispatchOrder(id: string, patch: Partial<PreviewDispatchOrder>, allow = LOCAL_PREVIEW_DEFAULT) {
+export async function updatePreviewDispatchOrder(
+  id: string,
+  patch: Partial<PreviewDispatchOrder>,
+  allow = LOCAL_PREVIEW_DEFAULT,
+  expected?: { status: PreviewDispatchOrder["status"]; userId?: string; designer?: { id: string; username: string } },
+) {
   if (!isAllowed(allow)) return null;
   return mutate(state => {
     const order = state.orders.find(item => item.id === id);
     if (!order) return null;
+    if (expected && !isDispatchTransitionAllowed(order, expected)) return null;
     Object.assign(order, patch, { updatedAt: new Date().toISOString() });
     return order;
   });

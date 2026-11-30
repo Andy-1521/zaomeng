@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
+import Image from "next/image";
 import ContactAdminCard from "@/components/ContactAdminCard";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
@@ -14,6 +15,7 @@ type SupportTicket = {
   type: string;
   title: string;
   description: string;
+  attachments?: { name: string; url: string; size: number }[] | null;
   priority: string;
   status: string;
   relatedOrderNumber?: string | null;
@@ -402,6 +404,16 @@ export default function FeedbackProblemPanel({
                           <span className="shrink-0 rounded-full border border-white/10 px-2 py-0.5 text-[10px] text-white/58">{statusLabels[ticket.status] || ticket.status}</span>
                         </div>
                         <p className="mt-1 text-[11px] text-white/36">{typeOptions.find((item) => item.value === ticket.type)?.label || ticket.type}</p>
+                        <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-white/55">{ticket.description}</p>
+                        {ticket.attachments?.length ? (
+                          <div className="mt-2 flex flex-wrap gap-1.5" aria-label="工单图片附件">
+                            {ticket.attachments.map((attachment, index) => (
+                              <a key={`${ticket.id}-${index}`} href={attachment.url} target="_blank" rel="noreferrer" className="relative h-12 w-12 overflow-hidden rounded-md border border-white/10 bg-black/30" title={attachment.name}>
+                                <Image src={attachment.url} alt={attachment.name} fill unoptimized sizes="48px" className="object-cover" />
+                              </a>
+                            ))}
+                          </div>
+                        ) : null}
                         {ticket.adminNote && <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-cyan-100/85">客服回复 · {ticket.adminNote}</p>}
                       </article>
                     ))}

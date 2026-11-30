@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import { getDb } from "./client";
 import { supportTickets } from "./shared/schema";
 import type { SupportTicket } from "./shared/schema";
+import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 
 export const SUPPORT_TICKET_TYPES = ["payment", "points", "account", "generation", "plugin", "market", "other"] as const;
 export const SUPPORT_TICKET_PRIORITIES = ["normal", "urgent"] as const;
@@ -17,6 +18,7 @@ type CreateSupportTicketInput = {
   type: SupportTicketType;
   title: string;
   description: string;
+  attachments?: DispatchRevisionAttachment[];
   priority: SupportTicketPriority;
   relatedOrderNumber?: string | null;
   pageUrl?: string | null;
@@ -97,6 +99,7 @@ export class SupportTicketManager {
       type: data.type,
       title: data.title,
       description: data.description,
+      attachments: data.attachments?.length ? data.attachments : null,
       priority: data.priority,
       status: "pending",
       relatedOrderNumber: data.relatedOrderNumber || null,
