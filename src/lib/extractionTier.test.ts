@@ -3,8 +3,8 @@ import test from 'node:test';
 import { getColorExtractionPoints } from './pricing';
 
 test('standard and Pro precharge use their respective per-image prices', () => {
-  assert.equal(getColorExtractionPoints(), 15);
-  assert.equal(getColorExtractionPoints('pro'), 30);
+  assert.equal(getColorExtractionPoints(), 20);
+  assert.equal(getColorExtractionPoints('pro'), 40);
 });
 
 test('each extraction tier submits one global request with the existing portrait ratio', async () => {

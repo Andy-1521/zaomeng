@@ -23,7 +23,7 @@ const SMART_EDIT_POINTS: Record<StandardResolution, number> = {
 };
 
 export function getColorExtractionPoints(tier: ExtractionTier = 'standard') {
-  return tier === 'pro' ? 30 : 15;
+  return tier === 'pro' ? 40 : 20;
 }
 
 export function getGeneratePsdPoints() {
