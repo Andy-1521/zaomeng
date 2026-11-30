@@ -6,6 +6,20 @@ import { isAllowedDispatchAssetUrl } from "@/lib/dispatchAccess";
 import { dispatchOrderManager, normalizeDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
 import { createPreviewDispatchOrder, isLocalDispatchPreviewRequest, listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
 
+import { readDevPreviewUsers } from "@/lib/devPreviewUser";
+import { getMysqlPool } from "@/storage/database/client";
+import type { RowDataPacket } from "mysql2/promise";
+
+async function buyerNames(orders: {userId: string}[], admin: boolean, preview = false) {
+  const names = new Map<string, string>();
+  if (!admin || !orders.length) return names;
+  const ids = [...new Set(orders.map(order => order.userId))];
+  const users = preview ? await readDevPreviewUsers(true) :
+    (await (await getMysqlPool()).query<RowDataPacket[]>("SELECT id, username FROM users WHERE id IN (?)", [ids]))[0];
+  for (const user of users) names.set(user.id, user.username);
+  return names;
+}
+
 function isDatabaseUnavailable(error: unknown) {
   const message = [error instanceof Error ? error.message : "", error instanceof Error && error.cause instanceof Error ? error.cause.message : ""].join(" ");
   return /ECONNREFUSED|ETIMEDOUT|connect |缺少 MYSQL_URL/i.test(message);
@@ -47,9 +61,9 @@ export async function GET(request: NextRequest) {
       if (extra && (dispatchView === "mine" ? extra.userId === actor.id :
         (extra.designerUserId === actor.id || (!extra.designerUserId && extra.designerName === actor.username)))) orders.push(extra);
     }
-    const afterSale = await getOrdersWithAfterSale(orders);
+    const [afterSale, names] = await Promise.all([getOrdersWithAfterSale(orders), buyerNames(orders, actor.isAdmin)]);
     return NextResponse.json({ success: true, data: orders.map(order => ({
-      ...hideSourceFileKey(order), hasAfterSale: afterSale.has(order.id),
+      ...hideSourceFileKey(order), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
     })), serverTime: new Date().toISOString() });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
@@ -58,9 +72,9 @@ export async function GET(request: NextRequest) {
         : dispatchView === "accepted"
           ? await listPreviewDispatchOrders(undefined, undefined, { userId: actor.id, username: actor.username }) || []
           : await listPreviewDispatchOrders(actor.id) || [];
-      const afterSale = await getOrdersWithAfterSale(orders, true);
+      const [afterSale, names] = await Promise.all([getOrdersWithAfterSale(orders, true), buyerNames(orders, actor.isAdmin, true)]);
       return NextResponse.json({ success: true, data: orders.map(order => ({
-        ...hideSourceFileKey(order), hasAfterSale: afterSale.has(order.id),
+        ...hideSourceFileKey(order), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
       })), preview: true, serverTime: new Date().toISOString() });
     }
     console.error("[Dispatch] 查询用户派单失败", error);

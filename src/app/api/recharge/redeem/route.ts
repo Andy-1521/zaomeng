@@ -28,9 +28,9 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const code = String(body.code || '').trim();
+    const code = typeof body?.code === 'string' ? body.code.trim() : '';
 
-    if (!code) {
+    if (!code || code.length > 64) {
       return NextResponse.json({ success: false, message: '请输入兑换码' }, { status: 400 });
     }
 
@@ -47,7 +47,7 @@ export async function POST(request: NextRequest) {
     });
   } catch (error: unknown) {
     const { message, status } = getSafeRedeemError(error);
-    console.error('[Recharge] 兑换码兑换失败:', error);
+    if (status >= 500) console.error('[Recharge] 兑换服务异常');
     return NextResponse.json({ success: false, message }, { status });
   }
 }

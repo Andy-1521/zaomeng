@@ -87,6 +87,7 @@ type DeliveryDraft = Partial<Record<DeliveryKind, DeliveryFile>>;
 
 type DispatchOrder = {
   hasAfterSale?: boolean;
+  buyerName?: string;
   id: string;
   orderNumber: string;
   title: string;
@@ -197,7 +198,7 @@ function DispatchPageContent() {
   const linkedOrder = searchParams.get("order");
   const linkedChat = searchParams.get("chat") === "1";
   useEffect(() => {
-    setSelectedOrderId(linkedOrder);
+    setSelectedOrderId(linkedChat ? null : linkedOrder);
     setRevisionFor(linkedChat ? linkedOrder : null);
   }, [linkedOrder, linkedChat]);
   const deliveryOrder = orders.find((order) => order.id === deliveryOrderId) || null;
@@ -478,6 +479,7 @@ function DispatchPageContent() {
     if (linkedChat) {
       const url = new URL(window.location.href);
       url.searchParams.delete("chat");
+      url.searchParams.delete("order");
       window.history.replaceState(null, "", url.pathname + url.search);
     }
   }
@@ -684,16 +686,15 @@ function DispatchPageContent() {
                   <Image src={order.sourceImageUrl} alt={`${order.title}主图`} fill unoptimized sizes="112px" className="object-cover" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/62">要求 {order.deliveryHours} 小时内交付</span></div></div>
-                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
+                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} />{view === "accepted" && order.hasAfterSale && chatAction(order)}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
-                  <p className="mt-2 text-[11px] text-white/50">{order.confirmedAt ? `收货于 ${formatDate(order.confirmedAt)}` : order.deliveredAt ? `交付于 ${formatDate(order.deliveredAt)}` : `发布于 ${formatDate(order.createdAt)}`}</p>
+                  <p className="mt-2 truncate text-[11px] text-white/50">{isAdmin && <span className="mr-2" title={order.buyerName || order.userId}>下单用户 · {order.buyerName || order.userId}</span>}{order.confirmedAt ? `收货于 ${formatDate(order.confirmedAt)}` : order.deliveredAt ? `交付于 ${formatDate(order.deliveredAt)}` : `发布于 ${formatDate(order.createdAt)}`}</p>
                   {view !== "accepted" && order.designerName ? <p className="mt-0.5 text-[11px] text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : null}
                 </div>
               </div>
               {view === "accepted" && order.status === "in_progress" && (order.designerUserId ? order.designerUserId === user.id : order.designerName === user.username) ? <button type="button" title="提交交付" aria-label={`提交交付 ${order.orderNumber}`} onClick={(event) => { event.stopPropagation(); setDeliveryOrderId(order.id); }} className={`zaomeng-primary-button ${getDispatchCardDeliveryActionClassName()}`}>交付</button> : null}
-              {view === "accepted" && order.hasAfterSale && <div className="mt-2 flex justify-end">{chatAction(order)}</div>}
               {view === "mine" && order.userId === user.id && (order.status === "delivered" || order.status === "completed") ? <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.07] pt-3">
                 {order.comparisonImageUrl ? <button type="button" onClick={(event) => { event.stopPropagation(); setSelectedOrderId(order.id); }} className="group flex min-w-0 items-center gap-2 text-left" aria-label="查看交付效果图和原图对比">
                   <span className="relative h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black/25"><Image src={order.comparisonImageUrl} alt={`${order.title}交付效果图缩略图`} fill unoptimized sizes="64px" className="object-cover transition group-hover:scale-105" /></span>
@@ -728,11 +729,11 @@ function DispatchPageContent() {
                   <Image src={order.sourceImageUrl} alt={`${order.title}主图`} fill unoptimized sizes="112px" className="object-cover" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/62">要求 {order.deliveryHours} 小时内交付</span></div></div>
                     <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
-                  <div className="mt-1.5 flex flex-col items-start gap-0.5 text-[11px]"><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">发布于 {formatDate(order.createdAt)}</span></div>
+                  <div className="mt-1.5 flex flex-col items-start gap-0.5 text-[11px]"><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">{isAdmin && <span className="mr-2">下单用户 · {order.buyerName || order.userId}</span>}发布于 {formatDate(order.createdAt)}</span></div>
                   {order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : order.designerName ? <p className="mt-2 text-xs text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : null}
                 </div>
               </div>
@@ -773,6 +774,7 @@ function DispatchPageContent() {
                 <div className="space-y-2">
                   <OrderNumber orderNumber={selectedOrder.orderNumber} onCopy={(value) => void copyOrderNumber(value)} />
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3">
+                  {isAdmin && <div><p className="text-[10px] text-white/38">下单用户</p><p className="mt-1 break-all text-sm text-white/82">{selectedOrder.buyerName || selectedOrder.userId}</p></div>}
                   <div><p className="text-[10px] text-white/38">手机壳材质</p><p className="mt-1 truncate text-sm font-medium text-white/82">{selectedOrder.material === "自定义" ? selectedOrder.customMaterial : selectedOrder.material}</p></div>
                   <div><p className="text-[10px] text-white/38">期望交付</p><p className="mt-1 text-sm font-medium text-white/82">{selectedOrder.deliveryHours} 小时内</p></div>
                   {selectedOrder.status === "pending_assignment" ? <div><p className="text-[10px] text-white/38">已等待</p><p className="mt-1 text-sm font-medium text-amber-100">{formatDispatchWaitTime(selectedOrder.createdAt, clockNow)}</p></div> : null}

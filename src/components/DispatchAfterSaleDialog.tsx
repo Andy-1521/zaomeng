@@ -171,7 +171,7 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
           <h2 id="dispatch-after-sale-title" className="text-base font-semibold">{inChat ? "订单售后" : "申请售后工单"}</h2>
           <p className="mt-0.5 truncate text-xs text-white/60">{order.title}</p>
         </div>
-        <button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} className="grid size-8 place-items-center rounded-full text-xl text-white/65 hover:bg-white/10">×</button>
+        <button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" className="grid size-9 shrink-0 place-items-center rounded-full border border-white/10 text-white/65 hover:bg-white/10 focus-visible:outline-indigo-300"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m4 4 8 8m0-8-8 8" /></svg></button>
       </header>
       {inChat && thread && <div ref={history} role="log" aria-label="售后消息" aria-live="polite"
         onScroll={event => { const el = event.currentTarget; followLatest.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72; }}
@@ -197,15 +197,21 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
       {!thread && !loadError && <p role="status" className="p-5 text-sm text-white/60">正在加载工单…</p>}
       {loadError && <div role="status" className="flex items-center justify-between gap-3 px-5 py-2 text-xs text-amber-200">{loadError}<button type="button" onClick={() => void refresh()} className="underline">重试</button></div>}
       {thread?.canSend && <form onSubmit={e => { e.preventDefault(); void send(); }} className="shrink-0 space-y-2 overflow-y-auto border-t border-white/[.07] px-4 py-3 sm:px-5">
-        <label htmlFor="dispatch-message-text" className={inChat ? "sr-only" : "text-xs text-white/70"}>{inChat ? "消息" : "问题描述"}</label>
-        <textarea id="dispatch-message-text" value={text} disabled={action === "send"} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
-          onPaste={e => { const images = Array.from(e.clipboardData.files); if (images.length) { e.preventDefault(); void addFiles(images); } }}
-          maxLength={3000} placeholder={inChat ? "写消息，或拖入、粘贴图片…" : "描述需要处理的地方，可拖入或粘贴图片…"}
-          className="zaomeng-input block w-full resize-none rounded-lg px-3 py-2 text-sm leading-6" />
         {!!files.length && <div className="flex gap-2">{files.map((f, i) => <div key={i} className="relative">
           <Image src={f.url} alt={f.name} width={52} height={52} unoptimized className="h-13 w-13 rounded-md object-cover" />
           <button type="button" aria-label={`移除图片 ${f.name}`} disabled={!!action} onClick={() => setFiles(items => items.filter((_, n) => n !== i))} className="absolute right-0 top-0 rounded-full bg-black/85 px-1 text-xs">×</button>
         </div>)}</div>}
+        <label htmlFor="dispatch-message-text" className={inChat ? "sr-only" : "text-xs text-white/70"}>{inChat ? "消息" : "问题描述"}</label>
+        <textarea id="dispatch-message-text" value={text} disabled={action === "send"} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
+          onKeyDown={e => {
+            if (!inChat || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+            e.preventDefault();
+            if (!e.repeat) void send();
+          }}
+          title={inChat ? "回车发送，Shift + 回车换行" : undefined}
+          onPaste={e => { const images = Array.from(e.clipboardData.files); if (images.length) { e.preventDefault(); void addFiles(images); } }}
+          maxLength={3000} placeholder={inChat ? "写消息，或拖入、粘贴图片…" : "描述需要处理的地方，可拖入或粘贴图片…"}
+          className="zaomeng-input block w-full resize-none rounded-lg px-3 py-2 text-sm leading-6" />
         {actionError && <p role="alert" className="text-xs text-rose-200">{actionError}</p>}
         <div className="flex items-center justify-between gap-3">
           <button type="button" aria-label={action === "upload" ? "正在上传附件" : "上传附件"}

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "crypto";
+import { createHash, randomBytes, randomUUID } from "crypto";
 import { postDiamonds } from "./diamondWallet";
 import { diamondPackages } from "@/lib/diamondWallet";
 import type { RowDataPacket } from "mysql2/promise";
@@ -41,10 +41,16 @@ type RechargeCodeRow = RowDataPacket & {
   redeemed_at: string | null;
 };
 
+// The existing unique field is 32 characters. Keep the last four for support.
+function storedCode(code: string) {
+  const digest = createHash("sha256").update(code).digest("hex").slice(0, 26);
+  return "H:" + digest + code.slice(-4);
+}
+
 function mapRechargeCode(row: RechargeCodeRow): RechargeCodeRecord {
   return {
     id: row.id,
-    code: row.code,
+    code: "•••• " + row.code.slice(-4),
     currency: row.currency,
     amountYuan: Number(row.amount_yuan),
     points: Number(row.points),
@@ -82,7 +88,7 @@ export class RechargeCodeManager {
     const pool = await getMysqlPool();
     await pool.query(
       "INSERT INTO recharge_codes (id, code, currency, amount_yuan, points, created_by) VALUES ?",
-      [records.map(item => [item.id, item.code, currency, amount, points, createdBy])]
+      [records.map(item => [item.id, storedCode(item.code), currency, amount, points, createdBy])]
     );
     return records;
   }
@@ -166,9 +172,9 @@ export class RechargeCodeManager {
       const [codeRows] = await connection.query<(RowDataPacket & { id: string; points: number; amount_yuan: number; currency: string; status: string })[]>(
         `SELECT id, points, amount_yuan, currency, status
          FROM recharge_codes
-         WHERE code = ?
+         WHERE code = ? OR (code = ? AND code NOT LIKE 'H:%')
          FOR UPDATE`,
-        [normalizedCode]
+        [storedCode(normalizedCode), normalizedCode]
       );
 
       const rechargeCode = codeRows[0];

@@ -818,7 +818,7 @@ export default function AdminGenerationsPage() {
   const [codeWallet, setCodeWallet] = useState<"diamonds" | "points">("diamonds");
   const [rechargeCodeAmount, setRechargeCodeAmount] = useState(6);
   const [codeCount, setCodeCount] = useState(1);
-  const [generatedBatch, setGeneratedBatch] = useState<string[]>([]);
+  const [generatedBatch, setGeneratedBatch] = useState<RechargeCodeRecord[]>([]);
   const [generatedRechargeCode, setGeneratedRechargeCode] =
     useState<RechargeCodeRecord | null>(null);
   const [isCreatingRechargeCode, setIsCreatingRechargeCode] = useState(false);
@@ -1349,8 +1349,8 @@ export default function AdminGenerationsPage() {
 
       const batch = data.records || [data.data];
       setGeneratedRechargeCode(data.data);
-      setGeneratedBatch(batch.map(record => record.code));
-      setRechargeCodes(prev => [...batch, ...prev]);
+      setGeneratedBatch(batch);
+      setRechargeCodes(prev => [...batch.map(record => ({ ...record, code: "•••• " + record.code.slice(-4) })), ...prev]);
       showToast("兑换码已生成", "success");
     } catch {
       showToast("生成兑换码失败，请稍后重试", "error");
@@ -1504,6 +1504,7 @@ export default function AdminGenerationsPage() {
         setRechargeCodes((current) =>
           current.map((code) => (code.id === item.id ? data.data! : code)),
         );
+        setGeneratedBatch(current => current.filter(record => record.id !== item.id));
         if (generatedRechargeCode?.id === item.id) {
           setGeneratedRechargeCode(data.data);
         }
@@ -2712,7 +2713,7 @@ export default function AdminGenerationsPage() {
                         生成充值兑换码
                       </h2>
                       <p className="mt-1 text-sm text-white/42">
-                        选择面额，生成后复制整批兑换码，导入链动小铺对应商品。
+                        完整卡密仅在生成时显示，请及时复制整批并导入链动小铺对应面额。
                       </p>
                     </div>
 
@@ -2775,7 +2776,7 @@ export default function AdminGenerationsPage() {
                             type="button"
                             onClick={() =>
                               void copyText(
-                                generatedBatch.join("\n"),
+                                generatedBatch.map(record => record.code).join("\n"),
                                 "本批兑换码已复制",
                               )
                             }
@@ -2908,15 +2909,7 @@ export default function AdminGenerationsPage() {
                               className={`border-b border-white/10 last:border-0 ${idx % 2 === 1 ? "bg-white/[0.06]" : ""}`}
                             >
                               <td className="px-4 py-3">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void copyText(item.code, "兑换码已复制")
-                                  }
-                                  className="font-mono text-sm tracking-[0.08em] text-white transition hover:text-purple-200"
-                                >
-                                  {item.code}
-                                </button>
+                                <span className="font-mono text-sm text-white">{item.code}</span>
                               </td>
                               <td className="px-4 py-3 text-sm text-white/78">
                                 ¥{item.amountYuan} / {item.currency === "points" ? item.points + " 积分" : item.amountYuan + (item.currency === "vip" ? " VIP 钻" : " 普通钻")}
@@ -2958,15 +2951,6 @@ export default function AdminGenerationsPage() {
                               </td>
                               <td className="px-4 py-3 text-right">
                                 <div className="flex items-center justify-end gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void copyText(item.code, "兑换码已复制")
-                                    }
-                                    className="rounded-lg border border-white/10 bg-white/[0.055] px-2.5 py-1.5 text-xs text-white/70 transition hover:bg-white/[0.12] hover:text-white"
-                                  >
-                                    复制
-                                  </button>
                                   {item.status === "unused" && (
                                     <button
                                       type="button"

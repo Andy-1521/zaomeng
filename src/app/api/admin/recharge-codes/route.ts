@@ -4,16 +4,12 @@ import { diamondPackages } from '@/lib/diamondWallet';
 import { rechargeCodeManager, userManager } from '@/storage/database';
 import { getCookieUser } from '@/lib/serverAuth';
 
-function getErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : '未知错误';
-}
-
 async function getAdminUser(request: NextRequest) {
   const currentUser = getCookieUser(request);
   if (!currentUser?.id) return null;
 
   const adminUser = await userManager.getUserById(currentUser.id);
-  return adminUser?.isAdmin ? adminUser : null;
+  return adminUser?.isAdmin && adminUser.isActive ? adminUser : null;
 }
 
 export async function GET(request: NextRequest) {
@@ -24,11 +20,11 @@ export async function GET(request: NextRequest) {
     }
 
     const records = await rechargeCodeManager.listCodes(200);
-    return NextResponse.json({ success: true, data: records });
-  } catch (error: unknown) {
-    console.error('[Admin] 加载兑换码失败:', error);
+    return NextResponse.json({ success: true, data: records }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('[Admin] 加载兑换码失败');
     return NextResponse.json(
-      { success: false, message: `加载兑换码失败: ${getErrorMessage(error)}` },
+      { success: false, message: '加载兑换码失败，请刷新后重试' },
       { status: 500 }
     );
   }
@@ -54,11 +50,11 @@ export async function POST(request: NextRequest) {
     const records = wallet === 'points'
       ? await rechargeCodeManager.createPointCodes(amountYuan, count, adminUser.id)
       : await rechargeCodeManager.createDiamondCodes(amountYuan, count, adminUser.id);
-    return NextResponse.json({ success: true, data: records[0], records });
-  } catch (error: unknown) {
-    console.error('[Admin] 创建兑换码失败:', error);
+    return NextResponse.json({ success: true, data: records[0], records }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('[Admin] 创建兑换码失败');
     return NextResponse.json(
-      { success: false, message: `创建兑换码失败: ${getErrorMessage(error)}` },
+      { success: false, message: '创建兑换码失败，请刷新后重试' },
       { status: 500 }
     );
   }
@@ -89,10 +85,10 @@ export async function PATCH(request: NextRequest) {
       message: '兑换码已作废',
       data: record,
     });
-  } catch (error: unknown) {
-    console.error('[Admin] 作废兑换码失败:', error);
+  } catch {
+    console.error('[Admin] 作废兑换码失败');
     return NextResponse.json(
-      { success: false, message: `作废兑换码失败: ${getErrorMessage(error)}` },
+      { success: false, message: '作废兑换码失败，请刷新后重试' },
       { status: 500 }
     );
   }
