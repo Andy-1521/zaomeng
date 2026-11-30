@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { getDispatchStatusLabel } from "@/lib/dispatchCardState";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENTS, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE,
@@ -11,7 +12,7 @@ type Role = "buyer" | "designer" | "admin";
 type Message = { id: string; role: Role; text: string; attachments: Attachment[]; createdAt: string };
 type Thread = { messages: Message[]; canSend: boolean };
 type Props = {
-  order: { id: string; title: string; sourceImageUrl: string; designerName: string | null; hasAfterSale?: boolean };
+  order: { id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; designerName: string | null; hasAfterSale?: boolean };
   ownRole: Role;
   close: () => void;
   onSent: () => void;
@@ -169,7 +170,11 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
         <Image src={order.sourceImageUrl} alt="" width={44} height={44} unoptimized className="h-11 w-11 rounded-lg border border-white/10 object-cover" />
         <div className="min-w-0 grow">
           <h2 id="dispatch-after-sale-title" className="text-base font-semibold">{inChat ? "订单售后" : "申请售后工单"}</h2>
-          <p className="mt-0.5 truncate text-xs text-white/60">{order.title}</p>
+          <p className="mt-0.5 truncate text-sm text-white/85">{order.title}</p>
+          <details className="mt-1 text-xs text-white/55">
+            <summary className="cursor-pointer">{getDispatchStatusLabel(order.status)} · {order.material === "自定义" ? order.customMaterial : order.material} · {order.deliveryHours} 小时内交付</summary>
+            <p className="mt-1.5 select-all break-all">订单号 {order.orderNumber}</p>
+          </details>
         </div>
         <button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" className="grid size-9 shrink-0 place-items-center rounded-full border border-white/10 text-white/65 hover:bg-white/10 focus-visible:outline-indigo-300"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m4 4 8 8m0-8-8 8" /></svg></button>
       </header>
@@ -197,11 +202,12 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
       {!thread && !loadError && <p role="status" className="p-5 text-sm text-white/60">正在加载工单…</p>}
       {loadError && <div role="status" className="flex items-center justify-between gap-3 px-5 py-2 text-xs text-amber-200">{loadError}<button type="button" onClick={() => void refresh()} className="underline">重试</button></div>}
       {thread?.canSend && <form onSubmit={e => { e.preventDefault(); void send(); }} className="shrink-0 space-y-2 overflow-y-auto border-t border-white/[.07] px-4 py-3 sm:px-5">
-        {!!files.length && <div className="flex gap-2">{files.map((f, i) => <div key={i} className="relative">
+        <label htmlFor="dispatch-message-text" className={inChat ? "sr-only" : "text-xs text-white/70"}>{inChat ? "消息" : "问题描述"}</label>
+        <div className="rounded-xl border border-white/15 bg-black/20 focus-within:border-indigo-300/60">
+        {!!files.length && <div className="flex flex-wrap gap-2 px-3 pt-3">{files.map((f, i) => <div key={i} className="relative">
           <Image src={f.url} alt={f.name} width={52} height={52} unoptimized className="h-13 w-13 rounded-md object-cover" />
           <button type="button" aria-label={`移除图片 ${f.name}`} disabled={!!action} onClick={() => setFiles(items => items.filter((_, n) => n !== i))} className="absolute right-0 top-0 rounded-full bg-black/85 px-1 text-xs">×</button>
         </div>)}</div>}
-        <label htmlFor="dispatch-message-text" className={inChat ? "sr-only" : "text-xs text-white/70"}>{inChat ? "消息" : "问题描述"}</label>
         <textarea id="dispatch-message-text" value={text} disabled={action === "send"} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
           onKeyDown={e => {
             if (!inChat || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
@@ -211,7 +217,8 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
           title={inChat ? "回车发送，Shift + 回车换行" : undefined}
           onPaste={e => { const images = Array.from(e.clipboardData.files); if (images.length) { e.preventDefault(); void addFiles(images); } }}
           maxLength={3000} placeholder={inChat ? "写消息，或拖入、粘贴图片…" : "描述需要处理的地方，可拖入或粘贴图片…"}
-          className="zaomeng-input block w-full resize-none rounded-lg px-3 py-2 text-sm leading-6" />
+          className="block w-full resize-none rounded-xl border-0 bg-transparent px-3 py-2 text-sm leading-6 outline-none" />
+        </div>
         {actionError && <p role="alert" className="text-xs text-rose-200">{actionError}</p>}
         <div className="flex items-center justify-between gap-3">
           <button type="button" aria-label={action === "upload" ? "正在上传附件" : "上传附件"}

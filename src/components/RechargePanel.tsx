@@ -148,7 +148,7 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
         <div className={styles.tools}>
           <form onSubmit={e => { e.preventDefault(); void submit('redeem'); }}>
             <label htmlFor="wallet-code">{unit}兑换码</label>
-            <p>{diamonds ? '购买后，将小铺发给你的兑换码粘贴到这里。' : '已领取的积分兑换码可在这里使用。'}</p>
+            <p>{diamonds ? <>选面额前往小铺购买。付款后从订单复制卡密，回到这里兑换。 <a href="https://wzyp.cn/order" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2" title="用下单时的联系方式或订单号查询">查订单取卡 ↗</a></> : '已领取的积分兑换码可在这里使用。'}</p>
             <div className={styles.fields}><input id="wallet-code" value={code} onChange={e => setCode(e.target.value)} placeholder={'粘贴' + unit + '兑换码'} maxLength={64} autoComplete="off" required />
               <button className={'zaomeng-primary-button ' + styles.action} disabled={busy || !code.trim()}>兑换到账</button></div>
           </form>
