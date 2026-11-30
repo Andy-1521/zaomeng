@@ -45,9 +45,13 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
   const comparisonImageUrl = typeof body.comparisonImageUrl === "string" ? body.comparisonImageUrl.trim() : "";
   const sourceFileKey = typeof body.sourceFileKey === "string" ? body.sourceFileKey.trim() : "";
   if (!isValidDispatchDeliverySubmission(actor.id, comparisonImageUrl, sourceFileKey)) {
-    return NextResponse.json({ success: false, message: "请提供本人上传的对比图和 PSD 源文件" }, { status: 400 });
+    return NextResponse.json({ success: false, message: "请提供有效的对比图或 PSD 源文件" }, { status: 400 });
   }
 
+  const comparisonImageKey = comparisonImageUrl ? getAliyunOSSKeyFromUrl(comparisonImageUrl) : null;
+  if (comparisonImageUrl && !comparisonImageKey) return NextResponse.json({ success: false, message: "交付对比图无效" }, { status: 400 });
+  const fileKeys = [comparisonImageKey, sourceFileKey].filter((key): key is string => Boolean(key));
+  const delivery = { comparisonImageUrl: comparisonImageUrl || null, sourceFileKey: sourceFileKey || null, status: "delivered" as const, deliveredAt: new Date().toISOString() };
   try {
     const current = await dispatchOrderManager.getById(id);
     if (!current) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
@@ -55,13 +59,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     if (current.status !== "in_progress" || !current.designerName || (current.designerUserId ? current.designerUserId !== actor.id : current.designerName !== username)) {
       return NextResponse.json({ success: false, message: "只有接单设计师可以提交交付" }, { status: 403 });
     }
-    const comparisonImageKey = getAliyunOSSKeyFromUrl(comparisonImageUrl);
-    if (!comparisonImageKey) return NextResponse.json({ success: false, message: "交付对比图无效" }, { status: 400 });
-    await Promise.all([
-      assertAliyunOSSObjectExists(comparisonImageKey),
-      assertAliyunOSSObjectExists(sourceFileKey),
-    ]);
-    const data = await dispatchOrderManager.update(id, { comparisonImageUrl, sourceFileKey, status: "delivered", deliveredAt: new Date().toISOString() });
+    await Promise.all(fileKeys.map(key => assertAliyunOSSObjectExists(key)));
+    const data = await dispatchOrderManager.update(id, delivery);
     return NextResponse.json({ success: true, data: safeOrder(data) });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
@@ -72,13 +71,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       if (current.status !== "in_progress" || !current.designerName || (current.designerUserId ? current.designerUserId !== actor.id : current.designerName !== username)) {
         return NextResponse.json({ success: false, message: "只有接单设计师可以提交交付" }, { status: 403 });
       }
-      const comparisonImageKey = getAliyunOSSKeyFromUrl(comparisonImageUrl);
-      if (!comparisonImageKey) return NextResponse.json({ success: false, message: "交付对比图无效" }, { status: 400 });
-      await Promise.all([
-        assertAliyunOSSObjectExists(comparisonImageKey),
-        assertAliyunOSSObjectExists(sourceFileKey),
-      ]);
-      const updated = await updatePreviewDispatchOrder(id, { comparisonImageUrl, sourceFileKey, status: "delivered", deliveredAt: new Date().toISOString() });
+      await Promise.all(fileKeys.map(key => assertAliyunOSSObjectExists(key)));
+      const updated = await updatePreviewDispatchOrder(id, delivery);
       if (!updated) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
       return NextResponse.json({ success: true, data: safeOrder(updated), preview: true });
     }

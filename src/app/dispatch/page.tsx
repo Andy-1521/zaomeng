@@ -101,6 +101,7 @@ type DispatchOrder = {
   designerName: string | null;
   designerUserId?: string | null;
   comparisonImageUrl: string | null;
+  hasSourceFile: boolean;
   createdAt: string;
   userId?: string;
 };
@@ -450,7 +451,7 @@ function DispatchPageContent() {
       if (!response.ok || !result.success) throw new Error(result.message || "确认失败");
       refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
-      showToast("已确认收货，源文件现已开放下载", "success");
+      showToast("已确认收货", "success");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "确认失败，请稍后重试", "error");
     }
@@ -540,7 +541,7 @@ function DispatchPageContent() {
 
   const submitHallDelivery = async (order: DispatchOrder) => {
     const draft = deliveryDrafts[order.id];
-    if (busyOrderId || !draft?.comparison?.value || !draft.psd?.value) return;
+    if (busyOrderId || (!draft?.comparison?.value && !draft?.psd?.value)) return;
     setSendingDelivery(true);
     setDeliveryErrors(current => ({ ...current, [order.id]: "" }));
     setBusyOrderId(order.id);
@@ -550,8 +551,8 @@ function DispatchPageContent() {
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          comparisonImageUrl: draft.comparison.value,
-          sourceFileKey: draft.psd.value,
+          comparisonImageUrl: draft.comparison?.value,
+          sourceFileKey: draft.psd?.value,
         }),
       });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
@@ -576,8 +577,7 @@ function DispatchPageContent() {
   function deliveryControls(order: DispatchOrder, showCancel = false) {
     const draft = deliveryDrafts[order.id] || {};
     const busy = busyOrderId !== null;
-    const ready = Boolean(draft.comparison?.value && draft.psd?.value);
-    const pending = draft.comparison?.value ? "请上传 PSD 源文件" : draft.psd?.value ? "请上传交付对比图" : "需要对比图和 PSD 源文件";
+    const ready = Boolean(draft.comparison?.value || draft.psd?.value);
     return <>
       <div className="mt-4 grid gap-2 sm:grid-cols-2">
         {(["comparison", "psd"] as const).map(kind => {
@@ -601,7 +601,6 @@ function DispatchPageContent() {
       </div>
       {deliveryErrors[order.id] && <p role="alert" className="mt-3 text-xs text-rose-200">{deliveryErrors[order.id]}</p>}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
-        <span role="status" className="mr-auto text-xs text-white/60">{ready ? "两份文件已就绪" : pending}</span>
         {showCancel && <button type="button" disabled={busy} onClick={() => setDeliveryOrderId(null)} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">取消</button>}
         <button type="button" disabled={busy || !ready} onClick={() => void submitHallDelivery(order)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40">{sendingDelivery && busyOrderId === order.id ? "提交中…" : "提交交付"}</button>
       </div>
@@ -753,9 +752,9 @@ function DispatchPageContent() {
               </div>
             </div>
 
-            {selectedOrder.status === "in_progress" && selectedOrderIsClaimedByMe ? <section className="mt-4 border-t border-white/[0.08] pt-4"><div className="flex items-center justify-between gap-3"><div><h3 className="text-sm font-semibold text-white/82">交付文件</h3><p className="mt-1 text-xs text-white/42">上传对比图和 PSD 源文件后提交交付。</p></div><span className="text-[11px] text-white/38">用户确认前不开放源文件</span></div>{deliveryControls(selectedOrder)}</section> : null}
+            {selectedOrder.status === "in_progress" && selectedOrderIsClaimedByMe ? <section className="mt-4 border-t border-white/[0.08] pt-4"><div className="flex items-center justify-between gap-3"><div><h3 className="text-sm font-semibold text-white/82">交付文件</h3></div></div>{deliveryControls(selectedOrder)}</section> : null}
 
-            {(selectedOrder.status === "delivered" || selectedOrder.status === "completed") && (selectedOrderIsMine || selectedOrderIsClaimedByMe) ? <section className="mt-4 border-t border-white/[0.08] pt-4"><div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold text-white/82">交付结果</h3><span className="text-[11px] text-white/38">{selectedOrder.status === "delivered" ? "等待用户确认" : "已完成"}</span></div>{selectedOrder.comparisonImageUrl ? <a href={selectedOrder.comparisonImageUrl} target="_blank" rel="noreferrer" className="group relative mt-3 block aspect-[16/7] max-h-56 overflow-hidden rounded-xl border border-white/10 bg-black/20"><Image src={selectedOrder.comparisonImageUrl} alt={`${selectedOrder.title}交付对比图`} fill unoptimized sizes="(max-width: 768px) 100vw, 800px" className="object-contain" /><span className="absolute bottom-2 left-2 rounded-md bg-black/55 px-2 py-1 text-[11px] text-white/75">交付对比图</span></a> : null}<div className="mt-3 flex flex-wrap items-center gap-2">{selectedOrderIsMine ? selectedOrder.status === "delivered" ? <><button type="button" onClick={() => void confirmDelivery(selectedOrder.id)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold">确认收货</button><button type="button" onClick={() => { setRevisionFor(revisionFor === selectedOrder.id ? null : selectedOrder.id); setRevisionText(""); }} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">申请修改</button><span className="text-[11px] text-white/38">确认收货后开放 PSD 下载</span></> : <a href={`/api/dispatch/orders/${selectedOrder.id}/source`} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"><Icon name="download" />下载 PSD 源文件</a> : <span className="text-[11px] text-white/48">{selectedOrder.status === "delivered" ? "已提交交付，等待用户确认收货" : "用户已确认收货，订单已完成"}</span>}</div>{selectedOrderIsMine && revisionFor === selectedOrder.id ? <div className="mt-3 rounded-xl border border-white/10 bg-black/15 p-3"><textarea value={revisionText} onChange={(event) => setRevisionText(event.target.value)} rows={3} maxLength={3000} placeholder="描述需要修改的地方…" className="zaomeng-input w-full resize-y rounded-lg px-3 py-2 text-sm" /><div className="mt-2 flex justify-end"><button type="button" onClick={() => void submitRevision(selectedOrder)} className="zaomeng-primary-button rounded-full px-3 py-1.5 text-xs">提交售后工单</button></div></div> : null}</section> : null}
+            {(selectedOrder.status === "delivered" || selectedOrder.status === "completed") && (selectedOrderIsMine || selectedOrderIsClaimedByMe) ? <section className="mt-4 border-t border-white/[0.08] pt-4"><div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold text-white/82">交付结果</h3><span className="text-[11px] text-white/38">{selectedOrder.status === "delivered" ? "等待用户确认" : "已完成"}</span></div>{selectedOrder.comparisonImageUrl ? <a href={selectedOrder.comparisonImageUrl} target="_blank" rel="noreferrer" className="group relative mt-3 block aspect-[16/7] max-h-56 overflow-hidden rounded-xl border border-white/10 bg-black/20"><Image src={selectedOrder.comparisonImageUrl} alt={`${selectedOrder.title}交付对比图`} fill unoptimized sizes="(max-width: 768px) 100vw, 800px" className="object-contain" /><span className="absolute bottom-2 left-2 rounded-md bg-black/55 px-2 py-1 text-[11px] text-white/75">交付对比图</span></a> : null}{selectedOrder.hasSourceFile && selectedOrder.status === "delivered" && <p className="mt-2 text-xs text-white/65">PSD 源文件已交付</p>}<div className="mt-3 flex flex-wrap items-center gap-2">{selectedOrderIsMine ? selectedOrder.status === "delivered" ? <><button type="button" onClick={() => void confirmDelivery(selectedOrder.id)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold">确认收货</button><button type="button" onClick={() => { setRevisionFor(revisionFor === selectedOrder.id ? null : selectedOrder.id); setRevisionText(""); }} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">申请修改</button></> : selectedOrder.hasSourceFile ? <a href={`/api/dispatch/orders/${selectedOrder.id}/source`} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"><Icon name="download" />下载 PSD 源文件</a> : null : <span className="text-[11px] text-white/48">{selectedOrder.status === "delivered" ? "已提交交付，等待用户确认收货" : "用户已确认收货，订单已完成"}</span>}</div>{selectedOrderIsMine && revisionFor === selectedOrder.id ? <div className="mt-3 rounded-xl border border-white/10 bg-black/15 p-3"><textarea value={revisionText} onChange={(event) => setRevisionText(event.target.value)} rows={3} maxLength={3000} placeholder="描述需要修改的地方…" className="zaomeng-input w-full resize-y rounded-lg px-3 py-2 text-sm" /><div className="mt-2 flex justify-end"><button type="button" onClick={() => void submitRevision(selectedOrder)} className="zaomeng-primary-button rounded-full px-3 py-1.5 text-xs">提交售后工单</button></div></div> : null}</section> : null}
 
             {view === "hall" && selectedOrder.status === "pending_assignment" && !selectedOrderIsMine ? <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4"><div><p className="text-sm font-medium text-white/82">自由接单</p><p className="mt-1 text-xs text-white/42">接单后即可开始制作，用户会看到你的画师用户名。</p></div><button type="button" disabled={claimingOrderId === selectedOrder.id} onClick={() => void claimHallOrder(selectedOrder)} className="zaomeng-primary-button shrink-0 rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50">{claimingOrderId === selectedOrder.id ? "接单中…" : "我要接单"}</button></div> : null}
           </section>
@@ -763,7 +762,7 @@ function DispatchPageContent() {
 
         {deliveryOrder ? <div className="fixed inset-0 z-[175] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget && busyOrderId !== deliveryOrder.id) setDeliveryOrderId(null); }}>
           <section role="dialog" aria-modal="true" aria-labelledby="dispatch-delivery-title" className="zaomeng-glass-panel w-full max-w-lg rounded-2xl p-4 sm:p-5">
-            <div className="flex items-start justify-between gap-4"><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[0.17em] text-white/34">SUBMIT DELIVERY</p><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">提交交付 · {deliveryOrder.title}</h2><p className="mt-1 text-xs text-white/42">请同时上传对比图与 PSD，用户确认收货后才能下载源文件。</p></div><button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => setDeliveryOrderId(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button></div>
+            <div className="flex items-start justify-between gap-4"><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[0.17em] text-white/34">SUBMIT DELIVERY</p><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">提交交付 · {deliveryOrder.title}</h2></div><button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => setDeliveryOrderId(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button></div>
             {deliveryControls(deliveryOrder, true)}
           </section>
         </div> : null}

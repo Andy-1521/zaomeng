@@ -18,7 +18,7 @@ function safeMessage(error: unknown) {
 
 function hideSourceFileKey<T extends { sourceFileKey?: unknown }>(order: T) {
   const { sourceFileKey: _sourceFileKey, ...safeOrder } = order;
-  return safeOrder;
+  return { ...safeOrder, hasSourceFile: Boolean(_sourceFileKey) };
 }
 
 export async function GET(request: NextRequest) {
