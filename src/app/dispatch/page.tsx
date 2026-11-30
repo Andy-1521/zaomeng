@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { quoteDiamonds, dispatchPrice, formatDiamonds } from "@/lib/diamondWallet";
+import DiamondIcon from "@/components/DiamondIcon";
 import Navbar from "@/components/Navbar";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { useUser } from "@/contexts/UserContext";
@@ -671,13 +672,13 @@ function DispatchPageContent() {
         </div> : null}
 
         {publishOpen ? <div className="fixed inset-0 z-[170] flex items-center justify-center bg-black/72 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget && !submitting && !uploading) setPublishOpen(false); }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="dispatch-publish-title" aria-label="发布手机壳彩绘需求" className="zaomeng-glass-panel max-h-[min(92vh,900px)] w-full max-w-2xl overflow-y-auto rounded-2xl p-4 sm:p-6">
-            <div className="mb-5 flex items-start justify-between gap-4">
-              <div><h2 id="dispatch-publish-title" className="text-base font-semibold text-white">发布彩绘需求</h2><p className="mt-1 text-xs text-white/40">提供彩绘主图，填写手机壳信息。</p></div>
+          <section role="dialog" aria-modal="true" aria-labelledby="dispatch-publish-title" aria-label="发布手机壳彩绘需求" className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-[22px] border border-white/15 bg-[#0d141e] text-white shadow-2xl">
+            <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[.08] px-5 py-3 sm:px-6">
+              <div><h2 id="dispatch-publish-title" className="text-lg font-semibold tracking-tight text-white">发布彩绘需求</h2></div>
               <button type="button" aria-label="关闭发布需求窗口" onClick={() => setPublishOpen(false)} disabled={submitting || uploading} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 transition hover:bg-white/[0.1] hover:text-white disabled:opacity-40">×</button>
             </div>
 
-            <div className="space-y-4">
+            <div className="min-h-0 overflow-y-auto px-5 py-4 sm:px-6">
               <div className="space-y-4">
                 <label className="block">
                   <span className="mb-1.5 block text-xs font-medium text-white/60">彩绘图案名称</span>
@@ -690,7 +691,7 @@ function DispatchPageContent() {
                     <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg"><Image src={form.sourceImageUrl} alt="彩绘主图预览" fill unoptimized sizes="64px" className="object-cover" /></div>
                     <span className="min-w-0 flex-1 truncate text-xs text-white/70">{form.sourceImageName || "已上传主图"}</span>
                     <button type="button" onClick={() => setForm((value) => ({ ...value, sourceImageUrl: "", sourceImageName: "" }))} className="zaomeng-ghost-button rounded-full px-3 py-1.5 text-xs">移除</button>
-                  </div> : <button type="button" onClick={() => mainImageRef.current?.click()} disabled={uploading} className="flex min-h-32 w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-white/16 bg-white/[0.025] text-white/42 transition hover:border-cyan-200/30 hover:bg-white/[0.04] hover:text-white/70 disabled:opacity-50"><Icon name="image" /><span className="text-xs">点击上传彩绘主图</span></button>}
+                  </div> : <button type="button" onClick={() => mainImageRef.current?.click()} disabled={uploading} className="flex min-h-20 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-white/16 bg-white/[0.025] text-white/42 transition hover:border-cyan-200/30 hover:bg-white/[0.04] hover:text-white/70 disabled:opacity-50"><Icon name="image" /><span className="text-sm">{uploading ? "正在上传…" : "上传彩绘主图"}</span></button>}
                   <input ref={mainImageRef} type="file" accept="image/*" className="hidden" onChange={uploadMainImage} />
                 </div>
 
@@ -701,16 +702,16 @@ function DispatchPageContent() {
                     </select>
                   </label>
                   <fieldset><legend className="mb-1.5 text-xs font-medium text-white/60">期望交付</legend><div className="grid grid-cols-3 gap-1.5">
-                    {[24, 9, 3].map((hours) => <button key={hours} type="button" aria-label={`${hours}小时内交付`} onClick={() => setForm((value) => ({ ...value, deliveryHours: hours }))} className={`flex min-h-11 items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs transition ${form.deliveryHours === hours ? "border-cyan-200/26 bg-cyan-300/10 text-cyan-50" : "border-white/10 bg-white/[0.035] text-white/50 hover:bg-white/[0.07]"}`}><Icon name="clock" />{hours}h · {formatDiamonds(dispatchPrice(hours))} 钻</button>)}
+                    {[24, 9, 3].map((hours) => <button key={hours} type="button" aria-pressed={form.deliveryHours === hours} aria-label={`${hours}小时内交付`} onClick={() => setForm((value) => ({ ...value, deliveryHours: hours }))} className={`flex min-h-10 items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs transition ${form.deliveryHours === hours ? "border-cyan-200/26 bg-cyan-300/10 text-cyan-50" : "border-white/10 bg-white/[0.035] text-white/50 hover:bg-white/[0.07]"}`}>{hours} 小时</button>)}
                   </div></fieldset>
                 </div>
                 {form.material === "自定义" ? <label className="block"><span className="mb-1.5 block text-xs font-medium text-white/60">自定义材质</span><input value={form.customMaterial} onChange={(event) => setForm((value) => ({ ...value, customMaterial: event.target.value }))} maxLength={60} placeholder="请填写手机壳材质" className="zaomeng-input w-full rounded-xl px-3 py-2.5 text-sm" /></label> : null}
 
-                <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3">
+                <div className="border-t border-white/[0.08] pt-3">
                   <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-white/75"><input type="checkbox" checked={form.hollow} onChange={(event) => setForm((value) => ({ ...value, hollow: event.target.checked }))} className="h-4 w-4 accent-cyan-200" /><span>镂空</span></label>
                   {form.hollow ? <div className="mt-3">
                     <div className="relative">
-                      <textarea value={form.hollowDetails} onChange={(event) => setForm((value) => ({ ...value, hollowDetails: event.target.value }))} rows={4} maxLength={800} placeholder="填写需要镂空的位置，例如摄像头孔、按键位…" className="zaomeng-input w-full resize-y rounded-xl px-3 pb-11 pt-3 text-sm" />
+                      <textarea value={form.hollowDetails} onChange={(event) => setForm((value) => ({ ...value, hollowDetails: event.target.value }))} rows={2} maxLength={800} placeholder="填写需要镂空的位置，例如摄像头孔、按键位…" className="zaomeng-input w-full resize-y rounded-xl px-3 pb-11 pt-3 text-sm" />
                       <div className="absolute bottom-2.5 right-2.5 flex items-center gap-2">
                         <span className="text-[10px] text-white/28">{form.hollowDetails.length}/800</span>
                         <button type="button" title="上传镂空位置参考图" aria-label="上传镂空位置参考图" disabled={uploading} onClick={() => hollowFileRef.current?.click()} className="grid h-8 w-8 place-items-center rounded-lg border border-white/10 bg-white/[0.06] text-white/56 transition hover:bg-white/[0.12] hover:text-white disabled:opacity-50"><Icon name="upload" /></button>
@@ -722,7 +723,7 @@ function DispatchPageContent() {
                 </div>
 
                 <label className="block"><span className="mb-1.5 block text-xs font-medium text-white/60">备注 <span className="font-normal text-white/30">（选填）</span></span>
-                  <div className="relative"><textarea value={form.note} onChange={(event) => setForm((value) => ({ ...value, note: event.target.value }))} rows={4} maxLength={2000} placeholder="补充绘制细节、颜色或其他要求…" className="zaomeng-input w-full resize-y rounded-xl px-3 pb-11 pt-3 text-sm" />
+                  <div className="relative"><textarea value={form.note} onChange={(event) => setForm((value) => ({ ...value, note: event.target.value }))} rows={2} maxLength={2000} placeholder="补充绘制细节、颜色或其他要求…" className="zaomeng-input w-full resize-y rounded-xl px-3 pb-11 pt-3 text-sm" />
                     <div className="absolute bottom-2.5 right-2.5 flex items-center gap-2"><span className="text-[10px] text-white/28">{form.note.length}/2000</span><button type="button" title="上传备注附件" aria-label="上传备注附件" disabled={uploading} onClick={() => noteFileRef.current?.click()} className="grid h-8 w-8 place-items-center rounded-lg border border-white/10 bg-white/[0.06] text-white/56 transition hover:bg-white/[0.12] hover:text-white disabled:opacity-50"><Icon name="upload" /></button></div>
                     <input ref={noteFileRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => void uploadImageGroup(event, "note")} />
                   </div>
@@ -732,9 +733,9 @@ function DispatchPageContent() {
 
             </div>
 
-            <div className="mt-5 flex flex-col-reverse gap-2 border-t border-white/[0.08] pt-4 sm:flex-row sm:justify-end">
+            <div className="flex shrink-0 items-center justify-end gap-3 border-t border-white/[.08] bg-[#101923] px-5 py-3 sm:px-6">
               <button type="button" onClick={() => setPublishOpen(false)} disabled={submitting || uploading} className="zaomeng-ghost-button rounded-full px-4 py-2.5 text-sm disabled:opacity-40">取消</button>
-              <button type="button" onClick={() => void submitOrder()} disabled={submitting || uploading} className="zaomeng-primary-button rounded-full px-5 py-2.5 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-45">{submitting ? "提交中…" : `实付 ${formatDiamonds(quote.payable)} 钻 · 提交`}</button>
+              <button type="button" onClick={() => void submitOrder()} disabled={submitting || uploading} title={`确认发布，实付 ${formatDiamonds(quote.payable)} 钻`} aria-label={`确认发布，实付 ${formatDiamonds(quote.payable)} 钻`} className="inline-flex min-w-24 items-center justify-center gap-2 rounded-full border border-cyan-200/30 bg-cyan-100/10 px-5 py-2.5 text-sm font-semibold tabular-nums text-cyan-50 transition hover:bg-cyan-100/20 disabled:opacity-45">{submitting ? "提交中…" : <><DiamondIcon className="h-4 w-4" />{formatDiamonds(quote.payable)}</>}</button>
             </div>
           </section>
         </div> : null}
