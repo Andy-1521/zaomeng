@@ -80,6 +80,10 @@ function MaterialPicker({ value, customMaterial, onSelect, onCustomChange }: {
   </div>;
 }
 
+type DeliveryKind = "comparison" | "psd";
+type DeliveryFile = { name: string; status: "uploading" | "ready" | "error"; value?: string; error?: string };
+type DeliveryDraft = Partial<Record<DeliveryKind, DeliveryFile>>;
+
 type DispatchOrder = {
   id: string;
   orderNumber: string;
@@ -164,9 +168,10 @@ function DispatchPageContent() {
   const [claimingOrderId, setClaimingOrderId] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const serverClockOffsetRef = useRef(0);
-  const [comparisonUrls, setComparisonUrls] = useState<Record<string, string>>({});
-  const [sourceFileKeys, setSourceFileKeys] = useState<Record<string, string>>({});
+  const [deliveryDrafts, setDeliveryDrafts] = useState<Record<string, DeliveryDraft>>({});
+  const [deliveryErrors, setDeliveryErrors] = useState<Record<string, string>>({});
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [sendingDelivery, setSendingDelivery] = useState(false);
   const [form, setForm] = useState({
     title: "",
     sourceImageUrl: "",
@@ -183,8 +188,6 @@ function DispatchPageContent() {
   const mainImageRef = useRef<HTMLInputElement | null>(null);
   const hollowFileRef = useRef<HTMLInputElement | null>(null);
   const noteFileRef = useRef<HTMLInputElement | null>(null);
-  const comparisonRefs = useRef<Record<string, HTMLInputElement | null>>({});
-  const psdRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const selectedOrder = orders.find((order) => order.id === selectedOrderId) || null;
   const linkedOrder = searchParams.get("order");
   useEffect(() => { setSelectedOrderId(linkedOrder); }, [linkedOrder]);
@@ -496,59 +499,50 @@ function DispatchPageContent() {
     }
   };
 
-  const uploadHallComparison = async (order: DispatchOrder, event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    if (!file.type.startsWith("image/") || file.size > 15 * 1024 * 1024) {
-      showToast("对比图仅支持 15MB 内图片", "error");
-      return;
+  async function uploadDeliveryFile(order: DispatchOrder, kind: DeliveryKind, event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file || busyOrderId) return;
+    const isImage = kind === "comparison";
+    const label = isImage ? "对比图" : "PSD";
+    function updateFile(state: DeliveryFile) {
+      setDeliveryDrafts(current => ({ ...current, [order.id]: { ...current[order.id], [kind]: state } }));
     }
     setBusyOrderId(order.id);
+    setDeliveryErrors(current => ({ ...current, [order.id]: "" }));
+    updateFile({ status: "uploading", name: file.name });
     try {
+      if (isImage && (!file.type.startsWith("image/") || !file.size || file.size > 15 * 1024 * 1024)) throw new Error("请选择 15 MB 内的图片");
+      if (!isImage && (!file.name.toLowerCase().endsWith(".psd") || !file.size || file.size > 120 * 1024 * 1024)) throw new Error("请选择 120 MB 内的 PSD 文件");
       const body = new FormData();
       body.append("file", file);
-      body.append("folder", "dispatch-comparisons");
-      body.append("createMaterial", "false");
-      body.append("originalFileName", file.name);
-      const response = await fetch("/api/upload/file", { method: "POST", credentials: "include", body });
-      const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: { url?: string } };
-      if (!response.ok || !result.success || !result.data?.url) throw new Error(result.message || "对比图上传失败");
-      setComparisonUrls((current) => ({ ...current, [order.id]: result.data?.url || "" }));
-      showToast("对比图已上传", "success");
+      if (isImage) {
+        body.append("folder", "dispatch-comparisons");
+        body.append("createMaterial", "false");
+        body.append("originalFileName", file.name);
+      } else {
+        body.append("orderId", order.id);
+      }
+      const path = isImage ? "/api/upload/file" : `/api/dispatch/orders/${order.id}/source-file`;
+      const response = await fetch(path, { method: "POST", credentials: "include", body });
+      const result = await response.json().catch(() => ({}));
+      const value = isImage ? result.data?.url : result.data?.key;
+      if (!response.ok || !result.success || !value) {
+        throw new Error(response.status === 413 ? "文件超过服务器上传限制" : result.message || label + "上传失败");
+      }
+      updateFile({ name: file.name, status: "ready", value });
     } catch (error) {
-      showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "对比图上传失败"), "error");
+      updateFile({ name: file.name, status: "error", error: toUserFacingErrorMessage(error instanceof Error ? error.message : "", label + "上传失败，请重试") });
     } finally {
       setBusyOrderId(null);
     }
-  };
-
-  const uploadHallSourceFile = async (order: DispatchOrder, event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    if (!file.name.toLowerCase().endsWith(".psd") || file.size > 120 * 1024 * 1024) {
-      showToast("请选择 120MB 内的 PSD 文件", "error");
-      return;
-    }
-    setBusyOrderId(order.id);
-    try {
-      const body = new FormData();
-      body.append("file", file);
-      body.append("orderId", order.id);
-      const response = await fetch(`/api/dispatch/orders/${order.id}/source-file`, { method: "POST", credentials: "include", body });
-      const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: { key?: string } };
-      if (!response.ok || !result.success || !result.data?.key) throw new Error(result.message || "PSD 上传失败");
-      setSourceFileKeys((current) => ({ ...current, [order.id]: result.data?.key || "" }));
-      showToast("PSD 源文件已上传", "success");
-    } catch (error) {
-      showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "PSD 上传失败"), "error");
-    } finally {
-      setBusyOrderId(null);
-    }
-  };
+  }
 
   const submitHallDelivery = async (order: DispatchOrder) => {
+    const draft = deliveryDrafts[order.id];
+    if (busyOrderId || !draft?.comparison?.value || !draft.psd?.value) return;
+    setSendingDelivery(true);
+    setDeliveryErrors(current => ({ ...current, [order.id]: "" }));
     setBusyOrderId(order.id);
     try {
       const response = await fetch(`/api/dispatch/orders/${order.id}/deliver`, {
@@ -556,21 +550,63 @@ function DispatchPageContent() {
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          comparisonImageUrl: comparisonUrls[order.id] || order.comparisonImageUrl,
-          sourceFileKey: sourceFileKeys[order.id] || "",
+          comparisonImageUrl: draft.comparison.value,
+          sourceFileKey: draft.psd.value,
         }),
       });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
       if (!response.ok || !result.success) throw new Error(result.message || "提交交付失败");
+      setDeliveryOrderId(null);
+      setDeliveryDrafts(current => {
+        const next = { ...current };
+        delete next[order.id];
+        return next;
+      });
       refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
-      showToast("交付已提交", "success");
+      showToast("交付已提交，等待用户确认", "success");
     } catch (error) {
-      showToast(error instanceof Error ? error.message : "提交交付失败", "error");
+      setDeliveryErrors(current => ({ ...current, [order.id]: toUserFacingErrorMessage(error instanceof Error ? error.message : "", "提交交付失败，请重试") }));
     } finally {
+      setSendingDelivery(false);
       setBusyOrderId(null);
     }
   };
+
+  function deliveryControls(order: DispatchOrder, showCancel = false) {
+    const draft = deliveryDrafts[order.id] || {};
+    const busy = busyOrderId !== null;
+    const ready = Boolean(draft.comparison?.value && draft.psd?.value);
+    const pending = draft.comparison?.value ? "请上传 PSD 源文件" : draft.psd?.value ? "请上传交付对比图" : "需要对比图和 PSD 源文件";
+    return <>
+      <div className="mt-4 grid gap-2 sm:grid-cols-2">
+        {(["comparison", "psd"] as const).map(kind => {
+          const asset = draft[kind];
+          const image = kind === "comparison";
+          const title = image ? "交付对比图" : "PSD 源文件";
+          return <div key={kind} className="min-w-0">
+            <label className="relative flex min-h-24 cursor-pointer items-center gap-3 rounded-xl border border-dashed border-white/18 bg-white/[.035] px-3 text-white/75 transition hover:border-violet-300/50 focus-within:ring-2 focus-within:ring-violet-300">
+              <input type="file" accept={image ? "image/*" : ".psd,application/octet-stream"} aria-label={"上传" + title} disabled={busy}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-wait" onChange={event => void uploadDeliveryFile(order, kind, event)} />
+              {image && asset?.value ? <Image src={asset.value} alt="已上传对比图预览" width={56} height={56} unoptimized className="h-14 w-14 shrink-0 rounded-lg bg-black/20 object-contain" /> :
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white/[.05]"><Icon name={image ? "image" : "upload"} /></span>}
+              <span className="min-w-0"><strong className="block text-xs font-medium">{title}</strong>
+                <span className="mt-1 block truncate text-xs text-white/65" title={asset?.name}>{asset?.name || (image ? "选择图片 · 最大 15 MB" : "选择文件 · 最大 120 MB")}</span>
+                {asset && <span role="status" className="mt-1 block text-[11px] text-violet-200">{asset.status === "ready" ? "已上传 · 点击更换" : asset.status === "uploading" ? "正在上传…" : "点击重新选择"}</span>}
+              </span>
+            </label>
+            {asset?.error && <p role="alert" className="mt-1.5 text-xs text-rose-200">{asset.error}</p>}
+          </div>;
+        })}
+      </div>
+      {deliveryErrors[order.id] && <p role="alert" className="mt-3 text-xs text-rose-200">{deliveryErrors[order.id]}</p>}
+      <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+        <span role="status" className="mr-auto text-xs text-white/60">{ready ? "两份文件已就绪" : pending}</span>
+        {showCancel && <button type="button" disabled={busy} onClick={() => setDeliveryOrderId(null)} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">取消</button>}
+        <button type="button" disabled={busy || !ready} onClick={() => void submitHallDelivery(order)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40">{sendingDelivery && busyOrderId === order.id ? "提交中…" : "提交交付"}</button>
+      </div>
+    </>;
+  }
 
   const changeView = (nextView: DispatchView) => {
     const params = new URLSearchParams(window.location.search);
@@ -717,7 +753,7 @@ function DispatchPageContent() {
               </div>
             </div>
 
-            {selectedOrder.status === "in_progress" && selectedOrderIsClaimedByMe ? <section className="mt-4 border-t border-white/[0.08] pt-4"><div className="flex items-center justify-between gap-3"><div><h3 className="text-sm font-semibold text-white/82">交付文件</h3><p className="mt-1 text-xs text-white/42">上传对比图和 PSD 源文件后提交交付。</p></div><span className="text-[11px] text-white/38">用户确认前不开放源文件</span></div><div className="mt-3 grid gap-2 sm:grid-cols-2"><div><input ref={(node) => { comparisonRefs.current[selectedOrder.id] = node; }} type="file" accept="image/*" className="hidden" onChange={(event) => void uploadHallComparison(selectedOrder, event)} /><button type="button" disabled={busyOrderId === selectedOrder.id} onClick={() => comparisonRefs.current[selectedOrder.id]?.click()} className="flex min-h-20 w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-white/14 bg-white/[0.025] px-3 text-xs text-white/58 transition hover:bg-white/[0.05] disabled:opacity-50"><Icon name="image" />{comparisonUrls[selectedOrder.id] ? "对比图已上传" : "上传交付对比图"}</button></div><div><input ref={(node) => { psdRefs.current[selectedOrder.id] = node; }} type="file" accept=".psd,application/octet-stream" className="hidden" onChange={(event) => void uploadHallSourceFile(selectedOrder, event)} /><button type="button" disabled={busyOrderId === selectedOrder.id} onClick={() => psdRefs.current[selectedOrder.id]?.click()} className="flex min-h-20 w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-white/14 bg-white/[0.025] px-3 text-xs text-white/58 transition hover:bg-white/[0.05] disabled:opacity-50"><Icon name="upload" />{sourceFileKeys[selectedOrder.id] ? "PSD 已上传" : "上传 PSD 源文件"}</button></div></div><div className="mt-3 flex justify-end"><button type="button" disabled={busyOrderId === selectedOrder.id || !comparisonUrls[selectedOrder.id] || !sourceFileKeys[selectedOrder.id]} onClick={() => void submitHallDelivery(selectedOrder)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40">{busyOrderId === selectedOrder.id ? "提交中…" : "提交交付"}</button></div></section> : null}
+            {selectedOrder.status === "in_progress" && selectedOrderIsClaimedByMe ? <section className="mt-4 border-t border-white/[0.08] pt-4"><div className="flex items-center justify-between gap-3"><div><h3 className="text-sm font-semibold text-white/82">交付文件</h3><p className="mt-1 text-xs text-white/42">上传对比图和 PSD 源文件后提交交付。</p></div><span className="text-[11px] text-white/38">用户确认前不开放源文件</span></div>{deliveryControls(selectedOrder)}</section> : null}
 
             {(selectedOrder.status === "delivered" || selectedOrder.status === "completed") && (selectedOrderIsMine || selectedOrderIsClaimedByMe) ? <section className="mt-4 border-t border-white/[0.08] pt-4"><div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold text-white/82">交付结果</h3><span className="text-[11px] text-white/38">{selectedOrder.status === "delivered" ? "等待用户确认" : "已完成"}</span></div>{selectedOrder.comparisonImageUrl ? <a href={selectedOrder.comparisonImageUrl} target="_blank" rel="noreferrer" className="group relative mt-3 block aspect-[16/7] max-h-56 overflow-hidden rounded-xl border border-white/10 bg-black/20"><Image src={selectedOrder.comparisonImageUrl} alt={`${selectedOrder.title}交付对比图`} fill unoptimized sizes="(max-width: 768px) 100vw, 800px" className="object-contain" /><span className="absolute bottom-2 left-2 rounded-md bg-black/55 px-2 py-1 text-[11px] text-white/75">交付对比图</span></a> : null}<div className="mt-3 flex flex-wrap items-center gap-2">{selectedOrderIsMine ? selectedOrder.status === "delivered" ? <><button type="button" onClick={() => void confirmDelivery(selectedOrder.id)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold">确认收货</button><button type="button" onClick={() => { setRevisionFor(revisionFor === selectedOrder.id ? null : selectedOrder.id); setRevisionText(""); }} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">申请修改</button><span className="text-[11px] text-white/38">确认收货后开放 PSD 下载</span></> : <a href={`/api/dispatch/orders/${selectedOrder.id}/source`} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"><Icon name="download" />下载 PSD 源文件</a> : <span className="text-[11px] text-white/48">{selectedOrder.status === "delivered" ? "已提交交付，等待用户确认收货" : "用户已确认收货，订单已完成"}</span>}</div>{selectedOrderIsMine && revisionFor === selectedOrder.id ? <div className="mt-3 rounded-xl border border-white/10 bg-black/15 p-3"><textarea value={revisionText} onChange={(event) => setRevisionText(event.target.value)} rows={3} maxLength={3000} placeholder="描述需要修改的地方…" className="zaomeng-input w-full resize-y rounded-lg px-3 py-2 text-sm" /><div className="mt-2 flex justify-end"><button type="button" onClick={() => void submitRevision(selectedOrder)} className="zaomeng-primary-button rounded-full px-3 py-1.5 text-xs">提交售后工单</button></div></div> : null}</section> : null}
 
@@ -728,11 +764,7 @@ function DispatchPageContent() {
         {deliveryOrder ? <div className="fixed inset-0 z-[175] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget && busyOrderId !== deliveryOrder.id) setDeliveryOrderId(null); }}>
           <section role="dialog" aria-modal="true" aria-labelledby="dispatch-delivery-title" className="zaomeng-glass-panel w-full max-w-lg rounded-2xl p-4 sm:p-5">
             <div className="flex items-start justify-between gap-4"><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[0.17em] text-white/34">SUBMIT DELIVERY</p><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">提交交付 · {deliveryOrder.title}</h2><p className="mt-1 text-xs text-white/42">请同时上传对比图与 PSD，用户确认收货后才能下载源文件。</p></div><button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => setDeliveryOrderId(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button></div>
-            <div className="mt-4 grid gap-2 sm:grid-cols-2">
-              <div><input ref={(node) => { comparisonRefs.current[deliveryOrder.id] = node; }} type="file" accept="image/*" className="hidden" onChange={(event) => void uploadHallComparison(deliveryOrder, event)} /><button type="button" disabled={busyOrderId === deliveryOrder.id} onClick={() => comparisonRefs.current[deliveryOrder.id]?.click()} className="flex min-h-24 w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-white/14 bg-white/[0.025] px-3 text-xs text-white/58 transition hover:bg-white/[0.05] disabled:opacity-50"><Icon name="image" />{comparisonUrls[deliveryOrder.id] ? "对比图已上传" : "上传交付对比图"}</button></div>
-              <div><input ref={(node) => { psdRefs.current[deliveryOrder.id] = node; }} type="file" accept=".psd,application/octet-stream" className="hidden" onChange={(event) => void uploadHallSourceFile(deliveryOrder, event)} /><button type="button" disabled={busyOrderId === deliveryOrder.id} onClick={() => psdRefs.current[deliveryOrder.id]?.click()} className="flex min-h-24 w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-white/14 bg-white/[0.025] px-3 text-xs text-white/58 transition hover:bg-white/[0.05] disabled:opacity-50"><Icon name="upload" />{sourceFileKeys[deliveryOrder.id] ? "PSD 已上传" : "上传 PSD 源文件"}</button></div>
-            </div>
-            <div className="mt-4 flex justify-end gap-2"><button type="button" disabled={busyOrderId === deliveryOrder.id} onClick={() => setDeliveryOrderId(null)} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">取消</button><button type="button" disabled={busyOrderId === deliveryOrder.id || !comparisonUrls[deliveryOrder.id] || !sourceFileKeys[deliveryOrder.id]} onClick={() => void submitHallDelivery(deliveryOrder)} className="zaomeng-primary-button min-w-28 rounded-full px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40">{busyOrderId === deliveryOrder.id ? "提交中…" : "提交交付"}</button></div>
+            {deliveryControls(deliveryOrder, true)}
           </section>
         </div> : null}
 
