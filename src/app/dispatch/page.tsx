@@ -18,9 +18,14 @@ import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { getDispatchCardContentClassName, getDispatchCardDeliveryActionClassName, getDispatchCardHallClaimActionClassName, getDispatchOrderListClassName } from "@/lib/dispatchCardDeliveryActionClassName";
 type DispatchAttachment = { name: string; url: string; size: number };
 
-const DISPATCH_MATERIALS = ["菲林壳", "液态硅胶硅胶壳", "透明壳", "天生眼手机壳", "肤感镜面全屏的", "金属漆仿原水凝壳", "自定义"];
+const DISPATCH_MATERIALS = ["菲林壳", "液态硅胶硅胶壳", "透明壳", "天生眼手机壳", "肤感镜面全屏的", "金属漆仿原水凝壳"];
 
-function MaterialPicker({ value, onSelect }: { value: string; onSelect: (value: string) => void }) {
+function MaterialPicker({ value, customMaterial, onSelect, onCustomChange }: {
+  value: string;
+  customMaterial: string;
+  onSelect: (value: string) => void;
+  onCustomChange: (name: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -47,7 +52,7 @@ function MaterialPicker({ value, onSelect }: { value: string; onSelect: (value: 
     <button ref={trigger} id="dispatch-material" type="button" aria-expanded={open} aria-controls={open ? "dispatch-material-options" : undefined}
       onClick={() => setOpen(!open)}
       className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-white/15 bg-white/[.035] px-3 py-2 text-sm hover:border-white/30 focus-visible:outline-cyan-200 aria-expanded:border-cyan-200/45">
-      <span className={value ? "text-white/90" : "text-white/55"}>{value || "请选择材质"}</span>
+      <span className={`min-w-0 truncate ${value ? "text-white/90" : "text-white/55"}`}>{value === "自定义" ? customMaterial.trim() || "自定义" : value || "请选择材质"}</span>
       <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={`h-4 w-4 text-white/50 transition-transform ${open ? "rotate-180" : ""}`}><path d="m4 6 4 4 4-4" /></svg>
     </button>
     {open && <div role="group" aria-label="选择手机壳材质" id="dispatch-material-options"
@@ -61,6 +66,16 @@ function MaterialPicker({ value, onSelect }: { value: string; onSelect: (value: 
           {material}{material === value && <span aria-hidden="true">✓</span>}
         </button>
       )}
+      <input type="text" aria-label="自定义材质" placeholder="自定义" value={customMaterial} maxLength={60}
+        onFocus={() => onSelect("自定义")} onChange={(event) => onCustomChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+            event.preventDefault();
+            trigger.current?.focus();
+            setOpen(false);
+          }
+        }}
+        className="col-span-2 min-h-9 w-full min-w-0 rounded-md border border-transparent bg-transparent px-2.5 py-2 text-xs text-cyan-100 placeholder:text-white/80 hover:bg-white/[.08] focus:border-cyan-200/35 focus:bg-cyan-200/[.06] focus:outline-none focus:placeholder:text-white/45" />
     </div>}
   </div>;
 }
@@ -741,14 +756,15 @@ function DispatchPageContent() {
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <MaterialPicker value={form.material} onSelect={(material) => setForm((current) =>
+                  <MaterialPicker value={form.material} customMaterial={form.customMaterial}
+                    onCustomChange={(customMaterial) => setForm((current) => ({ ...current, customMaterial }))}
+                    onSelect={(material) => setForm((current) =>
                     current.material === material ? current : { ...current, material, customMaterial: "" }
                   )} />
                   <fieldset><legend className="mb-1.5 text-xs font-medium text-white/60">期望交付</legend><div className="grid grid-cols-3 gap-1.5">
                     {[24, 9, 3].map((hours) => <button key={hours} type="button" aria-pressed={form.deliveryHours === hours} aria-label={`${hours}小时内交付`} onClick={() => setForm((value) => ({ ...value, deliveryHours: hours }))} className={`flex min-h-10 items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs transition ${form.deliveryHours === hours ? "border-cyan-200/26 bg-cyan-300/10 text-cyan-50" : "border-white/10 bg-white/[0.035] text-white/50 hover:bg-white/[0.07]"}`}>{hours} 小时</button>)}
                   </div></fieldset>
                 </div>
-                {form.material === "自定义" ? <label className="block"><span className="mb-1.5 block text-xs font-medium text-white/60">自定义材质</span><input value={form.customMaterial} onChange={(event) => setForm((value) => ({ ...value, customMaterial: event.target.value }))} maxLength={60} placeholder="请填写手机壳材质" className="zaomeng-input w-full rounded-xl px-3 py-2.5 text-sm" /></label> : null}
 
                 <div className="border-t border-white/[0.08] pt-3">
                   <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-white/75"><input type="checkbox" checked={form.hollow} onChange={(event) => setForm((value) => ({ ...value, hollow: event.target.checked }))} className="h-4 w-4 accent-cyan-200" /><span>镂空</span></label>
