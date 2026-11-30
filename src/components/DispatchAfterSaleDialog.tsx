@@ -33,6 +33,8 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
   const history = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
   const picker = useRef<HTMLInputElement>(null);
+  const dragDepth = useRef(0);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   const busy = useRef(false);
   const loadSequence = useRef(0);
   const retry = useRef({ payload: "", id: "" });
@@ -130,12 +132,38 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
   }
 
   return <dialog ref={dialog} aria-labelledby="dispatch-after-sale-title"
+    onDragEnter={event => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      dragDepth.current++;
+      setDraggingFiles(true);
+    }}
+    onDragLeave={() => {
+      dragDepth.current = Math.max(0, dragDepth.current - 1);
+      if (!dragDepth.current) setDraggingFiles(false);
+    }}
+    onDragOver={event => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = thread?.canSend && !busy.current ? "copy" : "none";
+    }}
+    onDrop={event => {
+      dragDepth.current = 0;
+      setDraggingFiles(false);
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      if (thread?.canSend) void addFiles(Array.from(event.dataTransfer.files));
+    }}
     onCancel={event => { event.preventDefault(); if (!busy.current) close(); }}
     onClick={event => { if (event.target === dialog.current && !busy.current) {
       const rect = dialog.current.getBoundingClientRect();
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) close();
     } }}
     className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_1.5rem)] max-w-[34rem] overflow-hidden rounded-2xl border border-white/15 bg-[#101522] p-0 text-white shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm">
+    {draggingFiles && thread?.canSend && !action &&
+      <div className="pointer-events-none absolute inset-1 z-10 grid place-items-center rounded-xl border-2 border-dashed border-indigo-300 bg-[#101522]/90 text-sm font-medium text-indigo-100">
+        松开即可添加图片
+      </div>}
     <div className="flex max-h-[90dvh] flex-col">
       <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-5 py-4">
         <Image src={order.sourceImageUrl} alt="" width={44} height={44} unoptimized className="h-11 w-11 rounded-lg border border-white/10 object-cover" />
@@ -172,7 +200,7 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
         <label htmlFor="dispatch-message-text" className={inChat ? "sr-only" : "text-xs text-white/70"}>{inChat ? "消息" : "问题描述"}</label>
         <textarea id="dispatch-message-text" value={text} disabled={action === "send"} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
           onPaste={e => { const images = Array.from(e.clipboardData.files); if (images.length) { e.preventDefault(); void addFiles(images); } }}
-          maxLength={3000} placeholder={inChat ? "写消息，或粘贴图片…" : "描述交付图中需要处理的地方，可粘贴图片…"}
+          maxLength={3000} placeholder={inChat ? "写消息，或拖入、粘贴图片…" : "描述需要处理的地方，可拖入或粘贴图片…"}
           className="zaomeng-input block w-full resize-none rounded-lg px-3 py-2 text-sm leading-6" />
         {!!files.length && <div className="flex gap-2">{files.map((f, i) => <div key={i} className="relative">
           <Image src={f.url} alt={f.name} width={52} height={52} unoptimized className="h-13 w-13 rounded-md object-cover" />
