@@ -9,6 +9,9 @@ import { userManager } from "@/storage/database";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { canClaimDispatchOrders } from "@/lib/dispatchPermissions";
 
+import { isAfterSaleDelivery } from "@/lib/dispatchAfterSale";
+import { canDeliverDispatchOrder } from "@/lib/dispatchTransitions";
+
 const MAX_PSD_BYTES = 120 * 1024 * 1024;
 
 function isDatabaseUnavailable(error: unknown) {
@@ -44,7 +47,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       username = previewUser?.username || username;
       order = (await listPreviewDispatchOrders())?.find((item) => item.id === id) || null;
     }
-    if (!order || order.status !== "in_progress" || !order.designerName || (order.designerUserId ? order.designerUserId !== actor.id : order.designerName !== username)) {
+    if (!order || !canDeliverDispatchOrder(order, { id: actor.id, username }, await isAfterSaleDelivery(order, actorRole.preview))) {
       return NextResponse.json({ success: false, message: "只有接单设计师可以上传源文件" }, { status: 403 });
     }
 

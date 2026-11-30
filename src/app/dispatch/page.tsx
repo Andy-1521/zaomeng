@@ -799,6 +799,8 @@ function DispatchPageContent() {
                     (selectedOrderIsClaimedByMe && selectedOrder.status === "delivered" ? "等待买家确认收货" : "已交付效果图")}
                 </p>
                 <div className="ml-auto flex gap-2">
+                  {selectedOrder.hasAfterSale && selectedOrder.status === "delivered" && selectedOrderIsClaimedByMe &&
+                    <button type="button" onClick={() => { setSelectedOrderId(null); setDeliveryOrderId(selectedOrder.id); }} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold">提交修订稿</button>}
                   {(selectedOrder.hasAfterSale || (selectedOrderIsMine && selectedOrder.status === "delivered")) && chatAction(selectedOrder)}
                   {selectedOrderIsMine && selectedOrder.status === "delivered" &&
                     <button type="button" disabled={Boolean(confirmingId)} onClick={() => void confirmDelivery(selectedOrder.id)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold">确认收货</button>}

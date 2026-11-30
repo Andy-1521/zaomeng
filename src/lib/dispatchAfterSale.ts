@@ -26,6 +26,10 @@ export async function getOrdersWithAfterSale(orders: Order[], preview = false) {
   return new Set<string>(rows.map(row => row.id));
 }
 
+export async function isAfterSaleDelivery(order: Order & { status: string }, preview = false) {
+  return order.status === "delivered" && (await getOrdersWithAfterSale([order], preview)).has(order.id);
+}
+
 type Event = {
   id: string;
   orderId: string;

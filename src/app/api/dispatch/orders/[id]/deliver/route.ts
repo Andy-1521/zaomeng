@@ -4,6 +4,7 @@ import { getDispatchActor } from "@/lib/dispatchActor";
 import { canClaimDispatchOrders } from "@/lib/dispatchPermissions";
 import { assertAliyunOSSObjectExists, getAliyunOSSKeyFromUrl } from "@/lib/aliyunOSS";
 import { isValidDispatchDeliverySubmission } from "@/lib/dispatchDelivery";
+import { isAfterSaleDelivery } from "@/lib/dispatchAfterSale";
 import { canDeliverDispatchOrder } from "@/lib/dispatchTransitions";
 import { readDevPreviewUserById } from "@/lib/devPreviewUser";
 import { isLocalDispatchPreviewRequest, listPreviewDispatchOrders, updatePreviewDispatchOrder } from "@/lib/localPreviewDispatchOrders";
@@ -57,11 +58,12 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     const current = await dispatchOrderManager.getById(id);
     if (!current) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
     const username = await getUsername(actor.id, request, actor.username);
-    if (!canDeliverDispatchOrder(current, { id: actor.id, username })) {
+    const revision = await isAfterSaleDelivery(current);
+    if (!canDeliverDispatchOrder(current, { id: actor.id, username }, revision)) {
       return NextResponse.json({ success: false, message: "只有接单设计师可以提交交付" }, { status: 403 });
     }
     await Promise.all(fileKeys.map(key => assertAliyunOSSObjectExists(key)));
-    const data = await dispatchOrderManager.deliver(id, actor.id, username, delivery);
+    const data = await dispatchOrderManager.deliver(id, actor.id, username, delivery, revision);
     if (!data) return NextResponse.json({ success: false, message: "订单状态已更新，请刷新后重试" }, { status: 409 });
     return NextResponse.json({ success: true, data: safeOrder(data) });
   } catch (error) {
@@ -70,12 +72,16 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       const current = orders?.find((order) => order.id === id);
       if (!current) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
       const username = await getUsername(actor.id, request, actor.username);
-      if (!canDeliverDispatchOrder(current, { id: actor.id, username })) {
+      const revision = await isAfterSaleDelivery(current, true);
+      if (!canDeliverDispatchOrder(current, { id: actor.id, username }, revision)) {
         return NextResponse.json({ success: false, message: "只有接单设计师可以提交交付" }, { status: 403 });
       }
       await Promise.all(fileKeys.map(key => assertAliyunOSSObjectExists(key)));
-      const updated = await updatePreviewDispatchOrder(id, delivery, undefined, {
-        status: "in_progress",
+      const updated = await updatePreviewDispatchOrder(id, {
+        status: "delivered", deliveredAt: delivery.deliveredAt,
+        ...(sourceFileKey && { sourceFileKey }), ...(comparisonImageUrl && { comparisonImageUrl }),
+      }, undefined, {
+        status: revision ? "delivered" : "in_progress",
         designer: { id: actor.id, username },
       });
       if (!updated) return NextResponse.json({ success: false, message: "订单状态已更新，请刷新后重试" }, { status: 409 });

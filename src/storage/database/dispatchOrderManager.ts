@@ -152,17 +152,17 @@ export class DispatchOrderManager {
 
   async deliver(id: string, designerId: string, designerName: string, delivery: Pick<DispatchOrder,
     "comparisonImageUrl" | "sourceFileKey"
-  >) {
+  >, revision = false) {
     const db = await getDb();
     const result = await db.update(dispatchOrders).set({
-      comparisonImageUrl: delivery.comparisonImageUrl,
-      sourceFileKey: delivery.sourceFileKey,
+      comparisonImageUrl: delivery.comparisonImageUrl ?? undefined,
+      sourceFileKey: delivery.sourceFileKey ?? undefined,
       deliveredAt: sql`UTC_TIMESTAMP()`,
       status: "delivered",
       updatedAt: sql`UTC_TIMESTAMP()` as unknown as string,
     }).where(and(
       eq(dispatchOrders.id, id),
-      eq(dispatchOrders.status, "in_progress"),
+      eq(dispatchOrders.status, revision ? "delivered" : "in_progress"),
       or(
         eq(dispatchOrders.designerUserId, designerId),
         and(isNull(dispatchOrders.designerUserId), eq(dispatchOrders.designerName, designerName)),

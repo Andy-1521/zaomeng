@@ -19,9 +19,9 @@ export function isDispatchTransitionAllowed(
   return true;
 }
 
-export function canDeliverDispatchOrder(order: DispatchOrderForDelivery, designer: DispatchDesigner) {
+export function canDeliverDispatchOrder(order: DispatchOrderForDelivery, designer: DispatchDesigner, hasAfterSale = false) {
   return Boolean(order.designerName)
-    && isDispatchTransitionAllowed(order, { status: "in_progress", designer });
+    && isDispatchTransitionAllowed(order, { status: hasAfterSale && order.status === "delivered" ? "delivered" : "in_progress", designer });
 }
 
 export function canConfirmDispatchOrder(order: { userId: string; status: string }, userId: string) {
