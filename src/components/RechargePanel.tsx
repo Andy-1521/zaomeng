@@ -135,7 +135,10 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
             {pack.vip && <VipBenefit amount={pack.amount} />}
           </div>) : RECHARGE_PRESET_AMOUNTS.map(yuan => <div key={yuan} className={styles.unlisted}>
             <span className={styles.face}>{calculateRechargePoints(yuan).toLocaleString('zh-CN')} <small>积分</small></span>
-            <span className={styles.price}>¥{yuan}{rechargeBonusPoints(yuan) > 0 && <em className={styles.bonus}>含加赠 20%</em>}</span>
+            <span className={styles.price}>¥{yuan}</span>
+            {rechargeBonusPoints(yuan) > 0 && <span className={styles.bonus} role="img" aria-label="加赠 20% 积分" title="此档积分已含 20% 加赠">
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M2 6h12v3H2zm1.5 3v5h9V9M8 6v8M8 6C4 6 3 5 3.5 3.5S7 2 8 6Zm0 0c4 0 5-1 4.5-2.5S9 2 8 6Z" /></svg>+20%
+            </span>}
           </div>)}
         </div>
 

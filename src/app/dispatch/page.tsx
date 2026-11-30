@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { Suspense, useEffect, useRef, useState, type ChangeEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -243,26 +243,10 @@ function DispatchPageContent() {
     }
   };
 
-  const loadOrders = useCallback(async (targetView: DispatchView = view) => {
-    setLoadingOrders(true);
-    setOrdersError(null);
-    const requestStartedAt = Date.now();
-    try {
-      const orderQuery = linkedOrder ? "&order=" + encodeURIComponent(linkedOrder) : "";
-      const response = await fetch(`/api/dispatch/orders?view=${targetView}${orderQuery}`, { credentials: "include" });
-      const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: DispatchOrder[]; serverTime?: string };
-      if (!response.ok || !result.success) throw new Error(result.message || "加载派单失败");
-      const responseReceivedAt = Date.now();
-      serverClockOffsetRef.current = estimateServerClockOffset(result.serverTime || "", requestStartedAt, responseReceivedAt);
-      setClockNow(responseReceivedAt + serverClockOffsetRef.current);
-      setOrders(Array.isArray(result.data) ? result.data : []);
-    } catch (error) {
-      setOrdersError(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单列表加载失败，请稍后重试"));
-      showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单列表加载失败，请稍后重试"), "error");
-    } finally {
-      setLoadingOrders(false);
-    }
-  }, [view, linkedOrder]);
+  const [listRevision, setListRevision] = useState(0);
+  const refreshOrders = () => setListRevision(revision => revision + 1);
+  const isAdmin = Number(user?.isAdmin) === 1;
+  const isDesigner = Number(user?.isDesigner) === 1;
 
   useEffect(() => {
     if (isLoading) return;
@@ -270,13 +254,37 @@ function DispatchPageContent() {
       router.replace("/login?next=/dispatch");
       return;
     }
-    if (!canAccessDispatchView({ isAdmin: user.isAdmin === true, isDesigner: user.isDesigner === true }, view)) {
-      const nextView = user.isDesigner ? "hall" : "mine";
-      router.replace(`/dispatch?view=${nextView}`);
+    if (!canAccessDispatchView({ isAdmin, isDesigner }, view)) {
+      const nextView = isDesigner ? "hall" : "mine";
+      window.history.replaceState(null, "", `/dispatch?view=${nextView}`);
       return;
     }
-    void loadOrders(view);
-  }, [isLoading, loadOrders, router, user?.id, user?.isAdmin, user?.isDesigner, view]);
+    const controller = new AbortController();
+    async function fetchOrders() {
+      setLoadingOrders(true);
+      setOrdersError(null);
+      const requestStartedAt = Date.now();
+      try {
+        const orderQuery = linkedOrder ? "&order=" + encodeURIComponent(linkedOrder) : "";
+        const response = await fetch(`/api/dispatch/orders?view=${view}${orderQuery}`, { credentials: "include", signal: controller.signal });
+        const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: DispatchOrder[]; serverTime?: string };
+        if (controller.signal.aborted) return;
+        if (!response.ok || !result.success) throw new Error(result.message || "加载派单失败");
+        const responseReceivedAt = Date.now();
+        serverClockOffsetRef.current = estimateServerClockOffset(result.serverTime || "", requestStartedAt, responseReceivedAt);
+        setClockNow(responseReceivedAt + serverClockOffsetRef.current);
+        setOrders(Array.isArray(result.data) ? result.data : []);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setOrdersError(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单列表加载失败，请稍后重试"));
+        showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单列表加载失败，请稍后重试"), "error");
+      } finally {
+        if (!controller.signal.aborted) setLoadingOrders(false);
+      }
+    }
+    void fetchOrders();
+    return () => controller.abort();
+  }, [isLoading, router, user?.id, isAdmin, isDesigner, view, linkedOrder, listRevision]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(Date.now() + serverClockOffsetRef.current), 30_000);
@@ -421,7 +429,7 @@ function DispatchPageContent() {
       setForm({ title: "", sourceImageUrl: "", sourceImageName: "", material: "", customMaterial: "", hollow: false, hollowDetails: "", note: "", deliveryHours: 24 });
       setHollowAttachments([]);
       setNoteAttachments([]);
-      await loadOrders();
+      refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
       setPublishOpen(false);
       showToast("需求已提交", "success");
@@ -437,7 +445,7 @@ function DispatchPageContent() {
       const response = await fetch(`/api/dispatch/orders/${orderId}/confirm`, { method: "POST", credentials: "include" });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
       if (!response.ok || !result.success) throw new Error(result.message || "确认失败");
-      await loadOrders();
+      refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
       showToast("已确认收货，源文件现已开放下载", "success");
     } catch (error) {
@@ -473,11 +481,11 @@ function DispatchPageContent() {
       });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
       if (response.status === 409 && /已被其他设计师接单/.test(result.message || "")) {
-        await loadOrders("hall");
+        refreshOrders();
         throw new Error("这条需求刚被其他画师接走，大厅列表已刷新");
       }
       if (!response.ok || !result.success) throw new Error(result.message || "接单失败");
-      await loadOrders(view);
+      refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
       setDeliveryOrderId(null);
       showToast("已成功接单", "success");
@@ -554,7 +562,7 @@ function DispatchPageContent() {
       });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
       if (!response.ok || !result.success) throw new Error(result.message || "提交交付失败");
-      await loadOrders("hall");
+      refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
       showToast("交付已提交", "success");
     } catch (error) {
@@ -567,8 +575,10 @@ function DispatchPageContent() {
   const changeView = (nextView: DispatchView) => {
     const params = new URLSearchParams(window.location.search);
     params.set("view", nextView);
-    router.replace(`/dispatch?${params.toString()}`);
-    void loadOrders(nextView);
+    if (nextView === view) return;
+    params.delete("order");
+    setLoadingOrders(true);
+    window.history.replaceState(null, "", `/dispatch?${params.toString()}`);
   };
 
   if (isLoading || !user?.id) {
@@ -592,8 +602,8 @@ function DispatchPageContent() {
         <div className="mb-5 flex items-center justify-between gap-3">
           <div className="inline-flex rounded-full border border-white/[0.08] bg-white/[0.035] p-1" role="tablist" aria-label="派单视图">
             {([
-              ...(!user.isDesigner || user.isAdmin ? [["mine", "我的派单"]] : []),
-              ...(user.isDesigner || user.isAdmin ? [["hall", "接单大厅"], ["accepted", "我接的单"]] : []),
+              ...(canAccessDispatchView({ isAdmin, isDesigner }, "mine") ? [["mine", "我的派单"]] : []),
+              ...(canAccessDispatchView({ isAdmin, isDesigner }, "accepted") ? [["hall", "接单大厅"], ["accepted", "我接的单"]] : []),
             ] as [DispatchView, string][]).map(([value, label]) => (
               <button key={value} type="button" role="tab" aria-selected={view === value} onClick={() => changeView(value)} className={`rounded-full px-3 py-2 text-xs font-medium transition sm:px-3.5 ${view === value ? "bg-white/[0.12] text-white" : "text-white/45 hover:text-white/75"}`}>
                 {label}
@@ -604,7 +614,7 @@ function DispatchPageContent() {
         </div>
 
         {view !== "hall" ? <section aria-label={view === "mine" ? "我的派单" : "我接的单"} className={getDispatchOrderListClassName()}>
-          {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载{view === "accepted" ? "接单记录" : "派单"}…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><button type="button" onClick={() => void loadOrders(view)} className="zaomeng-ghost-button mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</button></div> : orders.length === 0 ? (
+          {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载{view === "accepted" ? "接单记录" : "派单"}…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><button type="button" onClick={refreshOrders} className="zaomeng-ghost-button mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</button></div> : orders.length === 0 ? (
             <div className="zaomeng-glass-panel rounded-2xl px-5 py-14 text-center">
               <p className="text-sm font-medium text-white/78">{view === "accepted" ? "还没有接单记录" : "还没有派单需求"}</p>
               <p className="mt-1 text-xs text-white/38">{view === "accepted" ? "你接下的制作中、待用户确认和已完成订单都会保留在这里。" : "发布一条需求，设计师可以在接单大厅自行领取。"}</p>
@@ -637,7 +647,7 @@ function DispatchPageContent() {
             </article>)}
           </div>}
         </section> : <section aria-label="接单大厅" className={getDispatchOrderListClassName()}>
-          {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载接单大厅…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><button type="button" onClick={() => void loadOrders("hall")} className="zaomeng-ghost-button mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</button></div> : orders.length === 0 ? (
+          {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载接单大厅…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><button type="button" onClick={refreshOrders} className="zaomeng-ghost-button mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</button></div> : orders.length === 0 ? (
             <div className="zaomeng-glass-panel rounded-2xl px-5 py-14 text-center">
               <p className="text-sm font-medium text-white/78">暂时没有可接的派单</p>
               <p className="mt-1 text-xs text-white/38">用户发布需求后，会出现在这里，由设计师自由接单。</p>
