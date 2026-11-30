@@ -51,7 +51,7 @@ function MaterialPicker({ value, customMaterial, onSelect, onCustomChange }: {
     <label htmlFor="dispatch-material" className="mb-1.5 block text-xs font-medium text-white/60">手机壳材质</label>
     <button ref={trigger} id="dispatch-material" type="button" aria-expanded={open} aria-controls={open ? "dispatch-material-options" : undefined}
       onClick={() => setOpen(!open)}
-      className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-white/15 bg-white/[.035] px-3 py-2 text-sm hover:border-white/30 focus-visible:outline-cyan-200 aria-expanded:border-cyan-200/45">
+      className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-white/15 bg-white/[.035] px-3 py-2 text-sm hover:border-white/30 focus-visible:outline-violet-300 aria-expanded:border-violet-300/45">
       <span className={`min-w-0 truncate ${value ? "text-white/90" : "text-white/55"}`}>{value === "自定义" ? customMaterial.trim() || "自定义" : value || "请选择材质"}</span>
       <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={`h-4 w-4 text-white/50 transition-transform ${open ? "rotate-180" : ""}`}><path d="m4 6 4 4 4-4" /></svg>
     </button>
@@ -62,7 +62,7 @@ function MaterialPicker({ value, customMaterial, onSelect, onCustomChange }: {
           onSelect(material);
           trigger.current?.focus();
           setOpen(false);
-        }} className="flex min-h-9 items-center justify-between gap-1 rounded-md px-2.5 py-2 text-left text-xs text-white/80 hover:bg-white/[.08] focus-visible:outline-cyan-200 aria-pressed:bg-cyan-200/10 aria-pressed:text-cyan-100">
+        }} className="flex min-h-9 items-center justify-between gap-1 rounded-md px-2.5 py-2 text-left text-xs text-white/80 hover:bg-white/[.08] focus-visible:outline-violet-300 aria-pressed:bg-violet-400/15 aria-pressed:text-violet-100">
           {material}{material === value && <span aria-hidden="true">✓</span>}
         </button>
       )}
@@ -772,12 +772,12 @@ function DispatchPageContent() {
                     current.material === material ? current : { ...current, material, customMaterial: "" }
                   )} />
                   <fieldset><legend className="mb-1.5 text-xs font-medium text-white/60">期望交付</legend><div className="grid grid-cols-3 gap-1.5">
-                    {[24, 9, 3].map((hours) => <button key={hours} type="button" aria-pressed={form.deliveryHours === hours} aria-label={`${hours}小时内交付`} onClick={() => setForm((value) => ({ ...value, deliveryHours: hours }))} className={`flex min-h-10 items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs transition ${form.deliveryHours === hours ? "border-cyan-200/26 bg-cyan-300/10 text-cyan-50" : "border-white/10 bg-white/[0.035] text-white/50 hover:bg-white/[0.07]"}`}>{hours} 小时</button>)}
+                    {[24, 9, 3].map((hours) => <button key={hours} type="button" aria-pressed={form.deliveryHours === hours} aria-label={`${hours}小时内交付`} onClick={() => setForm((value) => ({ ...value, deliveryHours: hours }))} className={`flex min-h-10 items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs transition ${form.deliveryHours === hours ? "border-violet-300/50 bg-violet-400/15 text-violet-100" : "border-white/10 bg-white/[0.035] text-white/50 hover:bg-white/[0.07]"}`}><Icon name="clock" />{hours} 小时</button>)}
                   </div></fieldset>
                 </div>
 
                 <div className="border-t border-white/[0.08] pt-3">
-                  <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-white/75"><input type="checkbox" checked={form.hollow} onChange={(event) => setForm((value) => ({ ...value, hollow: event.target.checked }))} className="h-4 w-4 accent-cyan-200" /><span>镂空</span></label>
+                  <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-white/75"><input type="checkbox" checked={form.hollow} onChange={(event) => setForm((value) => ({ ...value, hollow: event.target.checked }))} className="h-4 w-4 accent-violet-400" /><span>镂空</span></label>
                   {form.hollow ? <div className="mt-3">
                     <div className="relative">
                       <textarea value={form.hollowDetails} onChange={(event) => setForm((value) => ({ ...value, hollowDetails: event.target.value }))} rows={2} maxLength={800} placeholder="填写需要镂空的位置，例如摄像头孔、按键位…" className="zaomeng-input w-full resize-y rounded-xl px-3 pb-11 pt-3 text-sm" />
@@ -804,7 +804,7 @@ function DispatchPageContent() {
 
             <div className="flex shrink-0 items-center justify-end gap-3 border-t border-white/[.08] bg-[#101923] px-5 py-3 sm:px-6">
               <button type="button" onClick={() => setPublishOpen(false)} disabled={submitting || uploading} className="zaomeng-ghost-button rounded-full px-4 py-2.5 text-sm disabled:opacity-40">取消</button>
-              <button type="button" onClick={() => void submitOrder()} disabled={submitting || uploading} title={`确认发布，实付 ${formatDiamonds(quote.payable)} 钻`} aria-label={`确认发布，实付 ${formatDiamonds(quote.payable)} 钻`} className="inline-flex min-w-24 items-center justify-center gap-2 rounded-full border border-cyan-200/30 bg-cyan-100/10 px-5 py-2.5 text-sm font-semibold tabular-nums text-cyan-50 transition hover:bg-cyan-100/20 disabled:opacity-45">{submitting ? "提交中…" : <><DiamondIcon className="h-4 w-4" />{formatDiamonds(quote.payable)}</>}</button>
+              <button type="button" onClick={() => void submitOrder()} disabled={submitting || uploading} title={`确认发布，实付 ${formatDiamonds(quote.payable)} 钻`} aria-label={`确认发布，实付 ${formatDiamonds(quote.payable)} 钻`} className="zaomeng-primary-button inline-flex min-w-24 items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold tabular-nums disabled:opacity-45">{submitting ? "提交中…" : <><DiamondIcon className="h-4 w-4" />{formatDiamonds(quote.payable)}</>}</button>
             </div>
           </section>
         </div> : null}

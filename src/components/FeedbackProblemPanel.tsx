@@ -350,24 +350,16 @@ export default function FeedbackProblemPanel({
                   className="w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2.5 text-sm leading-6 text-white outline-none placeholder:text-white/28"
                 />
 
-                <div className="rounded-2xl border border-white/[0.08] bg-white/[0.04] px-3 py-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-white/76 transition hover:bg-white/[0.1] hover:text-white">
-                      <input
-                        type="file"
-                        accept="image/*"
-                        multiple
-                        className="sr-only"
-                        onChange={(event) => {
-                          void handleAttachmentChange(event.target.files);
-                          event.target.value = "";
-                        }}
-                        disabled={isUploadingAttachment || attachments.length >= maxAttachmentCount}
-                      />
-                      <span>{isUploadingAttachment ? "上传中..." : "上传附件"}</span>
-                    </label>
-                    <span className="text-[11px] text-white/34">支持图片，最多 {maxAttachmentCount} 张</span>
-                  </div>
+                <div>
+                  <label className="group relative flex min-h-14 items-center gap-3 rounded-xl border border-dashed border-white/20 bg-white/[.015] px-3 py-2 text-white/75 transition hover:border-violet-300/50 hover:bg-violet-400/[.045] focus-within:ring-2 focus-within:ring-violet-300 has-disabled:opacity-50">
+                    <input type="file" accept="image/*" multiple aria-label="上传附件" className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-default"
+                      onChange={(event) => { void handleAttachmentChange(event.target.files); event.target.value = ""; }}
+                      disabled={isUploadingAttachment || attachments.length >= maxAttachmentCount} />
+                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5 shrink-0 text-violet-200"><path d="m8 13 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9" /><path d="m7 14 7-7" /></svg>
+                    <span className="min-w-0 flex-1"><span className="block text-xs font-medium">{isUploadingAttachment ? "上传中…" : "添加截图"}</span>
+                      <span className="mt-0.5 block text-[11px] text-white/48">每张图片不超过 8 MB</span></span>
+                    <span className="text-xs tabular-nums text-white/52">{attachments.length} / {maxAttachmentCount}</span>
+                  </label>
                   {attachments.length > 0 ? (
                     <div className="mt-2 space-y-1.5">
                       {attachments.map((attachment) => (
@@ -390,7 +382,7 @@ export default function FeedbackProblemPanel({
                   type="button"
                   onClick={() => void submitTicket()}
                   disabled={isSubmitting || isUploadingAttachment}
-                  className="w-full rounded-[1rem] bg-gradient-to-r from-cyan-400 to-blue-500 py-2.5 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+                  className="zaomeng-primary-button w-full rounded-xl py-2.5 text-sm font-semibold disabled:opacity-50"
                 >
                   {isSubmitting ? "提交中..." : "提交反馈"}
                 </button>

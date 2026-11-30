@@ -64,8 +64,8 @@
 .fields { display: flex; align-items: stretch; gap: 8px; }
 .fields input { width: 0; min-width: 0; flex: 1; padding: 10px 12px; background: #070d15; border: 1px solid #ffffff2b; border-radius: 9px; color: white; font-size: 14px; }
 .fields input::placeholder { color: #788698; }
-.action { flex-shrink: 0; padding: 8px 14px; border-radius: 9px; background: var(--ink); color: #15212c; font-size: 13px; font-weight: 600; }
-.action:disabled { background: rgba(var(--accent),.14); color: #a3afba; }
+.action { flex-shrink: 0; padding: 8px 14px; border-radius: 9px; color: white; font-size: 13px; font-weight: 600; }
+.action:disabled { background: #29313e; color: #9da8b7; box-shadow: none; }
 .center :is(a,button,input):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .history { background: #0c131dc7; }
 .history .sectionHead { margin-bottom: 8px; }
@@ -118,8 +118,10 @@
   display: grid;
   grid-template-columns: repeat(4,minmax(0,1fr));
   gap: 14px 8px;
+  grid-auto-rows: 1fr;
 }
 .pointPacks .unlisted {
+  align-content: start;
   gap: 5px;
   padding: 11px clamp(8px,1.6vw,15px);
   border-style: solid;
@@ -131,11 +133,13 @@
 .exchange {
   display: grid;
   grid-template-columns: minmax(0,1fr) auto;
-  align-items: end;
-  column-gap: 24px;
+  align-items: center;
+  column-gap: clamp(14px,3vw,32px);
   margin-bottom: 24px;
-  padding-bottom: 20px;
-  border-bottom: 1px solid #ffffff18;
+  padding: clamp(13px,2vw,20px);
+  border: 1px solid #ffffff19;
+  border-radius: 16px;
+  background: #101925;
 }
 .exchange .sectionHead { grid-column: 1 / -1; align-items: center; margin-bottom: 14px; }
 .exchange .sectionHead span { color: #c5b58f; }
@@ -143,14 +147,20 @@
   display: grid;
   grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
   align-items: center;
-  gap: clamp(8px,2vw,20px);
+  gap: 5px;
+  padding: 5px;
+  border: 1px solid #ffffff15;
+  border-radius: 12px;
+  background: #0a111b;
 }
-.conversion > label, .conversion > div { min-width: 0; color: #b8c2cf; font-size: 12px; }
+.conversion > label, .conversion > div { min-width: 0; padding: 7px clamp(6px,1.4vw,16px); color: #aab8c9; font-size: 11px; }
+.conversion > label { border-radius: 8px; background: #152332; box-shadow: inset 0 0 0 1px #a4d4f420; }
+.conversion > label:focus-within { box-shadow: inset 0 0 0 1px #a4d4f498; }
 .quantity {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 42px;
+  min-height: 28px;
   margin-top: 4px;
   color: #f4d99b;
   font-size: clamp(20px,3vw,26px);
@@ -159,12 +169,10 @@
   letter-spacing: -.025em;
 }
 .quantity svg, .quantity img { width: 18px; height: 18px; flex: none; }
-label .quantity { border: 1px solid #70889870; padding-inline: 10px; border-radius: 8px; background: #09111a; }
-label .quantity:focus-within { border-color: #94d9ed; box-shadow: 0 0 0 2px #8acee51a; }
 .center .quantity input {
   width: 100%;
   min-width: 0;
-  min-height: 40px;
+  min-height: 28px;
   background: transparent;
   color: #cef2ff;
   outline: none;
@@ -173,7 +181,7 @@ label .quantity:focus-within { border-color: #94d9ed; box-shadow: 0 0 0 2px #8ac
 }
 .quantity input[type="number"] { appearance: textfield; }
 .quantity input::-webkit-inner-spin-button, .quantity input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-.flow { margin-top: 20px; color: #82949f; }
+.flow { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: #c8d4e2; background: #ffffff0a; }
 .exchangeFoot { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .exchangeFoot small { color: #acb8c3; font-size: 11px; }
 .exchangeFoot .action { min-height: 40px; padding-inline: 22px; }
@@ -187,3 +195,7 @@ label .quantity:focus-within { border-color: #94d9ed; box-shadow: 0 0 0 2px #8ac
   .pointPacks .price { font-size: 10px; }
   .pointPacks .bonus { top: -8px; right: 3px; padding: 1px 4px; gap: 2px; font-size: 10px; }
 }
+
+.breakdown { display: flex; flex-wrap: wrap; gap: 1px 6px; font-size: 10px; line-height: 1.4; color: #aab5c1; }
+.breakdown span { white-space: nowrap; }
+.breakdown span:last-child { color: #f2c697; }

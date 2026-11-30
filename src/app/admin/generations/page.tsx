@@ -1,5 +1,6 @@
 "use client";
 
+import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS } from "@/lib/recharge";
 import { diamondPackages, formatDiamonds } from "@/lib/diamondWallet";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
@@ -812,6 +813,7 @@ export default function AdminGenerationsPage() {
   const [supportTicketKeyword, setSupportTicketKeyword] = useState("");
   const [updatingSupportTicketId, setUpdatingSupportTicketId] = useState<string | null>(null);
   const [supportTicketNoteDrafts, setSupportTicketNoteDrafts] = useState<Record<string, string>>({});
+  const [codeWallet, setCodeWallet] = useState<"diamonds" | "points">("diamonds");
   const [rechargeCodeAmount, setRechargeCodeAmount] = useState(6);
   const [codeCount, setCodeCount] = useState(1);
   const [generatedBatch, setGeneratedBatch] = useState<string[]>([]);
@@ -1326,7 +1328,7 @@ export default function AdminGenerationsPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amountYuan: rechargeCodeAmount, count: codeCount }),
+        body: JSON.stringify({ wallet: codeWallet, amountYuan: rechargeCodeAmount, count: codeCount }),
       });
       const data = (await response.json()) as {
         success?: boolean;
@@ -2704,7 +2706,7 @@ export default function AdminGenerationsPage() {
                   <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
                     <div>
                       <h2 className="text-lg font-semibold text-white">
-                        生成钻石兑换码
+                        生成充值兑换码
                       </h2>
                       <p className="mt-1 text-sm text-white/42">
                         选择面额，生成后复制整批兑换码，导入链动小铺对应商品。
@@ -2712,12 +2714,25 @@ export default function AdminGenerationsPage() {
                     </div>
 
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <label className="text-xs text-white/65">账户
+                        <select value={codeWallet} disabled={isCreatingRechargeCode} onChange={event => {
+                          const wallet = event.target.value === "points" ? "points" : "diamonds";
+                          setCodeWallet(wallet);
+                          setRechargeCodeAmount(wallet === "points" ? RECHARGE_PRESET_AMOUNTS[0] : diamondPackages[0].amount);
+                          setGeneratedRechargeCode(null);
+                          setGeneratedBatch([]);
+                        }} className="ml-2 rounded-xl bg-slate-900 px-3 py-2">
+                          <option value="diamonds">钻石</option><option value="points">积分</option>
+                        </select>
+                      </label>
                       <label className="min-w-[180px]">
                         <span className="mb-1 block text-xs text-white/45">
                           兑换额度（元）
                         </span>
                         <select value={rechargeCodeAmount} onChange={e => setRechargeCodeAmount(Number(e.target.value))} className="w-full rounded-xl bg-slate-900 px-3 py-2">
-                          {diamondPackages.map(item => <option key={item.amount} value={item.amount}>{item.amount} 钻 · {item.vip ? "VIP" : "普通"}</option>)}
+                          {codeWallet === "points" ? RECHARGE_PRESET_AMOUNTS.map(yuan =>
+                            <option key={yuan} value={yuan}>¥{yuan} · {calculateRechargePoints(yuan).toLocaleString()} 积分</option>
+                          ) : diamondPackages.map(item => <option key={item.amount} value={item.amount}>{item.amount} 钻 · {item.vip ? "VIP" : "普通"}</option>)}
                         </select>
                       </label>
                       <label className="text-xs text-white/65">数量
@@ -2744,7 +2759,7 @@ export default function AdminGenerationsPage() {
                           </p>
                           <p className="mt-1 text-sm text-emerald-100/62">
                             ¥{generatedRechargeCode.amountYuan} /{" "}
-                            {generatedRechargeCode.amountYuan} 钻 ·{" "}
+                            {generatedRechargeCode.currency === "points" ? generatedRechargeCode.points.toLocaleString() + " 积分" : generatedRechargeCode.amountYuan + " 钻"} ·{" "}
                             {generatedRechargeCode.status === "voided"
                               ? "已作废"
                               : generatedRechargeCode.status === "redeemed"

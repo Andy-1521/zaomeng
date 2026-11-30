@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
-import { calculateRechargePoints, rechargeBonusPoints, RECHARGE_PRESET_AMOUNTS } from '@/lib/recharge';
+import { calculateRechargePoints, rechargeBonusPoints, RECHARGE_EXCHANGE_RATE, RECHARGE_PRESET_AMOUNTS } from '@/lib/recharge';
 import styles from './RechargePanel.module.css';
 import { diamondPackages, formatDiamonds } from '@/lib/diamondWallet';
 import { showToast } from '@/lib/toast';
@@ -116,14 +116,14 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
 
       <div className={styles.content}>
         {!diamonds && <form className={styles.exchange} onSubmit={e => { e.preventDefault(); void submit('exchange'); }}>
-          <div className={styles.sectionHead}><h2>用钻石购买积分</h2><span>1 钻 = 40 积分</span></div>
+          <div className={styles.sectionHead}><h2>用钻石购买积分</h2><span>1 钻 = {RECHARGE_EXCHANGE_RATE} 积分</span></div>
           <div className={styles.conversion}>
             <label htmlFor="wallet-exchange"><span>支付钻石</span><span className={styles.quantity}><DiamondIcon /><input id="wallet-exchange" aria-label="使用钻石数量" inputMode="numeric" type="number" min="1" step="1" max="100000" value={amount} onChange={e => { requestId.current = ''; setAmount(e.target.value); }} /></span></label>
             <span aria-hidden="true" className={styles.flow}>→</span>
-            <div><span>获得积分</span><output htmlFor="wallet-exchange" className={styles.quantity}><WalletIcon wallet="points" />{validExchange ? (exchange * 40).toLocaleString('zh-CN') : '—'}</output></div>
+            <div><span>获得积分</span><output htmlFor="wallet-exchange" className={styles.quantity}><WalletIcon wallet="points" />{validExchange ? (exchange * RECHARGE_EXCHANGE_RATE).toLocaleString('zh-CN') : '—'}</output></div>
           </div>
           <div className={styles.exchangeFoot}><small>可用 {formatDiamonds(balance)} 钻 · {validExchange && balance < exchange * 100 ? '余额不足' : '优先使用普通余额'}</small>
-            <button className={styles.action} disabled={busy || !validExchange || balance < exchange * 100}>{busy ? '处理中…' : '确认购买'}</button></div>
+            <button className={'zaomeng-primary-button ' + styles.action} disabled={busy || !validExchange || balance < exchange * 100}>{busy ? '处理中…' : '确认购买'}</button></div>
         </form>}
         <div className={styles.sectionHead}><h2>充值面额</h2>{!diamonds && <span>1 元兑 40 积分 · 商品待上架</span>}</div>
         <div className={diamonds ? styles.packs : styles.pointPacks}>
@@ -136,6 +136,9 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
           </div>) : RECHARGE_PRESET_AMOUNTS.map(yuan => <div key={yuan} className={styles.unlisted}>
             <span className={styles.face}>{calculateRechargePoints(yuan).toLocaleString('zh-CN')} <small>积分</small></span>
             <span className={styles.price}>¥{yuan}</span>
+            {rechargeBonusPoints(yuan) > 0 && <small className={styles.breakdown}>
+              <span>基础 {(yuan * RECHARGE_EXCHANGE_RATE).toLocaleString('zh-CN')}</span><span>赠 {rechargeBonusPoints(yuan).toLocaleString('zh-CN')}</span>
+            </small>}
             {rechargeBonusPoints(yuan) > 0 && <span className={styles.bonus} role="img" aria-label="加赠 20% 积分" title="此档积分已含 20% 加赠">
               <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4"><path d="M2 6h12v3H2zm1.5 3v5h9V9M8 6v8M8 6C4 6 3 5 3.5 3.5S7 2 8 6Zm0 0c4 0 5-1 4.5-2.5S9 2 8 6Z" /></svg>+20%
             </span>}
@@ -147,7 +150,7 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
             <label htmlFor="wallet-code">{unit}兑换码</label>
             <p>{diamonds ? '购买后，将小铺发给你的兑换码粘贴到这里。' : '已领取的积分兑换码可在这里使用。'}</p>
             <div className={styles.fields}><input id="wallet-code" value={code} onChange={e => setCode(e.target.value)} placeholder={'粘贴' + unit + '兑换码'} maxLength={64} autoComplete="off" required />
-              <button className={styles.action} disabled={busy || !code.trim()}>兑换到账</button></div>
+              <button className={'zaomeng-primary-button ' + styles.action} disabled={busy || !code.trim()}>兑换到账</button></div>
           </form>
 
         </div>

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { RECHARGE_PRESET_AMOUNTS } from '@/lib/recharge';
 import { diamondPackages } from '@/lib/diamondWallet';
 import { rechargeCodeManager, userManager } from '@/storage/database';
 import { getCookieUser } from '@/lib/serverAuth';
@@ -44,10 +45,15 @@ export async function POST(request: NextRequest) {
     const amountYuan = Number(body.amountYuan);
 
     const count = Number(body.count ?? 1);
-    if (!diamondPackages.some(item => item.amount === amountYuan) || !Number.isInteger(count) || count < 1 || count > 200) {
+    const wallet = body.wallet === undefined ? 'diamonds' : body.wallet;
+    const validPack = wallet === 'points' ? RECHARGE_PRESET_AMOUNTS.some(yuan => yuan === amountYuan)
+      : wallet === 'diamonds' && diamondPackages.some(item => item.amount === amountYuan);
+    if (!validPack || !Number.isInteger(count) || count < 1 || count > 200) {
       return NextResponse.json({ success: false, message: '请选择充值面额，数量为 1 至 200 张' }, { status: 400 });
     }
-    const records = await rechargeCodeManager.createDiamondCodes(amountYuan, count, adminUser.id);
+    const records = wallet === 'points'
+      ? await rechargeCodeManager.createPointCodes(amountYuan, count, adminUser.id)
+      : await rechargeCodeManager.createDiamondCodes(amountYuan, count, adminUser.id);
     return NextResponse.json({ success: true, data: records[0], records });
   } catch (error: unknown) {
     console.error('[Admin] 创建兑换码失败:', error);

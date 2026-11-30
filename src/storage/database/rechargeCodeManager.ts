@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "crypto";
 import { postDiamonds } from "./diamondWallet";
 import { diamondPackages } from "@/lib/diamondWallet";
 import type { RowDataPacket } from "mysql2/promise";
-import { RECHARGE_TOOL_PAGE } from "@/lib/recharge";
+import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS, RECHARGE_TOOL_PAGE } from "@/lib/recharge";
 import { getMysqlPool } from "./client";
 
 export type RechargeCodeStatus = "unused" | "redeemed" | "voided";
@@ -63,16 +63,26 @@ function mapRechargeCode(row: RechargeCodeRow): RechargeCodeRecord {
 export class RechargeCodeManager {
   async createDiamondCodes(amount: number, count: number, createdBy: string) {
     const pack = diamondPackages.find(item => item.amount === amount);
-    if (!pack || !Number.isInteger(count) || count < 1 || count > 200) throw new Error("面额或数量无效");
-    const currency = pack.vip ? "vip" : "ordinary";
+    if (!pack) throw new Error("钻石面额无效");
+    return this.createBatch(amount, count, createdBy, pack.vip ? "vip" : "ordinary", 0);
+  }
+
+  async createPointCodes(amount: number, count: number, createdBy: string) {
+    if (!RECHARGE_PRESET_AMOUNTS.some(yuan => yuan === amount)) throw new Error("积分面额无效");
+    return this.createBatch(amount, count, createdBy, "points", calculateRechargePoints(amount));
+  }
+
+  private async createBatch(amount: number, count: number, createdBy: string, currency: "vip" | "ordinary" | "points", points: number) {
+    if (!Number.isInteger(count) || count < 1 || count > 200) throw new Error("数量无效");
+    const prefix = currency === "points" ? "ZP-" : "ZD-";
     const records = Array.from({ length: count }, () => ({
-      id: randomUUID(), code: "ZD-" + randomBytes(12).toString("hex").toUpperCase(), currency, amountYuan: amount,
-      points: 0, createdBy, status: "unused" as const, createdAt: new Date().toISOString()
+      id: randomUUID(), code: prefix + randomBytes(12).toString("hex").toUpperCase(), currency, amountYuan: amount,
+      points, createdBy, status: "unused" as const, createdAt: new Date().toISOString()
     }));
     const pool = await getMysqlPool();
     await pool.query(
       "INSERT INTO recharge_codes (id, code, currency, amount_yuan, points, created_by) VALUES ?",
-      [records.map(item => [item.id, item.code, currency, amount, 0, createdBy])]
+      [records.map(item => [item.id, item.code, currency, amount, points, createdBy])]
     );
     return records;
   }
