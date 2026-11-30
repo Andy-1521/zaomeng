@@ -173,6 +173,15 @@ export class MarketManager {
     return rows.map((row) => sanitizeItem({ ...row, purchased: Boolean(row.purchased) }));
   }
 
+  async listRecentReviews(sellerId: string) {
+    const pool = await getMysqlPool();
+    const [rows] = await pool.query<(RowDataPacket & { id: string; status: string })[]>(
+      `SELECT id,title,status,rejection_reason AS rejectionReason,created_at AS createdAt,updated_at AS updatedAt
+       FROM market_items WHERE seller_id=? AND status <> 'pending'
+       ORDER BY COALESCE(updated_at,created_at) DESC LIMIT 24`, [sellerId]);
+    return rows;
+  }
+
   async listUserItems(sellerId: string) {
     const db = await getDb();
     const items = await db

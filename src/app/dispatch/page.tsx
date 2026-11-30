@@ -125,6 +125,8 @@ function DispatchPageContent() {
   const comparisonRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const psdRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const selectedOrder = orders.find((order) => order.id === selectedOrderId) || null;
+  const linkedOrder = searchParams.get("order");
+  useEffect(() => { setSelectedOrderId(linkedOrder); }, [linkedOrder]);
   const deliveryOrder = orders.find((order) => order.id === deliveryOrderId) || null;
   const selectedOrderIsMine = selectedOrder?.userId === user?.id;
   const selectedOrderIsClaimedByMe = selectedOrder?.designerUserId
@@ -185,7 +187,8 @@ function DispatchPageContent() {
     setOrdersError(null);
     const requestStartedAt = Date.now();
     try {
-      const response = await fetch(`/api/dispatch/orders?view=${targetView}`, { credentials: "include" });
+      const orderQuery = linkedOrder ? "&order=" + encodeURIComponent(linkedOrder) : "";
+      const response = await fetch(`/api/dispatch/orders?view=${targetView}${orderQuery}`, { credentials: "include" });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: DispatchOrder[]; serverTime?: string };
       if (!response.ok || !result.success) throw new Error(result.message || "加载派单失败");
       const responseReceivedAt = Date.now();
@@ -198,7 +201,7 @@ function DispatchPageContent() {
     } finally {
       setLoadingOrders(false);
     }
-  }, [view]);
+  }, [view, linkedOrder]);
 
   useEffect(() => {
     if (isLoading) return;

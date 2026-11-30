@@ -133,7 +133,7 @@ export class DispatchOrderManager {
     return order ?? null;
   }
 
-  async list(options: { userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all"; limit?: number } = {}) {
+  async list(options: { userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all"; limit?: number; recentUpdates?: boolean } = {}) {
     const db = await getDb();
     const filters = [];
     if (options.userId) filters.push(eq(dispatchOrders.userId, options.userId));
@@ -143,9 +143,10 @@ export class DispatchOrderManager {
         : eq(dispatchOrders.designerUserId, options.designerUserId));
     }
     if (options.status && options.status !== "all") filters.push(eq(dispatchOrders.status, options.status));
+    if (options.recentUpdates) filters.push(sql`${dispatchOrders.status} <> 'pending_assignment'`);
     const query = db.select().from(dispatchOrders);
     return (filters.length ? query.where(and(...filters)) : query)
-      .orderBy(desc(dispatchOrders.createdAt))
+      .orderBy(options.recentUpdates ? desc(sql`COALESCE(${dispatchOrders.updatedAt},${dispatchOrders.createdAt})`) : desc(dispatchOrders.createdAt))
       .limit(Math.max(1, Math.min(200, options.limit || 80)));
   }
 

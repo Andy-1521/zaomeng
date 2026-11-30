@@ -30,6 +30,7 @@ type ListSupportTicketsOptions = {
   type?: SupportTicketType | "all";
   keyword?: string;
   limit?: number;
+  recentUpdates?: boolean;
 };
 
 type UpdateSupportTicketInput = {
@@ -129,14 +130,16 @@ export class SupportTicketManager {
       conditions.push(sql`(${supportTickets.title} LIKE ${pattern} OR ${supportTickets.description} LIKE ${pattern} OR ${supportTickets.relatedOrderNumber} LIKE ${pattern})`);
     }
 
+    if (options.recentUpdates) conditions.push(sql`(${supportTickets.status} <> 'pending' OR ${supportTickets.adminNote} IS NOT NULL)`);
+    const order = options.recentUpdates ? desc(sql`COALESCE(${supportTickets.updatedAt},${supportTickets.createdAt})`) : desc(supportTickets.createdAt);
     const query = db.select().from(supportTickets);
     const limit = Math.max(1, Math.min(200, options.limit || 80));
 
     if (conditions.length > 0) {
-      return query.where(and(...conditions)).orderBy(desc(supportTickets.createdAt)).limit(limit);
+      return query.where(and(...conditions)).orderBy(order).limit(limit);
     }
 
-    return query.orderBy(desc(supportTickets.createdAt)).limit(limit);
+    return query.orderBy(order).limit(limit);
   }
 
   async updateTicket(data: UpdateSupportTicketInput): Promise<SupportTicket> {

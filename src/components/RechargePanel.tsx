@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { diamondPackages, formatDiamonds } from '@/lib/diamondWallet';
 import { showToast } from '@/lib/toast';
 import { useUser } from '@/contexts/UserContext';
+import DiamondIcon from './DiamondIcon';
 import ContactAdminCard from './ContactAdminCard';
 
 type RechargeOrder = { orderNumber: string; description: string; status: string; points: number; diamonds?: number };
@@ -62,11 +63,11 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
 
   return <div className="space-y-4">
     <section className={panel}>
-      <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="text-lg font-semibold">钻石充值</h2><span className="text-sm text-cyan-100">可用 {formatDiamonds(balance)} 钻</span></div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="text-lg font-semibold">钻石充值</h2><span className="inline-flex items-center gap-1.5 text-sm text-cyan-100"><DiamondIcon />可用 {formatDiamonds(balance)} 钻</span></div>
       <p className="mt-1 text-sm text-white/60">选择面额前往链动小铺购买，付款后复制兑换码，回到这里兑换。</p>
       <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">{diamondPackages.map(pack =>
         <a href={pack.url} key={pack.amount} target="_blank" rel="noopener noreferrer" className={'flex flex-col justify-between gap-2 rounded-xl border p-3 transition hover:bg-white/10 ' + (pack.vip ? 'border-amber-200/30 bg-amber-300/[.06]' : 'border-white/12 bg-white/[.025]')}>
-          <span className="font-semibold text-white">{pack.amount.toLocaleString()} 钻</span>
+          <span className="inline-flex items-center gap-2 font-semibold text-white"><DiamondIcon />{pack.amount.toLocaleString()} 钻</span>
           <span className="text-xs text-white/65">¥{pack.amount.toLocaleString()} ↗</span>
           {pack.vip && <span className="text-xs text-amber-200">VIP · 派单 / 买图享 9 折</span>}
         </a>

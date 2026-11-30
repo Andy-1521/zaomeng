@@ -38,6 +38,11 @@ export async function GET(request: NextRequest) {
 
     try {
       const tickets = await supportTicketManager.listTickets({ userId, limit: 80 });
+      const target = request.nextUrl.searchParams.get("ticket");
+      if (target && !tickets.some(ticket => ticket.id === target)) {
+        const extra = await supportTicketManager.getTicketById(target);
+        if (extra?.userId === userId) tickets.unshift(extra);
+      }
       return NextResponse.json({ success: true, data: tickets });
     } catch (error) {
       if (isDatabaseUnavailable(error) && isLocalSupportPreviewRequest(request.nextUrl)) {

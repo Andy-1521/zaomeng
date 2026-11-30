@@ -1,9 +1,12 @@
 "use client";
 
+import { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import FeedbackProblemPanel from "@/components/FeedbackProblemPanel";
 import Navbar from "@/components/Navbar";
 
-export default function SupportPage() {
+function SupportContent() {
+  const ticket = useSearchParams().get("ticket");
   return (
     <div className="min-h-screen bg-[#05060b] text-white">
       <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_35%_-10%,rgba(34,211,238,0.18),transparent_32rem),linear-gradient(180deg,rgba(255,255,255,0.04),transparent_24rem)]" />
@@ -16,8 +19,12 @@ export default function SupportPage() {
             已为你打开反馈浮层。登录用户可以提交反馈并关联订单；未登录用户可以查看在线客服信息。
           </p>
         </main>
-        <FeedbackProblemPanel defaultOpen showTrigger={false} initialPage="/support" />
+        <FeedbackProblemPanel key={ticket} ticketId={ticket} defaultOpen showTrigger={false} initialPage="/support" />
       </div>
     </div>
   );
+}
+
+export default function SupportPage() {
+  return <Suspense><SupportContent /></Suspense>;
 }

@@ -30,6 +30,7 @@ type FeedbackAttachment = {
 
 type FeedbackProblemPanelProps = {
   defaultOpen?: boolean;
+  ticketId?: string | null;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   showTrigger?: boolean;
@@ -109,6 +110,7 @@ function buildDescriptionWithAttachments(description: string, attachments: Feedb
 
 export default function FeedbackProblemPanel({
   defaultOpen = false,
+  ticketId,
   open,
   onOpenChange,
   showTrigger = true,
@@ -153,7 +155,7 @@ export default function FeedbackProblemPanel({
     if (!user?.id) return;
     setIsLoadingPanelData(true);
     try {
-      const response = await fetch("/api/support/tickets", { credentials: "include" });
+      const response = await fetch("/api/support/tickets" + (ticketId ? "?ticket=" + encodeURIComponent(ticketId) : ""), { credentials: "include" });
       const result = await response.json().catch(() => ({})) as { success?: boolean; data?: SupportTicket[] };
       if (response.ok && result.success && Array.isArray(result.data)) {
         setTickets(result.data);
@@ -163,7 +165,7 @@ export default function FeedbackProblemPanel({
     } finally {
       setIsLoadingPanelData(false);
     }
-  }, [user?.id]);
+  }, [user?.id, ticketId]);
 
   useEffect(() => {
     if (!isOpen || !user?.id) return;
@@ -401,13 +403,14 @@ export default function FeedbackProblemPanel({
                   <div className="mt-2 max-h-28 space-y-2 overflow-y-auto pr-1">
                     {tickets.length === 0 ? (
                       <p className="rounded-xl border border-white/8 bg-black/18 px-3 py-3 text-xs text-white/42">暂无反馈记录</p>
-                    ) : tickets.slice(0, 3).map((ticket) => (
-                      <article key={ticket.id} className="rounded-xl border border-white/8 bg-black/18 px-3 py-2">
+                    ) : tickets.map((ticket) => (
+                      <article ref={node => { if (ticket.id === ticketId && node) node.scrollIntoView({ block: "nearest" }); }} key={ticket.id} className="rounded-xl border border-white/8 bg-black/18 px-3 py-2">
                         <div className="flex items-center justify-between gap-2">
                           <p className="truncate text-xs font-semibold text-white">{ticket.title}</p>
                           <span className="shrink-0 rounded-full border border-white/10 px-2 py-0.5 text-[10px] text-white/58">{statusLabels[ticket.status] || ticket.status}</span>
                         </div>
                         <p className="mt-1 text-[11px] text-white/36">{typeOptions.find((item) => item.value === ticket.type)?.label || ticket.type}</p>
+                        {ticket.adminNote && <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-cyan-100/85">客服回复 · {ticket.adminNote}</p>}
                       </article>
                     ))}
                   </div>

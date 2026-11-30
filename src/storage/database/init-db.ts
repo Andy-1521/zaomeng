@@ -297,5 +297,12 @@ export async function initializeDatabase() {
   await ensureIndex('captured_images', 'captured_images_user_folder_idx', 'CREATE INDEX captured_images_user_folder_idx ON captured_images (user_id, folder_id)');
   await ensureIndex('captured_images', 'captured_images_user_favorite_idx', 'CREATE INDEX captured_images_user_favorite_idx ON captured_images (user_id, is_favorite)');
 
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS notification_reads (
+      user_id VARCHAR(36) NOT NULL, event_key CHAR(64) NOT NULL,
+      PRIMARY KEY (user_id, event_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+
   initialized = true;
 }

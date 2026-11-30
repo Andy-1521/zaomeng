@@ -41,6 +41,12 @@ export async function GET(request: NextRequest) {
       : dispatchView === "accepted"
         ? { designerUserId: actor.id, designerName: actor.username, limit: 100 }
         : { userId: actor.id, limit: 100 });
+    const target = request.nextUrl.searchParams.get("order");
+    if (target && !orders.some(order => order.id === target) && dispatchView !== "hall") {
+      const extra = await dispatchOrderManager.getById(target);
+      if (extra && (dispatchView === "mine" ? extra.userId === actor.id :
+        (extra.designerUserId === actor.id || (!extra.designerUserId && extra.designerName === actor.username)))) orders.push(extra);
+    }
     return NextResponse.json({ success: true, data: orders.map(hideSourceFileKey), serverTime: new Date().toISOString() });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {

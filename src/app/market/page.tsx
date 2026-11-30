@@ -354,11 +354,11 @@ function MarketPageContent() {
   );
 
   useEffect(() => {
-    if (!user?.isAdmin) return;
-    if (searchParams.get("tab") === "pending") {
+    if (user?.id && searchParams.get("tab") === "mine") setActiveTab("mine");
+    if (user?.isAdmin && searchParams.get("tab") === "pending") {
       setActiveTab("pending");
     }
-  }, [searchParams, user?.isAdmin]);
+  }, [searchParams, user?.id, user?.isAdmin]);
 
   useEffect(() => {
     if (!user?.id && activeTab !== "market") {
@@ -366,6 +366,18 @@ function MarketPageContent() {
     }
   }, [activeTab, user?.id]);
 
+  const requestedItem = searchParams.get("item");
+  const openedLink = useRef<string | null>(null);
+  useEffect(() => {
+    if (!requestedItem) { openedLink.current = null; return; }
+    if (!user?.id || openedLink.current === requestedItem) return;
+    const target = items.find(item => item.id === requestedItem);
+    if (target) {
+      openedLink.current = requestedItem;
+      setSelectedLayerPreviewId("source");
+      setSelectedItem(target);
+    }
+  }, [requestedItem, items, user?.id]);
   const loadMarketStats = useCallback(async () => {
     if (!user?.isAdmin) {
       setPendingCount(0);

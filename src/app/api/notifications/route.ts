@@ -9,20 +9,15 @@ import { supportTicketManager } from '@/storage/database/supportTicketManager';
 import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
 import type { SupportTicket } from '@/storage/database/shared/schema';
 
-type NotificationTone = 'info' | 'success' | 'warning' | 'danger';
-type NotificationKind = 'market' | 'support' | 'dispatch' | 'admin-market' | 'admin-support' | 'admin-dispatch';
+import { formatDiamonds } from "@/lib/diamondWallet";
+import { sortFeed, type NotificationItem } from '@/lib/notificationFeed';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { getMysqlPool } from '@/storage/database/client';
+import type { RowDataPacket } from 'mysql2/promise';
 
-type NotificationItem = {
-  id: string;
-  kind: NotificationKind;
-  title: string;
-  description: string;
-  href: string;
-  status?: string;
-  tone: NotificationTone;
-  createdAt?: string | null;
-  actionable?: boolean;
-};
+type NotificationTone = NotificationItem['tone'];
 
 type MarketNotificationSource = {
   id?: string;
@@ -87,7 +82,7 @@ function dispatchTone(status: string): NotificationTone {
 function toDispatchNotification(order: DispatchNotificationSource): NotificationItem | null {
   const id = String(order.id || '');
   const status = String(order.status || '');
-  if (!id || !status) return null;
+  if (!id || !status || status === 'pending_assignment') return null;
   const label = dispatchStatusLabel(status);
   const title = typeof order.title === 'string' && order.title.trim() ? order.title.trim() : '手机壳彩绘派单';
   const designer = order.designerName ? `画师：${order.designerName}` : '';
@@ -99,7 +94,7 @@ function toDispatchNotification(order: DispatchNotificationSource): Notification
     kind: 'dispatch',
     title: `派单${label}`,
     description,
-    href: '/dispatch?view=mine',
+    href: '/dispatch?view=mine&order=' + encodeURIComponent(id),
     status: label,
     tone: dispatchTone(status),
     createdAt: order.updatedAt || order.createdAt || null,
@@ -116,18 +111,18 @@ function toSupportNotification(ticket: SupportTicket | Awaited<ReturnType<typeof
     kind: 'support',
     title: `反馈${label}`,
     description: note || ticket.title || '你的反馈有新状态',
-    href: '/support',
+    href: '/support?ticket=' + encodeURIComponent(ticket.id),
     status: label,
     tone: supportTone(status),
     createdAt: ticket.updatedAt || ticket.createdAt || null,
-    actionable: status === 'processing' || status === 'resolved',
+    actionable: false,
   };
 }
 
 function toMarketNotification(item: MarketNotificationSource): NotificationItem | null {
   const id = String(item.id || '');
   const status = String(item.status || '');
-  if (!id || !status) return null;
+  if (!id || !status || status === 'pending') return null;
   const label = marketStatusLabel(status);
   const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '上架素材';
   const description = status === 'rejected' && item.rejectionReason
@@ -138,43 +133,42 @@ function toMarketNotification(item: MarketNotificationSource): NotificationItem 
     kind: 'market',
     title: `素材${label}`,
     description,
-    href: '/market?tab=mine',
+    href: '/market?tab=mine&item=' + encodeURIComponent(id),
     status: label,
     tone: marketTone(status),
     createdAt: item.updatedAt || item.approvedAt || item.createdAt || null,
-    actionable: status === 'pending' || status === 'rejected',
+    actionable: status === 'rejected',
   };
 }
 
-async function getCurrentAdminUser(request: NextRequest) {
+async function getCurrentUser(request: NextRequest) {
   const cookieUser = getCookieUser(request);
   if (!cookieUser?.id) return null;
 
   try {
     const dbUser = await userManager.getUserById(cookieUser.id);
-    return dbUser?.isAdmin ? dbUser : null;
+    return dbUser;
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) {
       throw error;
     }
     const previewUser = await readDevPreviewUserById(cookieUser.id, true);
-    return previewUser?.isAdmin ? previewUser : null;
+    return previewUser;
   }
 }
 
 async function listUserSupportNotifications(request: NextRequest, userId: string) {
   try {
-    return (await supportTicketManager.listTickets({ userId, limit: 8 })).map(toSupportNotification);
+    return (await supportTicketManager.listTickets({ userId, limit: 24, recentUpdates: true })).filter(t => t.status !== 'pending' || t.adminNote).map(toSupportNotification);
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
-    return (await listDevPreviewSupportTickets({ userId, limit: 8 })).map(toSupportNotification);
+    return (await listDevPreviewSupportTickets({ userId, limit: 100 })).filter(t => t.status !== 'pending' || t.adminNote).map(toSupportNotification);
   }
 }
 
 async function listUserMarketNotifications(request: NextRequest, userId: string) {
   try {
-    return (await marketManager.listUserItems(userId))
-      .slice(0, 8)
+    return (await marketManager.listRecentReviews(userId))
       .map(toMarketNotification)
       .filter((item): item is NotificationItem => Boolean(item));
   } catch (error) {
@@ -182,7 +176,6 @@ async function listUserMarketNotifications(request: NextRequest, userId: string)
     const items = await readLocalPreviewMarketItems(true);
     return (items || [])
       .filter((item) => item.sellerId === userId)
-      .slice(0, 8)
       .map(toMarketNotification)
       .filter((item): item is NotificationItem => Boolean(item));
   }
@@ -190,30 +183,34 @@ async function listUserMarketNotifications(request: NextRequest, userId: string)
 
 async function listUserDispatchNotifications(request: NextRequest, userId: string) {
   try {
-    return (await dispatchOrderManager.list({ userId, limit: 8 }))
+    return (await dispatchOrderManager.list({ userId, limit: 24, recentUpdates: true }))
       .map(toDispatchNotification)
       .filter((item): item is NotificationItem => Boolean(item));
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
-    return ((await listPreviewDispatchOrders(userId)) || [])
+    return ((await listPreviewDispatchOrders(userId, true)) || [])
       .map(toDispatchNotification)
       .filter((item): item is NotificationItem => Boolean(item));
   }
 }
 
 async function getAdminMarketPendingNotification(request: NextRequest): Promise<NotificationItem | null> {
-  let pendingCount = 0;
+  let pendingCount: number;
+  let revision: string;
   try {
-    pendingCount = await marketManager.countByStatus('pending');
+    const [[row]] = await (await getMysqlPool()).query<RowDataPacket[]>(
+      "SELECT COUNT(*) AS total, BIT_XOR(CRC32(id)) AS revision FROM market_items WHERE status='pending'");
+    pendingCount = Number(row.total);
+    revision = String(row.revision);
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
-    const items = await readLocalPreviewMarketItems(true);
-    pendingCount = (items || []).filter((item) => item.status === 'pending').length;
+    const pending = (await readLocalPreviewMarketItems(true) || []).filter(item => item.status === 'pending');
+    pendingCount = pending.length;
+    revision = pending.map(item => item.id).sort().join(',');
   }
-
   if (pendingCount <= 0) return null;
   return {
-    id: 'admin-market-pending',
+    id: 'admin-market-pending-' + createHash('sha256').update(revision).digest('hex').slice(0, 16),
     kind: 'admin-market',
     title: '图市待审核',
     description: `${pendingCount} 个素材等待审核`,
@@ -226,7 +223,7 @@ async function getAdminMarketPendingNotification(request: NextRequest): Promise<
 }
 
 async function getAdminSupportPendingNotification(request: NextRequest): Promise<NotificationItem | null> {
-  let tickets: Array<{ status: string }> = [];
+  let tickets: Array<{ id: string; status: string }> = [];
   try {
     tickets = await supportTicketManager.listTickets({ status: 'pending', limit: 50 });
   } catch (error) {
@@ -236,10 +233,10 @@ async function getAdminSupportPendingNotification(request: NextRequest): Promise
 
   if (tickets.length <= 0) return null;
   return {
-    id: 'admin-support-pending',
+    id: 'admin-support-pending-' + createHash('sha256').update(tickets.map(t => t.id).sort().join(',')).digest('hex').slice(0, 16),
     kind: 'admin-support',
     title: '用户反馈待处理',
-    description: `${tickets.length} 条反馈等待处理`,
+    description: `${tickets.length >= 50 ? '50+' : tickets.length} 条反馈等待处理`,
     href: '/admin/generations?tab=support-tickets',
     status: '待处理',
     tone: 'danger',
@@ -248,47 +245,123 @@ async function getAdminSupportPendingNotification(request: NextRequest): Promise
   };
 }
 
-function sortNotifications(items: NotificationItem[]) {
-  return [...items].sort((left, right) => {
-    if (left.actionable !== right.actionable) return left.actionable ? -1 : 1;
-    return Date.parse(right.createdAt || '') - Date.parse(left.createdAt || '');
-  });
+async function listSales(request: NextRequest, userId: string): Promise<NotificationItem[]> {
+  try {
+    const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(
+      `SELECT e.reference_id,e.ordinary_delta,e.created_at,i.title
+       FROM diamond_entries e
+       LEFT JOIN market_purchases p ON p.order_number=e.reference_id COLLATE utf8mb4_unicode_ci AND p.seller_id=e.user_id COLLATE utf8mb4_unicode_ci
+       LEFT JOIN market_items i ON i.id=p.item_id
+       WHERE e.user_id=? AND e.kind='market-sale' ORDER BY e.created_at DESC LIMIT 24`, [userId]);
+    return rows.map(row => ({ id: 'sale-' + row.reference_id, kind: 'wallet', title: '图市收益到账',
+      description: (row.title || '素材售出') + ' · +' + formatDiamonds(Number(row.ordinary_delta)) + ' 钻',
+      href: '/profile/recharge', tone: 'success', createdAt: row.created_at, actionable: false }));
+  } catch (error) {
+    if (isDatabaseUnavailable(error) && isLocalSupportPreviewRequest(request.nextUrl)) return [];
+    throw error;
+  }
+}
+
+async function collectFeed(request: NextRequest, userId: string) {
+  const actor = getCurrentUser(request);
+  const sources = await Promise.allSettled([
+    listSales(request, userId),
+    listUserSupportNotifications(request, userId),
+    listUserMarketNotifications(request, userId),
+    listUserDispatchNotifications(request, userId),
+    (async () => {
+      const user = await actor;
+      if (!user?.isDesigner && !user?.isAdmin) return [];
+      let orders;
+      try {
+        orders = await dispatchOrderManager.list({ designerUserId: user.id, designerName: user.username, recentUpdates: true, limit: 24 });
+      } catch (error) {
+        if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+        orders = await listPreviewDispatchOrders(undefined, true, { userId: user.id, username: user.username }) || [];
+      }
+      return orders.filter(order => order.userId !== userId && order.status !== 'delivered').map(order => {
+        const item = toDispatchNotification(order);
+        if (!item) return null;
+        return { ...item, href: '/dispatch?view=accepted&order=' + encodeURIComponent(order.id),
+          title: order.status === 'completed' ? '客户已确认收货' : '接单待交付', description: order.title,
+          actionable: order.status === 'in_progress' };
+      }).filter((item): item is NonNullable<typeof item> => !!item);
+    })(),
+    (async () => {
+      if (!(await actor)?.isAdmin) return [];
+      return [await getAdminMarketPendingNotification(request)].filter((n): n is NotificationItem => !!n);
+    })(),
+    (async () => {
+      if (!(await actor)?.isAdmin) return [];
+      return [await getAdminSupportPendingNotification(request)].filter((n): n is NotificationItem => !!n);
+    })(),
+  ]);
+  for (const [index, source] of sources.entries()) {
+    if (source.status === 'rejected') console.warn('[Notifications] source unavailable', index, source.reason?.code || source.reason?.cause?.code || source.reason?.name);
+  }
+  const partial = sources.some(source => source.status === 'rejected');
+  if (sources.every(source => source.status === 'rejected')) throw new Error('通知来源不可用');
+  const items = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).slice(0, 24) : []));
+  return { partial, items: items.map(item => ({ ...item, key: createHash('sha256')
+    .update(JSON.stringify([item.id, item.status, item.createdAt, item.description])).digest('hex') })) };
+}
+
+// Receipt keys identify an observed version. A later status change remains unread.
+async function receipts(request: NextRequest, userId: string, keys: string[], mark: boolean) {
+  if (!keys.length) return new Set<string>();
+  try {
+    const pool = await getMysqlPool();
+    if (mark) {
+      await pool.query('INSERT IGNORE INTO notification_reads (user_id,event_key) VALUES ?', [keys.map(key => [userId,key])]);
+      return new Set(keys);
+    }
+    const [rows] = await pool.query<RowDataPacket[]>('SELECT event_key FROM notification_reads WHERE user_id=? AND event_key IN (?)', [userId,keys]);
+    return new Set(rows.map(row => String(row.event_key)));
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    const dir = join(process.cwd(), '.cache', 'notification-reads', createHash('sha256').update(userId).digest('hex'));
+    if (mark) await mkdir(dir, { recursive: true });
+    const found = await Promise.all(keys.map(async key => {
+      if (mark) { await writeFile(join(dir,key), '1'); return key; }
+      try { await readFile(join(dir,key)); return key; } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return '';
+        throw e;
+      }
+    }));
+    return new Set(found);
+  }
 }
 
 export async function GET(request: NextRequest) {
+  const userId = getCookieUser(request)?.id;
+  if (!userId) return NextResponse.json({ message: '请先登录' }, { status: 401 });
   try {
-    const cookieUser = getCookieUser(request);
-    if (!cookieUser?.id) {
-      return NextResponse.json({ success: false, message: '未登录' }, { status: 401 });
-    }
+    const { items, partial } = await collectFeed(request, userId);
+    const read = await receipts(request, userId, items.map(n => n.key), false);
+    const messages = items.map(item => ({...item, read: read.has(item.key)}));
+    return NextResponse.json({ success: true, data: { items: messages, partial, totalCount: items.length,
+      actionableCount: items.filter(n => n.actionable).length, unreadCount: messages.filter(n => !n.read).length } },
+      { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    return NextResponse.json({ message: '通知暂时无法加载' }, { status: 503 });
+  }
+}
 
-    const [supportItems, marketItems, dispatchItems, adminUser] = await Promise.all([
-      listUserSupportNotifications(request, cookieUser.id),
-      listUserMarketNotifications(request, cookieUser.id),
-      listUserDispatchNotifications(request, cookieUser.id),
-      getCurrentAdminUser(request),
-    ]);
-
-    const adminItems = adminUser
-      ? (await Promise.all([
-          getAdminMarketPendingNotification(request),
-          getAdminSupportPendingNotification(request),
-        ])).filter((item): item is NotificationItem => Boolean(item))
-      : [];
-
-    const items = sortNotifications([...adminItems, ...supportItems, ...marketItems, ...dispatchItems]).slice(0, 16);
-    const actionableCount = items.filter((item) => item.actionable).length;
-
-    return NextResponse.json({
-      success: true,
-      data: {
-        items,
-        totalCount: items.length,
-        actionableCount,
-      },
-    });
-  } catch (error) {
-    console.error('[Notifications] 加载失败:', error);
-    return NextResponse.json({ success: false, message: '加载通知失败，请稍后重试' }, { status: 500 });
+export async function PATCH(request: NextRequest) {
+  const userId = getCookieUser(request)?.id;
+  if (!userId) return NextResponse.json({ message: '请先登录' }, { status: 401 });
+  const body = await request.json().catch(() => null);
+  if (!Array.isArray(body?.keys) || body.keys.length > 200 || !body.keys.every((key: unknown) => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key))) {
+    return NextResponse.json({ message: '无效的通知' }, { status: 400 });
+  }
+  try {
+    const { items, partial } = await collectFeed(request, userId);
+    const requested = new Set(body.keys);
+    const keys = items.filter(n => requested.has(n.key)).map(n => n.key);
+    if (partial && keys.length < requested.size) return NextResponse.json({ message: '请稍后重试' }, { status: 503 });
+    await receipts(request, userId, keys, true);
+    return NextResponse.json({ success: true, keys });
+  } catch {
+    return NextResponse.json({ message: '已读状态保存失败' }, { status: 503 });
   }
 }
