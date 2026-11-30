@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { calculateRechargePoints } from '@/lib/recharge';
+import { diamondPackages } from '@/lib/diamondWallet';
 import { rechargeCodeManager, userManager } from '@/storage/database';
 import { getCookieUser } from '@/lib/serverAuth';
 
@@ -43,24 +43,12 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const amountYuan = Number(body.amountYuan);
 
-    if (!Number.isInteger(amountYuan) || amountYuan < 1 || amountYuan > 5000) {
-      return NextResponse.json({ success: false, message: '充值额度需为 1 - 5000 元的整数' }, { status: 400 });
+    const count = Number(body.count ?? 1);
+    if (!diamondPackages.some(item => item.amount === amountYuan) || !Number.isInteger(count) || count < 1 || count > 200) {
+      return NextResponse.json({ success: false, message: '请选择充值面额，数量为 1 至 200 张' }, { status: 400 });
     }
-
-    const points = calculateRechargePoints(amountYuan);
-    const record = await rechargeCodeManager.createCode({
-      amountYuan,
-      points,
-      createdBy: adminUser.id,
-    });
-
-    console.log(`[Admin] ${adminUser.username}(${adminUser.id}) 生成兑换码 ${record.code}，额度 ${amountYuan} 元 / ${points} 积分`);
-
-    return NextResponse.json({
-      success: true,
-      message: '兑换码已生成',
-      data: record,
-    });
+    const records = await rechargeCodeManager.createDiamondCodes(amountYuan, count, adminUser.id);
+    return NextResponse.json({ success: true, data: records[0], records });
   } catch (error: unknown) {
     console.error('[Admin] 创建兑换码失败:', error);
     return NextResponse.json(

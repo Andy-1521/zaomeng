@@ -17,7 +17,7 @@ function getSafeRedeemError(error: unknown) {
     return { message: '兑换服务暂时不可用，请稍后重试', status: 500 };
   }
 
-  return { message: message || '兑换失败，请稍后重试', status: 500 };
+  return { message: '兑换失败，请稍后重试', status: 500 };
 }
 
 export async function POST(request: NextRequest) {

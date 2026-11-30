@@ -1,119 +1,103 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { diamondPackages, formatDiamonds } from '@/lib/diamondWallet';
 import { showToast } from '@/lib/toast';
-import { toUserFacingErrorMessage } from '@/lib/userFacingError';
+import { useUser } from '@/contexts/UserContext';
+import ContactAdminCard from './ContactAdminCard';
 
-type RechargePanelProps = {
-  onRechargeUpdated?: () => void | Promise<void>;
-};
+type RechargeOrder = { orderNumber: string; description: string; status: string; points: number; diamonds?: number };
+type Entry = { reference_id: string; kind: string; ordinary_delta: number; vip_delta: number; list_cents: number };
+const labels: Record<string, string> = { redeem: '兑换码充值', exchange: '钻石换积分', dispatch: '派单', 'market-buy': '图市购买', 'market-sale': '图市收益' };
+const panel = 'rounded-2xl border border-white/10 bg-white/[0.035] p-4 sm:p-5';
+const input = 'mt-3 w-full rounded-xl border border-white/15 bg-black/25 px-3 py-2.5 text-sm text-white';
+const button = 'mt-3 rounded-xl bg-cyan-100 px-4 py-2.5 text-sm font-semibold text-slate-950 disabled:opacity-45';
 
-export default function RechargePanel({ onRechargeUpdated }: RechargePanelProps) {
+export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated?: () => void | Promise<void> }) {
+  const { user } = useUser();
   const [code, setCode] = useState('');
-  const [isRedeeming, setIsRedeeming] = useState(false);
-
-  const redeemCode = async () => {
-    const normalizedCode = code.trim();
-    if (!normalizedCode) {
-      showToast('请输入兑换码', 'error');
-      return;
-    }
-
-    setIsRedeeming(true);
+  const [amount, setAmount] = useState('1');
+  const [busy, setBusy] = useState(false);
+  const [orders, setOrders] = useState<RechargeOrder[]>([]);
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [historyError, setHistoryError] = useState(false);
+  const requestId = useRef('');
+  const inFlight = useRef(false);
+  const balance = (user?.ordinaryCents || 0) + (user?.vipCents || 0);
+  const exchange = Number(amount);
+  const validExchange = Number.isSafeInteger(exchange) && exchange > 0 && exchange <= 100000;
+  const loadHistory = useCallback(async () => {
     try {
-      const response = await fetch('/api/recharge/redeem', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: normalizedCode }),
+      const reply = await fetch('/api/recharge/orders', { cache: 'no-store' });
+      const result = await reply.json();
+      if (!reply.ok || !Array.isArray(result.data)) throw new Error();
+      setOrders(result.data.filter((o: RechargeOrder) => !o.diamonds));
+      setEntries(result.entries || []);
+      setHistoryError(false);
+    } catch { setHistoryError(true); }
+  }, []);
+  useEffect(() => { void loadHistory(); }, [loadHistory]);
+
+  async function submit(mode: 'exchange' | 'redeem') {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      if (!requestId.current) requestId.current = crypto.randomUUID();
+      const response = await fetch('/api/recharge/' + mode, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(mode === 'exchange' ? { amount: exchange, requestId: requestId.current } : { code: code.trim() }),
       });
-      const result = await response.json() as {
-        success?: boolean;
-        message?: string;
-        data?: { points?: number; remainingPoints?: number };
-      };
-
-      if (!response.ok || !result.success) {
-        showToast(toUserFacingErrorMessage(result.message, '兑换失败，请稍后重试'), 'error');
-        return;
-      }
-
-      setCode('');
-      showToast(`兑换成功，已到账 ${result.data?.points || 0} 积分`, 'success');
-      await onRechargeUpdated?.();
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.message || '兑换失败');
+      const earned = mode === 'exchange' ? data.points + ' 积分' : data.data.diamonds ? data.data.diamonds + ' 钻石' : data.data.points + ' 积分';
+      showToast('已到账 ' + earned, 'success');
+      if (mode === 'exchange') requestId.current = '';
+      else setCode('');
+      await Promise.all([loadHistory(), onRechargeUpdated?.()]);
     } catch (error) {
-      console.error('[RechargePanel] 兑换码兑换失败:', error);
-      showToast('兑换失败，请稍后重试', 'error');
-    } finally {
-      setIsRedeeming(false);
-    }
-  };
+      showToast(error instanceof Error ? error.message : '兑换失败，请重试', 'error');
+    } finally { inFlight.current = false; setBusy(false); }
+  }
 
-  return (
-    <div className="space-y-5">
-      <section className="overflow-hidden rounded-[1.4rem] border border-violet-300/14 bg-violet-500/[0.05] backdrop-blur-xl">
-        <div className="px-4 py-4">
-          <h3 className="text-xl font-semibold tracking-tight text-white">人工充值通道</h3>
-          <p className="mt-1 text-sm leading-6 text-white/40">当前在线支付暂未开放，可联系管理员获取一次性兑换码后在这里兑换积分。</p>
-        </div>
-
-        <div className="mx-4 h-px bg-violet-300/10" />
-
-        <div className="px-4 py-4">
-          <div className="flex min-w-0 flex-col gap-3 rounded-2xl border border-white/10 bg-black/18 px-4 py-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-medium text-white/78">联系管理员获取兑换码</p>
-                <p className="mt-1 text-sm leading-6 text-white/44">说明要充值的积分额度，确认后会发放一次性兑换码。</p>
-              </div>
-              <div className="rounded-2xl border border-violet-300/18 bg-violet-500/[0.08] px-3 py-2 text-right">
-                <p className="text-xs text-white/38">微信</p>
-                <p className="mt-0.5 text-base font-semibold text-white">Kzai-1224</p>
-              </div>
-            </div>
-            <div className="rounded-2xl border border-amber-300/18 bg-amber-400/[0.08] px-3 py-2 text-sm leading-6 text-amber-100">
-              兑换码仅用于当前账号积分入账，只可使用一次，请勿转发给他人。
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="overflow-hidden rounded-[1.4rem] border border-violet-300/14 bg-violet-500/[0.05] backdrop-blur-xl">
-        <div className="px-4 py-4">
-          <p className="text-base font-semibold text-white">输入兑换码</p>
-          <p className="mt-1 text-sm text-white/36">兑换成功后积分会立即到账。</p>
-        </div>
-
-        <div className="mx-4 h-px bg-violet-300/10" />
-
-        <div className="space-y-3 px-4 py-4">
-          <input
-            type="text"
-            value={code}
-            onChange={(event) => setCode(event.target.value.toUpperCase())}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                void redeemCode();
-              }
-            }}
-            placeholder="请输入管理员提供的兑换码"
-            className="w-full rounded-xl border border-violet-300/12 bg-black/25 px-3 py-3 text-sm font-medium uppercase tracking-[0.12em] text-white outline-none placeholder:normal-case placeholder:tracking-normal placeholder:text-white/24 focus:border-violet-300/30"
-          />
-
-          <button
-            type="button"
-            onClick={() => void redeemCode()}
-            disabled={isRedeeming || !code.trim()}
-            className="flex w-full items-center justify-center gap-2 rounded-[1.1rem] bg-gradient-to-r from-violet-500 to-blue-500 py-3 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {isRedeeming ? '兑换中...' : '立即兑换'}
-          </button>
-        </div>
-      </section>
-
-      <section className="rounded-[1.4rem] border border-violet-300/14 bg-violet-500/[0.04] px-4 py-4 text-sm text-white/46">
-        兑换记录会显示在积分明细中，到账积分会同步到顶部余额。
-      </section>
+  return <div className="space-y-4">
+    <section className={panel}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="text-lg font-semibold">钻石充值</h2><span className="text-sm text-cyan-100">可用 {formatDiamonds(balance)} 钻</span></div>
+      <p className="mt-1 text-sm text-white/60">选择面额前往链动小铺购买，付款后复制兑换码，回到这里兑换。</p>
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">{diamondPackages.map(pack =>
+        <a href={pack.url} key={pack.amount} target="_blank" rel="noopener noreferrer" className={'flex flex-col justify-between gap-2 rounded-xl border p-3 transition hover:bg-white/10 ' + (pack.vip ? 'border-amber-200/30 bg-amber-300/[.06]' : 'border-white/12 bg-white/[.025]')}>
+          <span className="font-semibold text-white">{pack.amount.toLocaleString()} 钻</span>
+          <span className="text-xs text-white/65">¥{pack.amount.toLocaleString()} ↗</span>
+          {pack.vip && <span className="text-xs text-amber-200">VIP · 派单 / 买图享 9 折</span>}
+        </a>
+      )}</div>
+    </section>
+    <div className="grid gap-4 md:grid-cols-2">
+      <form className={panel} onSubmit={e => { e.preventDefault(); void submit('redeem'); }}>
+        <label htmlFor="wallet-code" className="font-semibold">兑换码到账</label>
+        <p className="mt-1 text-xs text-white/55">小铺钻石码、已发行的积分码均可使用。</p>
+        <input id="wallet-code" className={input} value={code} onChange={e => setCode(e.target.value)} placeholder="粘贴兑换码" maxLength={64} autoComplete="off" />
+        <button className={button} disabled={busy || !code.trim()}>兑换到账</button>
+      </form>
+      <form className={panel} onSubmit={e => { e.preventDefault(); void submit('exchange'); }}>
+        <label htmlFor="wallet-exchange" className="font-semibold">钻石换积分</label>
+        <p className="mt-1 text-xs text-white/55">1 钻换 40 积分，优先使用普通余额。</p>
+        <input id="wallet-exchange" className={input} type="number" min="1" step="1" max="100000" value={amount} onChange={e => { requestId.current = ''; setAmount(e.target.value); }} />
+        <button className={button} disabled={busy || !validExchange || balance < exchange * 100}>换取 {validExchange ? exchange * 40 : 0} 积分</button>
+      </form>
     </div>
-  );
+    <section className={panel}><div className="flex items-center justify-between"><h3 className="font-semibold">钱包明细</h3><button onClick={() => void loadHistory()} className="text-xs text-white/60">刷新</button></div>
+      {historyError ? <p className="mt-3 text-sm text-white/60">记录暂时无法加载，请刷新。</p> : !orders.length && !entries.length ? <p className="mt-3 text-sm text-white/55">暂无记录</p> : orders.map(order =>
+        <div key={order.orderNumber} className="mt-3 flex justify-between gap-3 border-t border-white/10 pt-3 text-sm"><span>{order.description} · {order.status}</span><span>{order.diamonds ? order.diamonds + ' 钻' : order.points + ' 积分'}</span></div>
+      )}
+      {entries.map(entry => {
+        const delta = Number(entry.ordinary_delta) + Number(entry.vip_delta);
+        return <div key={entry.kind + entry.reference_id} className="mt-3 flex justify-between gap-3 border-t border-white/10 pt-3 text-sm">
+          <span>{labels[entry.kind] || entry.kind}{entry.kind === 'redeem' && entry.vip_delta > 0 ? ' · VIP' : ''}</span>
+          <span>{delta > 0 ? '+' : ''}{formatDiamonds(delta)} 钻</span>
+        </div>;
+      })}
+    </section>
+    <ContactAdminCard compact />
+  </div>;
 }

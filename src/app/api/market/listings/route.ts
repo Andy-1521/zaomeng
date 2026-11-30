@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
-import { readFile, writeFile } from 'fs/promises';
+import { writeFile } from 'fs/promises';
 import { join } from 'path';
 import { marketManager, transactionManager, userManager } from '@/storage/database';
 import { getCookieUserId } from '@/lib/serverAuth';
@@ -9,7 +9,8 @@ import { getAliyunOSSThumbnailUrlFromUrl, refreshAliyunOSSUrlFromUrl } from '@/l
 import { inspectMarketPsd, inspectMarketPsdFromUrl } from '@/lib/marketPsd';
 import { normalizeFileExtension } from '@/lib/localUploadStorage';
 import { isImageValidationError, validateUploadedImageBuffer } from '@/lib/serverImageValidation';
-import { readDevPreviewUser } from '@/lib/devPreviewUser';
+import { readDevPreviewUserById } from '@/lib/devPreviewUser';
+import { readLocalPreviewMarketItems, type LocalPreviewMarketItem } from '@/lib/localPreviewMarket';
 
 const MAX_PSD_UPLOAD_BYTES = 120 * 1024 * 1024;
 const DEFAULT_PRICE_POINTS = 50;
@@ -20,26 +21,6 @@ function isLocalPreviewRequest(request: NextRequest) {
   const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
   const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
   return isLocalHost && isLocalWorkspace;
-}
-
-type LocalPreviewMarketItem = Record<string, unknown> & {
-  id?: string;
-  sellerId?: string;
-  status?: string;
-  buyerId?: string;
-  purchasedBy?: string[];
-};
-
-async function readLocalPreviewMarketItems(allowLocalPreview = process.env.NODE_ENV !== 'production') {
-  if (!allowLocalPreview) return null;
-  try {
-    const filePath = join(process.cwd(), '.cache', 'market-preview.json');
-    const raw = await readFile(filePath, 'utf8');
-    const items = JSON.parse(raw);
-    return Array.isArray(items) ? items as LocalPreviewMarketItem[] : null;
-  } catch {
-    return null;
-  }
 }
 
 async function writeLocalPreviewMarketItem(item: LocalPreviewMarketItem, allowLocalPreview = process.env.NODE_ENV !== 'production') {
@@ -106,6 +87,7 @@ function buildLocalPreviewItem(data: {
   category: string;
   tags: string[];
   pricePoints: number;
+  priceCents: number | null;
   psdUrl: string | null;
   psdFileName: string | null;
   psdFileSize: number | null;
@@ -126,6 +108,7 @@ function buildLocalPreviewItem(data: {
     category: data.category,
     tags: data.tags,
     pricePoints: data.pricePoints,
+    priceCents: data.priceCents,
     platformFeeRate: 20,
     status: 'pending',
     licenseType: 'standard',
@@ -267,10 +250,19 @@ export async function GET(request: NextRequest) {
       data: await refreshMarketListingsUrls(await marketManager.listApproved(userId, { keyword, limit: 120 })),
     });
   } catch (error) {
+    const allowLocalPreview = isLocalPreviewRequest(request);
     const previewMode = mode === 'market' ? 'approved' : mode;
+
+    if (previewMode === 'pending') {
+      const previewUser = userId ? await readDevPreviewUserById(userId, allowLocalPreview) : null;
+      if (!previewUser?.isAdmin) {
+        return NextResponse.json({ success: false, message: '无管理员权限' }, { status: 403 });
+      }
+    }
+
     const previewItems = await loadLocalPreviewMarketItems(
       { keyword, mode: previewMode, userId },
-      isLocalPreviewRequest(request),
+      allowLocalPreview,
     );
     if (previewItems) {
       console.warn('[图市] 本地数据库不可用，使用 .cache/market-preview.json 预览数据:', error);
@@ -294,7 +286,12 @@ export async function POST(request: NextRequest) {
     const description = getString(formData, 'description').slice(0, 1000);
     const category = getString(formData, 'category') || '手机壳图案';
     const tags = parseTags(formData.get('tags'));
-    const pricePoints = getPositiveInteger(getString(formData, 'pricePoints'), DEFAULT_PRICE_POINTS, 1, 9999);
+    const rawPrice = formData.get('priceCents');
+    const priceCents = rawPrice === null ? null : Number(rawPrice);
+    if (priceCents !== null && (!Number.isSafeInteger(priceCents) || priceCents < 1 || priceCents > 999900)) {
+      return NextResponse.json({ message: '请输入 0.01 至 9999 钻的售价' }, { status: 400 });
+    }
+    const pricePoints = priceCents !== null ? 0 : getPositiveInteger(getString(formData, 'pricePoints'), DEFAULT_PRICE_POINTS, 1, 9999);
     const psdMode = getString(formData, 'psdMode') || 'none';
     const directImageFile = formData.get('imageFile');
     const isDirectUpload = directImageFile instanceof File && directImageFile.size > 0;
@@ -383,7 +380,7 @@ export async function POST(request: NextRequest) {
       description,
       category,
       tags,
-      pricePoints,
+      pricePoints, priceCents,
       status: 'pending' as const,
       licenseType: 'standard',
       allowCommercialUse: true,
@@ -410,6 +407,7 @@ export async function POST(request: NextRequest) {
         category: itemInput.category,
         tags: itemInput.tags,
         pricePoints: itemInput.pricePoints,
+        priceCents: itemInput.priceCents,
         psdUrl: itemInput.psdUrl,
         psdFileName: itemInput.psdFileName,
         psdFileSize: itemInput.psdFileSize,
@@ -436,30 +434,42 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ success: false, message: '未登录' }, { status: 401 });
   }
 
-  let isAdmin = false;
-  try {
-    const admin = await userManager.getUserById(userId);
-    isAdmin = Boolean(admin?.isAdmin);
-  } catch (error) {
-    const previewUser = await readDevPreviewUser(isLocalPreviewRequest(request));
-    if (previewUser?.id === userId && previewUser.isAdmin) {
-      console.warn('[图市] 本地数据库不可用，使用 .cache/material-preview.json 管理员身份预览:', error);
-      isAdmin = true;
-    } else {
-      throw error;
-    }
-  }
-
-  if (!isAdmin) {
-    return NextResponse.json({ success: false, message: '无管理员权限' }, { status: 403 });
-  }
-
   const body = await request.json() as { id?: string; status?: 'approved' | 'rejected' | 'delisted'; rejectionReason?: string };
   if (!body.id || !body.status) {
     return NextResponse.json({ success: false, message: '缺少审核参数' }, { status: 400 });
   }
 
+  if (!['approved', 'rejected', 'delisted'].includes(body.status)) {
+    return NextResponse.json({ success: false, message: '不支持的素材状态' }, { status: 400 });
+  }
+
+  let isAdmin = false;
   try {
+    const admin = await userManager.getUserById(userId);
+    isAdmin = Boolean(admin?.isAdmin);
+  } catch (error) {
+    const previewUser = await readDevPreviewUserById(userId, isLocalPreviewRequest(request));
+    if (previewUser) {
+      console.warn('[图市] 本地数据库不可用，使用 .cache/material-preview.json 身份预览:', error);
+      isAdmin = Boolean(previewUser.isAdmin);
+    } else {
+      throw error;
+    }
+  }
+
+  if (!isAdmin && body.status !== 'delisted') {
+    return NextResponse.json({ success: false, message: '无管理员权限' }, { status: 403 });
+  }
+
+  try {
+    const existingItem = await marketManager.getItemById(body.id, userId);
+    if (!existingItem) {
+      return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
+    }
+    if (!isAdmin && existingItem.sellerId !== userId) {
+      return NextResponse.json({ success: false, message: '只能下架自己上架的素材' }, { status: 403 });
+    }
+
     const item = await marketManager.reviewItem(body.id, body.status, body.rejectionReason);
     return NextResponse.json({ success: true, data: item });
   } catch (error) {
@@ -469,6 +479,9 @@ export async function PATCH(request: NextRequest) {
     const index = items.findIndex((item) => item.id === body.id);
     if (index < 0) {
       return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
+    }
+    if (!isAdmin && items[index].sellerId !== userId) {
+      return NextResponse.json({ success: false, message: '只能下架自己上架的素材' }, { status: 403 });
     }
     const now = new Date().toISOString();
     const updatedItem: LocalPreviewMarketItem = {

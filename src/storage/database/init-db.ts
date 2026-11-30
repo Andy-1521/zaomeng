@@ -61,6 +61,7 @@ export async function initializeDatabase() {
       avatar TEXT NULL,
       points INT NOT NULL DEFAULT 100,
       is_admin BOOLEAN NOT NULL DEFAULT FALSE,
+      is_designer BOOLEAN NOT NULL DEFAULT FALSE,
       is_active BOOLEAN NOT NULL DEFAULT TRUE,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NULL DEFAULT NULL,
@@ -70,6 +71,8 @@ export async function initializeDatabase() {
       KEY users_email_idx (email)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await ensureColumn('users', 'is_designer', 'ALTER TABLE users ADD COLUMN is_designer BOOLEAN NOT NULL DEFAULT FALSE');
 
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS transactions (
@@ -162,6 +165,23 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await ensureColumn('recharge_codes', 'currency', "ALTER TABLE recharge_codes ADD COLUMN currency VARCHAR(16) NOT NULL DEFAULT 'points'");
+  await ensureColumn('users', 'ordinary_cents', 'ALTER TABLE users ADD COLUMN ordinary_cents BIGINT NOT NULL DEFAULT 0');
+  await ensureColumn('users', 'vip_cents', 'ALTER TABLE users ADD COLUMN vip_cents BIGINT NOT NULL DEFAULT 0');
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS diamond_entries (
+      user_id VARCHAR(36) NOT NULL,
+      reference_id VARCHAR(64) NOT NULL,
+      kind VARCHAR(24) NOT NULL,
+      ordinary_delta BIGINT NOT NULL,
+      vip_delta BIGINT NOT NULL,
+      list_cents BIGINT NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id, reference_id, kind),
+      KEY diamond_history (user_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS market_items (
       id VARCHAR(36) PRIMARY KEY NOT NULL,
@@ -194,6 +214,8 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await ensureColumn('market_items', 'price_cents', 'ALTER TABLE market_items ADD COLUMN price_cents INT NULL');
+
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS market_purchases (
       id VARCHAR(36) PRIMARY KEY NOT NULL,
@@ -214,6 +236,61 @@ export async function initializeDatabase() {
       KEY market_purchases_item_idx (item_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS support_tickets (
+      id VARCHAR(36) PRIMARY KEY NOT NULL,
+      user_id VARCHAR(36) NOT NULL,
+      type VARCHAR(40) NOT NULL,
+      title VARCHAR(120) NOT NULL,
+      description TEXT NOT NULL,
+      priority VARCHAR(20) NOT NULL DEFAULT 'normal',
+      status VARCHAR(20) NOT NULL DEFAULT 'pending',
+      related_order_number VARCHAR(80) NULL,
+      page_url TEXT NULL,
+      contact VARCHAR(120) NULL,
+      admin_note TEXT NULL,
+      handled_by VARCHAR(36) NULL,
+      handled_at TIMESTAMP NULL DEFAULT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NULL DEFAULT NULL,
+      KEY support_tickets_user_created_idx (user_id, created_at),
+      KEY support_tickets_status_priority_idx (status, priority),
+      KEY support_tickets_created_at_idx (created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_orders (
+      id VARCHAR(36) PRIMARY KEY NOT NULL,
+      order_number VARCHAR(50) NOT NULL,
+      user_id VARCHAR(36) NOT NULL,
+      title VARCHAR(100) NOT NULL,
+      source_image_url TEXT NOT NULL,
+      material VARCHAR(40) NOT NULL,
+      custom_material VARCHAR(60) NULL,
+      hollow BOOLEAN NOT NULL DEFAULT FALSE,
+      hollow_details TEXT NULL,
+      hollow_attachments JSON NULL,
+      note TEXT NULL,
+      note_attachments JSON NULL,
+      delivery_hours INT NOT NULL,
+      status VARCHAR(30) NOT NULL DEFAULT 'pending_assignment',
+      designer_name VARCHAR(80) NULL,
+      designer_user_id VARCHAR(36) NULL,
+      comparison_image_url TEXT NULL,
+      source_file_key VARCHAR(500) NULL,
+      delivered_at TIMESTAMP NULL DEFAULT NULL,
+      confirmed_at TIMESTAMP NULL DEFAULT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NULL DEFAULT NULL,
+      UNIQUE KEY dispatch_orders_order_number_unique (order_number),
+      KEY dispatch_orders_user_created_idx (user_id, created_at),
+      KEY dispatch_orders_status_created_idx (status, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await ensureColumn('dispatch_orders', 'designer_user_id', 'ALTER TABLE dispatch_orders ADD COLUMN designer_user_id VARCHAR(36) NULL');
 
   await ensureColumn('captured_images', 'folder_id', 'ALTER TABLE captured_images ADD COLUMN folder_id VARCHAR(36) NULL');
   await ensureColumn('captured_images', 'is_favorite', 'ALTER TABLE captured_images ADD COLUMN is_favorite BOOLEAN NOT NULL DEFAULT FALSE');

@@ -4,6 +4,7 @@ import { join } from 'path';
 import sharp from 'sharp';
 import { marketManager } from '@/storage/database';
 import { getCookieUserId } from '@/lib/serverAuth';
+import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
 
 const MAX_SEARCH_IMAGE_BYTES = 12 * 1024 * 1024;
 const FEATURE_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -364,20 +365,40 @@ export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData();
     const image = formData.get('image');
+    const imageUrl = typeof formData.get('imageUrl') === 'string' ? String(formData.get('imageUrl')).trim() : '';
     const keyword = typeof formData.get('keyword') === 'string' ? String(formData.get('keyword')).trim() : '';
 
-    if (!(image instanceof File)) {
+    if (!(image instanceof File) && !imageUrl) {
       return NextResponse.json({ success: false, message: '请先选择参考图片' }, { status: 400 });
     }
-    if (!image.type.startsWith('image/')) {
-      return NextResponse.json({ success: false, message: '只支持图片文件' }, { status: 400 });
-    }
-    if (image.size <= 0 || image.size > MAX_SEARCH_IMAGE_BYTES) {
-      return NextResponse.json({ success: false, message: '参考图片需小于 12MB' }, { status: 400 });
+    let queryBuffer: Buffer;
+    if (image instanceof File) {
+      if (!image.type.startsWith('image/')) {
+        return NextResponse.json({ success: false, message: '只支持图片文件' }, { status: 400 });
+      }
+      if (image.size <= 0 || image.size > MAX_SEARCH_IMAGE_BYTES) {
+        return NextResponse.json({ success: false, message: '参考图片需小于 12MB' }, { status: 400 });
+      }
+      queryBuffer = Buffer.from(await image.arrayBuffer());
+    } else {
+      if (imageUrl.length > 2048) {
+        return NextResponse.json({ success: false, message: '图片地址无效' }, { status: 400 });
+      }
+      try {
+        const downloaded = await downloadSafeRemoteImage(imageUrl, {
+          maxBytes: MAX_SEARCH_IMAGE_BYTES,
+          timeoutMs: 10000,
+          allowLocalMaterialFile: true,
+          localMaterialOrigin: request.nextUrl.origin,
+        });
+        queryBuffer = downloaded.buffer;
+      } catch {
+        return NextResponse.json({ success: false, message: '参考图片无法读取或图片地址不安全' }, { status: 400 });
+      }
     }
 
     const userId = getCookieUserId(request);
-    const queryFeature = await extractPatternImageFeatureSet(Buffer.from(await image.arrayBuffer()));
+    const queryFeature = await extractPatternImageFeatureSet(queryBuffer);
     let candidates: MarketSearchCandidate[];
     try {
       candidates = await marketManager.listApproved(userId, { keyword, limit: 120 });

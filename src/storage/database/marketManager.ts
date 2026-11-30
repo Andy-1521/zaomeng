@@ -1,3 +1,5 @@
+import { marketDiamondPrice } from '@/lib/diamondWallet';
+import { payDiamonds, postDiamonds } from './diamondWallet';
 import { randomUUID } from 'crypto';
 import type { RowDataPacket } from 'mysql2/promise';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -12,15 +14,6 @@ type CreateMarketItemInput = Omit<InsertMarketItem, 'sellerId' | 'status'> & {
   status?: MarketItemStatus;
 };
 
-type MarketPurchaseResult = {
-  orderNumber: string;
-  buyerRemainingPoints: number;
-  sellerRemainingPoints: number;
-  pricePoints: number;
-  sellerPoints: number;
-  platformFeePoints: number;
-};
-
 export type MarketAdminStats = {
   totalItems: number;
   pendingItems: number;
@@ -28,6 +21,9 @@ export type MarketAdminStats = {
   rejectedItems: number;
   delistedItems: number;
   psdItems: number;
+  paidCents?: number;
+  sellerCents?: number;
+  subsidyCents?: number;
   totalPurchases: number;
   totalSalesPoints: number;
   totalSellerPoints: number;
@@ -48,6 +44,7 @@ const MARKET_ITEM_SELECT = `
   mi.category,
   mi.tags,
   mi.price_points AS pricePoints,
+  mi.price_cents AS priceCents,
   mi.platform_fee_rate AS platformFeeRate,
   mi.status,
   mi.license_type AS licenseType,
@@ -113,6 +110,7 @@ export class MarketManager {
       category: data.category || '手机壳图案',
       tags,
       pricePoints: data.pricePoints,
+      priceCents: data.priceCents ?? null,
       platformFeeRate: data.platformFeeRate ?? '20.00',
       status: data.status || 'pending',
       licenseType: data.licenseType || 'standard',
@@ -248,6 +246,11 @@ export class MarketManager {
     );
 
     const itemStats = itemRows[0] || {};
+    const [[diamondStats]] = await pool.query<RowDataPacket[]>(
+      `SELECT SUM(IF(kind='market-buy', -ordinary_delta-vip_delta, 0)) AS paid,
+              SUM(IF(kind='market-sale', ordinary_delta, 0)) AS seller,
+              SUM(IF(kind='market-buy', list_cents+ordinary_delta+vip_delta, 0)) AS subsidy
+       FROM diamond_entries WHERE kind IN ('market-buy','market-sale')`);
     const purchaseStats = purchaseRows[0] || {};
 
     return {
@@ -257,6 +260,7 @@ export class MarketManager {
       rejectedItems: Number(itemStats.rejectedItems || 0),
       delistedItems: Number(itemStats.delistedItems || 0),
       psdItems: Number(itemStats.psdItems || 0),
+      paidCents: Number(diamondStats.paid || 0), sellerCents: Number(diamondStats.seller || 0), subsidyCents: Number(diamondStats.subsidy || 0),
       totalPurchases: Number(purchaseStats.totalPurchases || 0),
       totalSalesPoints: Number(purchaseStats.totalSalesPoints || 0),
       totalSellerPoints: Number(purchaseStats.totalSellerPoints || 0),
@@ -308,7 +312,7 @@ export class MarketManager {
     return this.getItemById(id);
   }
 
-  async purchaseItem(itemId: string, buyerId: string): Promise<MarketPurchaseResult> {
+  async purchaseItem(itemId: string, buyerId: string, expectedCents: number) {
     const pool = await getMysqlPool();
     const connection = await pool.getConnection();
 
@@ -324,7 +328,7 @@ export class MarketManager {
         preview_image_url: string;
         psd_url: string | null;
       })[]>(
-        `SELECT id, seller_id, title, price_points, platform_fee_rate, status, preview_image_url, psd_url
+        `SELECT id, seller_id, title, price_points, price_cents, platform_fee_rate, status, preview_image_url, psd_url
          FROM market_items
          WHERE id = ?
          FOR UPDATE`,
@@ -346,83 +350,28 @@ export class MarketManager {
         throw new Error('你已购买过该素材');
       }
 
-      const [buyerRows] = await connection.query<(RowDataPacket & { points: number })[]>(
-        `SELECT points FROM users WHERE id = ? AND is_active = TRUE FOR UPDATE`,
-        [buyerId]
+      const [accounts] = await connection.query<RowDataPacket[]>(
+        'SELECT id, points FROM users WHERE id IN (?, ?) AND is_active = TRUE ORDER BY id FOR UPDATE', [buyerId, item.seller_id]
       );
-      const [sellerRows] = await connection.query<(RowDataPacket & { points: number })[]>(
-        `SELECT points FROM users WHERE id = ? AND is_active = TRUE FOR UPDATE`,
-        [item.seller_id]
-      );
-      const buyer = buyerRows[0];
-      const seller = sellerRows[0];
-      if (!buyer || !seller) {
-        throw new Error('买家或卖家账号不可用');
-      }
-
-      const pricePoints = Number(item.price_points || 0);
-      if (!Number.isFinite(pricePoints) || pricePoints <= 0) {
-        throw new Error('素材价格异常');
-      }
-      if (Number(buyer.points || 0) < pricePoints) {
-        throw new Error(`积分不足，当前积分：${buyer.points}，需要：${pricePoints}`);
-      }
-
-      const feeRate = Math.max(0, Math.min(100, Number(item.platform_fee_rate || 20)));
-      const platformFeePoints = Math.floor(pricePoints * feeRate / 100);
-      const sellerPoints = pricePoints - platformFeePoints;
-      const buyerRemainingPoints = Number(buyer.points) - pricePoints;
-      const sellerRemainingPoints = Number(seller.points) + sellerPoints;
+      if (accounts.length !== 2) throw new Error('买家或卖家账号不可用');
+      const list = item.price_cents == null ? marketDiamondPrice(Number(item.price_points)) : Number(item.price_cents);
+      if (!Number.isSafeInteger(list) || list <= 0) throw new Error('素材价格异常');
+      const feeRate = Number(item.platform_fee_rate);
+      if (!Number.isFinite(feeRate) || feeRate < 0 || feeRate > 100) throw new Error('素材分成异常');
+      const sellerCents = list - Math.round(list * feeRate / 100);
       const purchaseId = randomUUID();
-      const buyerTransactionId = randomUUID();
-      const sellerTransactionId = randomUUID();
-      const orderNumber = `MKT${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
-
-      await connection.query(`UPDATE users SET points = ?, updated_at = UTC_TIMESTAMP() WHERE id = ?`, [buyerRemainingPoints, buyerId]);
-      await connection.query(`UPDATE users SET points = ?, updated_at = UTC_TIMESTAMP() WHERE id = ?`, [sellerRemainingPoints, item.seller_id]);
-      await connection.query(
+      const orderNumber = 'MKT' + purchaseId;
+      const quote = await payDiamonds(connection, buyerId, orderNumber, 'market-buy', list, expectedCents);
+      await postDiamonds(connection, item.seller_id, orderNumber, 'market-sale', sellerCents, 0, list);
+      await connection.execute(
         `INSERT INTO market_purchases
-          (id, item_id, buyer_id, seller_id, order_number, price_points, seller_points, platform_fee_points, buyer_remaining_points, seller_remaining_points)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [purchaseId, itemId, buyerId, item.seller_id, orderNumber, pricePoints, sellerPoints, platformFeePoints, buyerRemainingPoints, sellerRemainingPoints]
+         (id,item_id,buyer_id,seller_id,order_number,price_points,seller_points,platform_fee_points,buyer_remaining_points,seller_remaining_points)
+         VALUES (?,?,?,?,?,0,0,0,?,?)`,
+        [purchaseId,itemId,buyerId,item.seller_id,orderNumber,accounts.find(row => row.id === buyerId)!.points,
+          accounts.find(row => row.id === item.seller_id)!.points]
       );
-      await connection.query(
-        `INSERT INTO transactions
-          (id, user_id, order_number, tool_page, description, points, actual_points, remaining_points, status, request_params, result_data, psd_url)
-         VALUES (?, ?, ?, '图市购买', ?, ?, ?, ?, '成功', ?, ?, ?)`,
-        [
-          buyerTransactionId,
-          buyerId,
-          orderNumber,
-          `购买图市素材：${item.title}`,
-          pricePoints,
-          pricePoints,
-          buyerRemainingPoints,
-          JSON.stringify({ kind: 'market-purchase', itemId, sellerId: item.seller_id, platformFeePoints, sellerPoints }),
-          JSON.stringify([{ imageUrl: item.preview_image_url }]),
-          item.psd_url,
-        ]
-      );
-      await connection.query(
-        `INSERT INTO transactions
-          (id, user_id, order_number, tool_page, description, points, actual_points, remaining_points, status, request_params, result_data, psd_url)
-         VALUES (?, ?, ?, '图市收益', ?, ?, ?, ?, '成功', ?, ?, ?)`,
-        [
-          sellerTransactionId,
-          item.seller_id,
-          `${orderNumber}-SELLER`,
-          `图市素材售出：${item.title}`,
-          sellerPoints,
-          sellerPoints,
-          sellerRemainingPoints,
-          JSON.stringify({ kind: 'market-sale', itemId, buyerId, sourceOrderNumber: orderNumber, platformFeePoints, pricePoints }),
-          JSON.stringify([{ imageUrl: item.preview_image_url }]),
-          item.psd_url,
-        ]
-      );
-
       await connection.commit();
-      return { orderNumber, buyerRemainingPoints, sellerRemainingPoints, pricePoints, sellerPoints, platformFeePoints };
+      return { orderNumber, paidCents: quote.payable, sellerCents, subsidyCents: list - quote.payable };
     } catch (error) {
       await connection.rollback();
       throw error;

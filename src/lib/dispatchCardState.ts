@@ -1,0 +1,34 @@
+export function toggleDispatchCard(currentId: string | null, nextId: string): string | null {
+  return currentId === nextId ? null : nextId;
+}
+
+const dispatchStatusLabels: Record<string, string> = {
+  pending_assignment: "待接单",
+  in_progress: "处理中",
+  delivered: "待确认",
+  completed: "已完成",
+};
+
+export function getDispatchStatusLabel(status: string) {
+  return dispatchStatusLabels[status] || "处理中";
+}
+
+export function formatDispatchWaitTime(createdAt: string, now = Date.now()) {
+  const created = Date.parse(createdAt);
+  if (!Number.isFinite(created)) return "刚刚发布";
+
+  const elapsedMs = Math.max(0, now - created);
+  const minutes = Math.floor(elapsedMs / 60_000);
+  if (minutes < 1) return "刚刚发布";
+  const days = Math.floor(minutes / 1_440);
+  const hours = Math.floor((minutes % 1_440) / 60);
+  const remainingMinutes = minutes % 60;
+  const duration = `${days ? `${days}天` : ""}${hours ? `${hours}小时` : ""}${remainingMinutes ? `${remainingMinutes}分` : ""}`;
+  return `已等${duration}`;
+}
+
+export function estimateServerClockOffset(serverTime: string, requestStartedAt: number, responseReceivedAt: number) {
+  const serverTimestamp = Date.parse(serverTime);
+  if (!Number.isFinite(serverTimestamp) || !Number.isFinite(requestStartedAt) || !Number.isFinite(responseReceivedAt)) return 0;
+  return Math.round(serverTimestamp - (requestStartedAt + responseReceivedAt) / 2);
+}

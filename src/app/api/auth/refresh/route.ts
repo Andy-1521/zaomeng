@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { userManager } from '@/storage/database';
 import { AUTH_COOKIE_NAME, buildAuthCookieUser, createAuthCookieValue, getAuthCookieOptions, getCookieUserId } from '@/lib/serverAuth';
-import { readDevPreviewUser } from '@/lib/devPreviewUser';
+import { readDevPreviewUserById } from '@/lib/devPreviewUser';
 
 
 function isLocalPreviewRequest(request: NextRequest) {
@@ -77,9 +77,9 @@ export async function POST(request: NextRequest) {
     return response;
   } catch (error: unknown) {
     console.error('会话刷新失败:', error);
-    const previewUser = await readDevPreviewUser(isLocalPreviewRequest(request));
+    const previewUser = userId ? await readDevPreviewUserById(userId, isLocalPreviewRequest(request)) : null;
 
-    if (previewUser && userId === previewUser.id && cookieUserId === previewUser.id) {
+    if (previewUser && cookieUserId === previewUser.id) {
       const authUser = buildAuthCookieUser(previewUser);
       const userData = createAuthCookieValue(authUser);
       const response = NextResponse.json({

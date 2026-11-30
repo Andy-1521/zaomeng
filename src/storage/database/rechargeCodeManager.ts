@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from "crypto";
+import { postDiamonds } from "./diamondWallet";
+import { diamondPackages } from "@/lib/diamondWallet";
 import type { RowDataPacket } from "mysql2/promise";
 import { RECHARGE_TOOL_PAGE } from "@/lib/recharge";
 import { getMysqlPool } from "./client";
@@ -8,6 +10,7 @@ export type RechargeCodeStatus = "unused" | "redeemed" | "voided";
 export type RechargeCodeRecord = {
   id: string;
   code: string;
+  currency: string;
   amountYuan: number;
   points: number;
   status: RechargeCodeStatus;
@@ -24,6 +27,7 @@ export type RechargeCodeRecord = {
 type RechargeCodeRow = RowDataPacket & {
   id: string;
   code: string;
+  currency: string;
   amount_yuan: number;
   points: number;
   status: RechargeCodeStatus;
@@ -41,6 +45,7 @@ function mapRechargeCode(row: RechargeCodeRow): RechargeCodeRecord {
   return {
     id: row.id,
     code: row.code,
+    currency: row.currency,
     amountYuan: Number(row.amount_yuan),
     points: Number(row.points),
     status: row.status,
@@ -55,38 +60,21 @@ function mapRechargeCode(row: RechargeCodeRow): RechargeCodeRecord {
   };
 }
 
-function generateCode() {
-  const raw = randomBytes(9).toString("base64url").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  return `ZM-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
-}
-
 export class RechargeCodeManager {
-  async createCode(data: { amountYuan: number; points: number; createdBy: string }): Promise<RechargeCodeRecord> {
+  async createDiamondCodes(amount: number, count: number, createdBy: string) {
+    const pack = diamondPackages.find(item => item.amount === amount);
+    if (!pack || !Number.isInteger(count) || count < 1 || count > 200) throw new Error("面额或数量无效");
+    const currency = pack.vip ? "vip" : "ordinary";
+    const records = Array.from({ length: count }, () => ({
+      id: randomUUID(), code: "ZD-" + randomBytes(12).toString("hex").toUpperCase(), currency, amountYuan: amount,
+      points: 0, createdBy, status: "unused" as const, createdAt: new Date().toISOString()
+    }));
     const pool = await getMysqlPool();
-    const id = randomUUID();
-
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const code = generateCode();
-
-      try {
-        await pool.query(
-          `INSERT INTO recharge_codes (id, code, amount_yuan, points, status, created_by, created_at)
-           VALUES (?, ?, ?, ?, 'unused', ?, UTC_TIMESTAMP())`,
-          [id, code, data.amountYuan, data.points, data.createdBy]
-        );
-
-        const created = await this.getCodeById(id);
-        if (!created) throw new Error("兑换码创建后读取失败");
-        return created;
-      } catch (error) {
-        const mysqlError = error as { code?: string };
-        if (mysqlError.code !== "ER_DUP_ENTRY" || attempt === 4) {
-          throw error;
-        }
-      }
-    }
-
-    throw new Error("兑换码创建失败");
+    await pool.query(
+      "INSERT INTO recharge_codes (id, code, currency, amount_yuan, points, created_by) VALUES ?",
+      [records.map(item => [item.id, item.code, currency, amount, 0, createdBy])]
+    );
+    return records;
   }
 
   async listCodes(limit = 100): Promise<RechargeCodeRecord[]> {
@@ -153,11 +141,11 @@ export class RechargeCodeManager {
     if (!updated) {
       throw new Error("兑换码作废后读取失败");
     }
-    console.log(`[Admin] ${data.adminUserId} 作废兑换码 ${updated.code}`);
+    console.log(`[Admin] ${data.adminUserId} 作废兑换码 ${updated.id}`);
     return updated;
   }
 
-  async redeemCode(data: { code: string; userId: string }): Promise<{ points: number; remainingPoints: number; transactionId: string }> {
+  async redeemCode(data: { code: string; userId: string }): Promise<{ points: number; diamonds: number; remainingPoints: number; transactionId: string }> {
     const pool = await getMysqlPool();
     const connection = await pool.getConnection();
 
@@ -165,8 +153,8 @@ export class RechargeCodeManager {
       await connection.beginTransaction();
 
       const normalizedCode = data.code.trim().toUpperCase();
-      const [codeRows] = await connection.query<(RowDataPacket & { id: string; points: number; amount_yuan: number; status: string })[]>(
-        `SELECT id, points, amount_yuan, status
+      const [codeRows] = await connection.query<(RowDataPacket & { id: string; points: number; amount_yuan: number; currency: string; status: string })[]>(
+        `SELECT id, points, amount_yuan, currency, status
          FROM recharge_codes
          WHERE code = ?
          FOR UPDATE`,
@@ -197,6 +185,12 @@ export class RechargeCodeManager {
       const transactionId = randomUUID();
       const orderNumber = `REDEEM${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, "0")}`;
 
+      const diamonds = rechargeCode.currency === "points" ? 0 : Number(rechargeCode.amount_yuan);
+      if (diamonds) {
+        const cents = diamonds * 100;
+        await postDiamonds(connection, data.userId, rechargeCode.id, "redeem",
+          rechargeCode.currency === "ordinary" ? cents : 0, rechargeCode.currency === "vip" ? cents : 0, cents);
+      }
       await connection.query(`UPDATE users SET points = ?, updated_at = UTC_TIMESTAMP() WHERE id = ?`, [remainingPoints, data.userId]);
       await connection.query(
         `INSERT INTO transactions
@@ -212,8 +206,8 @@ export class RechargeCodeManager {
           points,
           remainingPoints,
           `兑换码充值 ${Number(rechargeCode.amount_yuan)} 元`,
-          JSON.stringify({ kind: "recharge-code", codeId: rechargeCode.id }),
-          JSON.stringify({ kind: "recharge-code", code: normalizedCode, amountYuan: Number(rechargeCode.amount_yuan), points }),
+          JSON.stringify({ kind: "recharge-code", codeId: rechargeCode.id, diamonds, amountYuan: Number(rechargeCode.amount_yuan) }),
+          JSON.stringify({ kind: "recharge-code", diamonds, amountYuan: Number(rechargeCode.amount_yuan), points }),
         ]
       );
       await connection.query(
@@ -224,7 +218,7 @@ export class RechargeCodeManager {
       );
 
       await connection.commit();
-      return { points, remainingPoints, transactionId };
+      return { points, diamonds, remainingPoints, transactionId };
     } catch (error) {
       await connection.rollback();
       throw error;

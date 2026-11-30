@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { marketManager, userManager } from '@/storage/database';
 import { getCookieUserId } from '@/lib/serverAuth';
-import { readDevPreviewUser } from '@/lib/devPreviewUser';
+import { readDevPreviewUserById } from '@/lib/devPreviewUser';
+import { countLocalPreviewMarketItemsByStatus } from '@/lib/localPreviewMarket';
 
 
 function isLocalPreviewRequest(request: NextRequest) {
@@ -27,10 +28,11 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     console.error('[图市] 获取统计失败:', error);
     const userId = getCookieUserId(request);
-    const previewUser = await readDevPreviewUser(isLocalPreviewRequest(request));
+    const previewUser = userId ? await readDevPreviewUserById(userId, isLocalPreviewRequest(request)) : null;
 
-    if (previewUser?.isAdmin && previewUser.id === userId) {
-      return NextResponse.json({ success: true, data: { pendingCount: 0 }, preview: true });
+    if (previewUser?.isAdmin) {
+      const pendingCount = await countLocalPreviewMarketItemsByStatus('pending', true);
+      return NextResponse.json({ success: true, data: { pendingCount: pendingCount ?? 0 }, preview: true });
     }
 
     return NextResponse.json({ success: false, message: '获取图市统计失败' }, { status: 500 });

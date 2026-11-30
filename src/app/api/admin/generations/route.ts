@@ -6,7 +6,7 @@ import { userManager } from '@/storage/database';
 import { marketManager } from '@/storage/database';
 import { RECHARGE_TOOL_PAGE } from '@/lib/recharge';
 import { getCookieUserId } from '@/lib/serverAuth';
-import { readDevPreviewUser } from '@/lib/devPreviewUser';
+import { readDevPreviewUserById } from '@/lib/devPreviewUser';
 
 type GenerationFilters = {
   toolPage?: string;
@@ -238,9 +238,9 @@ export async function GET(request: NextRequest) {
   } catch (error: unknown) {
     console.error('获取生图记录失败:', error);
     const currentUserId = getCookieUserId(request);
-    const previewUser = await readDevPreviewUser();
+    const previewUser = currentUserId ? await readDevPreviewUserById(currentUserId, true) : null;
 
-    if (previewUser?.isAdmin && previewUser.id === currentUserId) {
+    if (previewUser?.isAdmin) {
       const marketStats = await readLocalPreviewMarketStats();
       return NextResponse.json({
         success: true,

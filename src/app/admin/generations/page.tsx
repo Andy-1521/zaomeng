@@ -1,5 +1,6 @@
 "use client";
 
+import { diamondPackages, formatDiamonds } from "@/lib/diamondWallet";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter } from "next/navigation";
@@ -37,10 +38,11 @@ interface UserInfo {
   avatar: string;
   points: number;
   isAdmin: boolean;
+  isDesigner: boolean;
   createdAt: string;
 }
 
-type TabType = "generations" | "market-stats" | "users" | "recharge-codes";
+type TabType = "generations" | "market-stats" | "users" | "recharge-codes" | "support-tickets";
 
 type RequestParamsValue = Record<string, unknown> | null;
 
@@ -84,6 +86,7 @@ type EditModalState = {
 };
 
 type RechargeCodeRecord = {
+  currency: string;
   id: string;
   code: string;
   amountYuan: number;
@@ -94,6 +97,25 @@ type RechargeCodeRecord = {
   redeemedByEmail: string | null;
   createdAt: string;
   redeemedAt: string | null;
+};
+
+type SupportTicketRecord = {
+  id: string;
+  userId: string;
+  username?: string | null;
+  userEmail?: string | null;
+  type: string;
+  title: string;
+  description: string;
+  priority: "normal" | "urgent";
+  status: "pending" | "processing" | "resolved" | "closed";
+  relatedOrderNumber: string | null;
+  pageUrl: string | null;
+  contact: string | null;
+  adminNote: string | null;
+  handledAt?: string | null;
+  updatedAt?: string | null;
+  createdAt: string;
 };
 
 type RecordFilters = {
@@ -120,6 +142,7 @@ type StatsState = {
 };
 
 type MarketStatsState = {
+  paidCents?: number; sellerCents?: number; subsidyCents?: number;
   totalItems: number;
   pendingItems: number;
   approvedItems: number;
@@ -178,6 +201,53 @@ type FilterDropdownOption = {
 type AdminDropdownId = "tool-page" | "status" | "diagnostic" | "time-range";
 
 type RechargeCodeStatusFilter = "all" | "unused" | "redeemed" | "voided";
+type SupportTicketStatusFilter = "all" | "pending" | "processing" | "resolved" | "closed";
+type SupportTicketPriorityFilter = "all" | "normal" | "urgent";
+type SupportTicketTypeFilter =
+  | "all"
+  | "payment"
+  | "points"
+  | "account"
+  | "generation"
+  | "plugin"
+  | "market"
+  | "other";
+
+const supportTicketStatusLabels: Record<SupportTicketRecord["status"], string> = {
+  pending: "待处理",
+  processing: "处理中",
+  resolved: "已解决",
+  closed: "已关闭",
+};
+
+const supportTicketPriorityLabels: Record<SupportTicketRecord["priority"], string> = {
+  normal: "普通",
+  urgent: "紧急",
+};
+
+const supportTicketTypeLabels: Record<string, string> = {
+  payment: "支付/充值",
+  points: "积分异常",
+  account: "账号登录",
+  generation: "AI功能",
+  plugin: "插件采图",
+  market: "图市素材",
+  other: "其他问题",
+};
+
+const supportTicketTypeFilterOptions: Array<{
+  key: SupportTicketTypeFilter;
+  label: string;
+}> = [
+  { key: "all", label: "全部类型" },
+  { key: "payment", label: "支付/充值" },
+  { key: "points", label: "积分异常" },
+  { key: "account", label: "账号登录" },
+  { key: "generation", label: "AI功能" },
+  { key: "plugin", label: "插件采图" },
+  { key: "market", label: "图市素材" },
+  { key: "other", label: "其他问题" },
+];
 
 const EMPTY_MARKET_STATS: MarketStatsState = {
   totalItems: 0,
@@ -722,11 +792,29 @@ function AdminFilterDropdown({
 
 export default function AdminGenerationsPage() {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<TabType>("generations");
+  const [activeTab, setActiveTab] = useState<TabType>(() => {
+    if (typeof window === "undefined") return "generations";
+    const initialTab = new URLSearchParams(window.location.search).get("tab") as TabType | null;
+    return initialTab && ["generations", "market-stats", "users", "recharge-codes", "support-tickets"].includes(initialTab)
+      ? initialTab
+      : "generations";
+  });
   const [records, setRecords] = useState<GenerationRecord[]>([]);
   const [users, setUsers] = useState<UserInfo[]>([]);
   const [rechargeCodes, setRechargeCodes] = useState<RechargeCodeRecord[]>([]);
-  const [rechargeCodeAmount, setRechargeCodeAmount] = useState(30);
+  const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
+  const [supportTicketStatusFilter, setSupportTicketStatusFilter] =
+    useState<SupportTicketStatusFilter>("all");
+  const [supportTicketPriorityFilter, setSupportTicketPriorityFilter] =
+    useState<SupportTicketPriorityFilter>("all");
+  const [supportTicketTypeFilter, setSupportTicketTypeFilter] =
+    useState<SupportTicketTypeFilter>("all");
+  const [supportTicketKeyword, setSupportTicketKeyword] = useState("");
+  const [updatingSupportTicketId, setUpdatingSupportTicketId] = useState<string | null>(null);
+  const [supportTicketNoteDrafts, setSupportTicketNoteDrafts] = useState<Record<string, string>>({});
+  const [rechargeCodeAmount, setRechargeCodeAmount] = useState(6);
+  const [codeCount, setCodeCount] = useState(1);
+  const [generatedBatch, setGeneratedBatch] = useState<string[]>([]);
   const [generatedRechargeCode, setGeneratedRechargeCode] =
     useState<RechargeCodeRecord | null>(null);
   const [isCreatingRechargeCode, setIsCreatingRechargeCode] = useState(false);
@@ -877,6 +965,18 @@ export default function AdminGenerationsPage() {
       ].some((value) => value.toLowerCase().includes(keyword));
     });
   }, [rechargeCodeKeyword, rechargeCodeStatusFilter, rechargeCodes]);
+
+  const supportTicketCounts = useMemo(() => {
+    return supportTickets.reduce(
+      (acc, item) => {
+        acc.all += 1;
+        acc[item.status] += 1;
+        if (item.priority === "urgent") acc.urgent += 1;
+        return acc;
+      },
+      { all: 0, pending: 0, processing: 0, resolved: 0, closed: 0, urgent: 0 },
+    );
+  }, [supportTickets]);
 
   const searchDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const hasRecordsRef = useRef(false);
@@ -1125,6 +1225,91 @@ export default function AdminGenerationsPage() {
     }
   }, []);
 
+  const loadSupportTickets = useCallback(async (overrides?: Partial<{
+    status: SupportTicketStatusFilter;
+    priority: SupportTicketPriorityFilter;
+    type: SupportTicketTypeFilter;
+    keyword: string;
+  }>) => {
+    setLoading(true);
+    setError(null);
+
+    try {
+      const nextStatus = overrides?.status ?? supportTicketStatusFilter;
+      const nextPriority = overrides?.priority ?? supportTicketPriorityFilter;
+      const nextType = overrides?.type ?? supportTicketTypeFilter;
+      const nextKeyword = overrides?.keyword ?? supportTicketKeyword;
+      const params = new URLSearchParams();
+      if (nextStatus !== "all") params.set("status", nextStatus);
+      if (nextPriority !== "all") params.set("priority", nextPriority);
+      if (nextType !== "all") params.set("type", nextType);
+      if (nextKeyword.trim()) params.set("keyword", nextKeyword.trim());
+
+      const response = await fetch(`/api/admin/support-tickets?${params.toString()}`, {
+        credentials: "include",
+      });
+      const data = (await response.json()) as {
+        success?: boolean;
+        data?: SupportTicketRecord[];
+        message?: string;
+      };
+
+      if (!response.ok || !data.success) {
+        setError(toUserFacingErrorMessage(data.message, "加载用户反馈失败，请稍后重试"));
+        return;
+      }
+
+      setSupportTickets(Array.isArray(data.data) ? data.data : []);
+    } catch {
+      setError("加载用户反馈失败，请稍后重试");
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    supportTicketKeyword,
+    supportTicketPriorityFilter,
+    supportTicketStatusFilter,
+    supportTicketTypeFilter,
+  ]);
+
+  const updateSupportTicket = useCallback(
+    async (ticket: SupportTicketRecord, patch: Partial<Pick<SupportTicketRecord, "status" | "priority" | "adminNote">>) => {
+      setUpdatingSupportTicketId(ticket.id);
+      try {
+        const response = await fetch("/api/admin/support-tickets", {
+          method: "PATCH",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: ticket.id, ...patch }),
+        });
+        const data = (await response.json()) as {
+          success?: boolean;
+          data?: SupportTicketRecord;
+          message?: string;
+        };
+
+        if (!response.ok || !data.success || !data.data) {
+          showToast(toUserFacingErrorMessage(data.message, "更新反馈失败，请稍后重试"), "error");
+          return;
+        }
+
+        setSupportTickets((current) => current.map((item) => item.id === data.data!.id ? data.data! : item));
+        setSupportTicketNoteDrafts((current) => {
+          const next = { ...current };
+          delete next[data.data!.id];
+          return next;
+        });
+        window.dispatchEvent(new Event("supportTicketsChanged"));
+        showToast("反馈已更新", "success");
+      } catch (error) {
+        showToast(toUserFacingErrorFromUnknown(error, "更新反馈失败，请稍后重试"), "error");
+      } finally {
+        setUpdatingSupportTicketId(null);
+      }
+    },
+    [],
+  );
+
   const createRechargeCode = async () => {
     if (
       !Number.isInteger(rechargeCodeAmount) ||
@@ -1141,11 +1326,12 @@ export default function AdminGenerationsPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amountYuan: rechargeCodeAmount }),
+        body: JSON.stringify({ amountYuan: rechargeCodeAmount, count: codeCount }),
       });
       const data = (await response.json()) as {
         success?: boolean;
         data?: RechargeCodeRecord;
+        records?: RechargeCodeRecord[];
         message?: string;
       };
 
@@ -1157,11 +1343,10 @@ export default function AdminGenerationsPage() {
         return;
       }
 
+      const batch = data.records || [data.data];
       setGeneratedRechargeCode(data.data);
-      setRechargeCodes((prev) => [
-        data.data!,
-        ...prev.filter((item) => item.id !== data.data!.id),
-      ]);
+      setGeneratedBatch(batch.map(record => record.code));
+      setRechargeCodes(prev => [...batch, ...prev]);
       showToast("兑换码已生成", "success");
     } catch {
       showToast("生成兑换码失败，请稍后重试", "error");
@@ -1533,6 +1718,8 @@ export default function AdminGenerationsPage() {
           void loadUsers();
         } else if (activeTab === "recharge-codes") {
           void loadRechargeCodes();
+        } else if (activeTab === "support-tickets") {
+          void loadSupportTickets();
         }
       }, 0);
 
@@ -1545,6 +1732,7 @@ export default function AdminGenerationsPage() {
     loadRecords,
     loadUsers,
     loadRechargeCodes,
+    loadSupportTickets,
   ]);
 
   const handleToggleAdmin = async (
@@ -1585,6 +1773,26 @@ export default function AdminGenerationsPage() {
       }
     } catch {
       showToast("操作失败，请稍后重试", "error");
+    }
+  };
+
+  const handleToggleDesigner = async (userId: string, currentIsDesigner: boolean, username: string) => {
+    const nextIsDesigner = !currentIsDesigner;
+    if (!confirm(`确定要${nextIsDesigner ? "设置" : "取消"}用户「${username}」的画师身份吗？`)) return;
+    try {
+      const response = await fetch("/api/admin/set-designer", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: userId, isDesigner: nextIsDesigner }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.message || "操作失败");
+      setSelectedUser((current) => current?.id === userId ? { ...current, isDesigner: nextIsDesigner } : current);
+      void loadUsers();
+      showToast(data.message || "操作成功", "success");
+    } catch (error) {
+      showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "操作失败，请稍后重试"), "error");
     }
   };
 
@@ -1671,6 +1879,44 @@ export default function AdminGenerationsPage() {
     }, 300);
   };
 
+  const handleSupportTicketKeywordInput = (value: string) => {
+    setSupportTicketKeyword(value);
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+    }
+    searchDebounceRef.current = setTimeout(() => {
+      void loadSupportTickets({ keyword: value });
+    }, 300);
+  };
+
+  const handleSupportTicketStatusChange = (value: SupportTicketStatusFilter) => {
+    setSupportTicketStatusFilter(value);
+    void loadSupportTickets({ status: value });
+  };
+
+  const handleSupportTicketPriorityChange = (value: SupportTicketPriorityFilter) => {
+    setSupportTicketPriorityFilter(value);
+    void loadSupportTickets({ priority: value });
+  };
+
+  const handleSupportTicketTypeChange = (value: SupportTicketTypeFilter) => {
+    setSupportTicketTypeFilter(value);
+    void loadSupportTickets({ type: value });
+  };
+
+  const resetSupportTicketFilters = () => {
+    setSupportTicketStatusFilter("all");
+    setSupportTicketPriorityFilter("all");
+    setSupportTicketTypeFilter("all");
+    setSupportTicketKeyword("");
+    void loadSupportTickets({
+      status: "all",
+      priority: "all",
+      type: "all",
+      keyword: "",
+    });
+  };
+
   // 获取状态标签
   const getStatusBadge = (status: string) => {
     const statusConfig: Record<
@@ -1709,6 +1955,33 @@ export default function AdminGenerationsPage() {
         {toolLabel}
       </span>
     );
+  };
+
+  const getSupportStatusClass = (status: SupportTicketRecord["status"]) => {
+    if (status === "pending") return "border-amber-300/24 bg-amber-500/12 text-amber-100";
+    if (status === "processing") return "border-sky-300/24 bg-sky-500/12 text-sky-100";
+    if (status === "resolved") return "border-emerald-300/24 bg-emerald-500/12 text-emerald-100";
+    return "border-white/14 bg-white/[0.06] text-white/56";
+  };
+
+  const getSupportPriorityClass = (priority: SupportTicketRecord["priority"]) => {
+    return priority === "urgent"
+      ? "border-red-300/24 bg-red-500/12 text-red-100"
+      : "border-white/14 bg-white/[0.06] text-white/58";
+  };
+
+  const getSupportTicketSummary = (ticket: SupportTicketRecord) => {
+    return [
+      `用户: ${ticket.username || "未知用户"} / ${ticket.userEmail || ticket.userId}`,
+      `类型: ${supportTicketTypeLabels[ticket.type] || ticket.type}`,
+      `优先级: ${supportTicketPriorityLabels[ticket.priority]}`,
+      `状态: ${supportTicketStatusLabels[ticket.status]}`,
+      `标题: ${ticket.title}`,
+      ticket.relatedOrderNumber ? `订单: ${ticket.relatedOrderNumber}` : "",
+      ticket.pageUrl ? `页面: ${ticket.pageUrl}` : "",
+      `描述: ${ticket.description}`,
+      ticket.adminNote ? `处理备注: ${ticket.adminNote}` : "",
+    ].filter(Boolean).join("\n");
   };
 
   const openEditModal = (
@@ -1857,7 +2130,9 @@ export default function AdminGenerationsPage() {
         ? users.length === 0
         : activeTab === "recharge-codes"
           ? rechargeCodes.length === 0
-          : false;
+          : activeTab === "support-tickets"
+            ? supportTickets.length === 0
+            : false;
 
   if (loading && activeTabHasNoData) {
     return (
@@ -1909,6 +2184,7 @@ export default function AdminGenerationsPage() {
                 { key: "market-stats" as TabType, label: "图市统计" },
                 { key: "users" as TabType, label: "用户管理" },
                 { key: "recharge-codes" as TabType, label: "兑换码" },
+                { key: "support-tickets" as TabType, label: "用户反馈" },
               ].map((tab) => (
                 <button
                   key={tab.key}
@@ -1994,11 +2270,10 @@ export default function AdminGenerationsPage() {
                     <div className="rounded-xl border border-cyan-300/16 bg-cyan-500/[0.08] p-4">
                       <div className="text-xs text-cyan-100/60">平台收益</div>
                       <div className="mt-1 text-3xl font-semibold tabular-nums text-cyan-200">
-                        {marketStats.totalPlatformFeePoints}
+                        {formatDiamonds((marketStats.paidCents || 0) - (marketStats.sellerCents || 0))} 钻
                       </div>
                       <div className="mt-1 text-xs text-cyan-100/42">
-                        成交 {marketStats.totalSalesPoints} / 卖家{" "}
-                        {marketStats.totalSellerPoints}
+                        实收 {formatDiamonds(marketStats.paidCents || 0)} 钻 · 卖家 {formatDiamonds(marketStats.sellerCents || 0)} 钻 · 补贴 {formatDiamonds(marketStats.subsidyCents || 0)} 钻
                       </div>
                     </div>
                   </div>
@@ -2039,7 +2314,7 @@ export default function AdminGenerationsPage() {
 
                   <div className="rounded-xl border border-white/10 bg-white/[0.04] p-4">
                     <div className="text-sm font-semibold text-white/82">
-                      交易积分
+                      历史积分交易
                     </div>
                     <div className="mt-4 space-y-3 text-sm">
                       <div className="flex items-center justify-between text-white/58">
@@ -2256,6 +2531,10 @@ export default function AdminGenerationsPage() {
                                     <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-white/10 text-white">
                                       管理员
                                     </span>
+                                  ) : user.isDesigner ? (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-cyan-300/10 text-cyan-100">
+                                      画师
+                                    </span>
                                   ) : (
                                     <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-white/20 text-white/60">
                                       普通用户
@@ -2263,6 +2542,17 @@ export default function AdminGenerationsPage() {
                                   )}
                                 </td>
                                 <td className="px-5 py-3">
+                                  {user.id !== currentAdminId && !user.isAdmin && (
+                                    <button
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        void handleToggleDesigner(user.id, user.isDesigner, user.username);
+                                      }}
+                                      className="mr-3 text-sm text-white/60 hover:text-white transition-colors"
+                                    >
+                                      {user.isDesigner ? "取消画师" : "设为画师"}
+                                    </button>
+                                  )}
                                   {user.id !== currentAdminId && (
                                     <button
                                       onClick={(event) => {
@@ -2308,7 +2598,7 @@ export default function AdminGenerationsPage() {
                                 {selectedUser.username}
                               </div>
                               <div className="mt-1 text-xs text-white/42">
-                                {selectedUser.isAdmin ? "管理员" : "普通用户"}
+                                {selectedUser.isAdmin ? "管理员" : selectedUser.isDesigner ? "画师" : "普通用户"}
                               </div>
                             </div>
                           </div>
@@ -2414,10 +2704,10 @@ export default function AdminGenerationsPage() {
                   <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
                     <div>
                       <h2 className="text-lg font-semibold text-white">
-                        生成积分兑换码
+                        生成钻石兑换码
                       </h2>
                       <p className="mt-1 text-sm text-white/42">
-                        输入兑换额度后生成一次性兑换码，用户在个人中心兑换后自动到账。
+                        选择面额，生成后复制整批兑换码，导入链动小铺对应商品。
                       </p>
                     </div>
 
@@ -2426,19 +2716,12 @@ export default function AdminGenerationsPage() {
                         <span className="mb-1 block text-xs text-white/45">
                           兑换额度（元）
                         </span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={5000}
-                          step={1}
-                          value={rechargeCodeAmount || ""}
-                          onChange={(event) =>
-                            setRechargeCodeAmount(
-                              Number(event.target.value || 0),
-                            )
-                          }
-                          className="w-full rounded-xl border border-white/15 bg-black/40 px-4 py-2.5 text-sm text-white outline-none focus:border-purple-500"
-                        />
+                        <select value={rechargeCodeAmount} onChange={e => setRechargeCodeAmount(Number(e.target.value))} className="w-full rounded-xl bg-slate-900 px-3 py-2">
+                          {diamondPackages.map(item => <option key={item.amount} value={item.amount}>{item.amount} 钻 · {item.vip ? "VIP" : "普通"}</option>)}
+                        </select>
+                      </label>
+                      <label className="text-xs text-white/65">数量
+                        <input type="number" min="1" max="200" value={codeCount} onChange={e => setCodeCount(Number(e.target.value))} className="ml-2 w-20 rounded-lg bg-black/40 p-2" />
                       </label>
                       <button
                         type="button"
@@ -2461,7 +2744,7 @@ export default function AdminGenerationsPage() {
                           </p>
                           <p className="mt-1 text-sm text-emerald-100/62">
                             ¥{generatedRechargeCode.amountYuan} /{" "}
-                            {generatedRechargeCode.points} 积分 ·{" "}
+                            {generatedRechargeCode.amountYuan} 钻 ·{" "}
                             {generatedRechargeCode.status === "voided"
                               ? "已作废"
                               : generatedRechargeCode.status === "redeemed"
@@ -2474,13 +2757,13 @@ export default function AdminGenerationsPage() {
                             type="button"
                             onClick={() =>
                               void copyText(
-                                generatedRechargeCode.code,
-                                "兑换码已复制",
+                                generatedBatch.join("\n"),
+                                "本批兑换码已复制",
                               )
                             }
                             className="rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-emerald-100 transition hover:bg-emerald-300/16"
                           >
-                            复制兑换码
+                            复制本批 {generatedBatch.length} 张
                           </button>
                           {generatedRechargeCode.status === "unused" && (
                             <button
@@ -2618,7 +2901,7 @@ export default function AdminGenerationsPage() {
                                 </button>
                               </td>
                               <td className="px-4 py-3 text-sm text-white/78">
-                                ¥{item.amountYuan} / {item.points} 积分
+                                ¥{item.amountYuan} / {item.currency === "points" ? item.points + " 积分" : item.amountYuan + (item.currency === "vip" ? " VIP 钻" : " 普通钻")}
                               </td>
                               <td className="px-4 py-3">
                                 {item.status === "redeemed" ? (
@@ -2688,6 +2971,326 @@ export default function AdminGenerationsPage() {
                           ))}
                         </tbody>
                       </table>
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+
+            {/* ===== Support Tickets Tab ===== */}
+            {activeTab === "support-tickets" && (
+              <div className="flex-1 min-h-0 flex flex-col gap-4">
+                <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  <button
+                    type="button"
+                    onClick={resetSupportTicketFilters}
+                    className="rounded-2xl border border-white/10 bg-white/[0.05] p-4 text-left transition hover:bg-white/[0.08]"
+                  >
+                    <div className="text-xs text-white/45">全部反馈</div>
+                    <div className="mt-1 text-3xl font-semibold tabular-nums text-white">
+                      {supportTicketCounts.all}
+                    </div>
+                    <div className="mt-1 text-xs text-white/35">点击重置筛选</div>
+                  </button>
+                  {([
+                    ["pending", "待处理", "text-amber-200"],
+                    ["processing", "处理中", "text-sky-200"],
+                    ["resolved", "已解决", "text-emerald-200"],
+                    ["closed", "已关闭", "text-white/62"],
+                  ] as const).map(([status, label, textClass]) => (
+                    <button
+                      key={status}
+                      type="button"
+                      onClick={() => handleSupportTicketStatusChange(status)}
+                      className={`rounded-2xl border p-4 text-left transition ${supportTicketStatusFilter === status ? "border-purple-300/35 bg-purple-500/12" : "border-white/10 bg-white/[0.05] hover:bg-white/[0.08]"}`}
+                    >
+                      <div className="text-xs text-white/45">{label}</div>
+                      <div className={`mt-1 text-3xl font-semibold tabular-nums ${textClass}`}>
+                        {supportTicketCounts[status]}
+                      </div>
+                      <div className="mt-1 text-xs text-white/35">
+                        {status === "pending" ? "优先处理入口" : "工单处理状态"}
+                      </div>
+                    </button>
+                  ))}
+                </section>
+
+                <section className="rounded-2xl border border-white/10 bg-white/[0.045] p-3">
+                  <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                    <div>
+                      <h2 className="text-lg font-semibold text-white">用户反馈</h2>
+                      <p className="mt-1 text-xs text-white/38">
+                        紧急标准：支付未到账、积分异常、账号无法登录、核心功能扣分后失败、生产级阻塞问题。
+                      </p>
+                    </div>
+
+                    <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
+                      <input
+                        type="text"
+                        value={supportTicketKeyword}
+                        onChange={(event) =>
+                          handleSupportTicketKeywordInput(event.target.value)
+                        }
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") void loadSupportTickets();
+                        }}
+                        placeholder="搜索标题、描述或订单号..."
+                        className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white placeholder-white/35 outline-none transition focus:border-purple-500 lg:w-[260px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void loadSupportTickets()}
+                        className="rounded-xl border border-white/12 px-3 py-2 text-sm text-white/70 transition hover:bg-white/10 hover:text-white"
+                      >
+                        {loading ? "刷新中..." : "刷新"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
+                    <div className="flex flex-wrap gap-2">
+                      {([
+                        ["all", `全部 ${supportTicketCounts.all}`],
+                        ["pending", `待处理 ${supportTicketCounts.pending}`],
+                        ["processing", `处理中 ${supportTicketCounts.processing}`],
+                        ["resolved", `已解决 ${supportTicketCounts.resolved}`],
+                        ["closed", `已关闭 ${supportTicketCounts.closed}`],
+                      ] as const).map(([status, label]) => (
+                        <button
+                          key={status}
+                          type="button"
+                          onClick={() => handleSupportTicketStatusChange(status)}
+                          className={`rounded-full px-3 py-1.5 text-xs transition ${supportTicketStatusFilter === status ? "bg-white text-black" : "border border-white/10 bg-black/20 text-white/58 hover:bg-white/10 hover:text-white"}`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <div className="flex rounded-full border border-white/10 bg-black/20 p-1">
+                        {([
+                          ["all", "全部优先级"],
+                          ["urgent", `紧急 ${supportTicketCounts.urgent}`],
+                          ["normal", "普通"],
+                        ] as const).map(([priority, label]) => (
+                          <button
+                            key={priority}
+                            type="button"
+                            onClick={() => handleSupportTicketPriorityChange(priority)}
+                            className={`rounded-full px-3 py-1.5 text-xs transition ${supportTicketPriorityFilter === priority ? "bg-white text-black" : "text-white/58 hover:bg-white/10 hover:text-white"}`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <select
+                        value={supportTicketTypeFilter}
+                        onChange={(event) =>
+                          handleSupportTicketTypeChange(
+                            event.target.value as SupportTicketTypeFilter,
+                          )
+                        }
+                        className="rounded-full border border-white/10 bg-black/32 px-3 py-2 text-xs text-white outline-none focus:border-purple-400/45"
+                      >
+                        {supportTicketTypeFilterOptions.map((item) => (
+                          <option key={item.key} value={item.key}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={resetSupportTicketFilters}
+                        className="rounded-full border border-white/10 px-3 py-2 text-xs text-white/58 transition hover:bg-white/10 hover:text-white"
+                      >
+                        重置
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-white/10 bg-white/[0.04]">
+                  {supportTickets.length === 0 && !loading ? (
+                    <div className="flex min-h-[320px] items-center justify-center p-8 text-center">
+                      <div>
+                        <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl border border-white/10 bg-white/[0.055] text-lg">
+                          ✓
+                        </div>
+                        <p className="mt-4 text-sm font-medium text-white/72">
+                          暂无符合条件的反馈
+                        </p>
+                        <p className="mt-1 text-xs text-white/38">
+                          用户提交问题后会出现在这里，可按状态、优先级和类型处理。
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 p-3">
+                      {supportTickets.map((ticket) => {
+                        const noteDraft =
+                          supportTicketNoteDrafts[ticket.id] ??
+                          ticket.adminNote ??
+                          "";
+                        const isUpdating = updatingSupportTicketId === ticket.id;
+                        return (
+                          <article
+                            key={ticket.id}
+                            className="rounded-2xl border border-white/10 bg-black/22 p-4"
+                          >
+                            <div className="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className={`rounded-full border px-2.5 py-1 text-xs ${getSupportPriorityClass(ticket.priority)}`}
+                                  >
+                                    {supportTicketPriorityLabels[ticket.priority]}
+                                  </span>
+                                  <span
+                                    className={`rounded-full border px-2.5 py-1 text-xs ${getSupportStatusClass(ticket.status)}`}
+                                  >
+                                    {supportTicketStatusLabels[ticket.status]}
+                                  </span>
+                                  <span className="rounded-full border border-cyan-300/18 bg-cyan-400/[0.08] px-2.5 py-1 text-xs text-cyan-100">
+                                    {supportTicketTypeLabels[ticket.type] || ticket.type}
+                                  </span>
+                                  <span className="text-xs text-white/34">
+                                    {formatTime(ticket.createdAt)}
+                                  </span>
+                                </div>
+
+                                <h3 className="mt-3 break-words text-base font-semibold text-white">
+                                  {ticket.title}
+                                </h3>
+                                <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-white/58">
+                                  {ticket.description}
+                                </p>
+
+                                <div className="mt-3 grid gap-2 text-xs text-white/42 md:grid-cols-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void copyText(ticket.userId, "用户 ID 已复制")
+                                    }
+                                    className="min-w-0 rounded-xl border border-white/8 bg-white/[0.035] px-3 py-2 text-left transition hover:bg-white/[0.07] hover:text-white/70"
+                                  >
+                                    <span className="text-white/34">用户：</span>
+                                    <span className="ml-1 break-all">
+                                      {ticket.username || "未知用户"}
+                                      {ticket.userEmail ? ` / ${ticket.userEmail}` : ""}
+                                    </span>
+                                  </button>
+                                  {ticket.relatedOrderNumber ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void copyText(
+                                          ticket.relatedOrderNumber || "",
+                                          "订单号已复制",
+                                        )
+                                      }
+                                      className="min-w-0 rounded-xl border border-white/8 bg-white/[0.035] px-3 py-2 text-left transition hover:bg-white/[0.07] hover:text-white/70"
+                                    >
+                                      <span className="text-white/34">订单：</span>
+                                      <span className="ml-1 break-all">
+                                        {ticket.relatedOrderNumber}
+                                      </span>
+                                    </button>
+                                  ) : null}
+                                  {ticket.pageUrl ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void copyText(ticket.pageUrl || "", "页面已复制")
+                                      }
+                                      className="min-w-0 rounded-xl border border-white/8 bg-white/[0.035] px-3 py-2 text-left transition hover:bg-white/[0.07] hover:text-white/70"
+                                    >
+                                      <span className="text-white/34">页面：</span>
+                                      <span className="ml-1 break-all">
+                                        {ticket.pageUrl}
+                                      </span>
+                                    </button>
+                                  ) : null}
+                                </div>
+                              </div>
+
+                              <div className="grid shrink-0 gap-2 sm:grid-cols-2 xl:w-[290px] xl:grid-cols-1">
+                                <select
+                                  value={ticket.status}
+                                  disabled={isUpdating}
+                                  onChange={(event) =>
+                                    void updateSupportTicket(ticket, {
+                                      status: event.target
+                                        .value as SupportTicketRecord["status"],
+                                    })
+                                  }
+                                  className="rounded-xl border border-white/12 bg-black/35 px-3 py-2 text-sm text-white outline-none focus:border-purple-400/45 disabled:opacity-50"
+                                >
+                                  <option value="pending">待处理</option>
+                                  <option value="processing">处理中</option>
+                                  <option value="resolved">已解决</option>
+                                  <option value="closed">已关闭</option>
+                                </select>
+                                <select
+                                  value={ticket.priority}
+                                  disabled={isUpdating}
+                                  onChange={(event) =>
+                                    void updateSupportTicket(ticket, {
+                                      priority: event.target
+                                        .value as SupportTicketRecord["priority"],
+                                    })
+                                  }
+                                  className="rounded-xl border border-white/12 bg-black/35 px-3 py-2 text-sm text-white outline-none focus:border-purple-400/45 disabled:opacity-50"
+                                >
+                                  <option value="normal">普通</option>
+                                  <option value="urgent">紧急</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void copyText(
+                                      getSupportTicketSummary(ticket),
+                                      "反馈摘要已复制",
+                                    )
+                                  }
+                                  className="rounded-xl border border-white/12 bg-white/[0.055] px-3 py-2 text-sm text-white/64 transition hover:bg-white/[0.1] hover:text-white sm:col-span-2 xl:col-span-1"
+                                >
+                                  复制摘要
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="mt-4 grid gap-3 lg:grid-cols-[minmax(0,1fr)_140px]">
+                              <textarea
+                                value={noteDraft}
+                                onChange={(event) =>
+                                  setSupportTicketNoteDrafts((current) => ({
+                                    ...current,
+                                    [ticket.id]: event.target.value,
+                                  }))
+                                }
+                                rows={3}
+                                placeholder="填写处理备注，用户可在反馈记录看到"
+                                className="min-h-[76px] resize-none rounded-2xl border border-white/10 bg-black/28 px-3 py-3 text-sm leading-6 text-white outline-none placeholder:text-white/28 focus:border-purple-400/45"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void updateSupportTicket(ticket, {
+                                    adminNote: noteDraft,
+                                  })
+                                }
+                                disabled={isUpdating}
+                                className="rounded-2xl bg-white text-sm font-semibold text-black transition hover:bg-white/88 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {isUpdating ? "保存中..." : "保存备注"}
+                              </button>
+                            </div>
+                          </article>
+                        );
+                      })}
                     </div>
                   )}
                 </section>

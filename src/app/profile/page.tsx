@@ -3,13 +3,14 @@
 import { useState, useEffect, type ChangeEvent, type ReactNode } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import Navbar from "@/components/Navbar";
 import PointsIconLabel from "@/components/PointsIconLabel";
 import RechargePanel from "@/components/RechargePanel";
 import { useUser } from "@/contexts/UserContext";
 import { isRechargeTransaction } from "@/lib/recharge";
 import { toUserFacingErrorMessage } from "@/lib/userFacingError";
+import { getProfileSectionFromLegacyTab, getProfileSectionHref } from "@/lib/profileSectionHref";
 
 type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
 
@@ -35,13 +36,6 @@ interface Transaction {
 type ProfileTab = "info" | "security" | "transactions" | "recharge";
 type TransactionFilter = "all" | "recharge" | "usage" | "pending" | "success";
 
-const PROFILE_TABS: Array<{ key: ProfileTab; label: string }> = [
-  { key: "info", label: "资料" },
-  { key: "security", label: "安全" },
-  { key: "transactions", label: "明细" },
-  { key: "recharge", label: "兑换" },
-];
-
 const TRANSACTION_FILTERS: Array<{ key: TransactionFilter; label: string }> = [
   { key: "all", label: "全部" },
   { key: "recharge", label: "兑换" },
@@ -60,10 +54,17 @@ function SafeImage({ alt, ...props }: Omit<ImageProps, "loader">) {
 
 export default function ProfilePage() {
   const router = useRouter();
+  const pathname = usePathname();
   const { user, setUser, isLoading, refreshUser } = useUser();
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<ProfileTab>("info");
+  const activeTab: ProfileTab = pathname.endsWith("/security")
+    ? "security"
+    : pathname.endsWith("/transactions")
+      ? "transactions"
+      : pathname.endsWith("/recharge")
+        ? "recharge"
+        : "info";
   const [showCopySuccess, setShowCopySuccess] = useState(false);
   const [transactionFilter, setTransactionFilter] =
     useState<TransactionFilter>("all");
@@ -85,16 +86,10 @@ export default function ProfilePage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const tab = params.get("tab");
-    if (
-      tab === "info" ||
-      tab === "security" ||
-      tab === "transactions" ||
-      tab === "recharge"
-    ) {
-      setActiveTab(tab);
-    }
-  }, []);
+    if (pathname !== "/profile") return;
+    const legacySection = getProfileSectionFromLegacyTab(params.get("tab"));
+    if (legacySection) router.replace(getProfileSectionHref(legacySection));
+  }, [pathname, router]);
 
   useEffect(() => {
     if (user?.isAdmin) {
@@ -106,7 +101,7 @@ export default function ProfilePage() {
   useEffect(() => {
     if (isLoading) return;
     if (!userId) {
-      router.push("/login?next=/profile");
+      router.push("/login?next=" + encodeURIComponent(pathname || "/profile"));
       return;
     }
 
@@ -142,9 +137,7 @@ export default function ProfilePage() {
   };
 
   const handleTabChange = (tab: ProfileTab) => {
-    setActiveTab(tab);
-    const url = tab === "info" ? "/profile" : `/profile?tab=${tab}`;
-    window.history.replaceState(null, "", url);
+    router.push(getProfileSectionHref(tab));
   };
 
   const refreshTransactions = async () => {
@@ -478,27 +471,14 @@ export default function ProfilePage() {
       <div className="relative z-10">
         <Navbar />
 
-        <main className="mx-auto max-w-3xl px-4 py-5 sm:px-6 sm:py-8">
-          <div className="mb-4 flex items-end justify-between gap-4 px-1">
+        <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8">
+          <div className="mb-6 flex items-end justify-between gap-4 px-1">
             <div>
-              <p className="text-xs font-medium uppercase tracking-[0.18em] text-white/30">
-                Profile
-              </p>
+              <p className="text-xs font-medium uppercase tracking-[0.18em] text-white/30">ACCOUNT</p>
               <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white">
-                个人中心
+                {activeTab === "info" ? "个人资料" : activeTab === "security" ? "安全中心" : activeTab === "transactions" ? "积分明细" : "充值中心"}
               </h1>
             </div>
-            <button
-              type="button"
-              onClick={() => handleTabChange("recharge")}
-              className="zaomeng-ghost-button rounded-full px-3 py-2 text-sm"
-            >
-              <PointsIconLabel
-                points={user.points || 0}
-                className="font-semibold text-yellow-200"
-                iconClassName="h-4 w-4"
-              />
-            </button>
           </div>
 
           {/* 消息提示 */}
@@ -517,24 +497,7 @@ export default function ProfilePage() {
             </div>
           )}
 
-          <div className="zaomeng-soft-panel mb-5 rounded-full p-1">
-            <div className="grid grid-cols-4 gap-1">
-              {PROFILE_TABS.map((tab) => (
-                <button
-                  type="button"
-                  key={tab.key}
-                  onClick={() => handleTabChange(tab.key)}
-                  className={`rounded-full px-3 py-2 text-center text-sm font-medium transition ${
-                    activeTab === tab.key
-                      ? "bg-white/16 text-white shadow-sm shadow-black/20"
-                      : "text-white/48 hover:bg-white/[0.08] hover:text-white/85"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          </div>
+          <section className="mx-auto w-full max-w-4xl">
 
           {activeTab === "info" && (
             <div className="space-y-5">
@@ -636,26 +599,6 @@ export default function ProfilePage() {
                 </div>
               </section>
 
-              {user.isAdmin && (
-                <Link
-                  href="/admin/generations"
-                  prefetch
-                  className="zaomeng-glass-panel flex w-full items-center justify-between gap-3 rounded-[1.4rem] px-4 py-3.5 text-sm text-white transition hover:bg-white/[0.06]"
-                >
-                  <span className="min-w-0">
-                    <span className="flex items-center gap-2">
-                      <span>进入管理员后台</span>
-                      <span className="rounded-full border border-amber-300/20 bg-amber-400/12 px-2 py-0.5 text-[11px] font-medium text-amber-100">
-                        管理员
-                      </span>
-                    </span>
-                    <span className="mt-1 block text-xs text-white/36">
-                      查看订单、用户和兑换码管理
-                    </span>
-                  </span>
-                  <span className="text-white/28">›</span>
-                </Link>
-              )}
             </div>
           )}
 
@@ -831,13 +774,6 @@ export default function ProfilePage() {
                                 >
                                   编号 {trans.orderNumber || "-"}
                                 </button>
-                                <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.045] px-2.5 py-1">
-                                  <span>余额</span>
-                                  <PointsIconLabel
-                                    points={trans.remainingPoints}
-                                    iconClassName="h-3.5 w-3.5"
-                                  />
-                                </span>
                               </div>
                             </div>
                             <div
@@ -861,7 +797,8 @@ export default function ProfilePage() {
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2 text-xs text-white/32">
+          </section>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-6 text-xs text-white/32">
             <Link href="/terms" className="transition hover:text-white/70">
               用户服务协议
             </Link>

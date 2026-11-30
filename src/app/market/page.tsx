@@ -13,7 +13,7 @@ import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
-import PointsIconLabel from "@/components/PointsIconLabel";
+import { quoteDiamonds, marketDiamondPrice, formatDiamonds } from "@/lib/diamondWallet";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
 import {
@@ -44,6 +44,7 @@ type MarketItem = {
   description?: string | null;
   category: string;
   tags?: string[];
+  priceCents?: number | null;
   pricePoints: number;
   status: "pending" | "approved" | "rejected" | "delisted";
   psdUrl?: string | null;
@@ -88,7 +89,7 @@ type DirectMarketListingDraft = {
   description: string;
   category: string;
   tags: string;
-  pricePoints: number;
+  priceDiamonds: number;
 };
 
 const MARKET_HERO_COLUMN_COUNT = 9;
@@ -97,6 +98,12 @@ const MARKET_HERO_IMAGE_LIMIT = 24;
 const PUBLIC_MARKET_PREVIEW_LIMIT = 36;
 const DIRECT_LISTING_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const DIRECT_LISTING_MAX_PSD_BYTES = 120 * 1024 * 1024;
+const MARKET_ITEM_STATUS_LABEL: Record<MarketItem["status"], string> = {
+  pending: "待审核",
+  approved: "已上架",
+  rejected: "未通过",
+  delisted: "已下架",
+};
 
 const DEFAULT_DIRECT_LISTING_DRAFT: DirectMarketListingDraft = {
   imageFile: null,
@@ -107,7 +114,7 @@ const DEFAULT_DIRECT_LISTING_DRAFT: DirectMarketListingDraft = {
     "适合手机壳铺货、商品展示和二次编辑使用。购买后可用于商品铺货，不可二次转售素材文件。",
   category: "手机壳图案",
   tags: "手机壳 彩绘 铺货",
-  pricePoints: 50,
+  priceDiamonds: 1.25,
 };
 
 const MARKET_HERO_FALLBACK_IMAGES: HeroMarketImage[] = Array.from(
@@ -151,6 +158,19 @@ function getDisplayImageUrl(url?: string | null) {
   return url;
 }
 
+function getMarketItemStatusBadgeClass(status: MarketItem["status"]) {
+  if (status === "approved") {
+    return "border-emerald-300/20 bg-emerald-400/12 text-emerald-100";
+  }
+  if (status === "pending") {
+    return "border-amber-300/20 bg-amber-400/12 text-amber-100";
+  }
+  if (status === "rejected") {
+    return "border-red-300/20 bg-red-400/12 text-red-100";
+  }
+  return "border-white/10 bg-white/[0.08] text-white/48";
+}
+
 function formatDate(value?: string | null) {
   if (!value) return "";
   const date = new Date(value);
@@ -186,11 +206,15 @@ function MarketPageContent() {
   const marketBrowseLockedRef = useRef(false);
   const marketReturningTopRef = useRef(false);
   const imageSearchInputRef = useRef<HTMLInputElement | null>(null);
-  const { user, isLoading, setPoints, refreshUser } = useUser();
+  const imageSearchUrlRef = useRef("");
+  const { user, isLoading, refreshUser } = useUser();
   const [activeTab, setActiveTab] = useState<MarketTab>("market");
   const [keyword, setKeyword] = useState("");
   const [items, setItems] = useState<MarketItem[]>([]);
   const [selectedItem, setSelectedItem] = useState<MarketItem | null>(null);
+  const [delistConfirmItem, setDelistConfirmItem] = useState<MarketItem | null>(
+    null,
+  );
   const [loading, setLoading] = useState(true);
   const [busyItemId, setBusyItemId] = useState("");
   const [pendingCount, setPendingCount] = useState(0);
@@ -523,16 +547,13 @@ function MarketPageContent() {
     }
 
     const title = directListingDraft.title.trim();
-    const pricePoints = Math.max(
-      1,
-      Math.min(9999, Math.floor(Number(directListingDraft.pricePoints) || 0)),
-    );
+    const priceCents = Math.round(directListingDraft.priceDiamonds * 100);
     if (!title) {
       showToast("请填写素材标题", "error");
       return;
     }
-    if (!Number.isFinite(pricePoints) || pricePoints < 1) {
-      showToast("售价积分需大于 0", "error");
+    if (!Number.isSafeInteger(priceCents) || priceCents < 1 || priceCents > 999900) {
+      showToast("请输入 0.01 至 9999 钻的售价", "error");
       return;
     }
 
@@ -544,7 +565,7 @@ function MarketPageContent() {
       formData.append("description", directListingDraft.description.trim());
       formData.append("category", directListingDraft.category.trim() || "手机壳图案");
       formData.append("tags", directListingDraft.tags.trim());
-      formData.append("pricePoints", String(pricePoints));
+      formData.append("priceCents", String(priceCents));
       if (directListingDraft.psdFile) {
         formData.append("psdMode", "upload");
         formData.append("psdFile", directListingDraft.psdFile);
@@ -591,12 +612,12 @@ function MarketPageContent() {
   ]);
 
   const runImageSearch = useCallback(
-    async (file: File) => {
-      if (!file.type.startsWith("image/")) {
+    async (source: File | string, sourceName = "") => {
+      if (source instanceof File && !source.type.startsWith("image/")) {
         showToast("请选择图片文件", "error");
         return;
       }
-      if (file.size > 12 * 1024 * 1024) {
+      if (source instanceof File && source.size > 12 * 1024 * 1024) {
         showToast("参考图片需小于 12MB", "error");
         return;
       }
@@ -605,15 +626,16 @@ function MarketPageContent() {
       setImageSearchLoading(true);
       setLoading(true);
       setImageSearchActive(true);
-      setImageSearchFileName(file.name);
+      setImageSearchFileName(source instanceof File ? source.name : sourceName || "图库素材");
       setImageSearchPreviewUrl((current) => {
         if (current) URL.revokeObjectURL(current);
-        return URL.createObjectURL(file);
+        return source instanceof File ? URL.createObjectURL(source) : source;
       });
 
       try {
         const formData = new FormData();
-        formData.append("image", file);
+        if (source instanceof File) formData.append("image", source);
+        else formData.append("imageUrl", source);
         if (keyword.trim()) formData.append("keyword", keyword.trim());
         const response = await fetch("/api/market/image-search", {
           method: "POST",
@@ -650,6 +672,13 @@ function MarketPageContent() {
     },
     [keyword, resetImageSearchState, scrollToBrowseMarket],
   );
+
+  useEffect(() => {
+    const imageUrl = searchParams.get("searchImage");
+    if (!imageUrl || imageSearchUrlRef.current === imageUrl) return;
+    imageSearchUrlRef.current = imageUrl;
+    void runImageSearch(imageUrl, "图库素材");
+  }, [runImageSearch, searchParams]);
 
   useEffect(() => {
     if (activeTab !== "market" || marketBrowseLocked) return;
@@ -858,28 +887,28 @@ function MarketPageContent() {
     setSelectedLayerPreviewId("source");
   }, [selectedItem?.id]);
 
+  const quoteItem = useCallback((item: MarketItem) => quoteDiamonds((item.priceCents ?? marketDiamondPrice(item.pricePoints)), user?.ordinaryCents || 0, user?.vipCents || 0, true), [user?.ordinaryCents, user?.vipCents]);
+
   const purchaseItem = useCallback(
     async (item: MarketItem) => {
+      const quote = quoteItem(item);
+      if (!quote.affordable) return showToast("钻石余额不足，请前往充值中心", "error");
       setBusyItemId(item.id);
       try {
         const response = await fetch("/api/market/purchase", {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ itemId: item.id }),
+          body: JSON.stringify({ itemId: item.id, expectedCents: quote.payable }),
         });
         const data = await parseJsonApiResponse<
-          ApiResponse<{ buyerRemainingPoints: number }>
+          ApiResponse<{ paidCents: number }>
         >(response, "购买失败");
         if (!response.ok || !data.success || !data.data) {
+          await refreshUser();
           throw new Error(toUserFacingErrorMessage(data.message, "购买失败"));
         }
-        setPoints(data.data.buyerRemainingPoints);
-        window.dispatchEvent(
-          new CustomEvent("userPointsChanged", {
-            detail: { points: data.data.buyerRemainingPoints },
-          }),
-        );
+        await refreshUser();
         showToast("购买成功，可直接下载素材", "success");
         await loadItems();
         setItems((current) =>
@@ -897,7 +926,7 @@ function MarketPageContent() {
         setBusyItemId("");
       }
     },
-    [loadItems, setPoints],
+    [loadItems, quoteItem, refreshUser],
   );
 
   const downloadItem = useCallback(
@@ -962,6 +991,51 @@ function MarketPageContent() {
     [loadItems],
   );
 
+  const performDelistItem = useCallback(
+    async (item: MarketItem) => {
+      if (item.status === "delisted") return;
+
+      setBusyItemId(item.id);
+      try {
+        const response = await fetch("/api/market/listings", {
+          method: "PATCH",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: item.id, status: "delisted" }),
+        });
+        const data = await parseJsonApiResponse<ApiResponse<MarketItem>>(
+          response,
+          "下架失败",
+        );
+        if (!response.ok || !data.success) {
+          throw new Error(toUserFacingErrorMessage(data.message, "下架失败"));
+        }
+
+        const updatedItem = data.data || { ...item, status: "delisted" as const };
+        showToast("已下架", "success");
+        setItems((current) =>
+          current.map((entry) => (entry.id === item.id ? updatedItem : entry)),
+        );
+        setSelectedItem((current) =>
+          current?.id === item.id ? { ...current, ...updatedItem } : current,
+        );
+        setDelistConfirmItem(null);
+        await loadItems();
+        void loadMarketStats();
+      } catch (error) {
+        showToast(toUserFacingErrorFromUnknown(error, "下架失败"), "error");
+      } finally {
+        setBusyItemId("");
+      }
+    },
+    [loadItems, loadMarketStats],
+  );
+
+  const delistItem = useCallback((item: MarketItem) => {
+    if (item.status === "delisted") return;
+    setDelistConfirmItem(item);
+  }, []);
+
   const canDownloadSelected =
     selectedItem &&
     (selectedItem.purchased || selectedItem.sellerId === user?.id);
@@ -970,6 +1044,11 @@ function MarketPageContent() {
     selectedItem.status === "approved" &&
     !selectedItem.purchased &&
     selectedItem.sellerId !== user?.id,
+  );
+  const canDelistSelected = Boolean(
+    selectedItem &&
+      selectedItem.sellerId === user?.id &&
+      selectedItem.status !== "delisted",
   );
 
   return (
@@ -1220,7 +1299,7 @@ function MarketPageContent() {
                           marketToolbarReveal > 0.12 ? "24px" : "0px",
                         padding: marketToolbarReveal > 0.12 ? "8px" : "0px",
                         pointerEvents:
-                          marketToolbarReveal < 0.72 ? "none" : "auto",
+                          marketToolbarReveal < 0.18 ? "none" : "auto",
                       }
                 }
               >
@@ -1252,7 +1331,7 @@ function MarketPageContent() {
                   ))}
                   {activeTab === "market" ? (
                     <span className="hidden pl-2 text-xs text-white/38 lg:inline-flex">
-                      手机壳彩绘素材包市场，支持积分购买和 PSD 图层预览。
+                      手机壳彩绘素材包市场，支持钻石购买和 PSD 图层预览。
                     </span>
                   ) : null}
                 </div>
@@ -1457,6 +1536,11 @@ function MarketPageContent() {
                         const imageRatio =
                           marketImageRatios[item.id] ??
                           getStableMarketImageRatio(item.id);
+                        const showListingStatus = activeTab === "mine";
+                        const canDelistCard =
+                          showListingStatus &&
+                          item.sellerId === user?.id &&
+                          item.status !== "delisted";
                         const openItemDetail = () => {
                           if (!user?.id) {
                             requireLogin(`/market?item=${item.id}`);
@@ -1508,6 +1592,13 @@ function MarketPageContent() {
                                     已购
                                   </span>
                                 ) : null}
+                                {showListingStatus ? (
+                                  <span
+                                    className={`absolute right-3 top-3 rounded-full border px-2 py-1 text-[11px] ${getMarketItemStatusBadgeClass(item.status)}`}
+                                  >
+                                    {MARKET_ITEM_STATUS_LABEL[item.status]}
+                                  </span>
+                                ) : null}
                                 {typeof item.similarityScore === "number" ? (
                                   <span className="absolute bottom-3 left-3 rounded-full border border-cyan-200/24 bg-cyan-400/18 px-2 py-1 text-[11px] text-cyan-50">
                                     相似{" "}
@@ -1522,15 +1613,7 @@ function MarketPageContent() {
                                   {item.title}
                                 </p>
                                 <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-yellow-500/12 px-2 py-1 text-[11px] text-yellow-200">
-                                  <Image
-                                    src="/points-icon.png"
-                                    alt=""
-                                    aria-hidden="true"
-                                    width={12}
-                                    height={12}
-                                    className="h-3 w-3"
-                                  />
-                                  <span>{item.pricePoints}</span>
+                                  {formatDiamonds((item.priceCents ?? marketDiamondPrice(item.pricePoints)))} 钻
                                 </span>
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-white/38">
@@ -1540,6 +1623,28 @@ function MarketPageContent() {
                                 <span>/</span>
                                 <span>{formatDate(item.createdAt)}</span>
                               </div>
+                              {showListingStatus ? (
+                                <div className="flex items-center justify-between gap-2 border-t border-white/8 pt-2">
+                                  <span
+                                    className={`rounded-full border px-2 py-0.5 text-[11px] ${getMarketItemStatusBadgeClass(item.status)}`}
+                                  >
+                                    {MARKET_ITEM_STATUS_LABEL[item.status]}
+                                  </span>
+                                  {canDelistCard ? (
+                                    <button
+                                      type="button"
+                                      onClick={(event) => {
+                                        event.stopPropagation();
+                                        void delistItem(item);
+                                      }}
+                                      disabled={busyItemId === item.id}
+                                      className="rounded-full border border-red-300/18 bg-red-400/[0.08] px-2.5 py-1 text-[11px] font-medium text-red-100 transition hover:border-red-200/36 hover:bg-red-400/[0.14] disabled:cursor-not-allowed disabled:opacity-60"
+                                    >
+                                      {busyItemId === item.id ? "下架中..." : "下架"}
+                                    </button>
+                                  ) : null}
+                                </div>
+                              ) : null}
                             </div>
                           </article>
                         );
@@ -1711,7 +1816,7 @@ function MarketPageContent() {
                     自定义上架卖图
                   </h2>
                   <p className="mt-2 text-sm leading-6 text-white/46">
-                    上传自己的图案素材，提交后进入待审核，审核通过后用户可用积分购买。
+                    上传自己的图案素材，提交后进入待审核，审核通过后用户可用钻石购买。
                   </p>
                 </div>
                 <button
@@ -1798,20 +1903,20 @@ function MarketPageContent() {
 
                   <label className="block">
                     <span className="text-sm font-medium text-white/72">
-                      售价积分
+                      售价（钻）
                     </span>
                     <input
                       type="number"
-                      min={1}
+                      min={0.01} step={0.01}
                       max={9999}
-                      value={directListingDraft.pricePoints}
+                      value={directListingDraft.priceDiamonds}
                       disabled={isSubmittingDirectListing}
                       onChange={(event) =>
                         setDirectListingDraft((current) =>
                           current
                             ? {
                                 ...current,
-                                pricePoints: Number(event.target.value) || 0,
+                                priceDiamonds: Number(event.target.value) || 0,
                               }
                             : current,
                         )
@@ -1885,6 +1990,80 @@ function MarketPageContent() {
                   {isSubmittingDirectListing ? "提交中..." : "提交审核"}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {delistConfirmItem ? (
+        <div
+          className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/70 px-4 py-6 backdrop-blur-md"
+          onClick={() => {
+            if (busyItemId !== delistConfirmItem.id) {
+              setDelistConfirmItem(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="market-delist-confirm-title"
+            className="w-full max-w-[380px] overflow-hidden rounded-[1.35rem] border border-white/12 bg-[#09090f]/96 p-4 shadow-[0_24px_76px_rgba(0,0,0,0.52)]"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-red-200/18 bg-red-400/[0.09] text-red-100">
+                <svg
+                  className="h-5 w-5"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={1.8}
+                    d="M12 9v4m0 4h.01M10.3 4.8 3.2 17.1A2 2 0 0 0 4.9 20h14.2a2 2 0 0 0 1.7-2.9L13.7 4.8a2 2 0 0 0-3.4 0Z"
+                  />
+                </svg>
+              </span>
+              <div className="min-w-0">
+                <h2
+                  id="market-delist-confirm-title"
+                  className="text-base font-semibold text-white"
+                >
+                  确认下架素材
+                </h2>
+                <p className="mt-1 line-clamp-2 text-sm text-white/56">
+                  {delistConfirmItem.title}
+                </p>
+              </div>
+            </div>
+
+            <p className="mt-4 rounded-2xl border border-white/10 bg-white/[0.035] px-3 py-2.5 text-xs leading-5 text-white/48">
+              确认下架这个素材吗？下架后不会在图市公开展示，已购用户仍可在购买记录中查看和下载。
+            </p>
+
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setDelistConfirmItem(null)}
+                disabled={busyItemId === delistConfirmItem.id}
+                className="flex-1 rounded-full border border-white/10 bg-white/[0.055] px-4 py-2.5 text-sm font-semibold text-white/64 transition hover:bg-white/[0.09] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void performDelistItem(delistConfirmItem)}
+                disabled={busyItemId === delistConfirmItem.id}
+                className="flex-1 rounded-full border border-red-200/20 bg-red-400/[0.16] px-4 py-2.5 text-sm font-semibold text-red-50 transition hover:border-red-100/34 hover:bg-red-400/[0.22] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {busyItemId === delistConfirmItem.id
+                  ? "下架中..."
+                  : "确认下架"}
+              </button>
             </div>
           </div>
         </div>
@@ -1992,11 +2171,13 @@ function MarketPageContent() {
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`rounded-full border px-2.5 py-1.5 text-xs ${getMarketItemStatusBadgeClass(selectedItem.status)}`}
+                          >
+                            {MARKET_ITEM_STATUS_LABEL[selectedItem.status]}
+                          </span>
                           <div className="inline-flex items-center gap-1.5 rounded-full border border-yellow-500/20 bg-yellow-500/10 px-2.5 py-1.5 text-yellow-200">
-                            <PointsIconLabel
-                              points={selectedItem.pricePoints}
-                              iconClassName="h-3.5 w-3.5"
-                            />
+                            {formatDiamonds((selectedItem.priceCents ?? marketDiamondPrice(selectedItem.pricePoints)))} 钻
                           </div>
                         </div>
                       </div>
@@ -2081,6 +2262,17 @@ function MarketPageContent() {
                             >
                               驳回
                             </button>
+                            {canDelistSelected ? (
+                              <button
+                                onClick={() => void delistItem(selectedItem)}
+                                disabled={busyItemId === selectedItem.id}
+                                className="rounded-full border border-red-300/18 bg-red-400/[0.08] px-4 py-2 text-sm font-semibold text-red-100 transition hover:border-red-200/36 hover:bg-red-400/[0.14] disabled:opacity-60"
+                              >
+                                {busyItemId === selectedItem.id
+                                  ? "下架中..."
+                                  : "下架素材"}
+                              </button>
+                            ) : null}
                           </>
                         ) : canDownloadSelected ? (
                           <>
@@ -2106,6 +2298,17 @@ function MarketPageContent() {
                                 className="rounded-full border border-[#31a8ff]/25 bg-[#001e36] px-4 py-2 text-sm font-semibold text-[#31a8ff] disabled:opacity-60"
                               >
                                 下载PSD
+                              </button>
+                            ) : null}
+                            {canDelistSelected ? (
+                              <button
+                                onClick={() => void delistItem(selectedItem)}
+                                disabled={busyItemId === selectedItem.id}
+                                className="rounded-full border border-red-300/18 bg-red-400/[0.08] px-4 py-2 text-sm font-semibold text-red-100 transition hover:border-red-200/36 hover:bg-red-400/[0.14] disabled:opacity-60"
+                              >
+                                {busyItemId === selectedItem.id
+                                  ? "下架中..."
+                                  : "下架素材"}
                               </button>
                             ) : null}
                           </>
@@ -2303,11 +2506,15 @@ function MarketPageContent() {
                     <div className="mt-3 shrink-0 rounded-xl border border-white/10 bg-white/[0.04] p-2.5">
                       <div className="flex items-center justify-between gap-3">
                         <span className="text-xs text-white/42">素材价格</span>
-                        <div className="inline-flex items-center gap-1.5 rounded-full bg-yellow-500/10 px-2.5 py-1 text-yellow-200">
-                          <PointsIconLabel
-                            points={selectedItem.pricePoints}
-                            iconClassName="h-3.5 w-3.5"
-                          />
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <span
+                            className={`rounded-full border px-2 py-1 text-[11px] ${getMarketItemStatusBadgeClass(selectedItem.status)}`}
+                          >
+                            {MARKET_ITEM_STATUS_LABEL[selectedItem.status]}
+                          </span>
+                          <div className="inline-flex items-center gap-1.5 rounded-full bg-yellow-500/10 px-2.5 py-1 text-yellow-200">
+                            {formatDiamonds((selectedItem.priceCents ?? marketDiamondPrice(selectedItem.pricePoints)))} 钻
+                          </div>
                         </div>
                       </div>
                       <div className="mt-3 flex flex-wrap gap-2">
@@ -2331,6 +2538,17 @@ function MarketPageContent() {
                             >
                               驳回
                             </button>
+                            {canDelistSelected ? (
+                              <button
+                                onClick={() => void delistItem(selectedItem)}
+                                disabled={busyItemId === selectedItem.id}
+                                className="w-full rounded-full border border-red-300/18 bg-red-400/[0.08] px-3 py-2 text-sm font-semibold text-red-100 transition hover:border-red-200/36 hover:bg-red-400/[0.14] disabled:opacity-60"
+                              >
+                                {busyItemId === selectedItem.id
+                                  ? "下架中..."
+                                  : "下架素材"}
+                              </button>
+                            ) : null}
                           </>
                         ) : canDownloadSelected ? (
                           <>
@@ -2358,6 +2576,17 @@ function MarketPageContent() {
                                 下载PSD
                               </button>
                             ) : null}
+                            {canDelistSelected ? (
+                              <button
+                                onClick={() => void delistItem(selectedItem)}
+                                disabled={busyItemId === selectedItem.id}
+                                className="w-full rounded-full border border-red-300/18 bg-red-400/[0.08] px-3 py-2 text-sm font-semibold text-red-100 transition hover:border-red-200/36 hover:bg-red-400/[0.14] disabled:opacity-60"
+                              >
+                                {busyItemId === selectedItem.id
+                                  ? "下架中..."
+                                  : "下架素材"}
+                              </button>
+                            ) : null}
                           </>
                         ) : canPurchaseSelected ? (
                           <button
@@ -2367,7 +2596,7 @@ function MarketPageContent() {
                           >
                             {busyItemId === selectedItem.id
                               ? "购买中..."
-                              : "购买素材"}
+                              : `实付 ${formatDiamonds(quoteItem(selectedItem).payable)} 钻 · 购买`}
                           </button>
                         ) : (
                           <div className="w-full rounded-xl border border-white/10 bg-black/18 px-3 py-2 text-center text-xs text-white/42">

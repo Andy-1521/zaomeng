@@ -1,0 +1,34 @@
+export const diamondPackages = [
+  { amount: 6, url: 'https://wzyp.cn/item/oqn9ll', vip: false },
+  { amount: 50, url: 'https://wzyp.cn/item/lle9ks', vip: false },
+  { amount: 100, url: 'https://wzyp.cn/item/qbra8v', vip: false },
+  { amount: 200, url: 'https://wzyp.cn/item/6svny8', vip: false },
+  { amount: 500, url: 'https://wzyp.cn/item/uqgii1', vip: true },
+  { amount: 1000, url: 'https://wzyp.cn/item/y6k3l9', vip: true },
+] as const;
+
+export function dispatchPrice(hours: number) {
+  if (hours === 24) return 490;
+  if (hours === 9) return 590;
+  if (hours === 3) return 690;
+  throw new Error('交付时效无效');
+}
+
+// Existing listings store whole points. Convert at 40 points per diamond.
+export function marketDiamondPrice(points: number) {
+  return Math.round(points * 100 / 40);
+}
+
+export function formatDiamonds(cents: number) {
+  return (cents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+}
+
+export function quoteDiamonds(listPrice: number, ordinaryBalance: number, vipBalance: number, discount: boolean) {
+  const discounted = Math.round(listPrice * 9 / 10);
+  if (discount && vipBalance >= discounted) {
+    return { ordinary: 0, vip: discounted, payable: discounted, affordable: true };
+  }
+  const ordinary = Math.min(ordinaryBalance, listPrice);
+  const vip = listPrice - ordinary;
+  return { ordinary, vip, payable: listPrice, affordable: vipBalance >= vip };
+}

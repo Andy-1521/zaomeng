@@ -17,6 +17,7 @@ import {
   updateTaskRecordStatus,
 } from "@/components/TaskHistory";
 import PointsIconLabel from "@/components/PointsIconLabel";
+import MarketIcon from "@/components/MarketIcon";
 import { useUser } from "@/contexts/UserContext";
 import {
   formatPointsLabel,
@@ -35,6 +36,7 @@ import {
   type SmartEditResolution,
 } from "@/lib/smartEditSize";
 import { showToast } from "@/lib/toast";
+import { getSelectionActionClassName } from "@/lib/selectionActionClassName";
 import {
   toUserFacingErrorFromUnknown,
   toUserFacingErrorMessage,
@@ -103,7 +105,7 @@ type MarketListingDraft = {
   description: string;
   category: string;
   tags: string;
-  pricePoints: number;
+  priceDiamonds: number;
   psdMode: "none" | "order" | "upload";
   psdFile: File | null;
 };
@@ -275,11 +277,21 @@ type GalleryAction = {
   preview: React.ReactNode;
 };
 
-type EditorAction = {
-  id: "edit-image" | "local-edit";
+type SelectionActionBase = {
   label: string;
   points?: number;
+  description?: string;
 };
+
+type EditorAction = SelectionActionBase & {
+  id: "edit-image" | "local-edit";
+};
+
+type BusinessAction = SelectionActionBase & {
+  id: "dispatch" | "market-search";
+};
+
+type SelectionAction = EditorAction | BusinessAction;
 
 type ImageEditorState = {
   open: boolean;
@@ -452,6 +464,19 @@ function scheduleIdleTask(callback: () => void, timeout = 900) {
 const editorActions: EditorAction[] = [
   { id: "edit-image", label: "裁切工具" },
   { id: "local-edit", label: "智能改图", points: getSmartEditPoints("2k") },
+];
+
+const businessActions: BusinessAction[] = [
+  {
+    id: "dispatch",
+    label: "派单",
+    description: "使用所选素材发布手机壳彩绘派单",
+  },
+  {
+    id: "market-search",
+    label: "图市搜索",
+    description: "使用所选素材搜索图市相似图案",
+  },
 ];
 
 const MATERIAL_FILTER_OPTIONS: DropdownOption[] = [
@@ -3522,7 +3547,7 @@ export default function QuickCreatePage() {
           "适合手机壳铺货、商品展示和二次编辑使用。购买后可用于商品铺货，不可二次转售素材文件。",
         category: "手机壳图案",
         tags: "手机壳 彩绘 铺货",
-        pricePoints: latestOrder.psdUrl ? 80 : 50,
+        priceDiamonds: latestOrder.psdUrl ? 2 : 1.25,
         psdMode: latestOrder.psdUrl ? "order" : "none",
         psdFile: null,
       });
@@ -3546,8 +3571,8 @@ export default function QuickCreatePage() {
       return;
     }
     if (
-      !Number.isFinite(marketListingDraft.pricePoints) ||
-      marketListingDraft.pricePoints <= 0
+      !Number.isFinite(marketListingDraft.priceDiamonds) ||
+      marketListingDraft.priceDiamonds < 0.01 || marketListingDraft.priceDiamonds > 9999
     ) {
       showToast("请设置有效售价", "error");
       return;
@@ -3569,8 +3594,8 @@ export default function QuickCreatePage() {
       );
       formData.append("tags", marketListingDraft.tags.trim());
       formData.append(
-        "pricePoints",
-        String(Math.max(1, Math.floor(marketListingDraft.pricePoints))),
+        "priceCents",
+        String(Math.round(marketListingDraft.priceDiamonds * 100)),
       );
       formData.append("psdMode", marketListingDraft.psdMode);
       if (
@@ -5137,15 +5162,19 @@ export default function QuickCreatePage() {
       const preferredCenterX = (bounds.left + bounds.right) / 2;
       const expectedPanelWidth = Math.min(
         window.innerWidth - 24,
-        showAiPromptPanel ? 760 : 500,
+        showAiPromptPanel ? 760 : 560,
       );
-      const minCenterX = expectedPanelWidth / 2 + 12;
+      const minCenterX = expectedPanelWidth / 2 + 112;
       const maxCenterX = window.innerWidth - expectedPanelWidth / 2 - 12;
       const clampedCenterX = Math.min(
         Math.max(preferredCenterX, minCenterX),
         Math.max(minCenterX, maxCenterX),
       );
-      const expectedPanelHeight = showAiPromptPanel ? 520 : 220;
+      const maxPanelHeight = Math.min(window.innerHeight * 0.72, 700);
+      const expectedPanelHeight = Math.min(
+        showAiPromptPanel ? 520 : 360,
+        maxPanelHeight,
+      );
       const preferredTop = bounds.bottom + 16;
       const maxTop = Math.max(
         12,
@@ -5170,6 +5199,63 @@ export default function QuickCreatePage() {
     selectedImageList,
     showAiPromptPanel,
   ]);
+
+  const renderSelectionAction = (action: SelectionAction) => {
+    const disabled = selectedImageList.length !== 1 || processingAction !== null;
+    const isBusinessAction =
+      action.id === "dispatch" || action.id === "market-search";
+    const selectionHint = isBusinessAction
+      ? "派单和图市搜索一次只能使用一张素材，请取消多余选择"
+      : "单张编辑一次只能使用一张素材，请取消多余选择";
+
+    return (
+      <button
+        key={action.id}
+        onClick={() => {
+          const imageUrl = selectedImageList[0];
+          if (!imageUrl) return;
+
+          if (action.id === "dispatch") {
+            const image = selectedCapturedImages.find(
+              (item) => item.imageUrl === imageUrl,
+            );
+            const params = new URLSearchParams({
+              image: imageUrl,
+              name: image?.pageTitle || "图库素材",
+            });
+            window.location.assign(`/dispatch?${params.toString()}`);
+            return;
+          }
+
+          if (action.id === "market-search") {
+            const params = new URLSearchParams({ searchImage: imageUrl });
+            window.location.assign(`/market?${params.toString()}`);
+            return;
+          }
+
+          handleEditorAction(action.id);
+        }}
+        disabled={disabled}
+        className={getSelectionActionClassName({ disabled })}
+        title={
+          selectedImageList.length > 1
+            ? selectionHint
+            : action.points
+              ? `默认 2k 预计扣除 ${formatPointsLabel(action.points)}`
+              : action.description
+        }
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <span>{action.label}</span>
+          {action.points ? (
+            <span className="rounded-full border border-white/10 bg-white/10 px-1.5 py-0.5 text-[10px] text-white/70">
+              <PointsIconLabel points={action.points} iconClassName="h-3 w-3" />
+            </span>
+          ) : null}
+        </span>
+      </button>
+    );
+  };
 
   return (
     <div
@@ -6326,19 +6412,7 @@ export default function QuickCreatePage() {
                                         className={`${compactCardControls ? "h-3.5 w-3.5" : "h-4 w-4"} animate-spin rounded-full border-2 border-current/25 border-t-current`}
                                       />
                                     ) : (
-                                      <svg
-                                        className={cardControlIconClass}
-                                        fill="none"
-                                        stroke="currentColor"
-                                        viewBox="0 0 24 24"
-                                      >
-                                        <path
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                          strokeWidth={2}
-                                          d="M4 7h16M6 7v12a1 1 0 001 1h10a1 1 0 001-1V7M9 7V5a2 2 0 012-2h2a2 2 0 012 2v2M8 12h8m-8 4h5"
-                                        />
-                                      </svg>
+                                      <MarketIcon className={cardControlIconClass} />
                                     )}
                                   </button>
                                 )}
@@ -6537,7 +6611,7 @@ export default function QuickCreatePage() {
           (actionBarPosition || isCompactActionBar) && (
             <div
               data-role="selection-action-bar"
-              className={`pointer-events-none transition-all duration-150 ${isCompactActionBar ? "fixed inset-x-3 bottom-4 z-40" : "fixed z-40"}`}
+              className={`pointer-events-none transition-all duration-150 ${isCompactActionBar ? "fixed inset-x-3 bottom-24 z-40" : "fixed z-40"}`}
               style={
                 isCompactActionBar || !actionBarPosition
                   ? undefined
@@ -6552,7 +6626,7 @@ export default function QuickCreatePage() {
                 <div className="pointer-events-none absolute left-1/2 top-0 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[3px] border-l border-t border-white/12 bg-black/78 backdrop-blur-2xl" />
               )}
               <div
-                className={`pointer-events-auto rounded-[1.7rem] border border-white/12 bg-black/82 backdrop-blur-2xl shadow-[0_18px_44px_rgba(0,0,0,0.42),0_6px_20px_rgba(88,28,135,0.2)] ring-1 ring-white/5 transition-all ${isCompactActionBar ? "max-h-[72vh] w-full overflow-y-auto px-3 py-3" : `max-w-[calc(100vw-24px)] px-4 py-4 ${showAiPromptPanel ? "w-[min(760px,calc(100vw-24px))]" : "w-[min(500px,calc(100vw-24px))]"}`}`}
+                className={`pointer-events-auto rounded-[1.7rem] border border-white/12 bg-black/82 backdrop-blur-2xl shadow-[0_18px_44px_rgba(0,0,0,0.42),0_6px_20px_rgba(88,28,135,0.2)] ring-1 ring-white/5 transition-all ${isCompactActionBar ? "max-h-[72vh] w-full overflow-y-auto px-3 py-3" : `max-h-[min(72vh,700px)] max-w-[calc(100vw-24px)] overflow-y-auto px-4 py-4 ${showAiPromptPanel ? "w-[min(760px,calc(100vw-24px))]" : "w-[min(560px,calc(100vw-24px))]"}`}`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="flex min-w-0 items-center gap-3">
@@ -6594,41 +6668,12 @@ export default function QuickCreatePage() {
                   </button>
                 </div>
 
-                <div className="mt-4 grid gap-3 md:grid-cols-[auto_minmax(0,1fr)] md:items-center">
+                <div className="mt-4 grid gap-x-3 gap-y-2 md:grid-cols-[auto_minmax(0,1fr)] md:items-center">
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-white/32">单选编辑</span>
+                    <span className="text-[11px] text-white/32">单张编辑</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {editorActions.map((action) => {
-                      const disabled =
-                        selectedImageList.length !== 1 ||
-                        processingAction !== null;
-                      return (
-                        <button
-                          key={action.id}
-                          onClick={() => handleEditorAction(action.id)}
-                          disabled={disabled}
-                          className={`px-3.5 py-2 rounded-full text-sm font-medium transition-all ${disabled ? "bg-white/6 text-white/30 cursor-not-allowed" : "bg-white/9 text-white/78 hover:-translate-y-0.5 hover:bg-white/16 hover:text-white"}`}
-                          title={
-                            action.points
-                              ? `默认 2k 预计扣除 ${formatPointsLabel(action.points)}`
-                              : undefined
-                          }
-                        >
-                          <span className="inline-flex items-center gap-1.5">
-                            <span>{action.label}</span>
-                            {action.points ? (
-                              <span className="rounded-full border border-white/10 bg-white/10 px-1.5 py-0.5 text-[10px] text-white/70">
-                                <PointsIconLabel
-                                  points={action.points}
-                                  iconClassName="h-3 w-3"
-                                />
-                              </span>
-                            ) : null}
-                          </span>
-                        </button>
-                      );
-                    })}
+                    {editorActions.map(renderSelectionAction)}
                   </div>
                 </div>
 
@@ -6785,7 +6830,7 @@ export default function QuickCreatePage() {
                             void handleRunAction(action.id);
                           }}
                           disabled={processingAction !== null}
-                          className={`min-w-[88px] px-3.5 py-2 rounded-full text-sm font-medium transition-all bg-white/9 text-white/82 hover:-translate-y-0.5 hover:bg-gradient-to-r hover:from-purple-600 hover:to-blue-600 hover:text-white hover:shadow-[0_10px_24px_rgba(109,40,217,0.28)] disabled:cursor-not-allowed ${processingAction !== null && processingAction !== action.id ? "opacity-35" : "disabled:opacity-50"} ${showAiPromptPanel && action.id === "ai-generate" ? "ring-2 ring-fuchsia-400/60 bg-fuchsia-500/16 text-white" : ""}`}
+                          className={`${getSelectionActionClassName({ disabled: processingAction !== null, active: showAiPromptPanel && action.id === "ai-generate" })} min-w-[88px]`}
                           title={
                             totalPoints
                               ? `本次预计扣除 ${formatPointsLabel(totalPoints)}`
@@ -6812,6 +6857,24 @@ export default function QuickCreatePage() {
                     })}
                   </div>
                 </div>
+
+                <div className="mt-4 grid gap-x-3 gap-y-2 border-t border-white/[0.06] pt-4 md:grid-cols-[auto_minmax(0,1fr)] md:items-center">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-white/32">快捷入口</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {businessActions.map(renderSelectionAction)}
+                    {selectedImageList.length > 1 && (
+                      <p
+                        role="status"
+                        className="basis-full pt-1 text-xs text-white/48"
+                      >
+                        派单和图市搜索一次使用一张素材，请取消多余选择。
+                      </p>
+                    )}
+                  </div>
+                </div>
+
               </div>
             </div>
           )}
@@ -6911,16 +6974,16 @@ export default function QuickCreatePage() {
                       <div className="mt-4 grid gap-4 sm:grid-cols-2">
                         <label className="block">
                           <span className="mb-1.5 block text-xs text-white/45">
-                            售价积分
+                            售价（钻）
                           </span>
                           <input
                             type="number"
-                            min={1}
+                            min={0.01} step={0.01}
                             max={9999}
-                            value={marketListingDraft.pricePoints}
+                            value={marketListingDraft.priceDiamonds}
                             onChange={(event) =>
                               updateMarketListingDraft({
-                                pricePoints: Number(event.target.value),
+                                priceDiamonds: Number(event.target.value),
                               })
                             }
                             className="w-full rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-3 text-sm text-white outline-none transition focus:border-purple-300/35 focus:bg-white/[0.08]"
