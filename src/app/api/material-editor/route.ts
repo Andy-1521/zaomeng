@@ -1,3 +1,4 @@
+import { getOpenAICompatVisionModel } from '@/lib/openaiCompatible';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { getCookieUserId } from '@/lib/serverAuth';
 import sharp from 'sharp';
@@ -5,7 +6,7 @@ import { uploadToCozeStorage } from '@/lib/dualStorage';
 import { composePromptFromImage } from '@/lib/materialEditorPrompt';
 import { capturedImageManager } from '@/storage/database';
 import { transactionManager, userManager } from '@/storage/database';
-import { isImageEditTimeoutError, runPsydoImageEditWithMetaFromPreparedBuffer } from '@/lib/psydoImageEdits';
+import { isImageEditTimeoutError, runRunningHubImageEditWithMetaFromPreparedBuffer } from '@/lib/psydoImageEdits';
 import { getSmartEditPoints } from '@/lib/pricing';
 import { DEFAULT_SMART_EDIT_SIZE_OPTION, resolveSmartEditAspectRatio } from '@/lib/smartEditSize';
 import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
@@ -583,7 +584,7 @@ function buildSmartEditRequestParams(params: {
   negativePrompt?: string;
   promptSource?: string;
   preparedSource?: Awaited<ReturnType<typeof prepareSourceImageForSmartEdit>>;
-  imageEditMeta?: Awaited<ReturnType<typeof runPsydoImageEditWithMetaFromPreparedBuffer>>['meta'];
+  imageEditMeta?: Awaited<ReturnType<typeof runRunningHubImageEditWithMetaFromPreparedBuffer>>['meta'];
   thumbnailUrl?: string;
 }) {
   const { body, resolvedAspectRatio, outputWidth, outputHeight, promptSummary, finalPrompt, agentPrompt, negativePrompt, promptSource, preparedSource, imageEditMeta, thumbnailUrl } = params;
@@ -619,7 +620,7 @@ function buildSmartEditRequestParams(params: {
     imageEditAspectRatio: imageEditRequest.aspectRatio || null,
     imageEditSize: imageEditRequest.size || null,
     agentName: 'material-editor-prompt-agent',
-    agentModel: 'gpt-5.4-mini',
+    agentModel: getOpenAICompatVisionModel(),
     editModel: imageEditMeta?.model,
     editTarget: imageEditMeta?.targetName,
     editBaseUrl: imageEditMeta?.baseUrl,
@@ -805,9 +806,11 @@ async function completeSmartEditRedrawInBackground(params: {
       timeoutMs: SMART_EDIT_IMAGE_EDIT_TIMEOUT_MS,
     });
 
-    const imageEditResult = await runPsydoImageEditWithMetaFromPreparedBuffer({
+    const imageEditResult = await runRunningHubImageEditWithMetaFromPreparedBuffer({
       prompt: finalPrompt,
       ...imageEditRequest,
+      resolution: getRedrawResolution(body),
+      aspectRatio: resolvedAspectRatio,
       quality: imageEditQuality,
       ...(resolvedMaskImageBuffer ? { maskImageBuffer: resolvedMaskImageBuffer } : {}),
       timeoutMs: SMART_EDIT_IMAGE_EDIT_TIMEOUT_MS,

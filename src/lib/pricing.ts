@@ -6,7 +6,7 @@ export type PaidActionId = 'color-extraction' | 'generate-psd' | 'ai-generate' |
 
 type StandardResolution = SmartEditResolution;
 
-const COLOR_EXTRACTION_POINTS = 15;
+export type ExtractionTier = 'standard' | 'pro';
 const GENERATE_PSD_POINTS = 20;
 const AI_GENERATE_POINTS: Record<StandardResolution, number> = {
   '1k': 20,
@@ -22,8 +22,8 @@ const SMART_EDIT_POINTS: Record<StandardResolution, number> = {
   '4k': 60,
 };
 
-export function getColorExtractionPoints() {
-  return COLOR_EXTRACTION_POINTS;
+export function getColorExtractionPoints(tier: ExtractionTier = 'standard') {
+  return tier === 'pro' ? 30 : 15;
 }
 
 export function getGeneratePsdPoints() {

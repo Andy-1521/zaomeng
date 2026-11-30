@@ -1,13 +1,13 @@
+import sharp from 'sharp';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { userManager, transactionManager } from '@/storage/database';
 import { uploadFromUrlToCozeStorage, uploadToCozeStorage } from '@/lib/dualStorage';
-import { isImageEditTimeoutError, runPsydoImageEditWithMetaFromUrl } from '@/lib/psydoImageEdits';
-import { getColorExtractionPoints, getGeneratePsdPoints } from '@/lib/pricing';
+import { isImageEditTimeoutError, runRunningHubImageEditWithMetaFromUrl } from '@/lib/psydoImageEdits';
+import { getColorExtractionPoints, getGeneratePsdPoints, type ExtractionTier } from '@/lib/pricing';
 import { tryCreateAndUploadResultThumbnailFromUrl } from '@/lib/resultThumbnail';
 import { getCookieUserId, isBodyUserMismatch } from '@/lib/serverAuth';
 import { readDevPreviewUser } from '@/lib/devPreviewUser';
 
-const COLOR_EXTRACTION_POINTS = getColorExtractionPoints();
 const PSD_POINTS = getGeneratePsdPoints();
 const COLOR_EXTRACTION_IMAGE_EDIT_TIMEOUT_MS = 600000;
 
@@ -30,6 +30,7 @@ type ColorExtractionJob = {
   imageUrl: string;
   finalOrderId: string;
   chargedRemainingPoints: number;
+  tier: ExtractionTier;
   localMaterialOrigin: string;
 };
 
@@ -88,72 +89,47 @@ function isTimeoutLikeError(error: unknown) {
     || (error instanceof Error && (error.message?.includes('超时') || error.name === 'AbortError'));
 }
 
-// 彩绘提取提示词（RunningHub g-2 保真提取版，失败时回退 g31）
-const COLOR_EXTRACTION_PROMPT = `任务：从手机壳商品图中提取和还原手机壳背面的彩绘印刷图案，输出可用于印刷生产的正视平面图。
+const COLOR_EXTRACTION_PROMPT = `请把输入照片中的手机壳背板印刷图案提取成独立、完整、正视的二维印刷稿。
 
-最高优先级：
-1. 尽量 1:1 临摹原图案：构图、主体位置、文字相对位置、颜色、线条粗细、笔触、贴纸边缘、图案层次都要接近原图。
-2. 色彩要贴近原商品图中的印刷颜色：不要自动增强饱和度，不要改成更鲜艳，不要变灰，不要换色；保持原图红、黑、白、黄、紫、绿等真实观感。
-3. 不要重新设计，不要二创，不要新增原图没有的角色、文案、装饰、图标、边框。
-4. 不要把商品图变成新的手机壳效果图；最终只要平面印刷稿。
+只保留手机壳背面实际印刷的图案本身，包括图案原有的底色、底纹、文字、线条、颜色、材质效果和装饰。保留每个元素的原始内容、数量、方向、相对位置、比例、大小和间距，不重新设计、不美化、不添加、不删减、不移动、不重复任何图案元素。只校正拍摄透视，不旋转或重新编排图案。
 
-必须移除：
-- 手、手指、指甲、袖口、桌面、书本、背景、阴影、商品拍摄高光；
-- 手机壳实体外轮廓、厚边、透明壳材质、侧边、按键；
-- 摄像头孔、镜头、镜头圈、闪光灯、摄像头凸台；
-- 任何不属于印刷图案本身的硬件结构。
+最终画面必须是平面印刷图稿本身，图稿铺满画布并完整呈现原印刷区域。禁止保留或生成手机、手机壳外形、镜头、摄像头模组、镜头孔、开孔、边框、手、阴影、倒影或商品拍摄背景。不要输出手机壳模型、产品效果图或带有手机壳轮廓的画面。
 
-必须保留：
-- 原图中真实印在手机壳背面的所有彩绘和印刷内容，包括角色、插画、贴纸、文字、点阵、底纹、花草、小图标、边缘装饰和背景底色；
-- 如果文字清楚，尽量保留原文字形和排版；如果文字很小或模糊，只保留相似笔画和视觉占位，不要改成完全不同的新句子；
-- 如果一张图里有多款手机壳，请分别提取每一款的背面图案，并以整齐的平面稿并排展示，不要合并成一款，也不要遗漏。
+如果镜头、摄像头模组或开孔遮住了印刷图案，只在被遮挡区域内根据紧邻边缘可见的颜色、轮廓、线条和重复纹理做最小幅度的连续补齐，使图案自然接续。不得把镜头、孔洞或其轮廓画进结果，也不得把遮挡区域扩大。无法确定的细节按周边纹理保守延续，不能凭空增加新元素。遮挡以外所有可见图案严格照原图保留。
 
-遮挡和缺失处理：
-- 被摄像头、手指、壳体反光遮住的区域，只能根据周围已有图案做最小必要补全；
-- 补全的目标是让印刷稿完整，不是让画面更好看；禁止发挥创意；
-- 图案边缘要完整，四周留少量安全边距，禁止再次裁切。
+只输出一张干净的平面印刷图稿，不输出说明、边框、手机壳或拍摄环境。`;
 
-输出格式：
-- 正视、平整、二维、清晰；
-- 保持接近原手机壳背面长条比例；
-- 图案干净，无商品摄影感、无水印、无噪点、无压缩痕迹、无锯齿；
-- 不要出现手机壳孔位、壳体模型、摄像头区域或手持展示图。`;
-
-// ========== Psydo 图生图 API - 彩绘提取（唯一接口） ==========
-
-/**
- * 调用 RunningHub rhart-image-g-2 进行保真彩绘提取，失败时回退 g31-flash
- */
-async function submitCozeWorkflowExtractionTask(imageUrl: string, localMaterialOrigin?: string): Promise<{ success: boolean; resultUrl?: string; errorMsg?: string; isTimeout?: boolean }> {
-  console.log(`[Psydo彩绘提取] ========== 开始彩绘提取 ==========`);
-  console.log(`[Psydo彩绘提取] 图片URL: ${imageUrl.substring(0, 80)}...`);
+async function submitExtractionTask(imageUrl: string, tier: ExtractionTier, localMaterialOrigin?: string): Promise<{ success: boolean; resultUrl?: string; errorMsg?: string; isTimeout?: boolean }> {
+  console.log(`[RunningHub彩绘提取] ========== 开始彩绘提取 ==========`);
+  console.log(`[RunningHub彩绘提取] 图片URL: ${imageUrl.substring(0, 80)}...`);
 
   try {
-    const editResult = await runPsydoImageEditWithMetaFromUrl({
+    const editResult = await runRunningHubImageEditWithMetaFromUrl({
       imageUrl,
       prompt: COLOR_EXTRACTION_PROMPT,
       size: '1024x1792',
       quality: 'high',
       timeoutMs: COLOR_EXTRACTION_IMAGE_EDIT_TIMEOUT_MS,
-      runningHubRoute: 'color-extraction-fidelity',
-      runningHubRouteTimeoutMs: 180000,
+      aspectRatio: '9:16',
+      resolution: tier === 'pro' ? '2k' : '1k',
+      runningHubRoute: tier === 'pro' ? 'color-extraction-pro' : 'color-extraction-fidelity',
       localMaterialOrigin,
     });
-    const resultBuffer = editResult.buffer;
+    const resultBuffer = await sharp(editResult.buffer).png().toBuffer();
 
     const fileName = `color-extraction/results/${Date.now()}-${Math.floor(Math.random() * 10000)}.png`;
     const persistedUrl = await uploadToCozeStorage(resultBuffer, fileName, 'image/png');
 
-    console.log(`[Psydo彩绘提取] ========== 彩绘提取成功 ==========`);
-    console.log(`[Psydo彩绘提取] 实际模型: ${editResult.meta.model}`);
-    console.log(`[Psydo彩绘提取] 提取图片URL: ${persistedUrl.substring(0, 80)}...`);
+    console.log(`[RunningHub彩绘提取] ========== 彩绘提取成功 ==========`);
+    console.log(`[RunningHub彩绘提取] 实际模型: ${editResult.meta.model}`);
+    console.log(`[RunningHub彩绘提取] 提取图片URL: ${persistedUrl.substring(0, 80)}...`);
     return {
       success: true,
       resultUrl: persistedUrl,
     };
   } catch (error: unknown) {
-    console.error(`[Psydo彩绘提取] ========== 彩绘提取失败 ==========`);
-    console.error(`[Psydo彩绘提取] 错误:`, error instanceof Error ? error.message : error);
+    console.error(`[RunningHub彩绘提取] ========== 彩绘提取失败 ==========`);
+    console.error(`[RunningHub彩绘提取] 错误:`, error instanceof Error ? error.message : error);
 
     // 检测是否为超时错误
     const isTimeout = isTimeoutLikeError(error);
@@ -167,15 +143,15 @@ async function submitCozeWorkflowExtractionTask(imageUrl: string, localMaterialO
 }
 
 /**
- * 提取彩绘（使用 Psydo 图生图 API）
+ * 提取彩绘（使用 RunningHub 图生图 API）
  * @param imageUrl 图片URL
  * @returns 提取结果
  */
-async function extractColorExtraction(imageUrl: string, localMaterialOrigin?: string): Promise<{ success: boolean; resultUrl?: string; errorMsg?: string; isTimeout?: boolean }> {
-  console.log(`[彩绘提取] ========== 开始彩绘提取（Psydo 图生图 API） ==========`);
+async function extractColorExtraction(imageUrl: string, tier: ExtractionTier, localMaterialOrigin?: string): Promise<{ success: boolean; resultUrl?: string; errorMsg?: string; isTimeout?: boolean }> {
+  console.log(`[彩绘提取] ========== 开始彩绘提取（RunningHub 图生图 API） ==========`);
 
   try {
-    const result = await submitCozeWorkflowExtractionTask(imageUrl, localMaterialOrigin);
+    const result = await submitExtractionTask(imageUrl, tier, localMaterialOrigin);
 
     if (result.success) {
       console.log(`[彩绘提取] ========== 彩绘提取成功 ==========`);
@@ -223,14 +199,16 @@ async function processColorExtractionJob(params: ColorExtractionJob) {
     finalOrderId,
     chargedRemainingPoints,
     localMaterialOrigin,
+    tier,
   } = params;
+  const requiredPoints = getColorExtractionPoints(tier);
   let shouldRefund = true;
 
   try {
-    console.log(`[彩绘提取2工作流] ========== 开始彩绘提取工作流（Psydo 图生图彩绘提取API，PSD手动生成） ==========`);
+    console.log(`[彩绘提取2工作流] ========== 开始彩绘提取工作流（RunningHub 图生图彩绘提取API，PSD手动生成） ==========`);
 
     const actualExtractionMode = 'full';
-    const extractionResult: ExtractionTaskResult = await extractColorExtraction(imageUrl, localMaterialOrigin);
+    const extractionResult: ExtractionTaskResult = await extractColorExtraction(imageUrl, tier, localMaterialOrigin);
 
     console.log(`[彩绘提取2工作流] ========== 提取函数返回结果 ==========`);
     console.log(`[彩绘提取2工作流] success: ${extractionResult.success}`);
@@ -293,8 +271,8 @@ async function processColorExtractionJob(params: ColorExtractionJob) {
           uploadedImage: imageUrl,
           requestParams: JSON.stringify(requestParams),
           remainingPoints: chargedRemainingPoints,
-          points: COLOR_EXTRACTION_POINTS,
-          actualPoints: COLOR_EXTRACTION_POINTS,
+          points: requiredPoints,
+          actualPoints: requiredPoints,
         });
       } else {
         await transactionManager.updateTransaction(finalOrderId, {
@@ -302,8 +280,8 @@ async function processColorExtractionJob(params: ColorExtractionJob) {
           resultData: extractionImageUrl,
           uploadedImage: imageUrl,
           remainingPoints: chargedRemainingPoints,
-          points: COLOR_EXTRACTION_POINTS,
-          actualPoints: COLOR_EXTRACTION_POINTS,
+          points: requiredPoints,
+          actualPoints: requiredPoints,
         });
       }
 
@@ -319,7 +297,7 @@ async function processColorExtractionJob(params: ColorExtractionJob) {
     let refundedPoints: number | undefined;
     if (shouldRefund) {
       try {
-        const refundedUser = await userManager.addPointsAtomically(userId, COLOR_EXTRACTION_POINTS);
+        const refundedUser = await userManager.addPointsAtomically(userId, requiredPoints);
         refundedPoints = refundedUser?.points;
         shouldRefund = false;
       } catch (refundError) {
@@ -340,7 +318,7 @@ async function processColorExtractionJob(params: ColorExtractionJob) {
     let refundedPoints: number | undefined;
     if (shouldRefund) {
       try {
-        const refundedUser = await userManager.addPointsAtomically(userId, COLOR_EXTRACTION_POINTS);
+        const refundedUser = await userManager.addPointsAtomically(userId, requiredPoints);
         refundedPoints = refundedUser?.points;
         shouldRefund = false;
       } catch (refundError) {
@@ -364,6 +342,7 @@ export async function POST(request: NextRequest) {
   const workflowStartTime = Date.now();
   let userId = '';
   let currentPoints = 0;
+  let requiredPoints = getColorExtractionPoints();
   let finalOrderId = '';
   let colorExtractionPointsCharged = false;
   let chargedRemainingPoints = 0;
@@ -414,6 +393,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const tier = requestBody.tier === undefined ? 'standard' : requestBody.tier;
+    if (tier !== 'standard' && tier !== 'pro') {
+      return NextResponse.json({ success: false, message: '彩绘提取版本无效' }, { status: 400 });
+    }
+    requiredPoints = getColorExtractionPoints(tier);
     userId = cookieUserId;
 
     const finalPrompt = COLOR_EXTRACTION_PROMPT;
@@ -431,14 +415,14 @@ export async function POST(request: NextRequest) {
     currentPoints = user.points || 0;
     localPreviewMode = user.preview;
 
-    if (currentPoints < COLOR_EXTRACTION_POINTS) {
+    if (currentPoints < requiredPoints) {
       return NextResponse.json(
         {
           success: false,
           message: '积分不足',
           debug: {
             currentPoints,
-            requiredPoints: COLOR_EXTRACTION_POINTS,
+            requiredPoints: requiredPoints,
           },
         },
         { status: 400 }
@@ -451,9 +435,9 @@ export async function POST(request: NextRequest) {
     console.log(`[彩绘提取2工作流] 图片URL: ${imageUrl.substring(0, 80)}...`);
 
     if (localPreviewMode) {
-      chargedRemainingPoints = Math.max(0, currentPoints - COLOR_EXTRACTION_POINTS);
+      chargedRemainingPoints = Math.max(0, currentPoints - requiredPoints);
       console.log(`[彩绘提取2工作流] 本地预览模式：跳过数据库订单和真实扣积分，直接执行模型验收`);
-      const extractionResult = await extractColorExtraction(imageUrl, request.nextUrl.origin);
+      const extractionResult = await extractColorExtraction(imageUrl, tier, request.nextUrl.origin);
       if (!extractionResult.success || !extractionResult.resultUrl) {
         return NextResponse.json(
           {
@@ -482,27 +466,28 @@ export async function POST(request: NextRequest) {
       userId: userId,
       orderNumber: finalOrderId,
       toolPage: '彩绘提取',
-      description: '手机壳彩绘提取',
+      description: tier === 'pro' ? '手机壳彩绘提取 Pro' : '手机壳彩绘提取',
       prompt: finalPrompt,
-      points: COLOR_EXTRACTION_POINTS,
+      points: requiredPoints,
       remainingPoints: currentPoints,
       resultData: null,
       uploadedImage: imageUrl,
       requestParams: JSON.stringify({
         imageUrl: imageUrl,
+        tier,
         extractionMode: 'full',
         actualExtractionMode: 'pending', // 后续更新
         psdPoints: PSD_POINTS,
         psdGenerationStatus: 'pending',
         psdPointsCharged: false,
-        workflow: '彩绘提取工作流（Psydo 图生图 API，PSD需手动生成）',
+        workflow: '彩绘提取工作流（RunningHub 图生图 API，PSD需手动生成）',
       }),
       status: '处理中',
     });
 
     console.log(`[彩绘提取2工作流] 订单记录已创建`);
 
-    const chargedUser = await userManager.deductPointsAtomically(userId, COLOR_EXTRACTION_POINTS);
+    const chargedUser = await userManager.deductPointsAtomically(userId, requiredPoints);
     if (!chargedUser) {
       await transactionManager.updateTransaction(finalOrderId, {
         status: '失败',
@@ -510,7 +495,7 @@ export async function POST(request: NextRequest) {
         actualPoints: 0,
       });
       return NextResponse.json(
-        { success: false, message: `积分不足，当前积分：${currentPoints}，需要：${COLOR_EXTRACTION_POINTS}` },
+        { success: false, message: `积分不足，当前积分：${currentPoints}，需要：${requiredPoints}` },
         { status: 400 }
       );
     }
@@ -518,22 +503,23 @@ export async function POST(request: NextRequest) {
     colorExtractionPointsCharged = true;
     chargedRemainingPoints = chargedUser.points;
     await transactionManager.updateTransaction(finalOrderId, {
-      actualPoints: COLOR_EXTRACTION_POINTS,
+      actualPoints: requiredPoints,
       remainingPoints: chargedRemainingPoints,
     });
     console.log(`[彩绘提取2工作流] 用户积分已预扣: ${currentPoints} -> ${chargedRemainingPoints}`);
 
-    colorExtractionPointsCharged = false;
     after(async () => {
       await processColorExtractionJob({
         userId,
         imageUrl,
         finalOrderId,
         chargedRemainingPoints,
+        tier,
         localMaterialOrigin: request.nextUrl.origin,
       });
     });
 
+    colorExtractionPointsCharged = false;
     return NextResponse.json({
       success: true,
       message: '彩绘提取任务已提交',
@@ -550,7 +536,7 @@ export async function POST(request: NextRequest) {
     let refundedPoints: number | undefined;
     if (finalOrderId && colorExtractionPointsCharged && !localPreviewMode) {
       try {
-        const refundedUser = await userManager.addPointsAtomically(userId, COLOR_EXTRACTION_POINTS);
+        const refundedUser = await userManager.addPointsAtomically(userId, requiredPoints);
         refundedPoints = refundedUser?.points;
         colorExtractionPointsCharged = false;
       } catch (refundError) {

@@ -1,8 +1,7 @@
 import sharp from 'sharp';
-import { buildOpenAICompatVisionUrl, getOpenAICompatVisionApiKey } from '@/lib/openaiCompatible';
+import { buildOpenAICompatVisionUrl, getOpenAICompatVisionApiKey, getOpenAICompatVisionModel } from '@/lib/openaiCompatible';
 
 const OUTPAINT_PROMPT_TIMEOUT_MS = 25000;
-const OUTPAINT_PROMPT_MODELS = ['gpt-5.4-mini', 'gpt-5.4'] as const;
 
 export type DynamicOutpaintPromptResult = {
   summary: string;
@@ -126,7 +125,7 @@ export async function generateDynamicOutpaintPrompt(params: {
 }): Promise<DynamicOutpaintPromptResult> {
   const apiKey = getOpenAICompatVisionApiKey();
   if (!apiKey) {
-    throw new Error('缺少环境变量: OPENAI_COMPAT_VISION_API_KEY');
+    throw new Error('缺少环境变量: RUNNINGHUB_API_KEY');
   }
 
   const previewBuffer = await sharp(params.imageBuffer)
@@ -136,20 +135,7 @@ export async function generateDynamicOutpaintPrompt(params: {
     .toBuffer();
   const previewDataUrl = toDataUrl(previewBuffer, 'image/jpeg');
 
-  let lastError: Error | null = null;
-
-  for (const model of OUTPAINT_PROMPT_MODELS) {
-    try {
-      const result = await callVisionModel(apiKey, model, previewDataUrl, params.width, params.height);
-      return parsePromptPayload(result, model);
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error('识图扩图提示词生成失败');
-      console.warn('[OutpaintVisionPrompt] model-failed', {
-        model,
-        message: lastError.message,
-      });
-    }
-  }
-
-  throw lastError || new Error('识图扩图提示词生成失败');
+  const model = getOpenAICompatVisionModel();
+  const result = await callVisionModel(apiKey, model, previewDataUrl, params.width, params.height);
+  return parsePromptPayload(result, model);
 }

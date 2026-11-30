@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import sharp from 'sharp';
 import { transactionManager, userManager } from '@/storage/database';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
-import { isImageEditTimeoutError, runPsydoImageEditFromUrl } from '@/lib/psydoImageEdits';
+import { isImageEditTimeoutError, runRunningHubImageEditFromUrl } from '@/lib/psydoImageEdits';
 import { getAiGeneratePoints } from '@/lib/pricing';
 import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
 import { DEFAULT_SMART_EDIT_SIZE_OPTION, getSmartEditOutputSize, isSmartEditAspectRatioOption, isSmartEditResolution } from '@/lib/smartEditSize';
@@ -215,11 +215,12 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const imageEditBuffer = await runPsydoImageEditFromUrl({
+    const imageEditBuffer = await runRunningHubImageEditFromUrl({
       imageUrl,
       prompt: finalPrompt,
       aspectRatio: targetOutputSize.resolvedAspectRatio,
       quality: 'high',
+      resolution: requestedResolution,
       timeoutMs: IMAGE_TO_IMAGE_EDIT_TIMEOUT_MS,
       localMaterialOrigin: request.nextUrl.origin,
     });
@@ -228,7 +229,7 @@ export async function POST(request: NextRequest) {
       .png()
       .toBuffer();
 
-    console.log('[AI生图] Psydo 返回成功，buffer bytes:', editedBuffer.length);
+    console.log('[AI生图] RunningHub 返回成功，buffer bytes:', editedBuffer.length);
 
     const uploadedUrl = await uploadToCozeStorage(editedBuffer, `image-to-image/${orderId}.png`, 'image/png');
     const thumbnailUrl = await tryCreateAndUploadResultThumbnail(

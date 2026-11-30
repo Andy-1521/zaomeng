@@ -84,6 +84,7 @@ type ResultDataObject = {
 };
 
 type RequestParamsObject = {
+  tier?: string;
   imageUrl?: string;
   urls?: string[];
   uploadedImage?: string | string[];
@@ -927,7 +928,7 @@ const transformDatabaseData = (data: TaskRecordApiItem[]): TaskRecord[] => {
         item.description?.includes("彩绘提取")
       ) {
         tab = "color-extraction";
-        tabName = "彩绘提取";
+        tabName = params?.tier === "pro" ? "彩绘提取 Pro" : "彩绘提取";
       } else if (
         item.toolPage === "高清+扩图2" ||
         item.description?.includes("高清+扩图2") ||
@@ -1879,6 +1880,7 @@ export default function TaskHistory({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           userId: userIdToUse,
+          tier: task.tabName === "彩绘提取 Pro" ? "pro" : "standard",
           imageUrl: normalizedRetryImageUrl,
         }),
       });

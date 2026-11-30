@@ -114,7 +114,7 @@ export async function composePromptFromImage(params: {
   const startedAt = Date.now();
 
   if (!apiKey) {
-    throw new Error('缺少环境变量: OPENAI_COMPAT_VISION_API_KEY');
+    throw new Error('缺少环境变量: RUNNINGHUB_API_KEY');
   }
 
   const prompt = `你是一个专业的电商图片智能改图 Agent。

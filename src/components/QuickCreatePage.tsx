@@ -22,6 +22,7 @@ import {
   formatPointsLabel,
   getAiGeneratePoints,
   getColorExtractionPoints,
+  type ExtractionTier,
   getHdUpscalePoints,
   getOutpaintUpsamplingPoints,
   getRemoveBackgroundPoints,
@@ -111,6 +112,7 @@ type MaterialFilter = "all" | "today" | "yesterday" | "earlier";
 type MaterialScope = "all" | "favorite" | "uncategorized" | `folder:${string}`;
 type GalleryActionId =
   | "color-extraction"
+  | "color-extraction-pro"
   | "ai-generate"
   | "outpaint-upsampling"
   | "hd-upscale"
@@ -344,11 +346,11 @@ const galleryActions: GalleryAction[] = [
       </div>
     ),
   },
-  {
-    id: "color-extraction",
-    label: "彩绘提取",
+  ...(["standard", "pro"] as const).map((tier): GalleryAction => ({
+    id: tier === "pro" ? "color-extraction-pro" : "color-extraction",
+    label: tier === "pro" ? "彩绘提取 Pro" : "彩绘提取",
     description: "手机壳彩绘提取",
-    points: getColorExtractionPoints(),
+    points: getColorExtractionPoints(tier),
     className:
       "bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500",
     tag: "核心功能",
@@ -363,7 +365,7 @@ const galleryActions: GalleryAction[] = [
         />
       </div>
     ),
-  },
+  })),
   {
     id: "outpaint-upsampling",
     label: "高清+扩图",
@@ -4079,21 +4081,21 @@ export default function QuickCreatePage() {
   );
 
   const ensureEnoughColorExtractionPoints = useCallback(
-    (imageCount: number) => {
-      return ensureEnoughPoints(getColorExtractionPoints() * imageCount);
+    (imageCount: number, tier: ExtractionTier) => {
+      return ensureEnoughPoints(getColorExtractionPoints(tier) * imageCount);
     },
     [ensureEnoughPoints],
   );
 
   const startColorExtraction = useCallback(
-    async (imageUrl: string) => {
+    async (imageUrl: string, tier: ExtractionTier) => {
       if (!user?.id) return false;
       const tempOrderId = `ORD${Date.now()}_${Math.floor(Math.random() * 10000)}`;
       const processingImageUrl = getProcessingImageUrl(imageUrl);
 
       addTaskRecord(
         "color-extraction",
-        "彩绘提取",
+        tier === "pro" ? "彩绘提取 Pro" : "彩绘提取",
         "手机壳彩绘提取",
         undefined,
         tempOrderId,
@@ -4108,6 +4110,7 @@ export default function QuickCreatePage() {
           credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            tier,
             userId: user.id,
             imageUrl: processingImageUrl,
             orderId: tempOrderId,
@@ -4408,9 +4411,10 @@ export default function QuickCreatePage() {
 
       setProcessingAction(actionId);
       try {
-        if (actionId === "color-extraction") {
+        if (actionId === "color-extraction" || actionId === "color-extraction-pro") {
+          const tier = actionId === "color-extraction-pro" ? "pro" : "standard";
           const hasEnoughPoints = await ensureEnoughColorExtractionPoints(
-            selectedImageList.length,
+            selectedImageList.length, tier,
           );
           if (!hasEnoughPoints) return;
           let submittedCount = 0;
@@ -4418,13 +4422,13 @@ export default function QuickCreatePage() {
             const imageUrl = selectedImageList[index];
             const remainingCount = selectedImageList.length - index;
             const stillEnoughPoints =
-              await ensureEnoughColorExtractionPoints(remainingCount);
+              await ensureEnoughColorExtractionPoints(remainingCount, tier);
             if (!stillEnoughPoints) {
               showToast("剩余积分不足，后续图片未继续提交", "warning");
               break;
             }
             submittedCount += 1;
-            startColorExtraction(imageUrl);
+            startColorExtraction(imageUrl, tier);
             await new Promise((resolve) => window.setTimeout(resolve, 300));
           }
           showToast(`已提交 ${submittedCount} 张图片到彩绘提取`, "info");
