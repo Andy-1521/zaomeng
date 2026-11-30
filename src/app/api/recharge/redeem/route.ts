@@ -4,7 +4,7 @@ import { getCookieUserId } from '@/lib/serverAuth';
 
 function getSafeRedeemError(error: unknown) {
   const message = error instanceof Error ? error.message : '';
-  if (message.includes('不存在') || message.includes('已被使用')) {
+  if (message.includes('不存在') || message.includes('已被使用') || message.endsWith('页兑换此码')) {
     return { message, status: 400 };
   }
 
@@ -17,7 +17,7 @@ function getSafeRedeemError(error: unknown) {
     return { message: '兑换服务暂时不可用，请稍后重试', status: 500 };
   }
 
-  return { message: message || '兑换失败，请稍后重试', status: 500 };
+  return { message: '兑换失败，请稍后重试', status: 500 };
 }
 
 export async function POST(request: NextRequest) {
@@ -28,13 +28,17 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const code = String(body.code || '').trim();
+    const code = typeof body?.code === 'string' ? body.code.trim() : '';
 
-    if (!code) {
+    if (!code || code.length > 64) {
       return NextResponse.json({ success: false, message: '请输入兑换码' }, { status: 400 });
     }
 
-    const result = await rechargeCodeManager.redeemCode({ code, userId });
+    const wallet = body.wallet;
+    if (wallet !== undefined && wallet !== 'diamonds' && wallet !== 'points') {
+      return NextResponse.json({ success: false, message: '请选择有效的充值账户' }, { status: 400 });
+    }
+    const result = await rechargeCodeManager.redeemCode({ code, userId, wallet });
 
     return NextResponse.json({
       success: true,
@@ -43,7 +47,7 @@ export async function POST(request: NextRequest) {
     });
   } catch (error: unknown) {
     const { message, status } = getSafeRedeemError(error);
-    console.error('[Recharge] 兑换码兑换失败:', error);
+    if (status >= 500) console.error('[Recharge] 兑换服务异常');
     return NextResponse.json({ success: false, message }, { status });
   }
 }

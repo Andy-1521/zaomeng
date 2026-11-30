@@ -1,3 +1,4 @@
+import { walletBalance } from "@/storage/database/diamondWallet";
 import { NextRequest, NextResponse } from 'next/server';
 import { userManager } from '@/storage/database';
 import { getCookieUserId } from '@/lib/serverAuth';
@@ -70,6 +71,7 @@ export async function GET(request: NextRequest) {
         email: user.email,
         avatar: user.avatar || '/images/avatar.png',
         points: user.points || 0,
+        ...await walletBalance(user.id),
         isAdmin: user.isAdmin || false,
         createTime: user.createdAt,
       },

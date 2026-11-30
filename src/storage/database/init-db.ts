@@ -162,6 +162,23 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await ensureColumn('recharge_codes', 'currency', "ALTER TABLE recharge_codes ADD COLUMN currency VARCHAR(16) NOT NULL DEFAULT 'points'");
+  await ensureColumn('users', 'ordinary_cents', 'ALTER TABLE users ADD COLUMN ordinary_cents BIGINT NOT NULL DEFAULT 0');
+  await ensureColumn('users', 'vip_cents', 'ALTER TABLE users ADD COLUMN vip_cents BIGINT NOT NULL DEFAULT 0');
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS diamond_entries (
+      user_id VARCHAR(36) NOT NULL,
+      reference_id VARCHAR(64) NOT NULL,
+      kind VARCHAR(24) NOT NULL,
+      ordinary_delta BIGINT NOT NULL,
+      vip_delta BIGINT NOT NULL,
+      list_cents BIGINT NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id, reference_id, kind),
+      KEY diamond_history (user_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
+
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS market_items (
       id VARCHAR(36) PRIMARY KEY NOT NULL,

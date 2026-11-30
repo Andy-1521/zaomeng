@@ -1,3 +1,5 @@
+import type { RowDataPacket } from 'mysql2/promise';
+import { getMysqlPool } from '@/storage/database/client';
 import { NextRequest, NextResponse } from 'next/server';
 import { getCookieUserId } from '@/lib/serverAuth';
 import QRCode from 'qrcode';
@@ -10,6 +12,7 @@ const POLL_SECONDS = 4;
 
 type RechargeRequestParams = {
   kind?: 'recharge-order';
+  diamonds?: number;
   amountYuan?: number;
   exchangeRate?: number;
   channel?: RechargeChannel;
@@ -92,6 +95,7 @@ function toRechargeTransaction(transaction: Awaited<ReturnType<typeof transactio
     toolPage: transaction.toolPage,
     description: transaction.description,
     amountYuan,
+    diamonds: params?.diamonds || 0,
     points,
     channel,
     channelLabel: channel ? RECHARGE_CHANNEL_LABELS[channel] : '充值',
@@ -134,7 +138,9 @@ export async function GET(request: NextRequest) {
       .map((transaction) => toRechargeTransaction(transaction))
       .filter((item): item is NonNullable<ReturnType<typeof toRechargeTransaction>> => Boolean(item));
 
-    return NextResponse.json({ success: true, data: rechargeOrders });
+    const [entries] = await (await getMysqlPool()).query<RowDataPacket[]>(
+      'SELECT reference_id,kind,ordinary_delta,vip_delta,list_cents FROM diamond_entries WHERE user_id=? ORDER BY created_at DESC LIMIT 50', [userId]);
+    return NextResponse.json({ success: true, data: rechargeOrders, entries });
   } catch (error) {
     console.error('[RechargeOrders] 查询失败:', error);
     return NextResponse.json(
@@ -152,7 +158,8 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json() as {
-      amountYuan?: number;
+      diamonds?: number;
+  amountYuan?: number;
       channel?: unknown;
     };
 

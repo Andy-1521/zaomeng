@@ -3,6 +3,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter } from "next/navigation";
+import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS } from "@/lib/recharge";
+import { diamondPackages } from "@/lib/diamondWallet";
 import Navbar from "@/components/Navbar";
 import { showToast } from "@/lib/toast";
 import {
@@ -84,6 +86,7 @@ type EditModalState = {
 };
 
 type RechargeCodeRecord = {
+  currency: string;
   id: string;
   code: string;
   amountYuan: number;
@@ -726,7 +729,10 @@ export default function AdminGenerationsPage() {
   const [records, setRecords] = useState<GenerationRecord[]>([]);
   const [users, setUsers] = useState<UserInfo[]>([]);
   const [rechargeCodes, setRechargeCodes] = useState<RechargeCodeRecord[]>([]);
-  const [rechargeCodeAmount, setRechargeCodeAmount] = useState(30);
+  const [codeWallet, setCodeWallet] = useState<"diamonds" | "points">("diamonds");
+  const [rechargeCodeAmount, setRechargeCodeAmount] = useState(6);
+  const [codeCount, setCodeCount] = useState(1);
+  const [generatedBatch, setGeneratedBatch] = useState<RechargeCodeRecord[]>([]);
   const [generatedRechargeCode, setGeneratedRechargeCode] =
     useState<RechargeCodeRecord | null>(null);
   const [isCreatingRechargeCode, setIsCreatingRechargeCode] = useState(false);
@@ -1141,11 +1147,12 @@ export default function AdminGenerationsPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amountYuan: rechargeCodeAmount }),
+        body: JSON.stringify({ wallet: codeWallet, amountYuan: rechargeCodeAmount, count: codeCount }),
       });
       const data = (await response.json()) as {
         success?: boolean;
         data?: RechargeCodeRecord;
+        records?: RechargeCodeRecord[];
         message?: string;
       };
 
@@ -1157,11 +1164,10 @@ export default function AdminGenerationsPage() {
         return;
       }
 
+      const batch = data.records || [data.data];
       setGeneratedRechargeCode(data.data);
-      setRechargeCodes((prev) => [
-        data.data!,
-        ...prev.filter((item) => item.id !== data.data!.id),
-      ]);
+      setGeneratedBatch(batch);
+      setRechargeCodes(prev => [...batch.map(record => ({ ...record, code: "•••• " + record.code.slice(-4) })), ...prev]);
       showToast("兑换码已生成", "success");
     } catch {
       showToast("生成兑换码失败，请稍后重试", "error");
@@ -2414,31 +2420,37 @@ export default function AdminGenerationsPage() {
                   <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
                     <div>
                       <h2 className="text-lg font-semibold text-white">
-                        生成积分兑换码
+                        生成充值兑换码
                       </h2>
                       <p className="mt-1 text-sm text-white/42">
-                        输入兑换额度后生成一次性兑换码，用户在个人中心兑换后自动到账。
+                        完整卡密仅在生成时显示，请及时复制整批并导入链动小铺对应面额。
                       </p>
                     </div>
 
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <label className="text-xs text-white/65">账户
+                        <select value={codeWallet} disabled={isCreatingRechargeCode} onChange={event => {
+                          const wallet = event.target.value === "points" ? "points" : "diamonds";
+                          setCodeWallet(wallet);
+                          setRechargeCodeAmount(wallet === "points" ? RECHARGE_PRESET_AMOUNTS[0] : diamondPackages[0].amount);
+                          setGeneratedRechargeCode(null);
+                          setGeneratedBatch([]);
+                        }} className="ml-2 rounded-xl bg-slate-900 px-3 py-2">
+                          <option value="diamonds">钻石</option><option value="points">积分</option>
+                        </select>
+                      </label>
                       <label className="min-w-[180px]">
                         <span className="mb-1 block text-xs text-white/45">
                           兑换额度（元）
                         </span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={5000}
-                          step={1}
-                          value={rechargeCodeAmount || ""}
-                          onChange={(event) =>
-                            setRechargeCodeAmount(
-                              Number(event.target.value || 0),
-                            )
-                          }
-                          className="w-full rounded-xl border border-white/15 bg-black/40 px-4 py-2.5 text-sm text-white outline-none focus:border-purple-500"
-                        />
+                        <select value={rechargeCodeAmount} onChange={e => setRechargeCodeAmount(Number(e.target.value))} className="w-full rounded-xl bg-slate-900 px-3 py-2">
+                          {codeWallet === "points" ? RECHARGE_PRESET_AMOUNTS.map(yuan =>
+                            <option key={yuan} value={yuan}>¥{yuan} · {calculateRechargePoints(yuan).toLocaleString()} 积分</option>
+                          ) : diamondPackages.map(item => <option key={item.amount} value={item.amount}>{item.amount} 钻 · {item.vip ? "VIP" : "普通"}</option>)}
+                        </select>
+                      </label>
+                      <label className="text-xs text-white/65">数量
+                        <input type="number" min="1" max="200" value={codeCount} onChange={e => setCodeCount(Number(e.target.value))} className="ml-2 w-20 rounded-lg bg-black/40 p-2" />
                       </label>
                       <button
                         type="button"
@@ -2461,7 +2473,7 @@ export default function AdminGenerationsPage() {
                           </p>
                           <p className="mt-1 text-sm text-emerald-100/62">
                             ¥{generatedRechargeCode.amountYuan} /{" "}
-                            {generatedRechargeCode.points} 积分 ·{" "}
+                            {generatedRechargeCode.currency === "points" ? generatedRechargeCode.points.toLocaleString() + " 积分" : generatedRechargeCode.amountYuan + " 钻"} ·{" "}
                             {generatedRechargeCode.status === "voided"
                               ? "已作废"
                               : generatedRechargeCode.status === "redeemed"
@@ -2474,13 +2486,13 @@ export default function AdminGenerationsPage() {
                             type="button"
                             onClick={() =>
                               void copyText(
-                                generatedRechargeCode.code,
-                                "兑换码已复制",
+                                generatedBatch.map(record => record.code).join("\n"),
+                                "本批兑换码已复制",
                               )
                             }
                             className="rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-emerald-100 transition hover:bg-emerald-300/16"
                           >
-                            复制兑换码
+                            复制本批 {generatedBatch.length} 张
                           </button>
                           {generatedRechargeCode.status === "unused" && (
                             <button
@@ -2607,18 +2619,10 @@ export default function AdminGenerationsPage() {
                               className={`border-b border-white/10 last:border-0 ${idx % 2 === 1 ? "bg-white/[0.06]" : ""}`}
                             >
                               <td className="px-4 py-3">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void copyText(item.code, "兑换码已复制")
-                                  }
-                                  className="font-mono text-sm tracking-[0.08em] text-white transition hover:text-purple-200"
-                                >
-                                  {item.code}
-                                </button>
+                                <span className="font-mono text-sm text-white">{item.code}</span>
                               </td>
                               <td className="px-4 py-3 text-sm text-white/78">
-                                ¥{item.amountYuan} / {item.points} 积分
+                                ¥{item.amountYuan} / {item.currency === "points" ? item.points + " 积分" : item.amountYuan + (item.currency === "vip" ? " VIP 钻" : " 普通钻")}
                               </td>
                               <td className="px-4 py-3">
                                 {item.status === "redeemed" ? (
@@ -2657,15 +2661,6 @@ export default function AdminGenerationsPage() {
                               </td>
                               <td className="px-4 py-3 text-right">
                                 <div className="flex items-center justify-end gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void copyText(item.code, "兑换码已复制")
-                                    }
-                                    className="rounded-lg border border-white/10 bg-white/[0.055] px-2.5 py-1.5 text-xs text-white/70 transition hover:bg-white/[0.12] hover:text-white"
-                                  >
-                                    复制
-                                  </button>
                                   {item.status === "unused" && (
                                     <button
                                       type="button"

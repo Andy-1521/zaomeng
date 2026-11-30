@@ -85,7 +85,7 @@ export default function ProfilePage() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const tab = params.get("tab");
+    const tab = params.get("tab") || (window.location.pathname === "/profile/recharge" ? "recharge" : null);
     if (
       tab === "info" ||
       tab === "security" ||
@@ -106,7 +106,7 @@ export default function ProfilePage() {
   useEffect(() => {
     if (isLoading) return;
     if (!userId) {
-      router.push("/login?next=/profile");
+      router.push("/login?next=" + encodeURIComponent(window.location.pathname + window.location.search));
       return;
     }
 
