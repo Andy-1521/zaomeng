@@ -118,7 +118,7 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
         {!diamonds && <form className={styles.exchange} onSubmit={e => { e.preventDefault(); void submit('exchange'); }}>
           <div className={styles.sectionHead}><h2>用钻石购买积分</h2><span>1 钻 = 40 积分</span></div>
           <div className={styles.conversion}>
-            <label htmlFor="wallet-exchange"><span>支付钻石</span><span className={styles.quantity}><DiamondIcon /><input id="wallet-exchange" aria-label="使用钻石数量" type="number" min="1" step="1" max="100000" value={amount} onChange={e => { requestId.current = ''; setAmount(e.target.value); }} /></span></label>
+            <label htmlFor="wallet-exchange"><span>支付钻石</span><span className={styles.quantity}><DiamondIcon /><input id="wallet-exchange" aria-label="使用钻石数量" inputMode="numeric" type="number" min="1" step="1" max="100000" value={amount} onChange={e => { requestId.current = ''; setAmount(e.target.value); }} /></span></label>
             <span aria-hidden="true" className={styles.flow}>→</span>
             <div><span>获得积分</span><output htmlFor="wallet-exchange" className={styles.quantity}><WalletIcon wallet="points" />{validExchange ? (exchange * 40).toLocaleString('zh-CN') : '—'}</output></div>
           </div>
@@ -126,7 +126,7 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
             <button className={styles.action} disabled={busy || !validExchange || balance < exchange * 100}>{busy ? '处理中…' : '确认购买'}</button></div>
         </form>}
         <div className={styles.sectionHead}><h2>充值面额</h2>{!diamonds && <span>1 元兑 40 积分 · 商品待上架</span>}</div>
-        <div className={styles.packs}>
+        <div className={diamonds ? styles.packs : styles.pointPacks}>
           {diamonds ? diamondPackages.map(pack => <div key={pack.amount} className={styles.pack}>
             <a href={pack.url} target="_blank" rel="noopener noreferrer" aria-label={'前往链动小铺购买 ' + pack.amount + ' 钻'}>
               <span className={styles.face}>{pack.amount.toLocaleString('zh-CN')} <small>钻</small></span>

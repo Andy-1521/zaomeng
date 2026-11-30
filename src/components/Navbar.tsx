@@ -296,6 +296,7 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
                           items: [
                             { href: "/profile", label: "个人信息" },
                             { href: "/profile/security", label: "安全中心" },
+                            { href: user.isDesigner && !user.isAdmin ? DISPATCH_HALL_HREF : "/dispatch?view=mine", label: "派单中心" },
                           ],
                         },
                         {
@@ -303,16 +304,6 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
                           items: [
                             { href: "/profile/transactions", label: "积分明细" },
                             { href: "/profile/recharge", label: "充值中心" },
-                          ],
-                        },
-                        {
-                          label: "派单大厅",
-                          items: [
-                            ...((!user.isDesigner || user.isAdmin) ? [{ href: "/dispatch?view=mine", label: "我的派单" }] : []),
-                            ...((user.isDesigner || user.isAdmin) ? [
-                              { href: DISPATCH_HALL_HREF, label: "接单大厅" },
-                              { href: "/dispatch?view=accepted", label: "我接的单" },
-                            ] : []),
                           ],
                         },
                         ...(user.isAdmin
