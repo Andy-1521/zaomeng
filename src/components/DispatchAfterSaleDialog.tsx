@@ -180,7 +180,17 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
         </div>)}</div>}
         {actionError && <p role="alert" className="text-xs text-rose-200">{actionError}</p>}
         <div className="flex items-center justify-between gap-3">
-          <button type="button" aria-label="添加图片" disabled={!!action || files.length >= MAX_DISPATCH_REVISION_ATTACHMENTS} onClick={() => picker.current?.click()} title="最多 3 张，每张 8MB 以内" className="rounded-lg px-1.5 py-2 text-xs text-white/70 hover:bg-white/5 disabled:opacity-40">{action === "upload" ? "上传中…" : "＋ 添加图片"}</button>
+          <button type="button" aria-label={action === "upload" ? "正在上传附件" : "上传附件"}
+            title="上传附件 · 最多 3 张图片，每张 8MB 以内"
+            disabled={!!action || files.length >= MAX_DISPATCH_REVISION_ATTACHMENTS}
+            onClick={() => picker.current?.click()}
+            className="inline-grid size-11 place-items-center rounded-full text-white/70 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-40">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+              strokeLinecap="round" strokeLinejoin="round" className={action === "upload" ? "size-5 motion-safe:animate-spin" : "size-5"}>
+              {action === "upload" ? <path d="M20 12a8 8 0 1 1-8-8" /> :
+                <path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5l10-10a4 4 0 0 1 5.7 5.7l-10 10a2 2 0 0 1-2.8-2.8l9.2-9.2" />}
+            </svg>
+          </button>
           <input ref={picker} aria-label="上传工单图片" type="file" hidden multiple accept="image/jpeg,image/png,image/webp,image/gif" onChange={e => {
             const selected = Array.from(e.target.files || []); e.target.value = ""; void addFiles(selected);
           }} />
