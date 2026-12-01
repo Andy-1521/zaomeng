@@ -20,15 +20,20 @@ export function DispatchChatUnreadProvider({ children }: { children: ReactNode }
   const userId = user?.id;
   const [snapshot, setSnapshot] = useState<{ userId: string; items: InboxItem[] }>();
   const sequence = useRef(0);
+  const lastDelivery = useRef<string | undefined>(undefined);
 
   const refresh = useCallback(async () => {
     if (!userId || document.hidden) return;
     const version = ++sequence.current;
     try {
-      const res = await fetch(chatEndpoint, { cache: 'no-store' });
+      const res = await fetch(chatEndpoint + '&deliveries=1', { cache: 'no-store' });
       if (!res.ok) return;
       const { data } = await res.json();
       if (version === sequence.current && data.userId === userId) {
+        if (typeof data.deliverySignal === 'string' && lastDelivery.current !== data.deliverySignal) {
+          lastDelivery.current = data.deliverySignal;
+          window.dispatchEvent(new Event('dispatchDeliveriesChanged'));
+        }
         setSnapshot({ userId, items: data.items });
       }
     } catch { /* Retain unread indicators until the next successful poll. */ }
@@ -48,6 +53,7 @@ export function DispatchChatUnreadProvider({ children }: { children: ReactNode }
     document.addEventListener('visibilitychange', refresh);
     return () => {
       ++sequence.current;
+      lastDelivery.current = undefined;
       disposed = true;
       clearTimeout(timer);
       window.removeEventListener('focus', refresh);

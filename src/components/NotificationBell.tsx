@@ -4,12 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getNotificationPanelClassName } from '@/lib/notificationPanelClassName';
 import { useUser } from '@/contexts/UserContext';
 import { useDispatchChatUnread } from '@/lib/useDispatchChatUnread';
-import { groupNotifications, notificationTime, type NotificationSection, type InboxItem } from '@/lib/notificationFeed';
+import { groupNotifications, notificationTime, sortFeed, type NotificationSection, type InboxItem } from '@/lib/notificationFeed';
 import { showToast } from '@/lib/toast';
 import { UnreadBadge } from '@/components/ui/UnreadBadge';
 
 const sourceLabel: Record<InboxItem['kind'], string> = { wallet: '钱包', market: '图市', support: '反馈', dispatch: '派单', 'admin-market': '图市管理', 'admin-support': '客服管理' };
-const events = ['marketPendingChanged', 'supportTicketsChanged', 'dispatchOrdersChanged', 'dispatchChatRead', 'focus'];
+const events = ['marketPendingChanged', 'supportTicketsChanged', 'dispatchOrdersChanged', 'dispatchChatRead', 'dispatchDeliveriesChanged', 'focus'];
 type Filter = 'all' | 'todo' | 'unread';
 const sections: { key: NotificationSection; label: string }[] = [
   { key: 'action', label: '需要你处理' },
@@ -33,6 +33,16 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
   const [loaded, setLoaded] = useState(false);
   const [warning, setWarning] = useState('');
   const [saving, setSaving] = useState(false);
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  const dismissalKey = 'dispatch-alerts:' + user?.id;
+  useEffect(() => {
+    try { setDismissed(JSON.parse(sessionStorage.getItem(dismissalKey) || '[]')); } catch { setDismissed([]); }
+  }, [dismissalKey]);
+  function dismiss(keys: string[]) {
+    const next = [...new Set([...dismissed, ...keys])].slice(-200);
+    setDismissed(next);
+    try { sessionStorage.setItem(dismissalKey, JSON.stringify(next)); } catch { /* In-memory dismissal still works. */ }
+  }
   const seq = useRef(0);
   const previousClaims = useRef<Set<string> | null>(null);
   const canClaim = Boolean(user?.isAdmin || user?.isDesigner);
@@ -114,19 +124,40 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
   const groups = groupNotifications(items);
   const tasks = groups.filter(group => group.section === 'action');
   const pending = tasks.filter(group => group.primary.pendingClaim).length;
+  const reviews = tasks.filter(group => group.items.some(item => item.reviewDelivery)).length;
+  const chatCount = unread.filter(item => item.chat).length;
+  const counts = [pending && pending + ' 待接单', reviews && reviews + ' 待验收', chatCount && chatCount + ' 工单未读'].filter(Boolean);
+  const label = counts.length > 1 ? '订单提醒' : counts[0];
+  const alerts = sortFeed(unread.filter(item => item.chat || item.reviewDelivery));
+  const alert = alerts.find(item => !dismissed.includes(item.key));
   const visible = filter === 'todo' ? tasks : filter === 'unread' ? groupNotifications(unread) : groups;
   function openEvent(item: InboxItem) {
     if (!item.read && !item.chat) void markRead([item]);
   }
   return <div className="relative" ref={root}>
-    <button type="button" ref={trigger} aria-label={['通知', pending && pending + ' 笔待接单', unread.length && unread.length + ' 条未读'].filter(Boolean).join('，')} aria-expanded={open}
-      onClick={() => { if (!open) { onOpen(); if (pending) setFilter('todo'); void refresh(); } setOpen(!open); }}
-      className={'relative inline-flex h-9 items-center justify-center gap-1 rounded-full border ' + (pending
+    <button type="button" ref={trigger} aria-label={['通知', ...counts, unread.length && unread.length + ' 条未读'].filter(Boolean).join('，')} aria-expanded={open}
+      onClick={() => { if (!open) { onOpen(); setFilter(chatCount ? 'all' : pending || reviews ? 'todo' : 'all'); void refresh(); } setOpen(!open); }}
+      className={'relative inline-flex h-9 items-center justify-center gap-1 rounded-full border ' + (label
         ? 'border-amber-300/45 bg-amber-300/10 px-2.5 text-amber-200' : 'w-9 border-white/10 bg-white/[0.05] text-white/75 hover:bg-white/10')}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 4-1 5-3 8h18c-2-3-3-4-3-8ZM10 20a2.1 2.1 0 0 0 4 0"/></svg>
-      {pending > 0 && <span className="whitespace-nowrap text-xs font-semibold">{pending} 待接单</span>}
+      {label && <span className="whitespace-nowrap text-xs font-semibold">{label}</span>}
       <UnreadBadge count={unread.length} className="absolute -right-1 -top-1 ring-2 ring-[#101722]" />
     </button>
+    {!open && alert && <aside aria-label="订单提醒" className={getNotificationPanelClassName()}>
+      <div className="flex items-start justify-between gap-3 p-3.5">
+        <a className="min-w-0 flex-1 rounded-md focus-visible:outline-cyan-300" href={alert.href}
+          onClick={() => { dismiss([alert.key]); openEvent(alert); }}>
+          <span role="status" className="flex items-center gap-2 text-xs font-semibold text-amber-200">
+            <span aria-hidden="true" className="size-2 rounded-full bg-rose-400" />
+            {alert.chat ? '工单有新消息' : alert.deliveryVersion ? '修改稿待验收' : '画师已交付'}
+          </span>
+          <span className="mt-1 block truncate text-sm font-semibold">{alert.orderTitle}</span>
+          <span className="mt-1 block text-xs text-cyan-200">{alert.chat ? '打开工单' : '查看交付'} ›</span>
+        </a>
+        <button type="button" aria-label="收起订单提醒" onClick={() => dismiss(alerts.map(item => item.key))}
+          className="grid size-7 place-items-center rounded-full text-lg text-white/60 hover:bg-white/10">×</button>
+      </div>
+    </aside>}
     {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
       <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</button></header>
       <div className="mt-3 flex gap-1 border-b border-white/10 px-3 pb-2">
@@ -148,6 +179,7 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
             </h3>
             {rows.map(group => {
               const item = group.primary;
+              const unreadMessage = group.items.find(event => event.chat && !event.read);
               const orderTitle = item.orderTitle;
               const title = orderTitle || item.title;
               const label = item.actionLabel || (item.chat ? '查看售后消息' : item.title);
@@ -161,6 +193,9 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
                   {orderTitle || item.actionLabel ? <span className={'mt-0.5 block text-xs leading-5 ' + (item.actionable ? 'text-amber-200' : 'text-white/65')}>{label} ›</span> : null}
                   {(!orderTitle || item.chat || item.pendingClaim) && <span className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-white/55">{item.description}</span>}
                 </a>
+                {unreadMessage && !item.chat && <a href={unreadMessage.href} className="mx-2 mb-1 inline-flex items-center gap-1.5 rounded-md py-1 text-xs text-rose-200">
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-rose-400" />工单新消息 · 打开对话 ›
+                </a>}
                 {group.items.length > 1 && <details className="mx-2 mb-2">
                   <summary className="w-fit cursor-pointer rounded py-1 text-xs text-white/65 hover:text-white">查看 {group.items.length} 条记录</summary>
                   <ul className="ml-1 mt-1 border-l border-white/15 pl-3">

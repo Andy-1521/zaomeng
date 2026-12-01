@@ -98,7 +98,7 @@ function toDispatchNotification(order: DispatchNotificationSource, designer: boo
     description: designer ? title : description,
     href: designer && group === 'aftersale' ? href + '&chat=1' : href,
     status: label, tone: dispatchTone(status), createdAt: order.updatedAt || order.createdAt || null,
-    actionable: Boolean(actionLabel), actionLabel, deliveryVersion: history?.revisionCount,
+    actionable: Boolean(actionLabel), actionLabel, reviewDelivery: !designer && group === 'review', deliveryVersion: history?.revisionCount,
   };
 }
 
@@ -193,7 +193,16 @@ async function listUserDispatchNotifications(request: NextRequest, userId: strin
   }
   try {
     const role = designer ? { designerUserId: userId, designerName } : { userId };
-    const orders = await dispatchOrderManager.list({ ...role, limit: 24, recentUpdates: true });
+    const recent = await dispatchOrderManager.list({ ...role, limit: 24, recentUpdates: true });
+    const byId = new Map(recent.map(order => [order.id, order]));
+    if (!designer) {
+      for (let offset = 0; ; offset += 200) {
+        const reviews = await dispatchOrderManager.list({ userId, group: 'review', limit: 200, offset });
+        for (const order of reviews) byId.set(order.id, order);
+        if (reviews.length < 200) break;
+      }
+    }
+    const orders = [...byId.values()];
     return await notifications(orders, false, rows => dispatchOrderManager.deliverySummaries(rows));
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
@@ -357,12 +366,13 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
   }
   const partial = sources.some(source => source.status === 'rejected');
   if (sources.every(source => source.status === 'rejected')) throw new Error('通知来源不可用');
-  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).filter((item, index) => item.pendingClaim || index < 24) : []));
+  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).filter((item, index) => item.pendingClaim || item.reviewDelivery || index < 24) : []));
   const eventsById = new Map(sorted.map(item => [item.id, item]));
   const items = sorted.filter(item => {
     if (item.kind !== 'dispatch' || item.status !== '待确认' || !item.deliveryVersion) return true;
     const currentDelivery = eventsById.get(`dispatch-delivery-${item.orderId}-${item.deliveryVersion}`);
     if (!currentDelivery) return true;
+    currentDelivery.reviewDelivery = item.reviewDelivery;
     currentDelivery.actionable = item.actionable;
     currentDelivery.actionLabel = item.actionLabel;
     return false;
@@ -403,16 +413,39 @@ async function receipts(request: NextRequest, userId: string, keys: string[], ma
   }
 }
 
+// Only refresh the full inbox when this buyer's deliveries actually change.
+async function deliverySignal(request: NextRequest, userId: string) {
+  let versions: unknown;
+  try {
+    const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(
+      `SELECT d.id, COALESCE((SELECT MAX(v.version) FROM dispatch_delivery_versions v
+        WHERE v.order_id = d.id), 0) AS version FROM dispatch_orders d
+        WHERE d.user_id = ? AND d.status = 'delivered' ORDER BY d.id`, [userId]);
+    versions = rows.map(row => [row.id, Number(row.version)]);
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    const orders = (await listPreviewDispatchOrders(userId, true) || []).filter(row => row.status === 'delivered');
+    const summaries = await previewDeliverySummaries(orders);
+    versions = orders.map(row => [row.id, summaries.get(row.id)?.revisionCount ?? 0]).sort();
+  }
+  return createHash('sha256').update(JSON.stringify(versions)).digest('hex');
+}
+
 export async function GET(request: NextRequest) {
   const userId = getCookieUser(request)?.id;
   if (!userId) return NextResponse.json({ message: '请先登录' }, { status: 401 });
   try {
-    const { items, partial } = await collectFeed(request, userId);
+    const [feed, signal] = await Promise.all([
+      collectFeed(request, userId),
+      request.nextUrl.searchParams.get('scope') === 'dispatch-chat' && request.nextUrl.searchParams.has('deliveries')
+        ? deliverySignal(request, userId).catch(() => undefined) : undefined,
+    ]);
+    const { items, partial } = feed;
     const read = await receipts(request, userId, items.flatMap(n => n.chat ? [n.versionKey, n.key] : [n.key]), false);
     const chatOnly = request.nextUrl.searchParams.get('scope') === 'dispatch-chat';
     const messages = items.map(({ versionKey, ...item }) => ({ ...item, read: read.has(item.key) || read.has(versionKey) }))
       .filter(item => !chatOnly || !item.read);
-    return NextResponse.json({ success: true, data: { userId, items: messages, partial, totalCount: messages.length,
+    return NextResponse.json({ success: true, data: { userId, deliverySignal: signal, items: messages, partial, totalCount: messages.length,
       actionableCount: messages.filter(n => n.actionable).length, unreadCount: messages.filter(n => !n.read).length } },
       { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {

@@ -378,10 +378,12 @@ function DispatchPageContent() {
       if (document.visibilityState === "visible") void fetchOrders(true);
     };
     const timer = window.setInterval(refreshVisibleOrders, 30000);
+    window.addEventListener("dispatchDeliveriesChanged", refreshVisibleOrders);
     document.addEventListener("visibilitychange", refreshVisibleOrders);
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      window.removeEventListener("dispatchDeliveriesChanged", refreshVisibleOrders);
       document.removeEventListener("visibilitychange", refreshVisibleOrders);
     };
   }, [isLoading, router, user?.id, isAdmin, isDesigner, view, linkedOrder, listRevision, group, page, unreadOrderIds]);
