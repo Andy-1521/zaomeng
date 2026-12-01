@@ -1,8 +1,8 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { DispatchActor } from "@/lib/dispatchActor";
-import { getRevisionRole, RevisionAccessError, revisionConversation, type RevisionSubmission } from "@/lib/dispatchRevisionConversation";
+import { getRevisionRole, RevisionAccessError, revisionConversation, revisionSenderIds, type RevisionSubmission } from "@/lib/dispatchRevisionConversation";
 import { getDb } from "./client";
-import { dispatchOrders, dispatchRevisionMessages, supportTickets } from "./shared/schema";
+import { dispatchOrders, dispatchRevisionMessages, supportTickets, users } from "./shared/schema";
 
 export async function databaseRevisionConversation(orderId: string, actor: DispatchActor, submission?: RevisionSubmission) {
   const db = await getDb();
@@ -20,13 +20,19 @@ export async function databaseRevisionConversation(orderId: string, actor: Dispa
       .orderBy(asc(dispatchRevisionMessages.createdAt), asc(dispatchRevisionMessages.id));
     const tickets = await tx.select({
       id: supportTickets.id, description: supportTickets.description, attachments: supportTickets.attachments,
-      adminNote: supportTickets.adminNote, handledAt: supportTickets.handledAt, updatedAt: supportTickets.updatedAt,
+      adminNote: supportTickets.adminNote, handledBy: supportTickets.handledBy, handledAt: supportTickets.handledAt, updatedAt: supportTickets.updatedAt,
       createdAt: supportTickets.createdAt,
     }).from(supportTickets).where(and(
       eq(supportTickets.userId, order.userId), eq(supportTickets.relatedOrderNumber, order.orderNumber),
       eq(supportTickets.pageUrl, "/dispatch"),
     )).orderBy(asc(supportTickets.createdAt), asc(supportTickets.id));
-    const { added, data } = revisionConversation(order, actor, role, stored, tickets, submission);
+    const senderIds = revisionSenderIds(order, stored, tickets, submission && actor.id);
+    const profiles = senderIds.length ? await tx.select({
+      id: users.id, name: users.username, avatar: users.avatar,
+      isVip: sql`vip_cents > 0`.mapWith(value => Number(value) > 0),
+    }).from(users).where(inArray(users.id, senderIds)) : [];
+    const senders = new Map(profiles.map(profile => [profile.id, profile]));
+    const { added, data } = revisionConversation(order, actor, role, stored, tickets, submission, senders);
     if (added) {
       await tx.insert(dispatchRevisionMessages).values({
         ...added, createdAt: added.createdAt.replace("T", " ").replace("Z", ""),

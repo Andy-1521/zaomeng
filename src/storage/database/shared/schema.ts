@@ -268,6 +268,23 @@ export const dispatchOrders = mysqlTable(
   ],
 );
 
+export const dispatchDeliveryVersions = mysqlTable(
+  "dispatch_delivery_versions",
+  {
+    orderId: varchar("order_id", {length: 36}).notNull(),
+    version: int("version").notNull(),
+    designerId: varchar("designer_id", {length: 36}),
+    designerName: varchar("designer_name", {length: 80}),
+    comparisonImageUrl: text("comparison_image_url"),
+    sourceFileKey: varchar("source_file_key", {length: 500}),
+    deliveredAt: datetime("delivered_at", {mode: "string", fsp: 3}),
+    clientId: varchar("client_id", {length: 64}),
+    fingerprint: varchar("fingerprint", {length: 64}),
+    buyerMessages: int("buyer_messages").notNull(),
+  },
+  table => [uniqueIndex("dispatch_delivery_version_unique").on(table.orderId, table.version)],
+);
+
 export const dispatchRevisionMessages = mysqlTable(
   "dispatch_revision_messages",
   {

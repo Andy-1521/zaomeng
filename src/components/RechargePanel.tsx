@@ -8,6 +8,7 @@ import { diamondPackages, formatDiamonds } from '@/lib/diamondWallet';
 import { showToast } from '@/lib/toast';
 import { useUser } from '@/contexts/UserContext';
 import DiamondIcon from './DiamondIcon';
+import { VipShield } from './VipAvatarBadge';
 import ContactAdminCard from './ContactAdminCard';
 
 type RechargeOrder = { orderNumber: string; description: string; status: string; points: number; diamonds?: number };
@@ -26,7 +27,7 @@ function VipBenefit({ amount }: { amount: number }) {
     <button type="button" aria-label={amount + ' 钻的 VIP 权益'} aria-expanded={open}
       aria-describedby={open ? 'vip-tip-' + amount : undefined} onClick={() => setOpen(true)} onFocus={() => setOpen(true)}
       onBlur={() => setOpen(false)} onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }}>
-      <span className={styles.vipSeal} aria-hidden="true"><i>V</i></span>
+      <VipShield />
     </button>
     {open && <span id={'vip-tip-' + amount} role="tooltip" className={styles.tooltip}>此档充入 VIP 余额。余额够付整单折后价时，派单、图市买图享九折。</span>}
   </div>;

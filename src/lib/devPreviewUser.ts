@@ -6,6 +6,7 @@ type MaterialPreviewUserCache = {
   user?: {
     id?: unknown;
     username?: unknown;
+    avatar?: unknown;
     email?: unknown;
     points?: unknown;
     isAdmin?: unknown;
@@ -21,6 +22,7 @@ type DevPreviewUsersCache = {
 export type DevPreviewUser = {
   id: string;
   username: string;
+  avatar?: string;
   email?: string;
   password?: string;
   points: number;
@@ -44,6 +46,7 @@ function normalizePreviewUser(user: MaterialPreviewUserCache['user'] | Partial<D
   return {
     id,
     username: typeof user?.username === 'string' && user.username.trim() ? user.username : '本地预览',
+    avatar: typeof user?.avatar === 'string' ? user.avatar : undefined,
     email: typeof user?.email === 'string' ? user.email : undefined,
     password: typeof (user as Partial<DevPreviewUser>)?.password === 'string' ? (user as Partial<DevPreviewUser>).password : undefined,
     points: typeof user?.points === 'number' && Number.isFinite(user.points) ? user.points : 0,

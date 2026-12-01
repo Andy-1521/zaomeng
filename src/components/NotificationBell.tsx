@@ -2,15 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getNotificationPanelClassName } from '@/lib/notificationPanelClassName';
-import { notificationTime, type InboxItem } from '@/lib/notificationFeed';
+import { useUser } from '@/contexts/UserContext';
+import { useDispatchChatUnread } from '@/lib/useDispatchChatUnread';
+import { sortFeed, notificationTime, type InboxItem } from '@/lib/notificationFeed';
 import { showToast } from '@/lib/toast';
 
 const sourceLabel: Record<InboxItem['kind'], string> = { wallet: '钱包', market: '图市', support: '反馈', dispatch: '派单', 'admin-market': '图市管理', 'admin-support': '客服管理' };
-const events = ['marketPendingChanged', 'supportTicketsChanged', 'dispatchOrdersChanged', 'focus'];
+const events = ['marketPendingChanged', 'supportTicketsChanged', 'dispatchOrdersChanged', 'dispatchChatRead', 'focus'];
 type Filter = 'all' | 'todo' | 'unread';
 
 export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
-  const [items, setItems] = useState<InboxItem[]>([]);
+  const { user } = useUser();
+  const chat = useDispatchChatUnread(user?.id);
+  const [baseItems, setItems] = useState<InboxItem[]>([]);
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
   const [loaded, setLoaded] = useState(false);
@@ -26,12 +30,12 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
       const res = await fetch('/api/notifications', { cache: 'no-store' });
       if (!res.ok) throw new Error();
       const { data } = await res.json();
-      if (stamp !== seq.current) return;
+      if (stamp !== seq.current || data.userId !== user?.id) return;
       setItems(data.items);
       setWarning(data.partial ? '部分通知暂时无法加载' : '');
     } catch { if (stamp === seq.current) setWarning('通知暂时无法加载'); }
     finally { if (stamp === seq.current) setLoaded(true); }
-  }, []);
+  }, [user?.id]);
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(refresh, 60000);
@@ -53,10 +57,20 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, [open]);
 
-  async function markRead(keys: string[]) {
-    if (!keys.length) return;
+  const items = chat.loaded ? sortFeed([
+    ...baseItems.filter(item => !item.chat),
+    ...baseItems.filter(item => item.chat && !chat.items.some(unread => unread.key === item.key)).map(item => ({ ...item, read: true })),
+    ...chat.items,
+  ]) : baseItems;
+
+  async function markRead(selected: InboxItem[]) {
+    if (!selected.length) return;
     setSaving(true);
     try {
+      const chats = selected.filter(item => item.chat);
+      if (chats.length) await chat.markRead(chats.map(item => item.key));
+      const keys = selected.filter(item => !item.chat).map(item => item.key);
+      if (!keys.length) return;
       const res = await fetch('/api/notifications', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keys }), keepalive: true });
       if (!res.ok) throw new Error();
       const data = await res.json();
@@ -79,7 +93,7 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
       {unread.length > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-rose-400 px-1 text-[10px] font-bold leading-4 text-slate-950">{unread.length > 99 ? '99+' : unread.length}</span>}
     </button>
     {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
-      <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><button disabled={saving || !unread.length} onClick={() => void markRead(unread.map(n => n.key))} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</button></header>
+      <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</button></header>
       <div className="mt-3 flex gap-1 border-b border-white/10 px-3 pb-2">
         {([['all','全部',items.length],['todo','待处理',tasks.length],['unread','未读',unread.length]] as const).map(([key,label,count]) =>
           <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)} className={'rounded-lg px-2.5 py-1.5 text-xs ' + (filter === key ? 'bg-white/10 text-white' : 'text-white/55')}>{label} <span className="tabular-nums">{count}</span></button>)}
@@ -90,7 +104,7 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
         {visible.map(item => {
           const time = notificationTime(item.createdAt);
           return <a key={item.key} href={item.href}
-            onClick={() => { if (!item.read) void markRead([item.key]); }}
+            onClick={() => { if (!item.read && !item.chat) void markRead([item]); }}
             className="flex items-start gap-2 rounded-lg border-b border-white/[.06] px-2 py-3 hover:bg-white/[.06]">
             <span aria-hidden="true" className={'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ' + (item.read ? 'bg-transparent' : 'bg-cyan-300')} />
             <span className="min-w-0 flex-1"><span className="flex items-baseline justify-between gap-2 text-[11px] text-white/48"><span>{sourceLabel[item.kind]}{item.actionable ? ' · 待处理' : ''}</span>{!!time && <time dateTime={new Date(time).toISOString()}>{new Date(time).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})}</time>}</span>

@@ -2,7 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { DispatchActor } from "./dispatchActor";
 import type { DispatchRevisionAttachment } from "./dispatchRevision";
 
+export type RevisionSender = { name: string; avatar: string | null; isVip: boolean };
+
 export type RevisionMessage = {
+  sender: RevisionSender;
+  isOwn: boolean;
   id: string;
   role: "buyer" | "designer" | "admin";
   text: string;
@@ -10,7 +14,7 @@ export type RevisionMessage = {
   createdAt: string;
 };
 
-export type StoredRevisionMessage = RevisionMessage & {
+export type StoredRevisionMessage = Omit<RevisionMessage, "sender" | "isOwn"> & {
   orderId: string;
   senderId: string;
   role: "buyer" | "designer";
@@ -31,6 +35,7 @@ type LegacyRevisionTicket = {
   description: string;
   attachments?: DispatchRevisionAttachment[] | null;
   createdAt: string;
+  handledBy?: string | null;
   handledAt?: string | null;
   updatedAt?: string | null;
   adminNote: string | null;
@@ -56,6 +61,16 @@ function utcTimestamp(value: string) {
   return new Date(utc).toISOString();
 }
 
+export function revisionSenderIds(order: RevisionOrder, stored: StoredRevisionMessage[], tickets: LegacyRevisionTicket[], submittingId?: string) {
+  const ids = new Set(stored.map(message => message.senderId));
+  if (submittingId) ids.add(submittingId);
+  if (tickets.length) ids.add(order.userId);
+  for (const ticket of tickets) {
+    if (ticket.handledBy && ticket.adminNote?.trim()) ids.add(ticket.handledBy);
+  }
+  return [...ids];
+}
+
 export function revisionConversation(
   order: RevisionOrder,
   actor: DispatchActor,
@@ -63,6 +78,7 @@ export function revisionConversation(
   stored: StoredRevisionMessage[],
   tickets: LegacyRevisionTicket[],
   submission?: RevisionSubmission,
+  senders: ReadonlyMap<string, RevisionSender> = new Map(),
 ) {
   const opened = stored.length > 0 || tickets.length > 0;
   const canSend = order.status === "delivered" && (role === "buyer" || (opened && role === "designer"));
@@ -87,17 +103,23 @@ export function revisionConversation(
     }
   }
 
+  function sender(id: string | null | undefined, fallbackName: string): RevisionSender {
+    const profile = id ? senders.get(id) : undefined;
+    return { name: profile?.name || fallbackName, avatar: profile?.avatar || null, isVip: profile?.isVip === true };
+  }
+
   const messages: RevisionMessage[] = [];
   for (const ticket of tickets) {
-    messages.push({ id: "ticket-" + ticket.id, role: "buyer", text: ticket.description,
+    messages.push({ id: "ticket-" + ticket.id, role: "buyer", isOwn: order.userId === actor.id, sender: sender(order.userId, "买家"), text: ticket.description,
       attachments: ticket.attachments ?? [], createdAt: utcTimestamp(ticket.createdAt) });
     if (ticket.adminNote?.trim()) {
-      messages.push({ id: "note-" + ticket.id, role: "admin", text: ticket.adminNote, attachments: [],
+      messages.push({ id: "note-" + ticket.id, role: "admin", isOwn: ticket.handledBy === actor.id, sender: sender(ticket.handledBy, "客服"), text: ticket.adminNote, attachments: [],
         createdAt: utcTimestamp(ticket.handledAt || ticket.updatedAt || ticket.createdAt) });
     }
   }
-  for (const { id, role: senderRole, text, attachments, createdAt } of added ? [...stored, added] : stored) {
-    messages.push({ id, role: senderRole, text, attachments, createdAt: utcTimestamp(createdAt) });
+  for (const { id, senderId, role: senderRole, text, attachments, createdAt } of added ? [...stored, added] : stored) {
+    const fallbackName = senderRole === "buyer" ? "买家" : senderId === order.designerUserId && order.designerName ? order.designerName : "画师";
+    messages.push({ id, role: senderRole, isOwn: senderId === actor.id, sender: sender(senderId, fallbackName), text, attachments, createdAt: utcTimestamp(createdAt) });
   }
   messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   return { data: { messages, canSend }, added };

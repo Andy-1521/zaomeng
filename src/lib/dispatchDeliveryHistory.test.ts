@@ -1,0 +1,59 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { deliverySummary, nextDeliveryVersions } from "./dispatchDeliveryHistory";
+
+const artist = { id: "d", username: "画师" };
+const order = { status: "delivered", designerUserId: "d", designerName: "画师", comparisonImageUrl: "old", sourceFileKey: "private-old", deliveredAt: "2026-01-01T00:00:00Z" };
+const update = { comparisonImageUrl: "new", sourceFileKey: null, clientId: "a" };
+
+test("old initial delivery is preserved; retries and equal-time buyer replies stay ordered", () => {
+  const versions = nextDeliveryVersions(order, [], artist, update, 2);
+  assert.equal(versions.length, 2);
+  const latest = versions[1];
+  assert.equal(latest.designerId, "d");
+  assert.equal(latest.sourceFileKey, "private-old");
+  assert.deepEqual(nextDeliveryVersions(order, versions, artist, update, 3), []);
+  assert.throws(() => nextDeliveryVersions(order, versions, artist, { ...update, comparisonImageUrl: "different" }, 2));
+  const summary = deliverySummary(order, versions, 2);
+  assert.equal(summary.revisionCount, 1);
+  assert.equal(summary.revisionAwaitingReview, true);
+  assert.deepEqual(summary.deliveryVersions.map(v => v.comparisonImageUrl), ["old", "new"]);
+  assert.ok(!JSON.stringify(summary).includes("private-old"));
+  assert.equal(deliverySummary(order, versions, 3).revisionAwaitingReview, false);
+  assert.equal(deliverySummary({ ...order, status: "completed" }, versions, 2).revisionAwaitingReview, false);
+  assert.equal(deliverySummary(order, [], 2).revisionCount, 0);
+});
+
+test("preview keeps chronological deliveries through concurrent retries and accepts follow-up requests", async () => {
+  const { mkdir, mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { deliverPreviewDispatchOrder, listPreviewDispatchOrders, previewDeliverySummaries } = await import("./localPreviewDispatchOrders");
+  const { previewRevisionConversation } = await import("./localPreviewRevisionMessages");
+  const cwd = process.cwd();
+  const dir = await mkdtemp(join(cwd, ".delivery-history-test-"));
+  const buyer = { id: "buyer", username: "买家", isAdmin: false, isDesigner: false };
+  const current = { ...order, status: "in_progress", userId: buyer.id, id: "order", orderNumber: "DP1", comparisonImageUrl: null, sourceFileKey: null, deliveredAt: null };
+  try {
+    process.chdir(dir);
+    await mkdir(".cache");
+    await writeFile(".cache/dispatch-orders-preview.json", JSON.stringify({orders:[current]}));
+    const initial = { comparisonImageUrl: "image-a", sourceFileKey: "private", clientId: "initial" };
+    const commit = (data: typeof initial | typeof update) => deliverPreviewDispatchOrder("order", artist, data);
+    await Promise.all([commit(initial), commit(initial)]);
+    const summary = async () => (await previewDeliverySummaries((await listPreviewDispatchOrders())!)).get("order")!;
+    assert.equal((await summary()).deliveryVersions.length, 1);
+    await assert.rejects(commit(update), /状态/);
+    await previewRevisionConversation("order", buyer, {description: "请改", attachments: []});
+    await Promise.all([commit(update), commit(update)]);
+    assert.equal((await summary()).revisionAwaitingReview, true);
+    await previewRevisionConversation("order", buyer, {description: "继续调整", attachments: []});
+    const after = await summary();
+    assert.equal(after.revisionCount, 1);
+    assert.equal(after.revisionAwaitingReview, false);
+    assert.deepEqual(after.deliveryVersions.map(v => v.comparisonImageUrl), ["image-a", update.comparisonImageUrl]);
+    assert.ok(!JSON.stringify(after).includes("private"));
+  } finally {
+    process.chdir(cwd);
+    await rm(dir, {recursive:true, force:true});
+  }
+});

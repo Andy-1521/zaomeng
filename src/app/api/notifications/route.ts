@@ -4,14 +4,14 @@ import { getCookieUser } from '@/lib/serverAuth';
 import { readDevPreviewUserById } from '@/lib/devPreviewUser';
 import { isLocalSupportPreviewRequest, listDevPreviewSupportTickets } from '@/lib/devPreviewSupportTickets';
 import { readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
-import { listPreviewDispatchOrders } from '@/lib/localPreviewDispatchOrders';
+import { listPreviewDispatchOrders, previewDeliverySummaries } from '@/lib/localPreviewDispatchOrders';
 import { listDispatchChatNotifications } from '@/lib/dispatchAfterSale';
 import { supportTicketManager } from '@/storage/database/supportTicketManager';
 import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
 import type { SupportTicket } from '@/storage/database/shared/schema';
 
 import { formatDiamonds } from "@/lib/diamondWallet";
-import { sortFeed, type NotificationItem } from '@/lib/notificationFeed';
+import { renderedChatKeys, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -44,7 +44,7 @@ function isDatabaseUnavailable(error: unknown) {
     error instanceof Error ? error.message : '',
     error instanceof Error && error.cause instanceof Error ? error.cause.message : '',
   ].join(' ');
-  return message.includes('ECONNREFUSED') || message.includes('ETIMEDOUT') || message.includes('connect ');
+  return /ECONNREFUSED|ETIMEDOUT|connect |缺少 MYSQL_URL/i.test(message);
 }
 
 function ticketStatusLabel(status: string) {
@@ -195,6 +195,28 @@ async function listUserDispatchNotifications(request: NextRequest, userId: strin
   }
 }
 
+async function listDeliveryRevisionNotifications(request: NextRequest, userId: string): Promise<NotificationItem[]> {
+  type RevisionEvent = { orderId: string; title: string; version: number; deliveredAt: string };
+  let events: RevisionEvent[];
+  try {
+    [events] = await (await getMysqlPool()).query<(RowDataPacket & RevisionEvent)[]>(
+      `SELECT d.id AS orderId, d.title, v.version, v.delivered_at AS deliveredAt
+       FROM dispatch_orders d JOIN dispatch_delivery_versions v ON d.id = v.order_id
+       WHERE d.user_id = ? AND v.version > 0 ORDER BY v.delivered_at DESC, v.version DESC LIMIT 24`, [userId]);
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    const orders = await listPreviewDispatchOrders(userId, true) || [];
+    const summaries = await previewDeliverySummaries(orders);
+    events = orders.flatMap(order => (summaries.get(order.id)?.deliveryVersions ?? []).flatMap((row, version) =>
+      version && row.deliveredAt ? [{ orderId: order.id, title: order.title, version, deliveredAt: row.deliveredAt }] : []));
+  }
+  return events.map(row => ({
+    id: `dispatch-delivery-${row.orderId}-${row.version}`, kind: 'dispatch', title: '画师已交付修改稿',
+    description: `${row.title} · 第 ${row.version} 次修改交付`, href: '/dispatch?view=mine&order=' + encodeURIComponent(row.orderId),
+    createdAt: new Date(row.deliveredAt).toISOString(), tone: 'info',
+  }));
+}
+
 async function getAdminMarketPendingNotification(request: NextRequest): Promise<NotificationItem | null> {
   let pendingCount: number;
   let revision: string;
@@ -256,30 +278,34 @@ async function listSales(request: NextRequest, userId: string): Promise<Notifica
        WHERE e.user_id=? AND e.kind='market-sale' ORDER BY e.created_at DESC LIMIT 24`, [userId]);
     return rows.map(row => ({ id: 'sale-' + row.reference_id, kind: 'wallet', title: '图市收益到账',
       description: (row.title || '素材售出') + ' · +' + formatDiamonds(Number(row.ordinary_delta)) + ' 钻',
-      href: '/profile/recharge', tone: 'success', createdAt: row.created_at, actionable: false }));
+      href: '/profile/transactions', tone: 'success', createdAt: row.created_at, actionable: false }));
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalSupportPreviewRequest(request.nextUrl)) return [];
     throw error;
   }
 }
 
-async function collectFeed(request: NextRequest, userId: string) {
+async function collectFeed(request: NextRequest, userId: string, orderId?: string) {
   const actor = getCurrentUser(request);
+  const chatOnly = request.nextUrl.searchParams.get('scope') === 'dispatch-chat';
+  async function chatItems() {
+    const user = await actor;
+    if (!user) return [];
+    try {
+      return await listDispatchChatNotifications(user, false, { unreadOnly: chatOnly, orderId });
+    } catch (error) {
+      if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+      return listDispatchChatNotifications(user, true, { unreadOnly: chatOnly, orderId });
+    }
+  }
+  if (chatOnly) return { partial: false, items: (await chatItems()).map(withReceiptKey) };
   const sources = await Promise.allSettled([
     listSales(request, userId),
     listUserSupportNotifications(request, userId),
     listUserMarketNotifications(request, userId),
     listUserDispatchNotifications(request, userId),
-    (async () => {
-      const user = await actor;
-      if (!user) return [];
-      try {
-        return await listDispatchChatNotifications(user);
-      } catch (error) {
-        if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
-        return listDispatchChatNotifications(user, true);
-      }
-    })(),
+    listDeliveryRevisionNotifications(request, userId),
+    chatItems(),
     (async () => {
       const user = await actor;
       if (!user?.isDesigner && !user?.isAdmin) return [];
@@ -312,9 +338,24 @@ async function collectFeed(request: NextRequest, userId: string) {
   }
   const partial = sources.some(source => source.status === 'rejected');
   if (sources.every(source => source.status === 'rejected')) throw new Error('通知来源不可用');
-  const items = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).slice(0, 24) : []));
-  return { partial, items: items.map(item => ({ ...item, key: createHash('sha256')
-    .update(JSON.stringify([item.id, item.status, item.createdAt, item.description])).digest('hex') })) };
+  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).slice(0, 24) : []));
+  // A revised order has its own delivery notification. Keep the latest version actionable in place of the generic delivery row.
+  const latestRevision = new Map<string, NotificationItem>();
+  for (const item of sorted) if (item.id.startsWith('dispatch-delivery-') && !latestRevision.has(item.href)) latestRevision.set(item.href, item);
+  const items = sorted.filter(item => {
+    const replacement = item.kind === 'dispatch' && item.status === '待确认' && latestRevision.get(item.href);
+    if (!replacement) return true;
+    replacement.actionable = true;
+    return false;
+  });
+  return { partial, items: items.map(withReceiptKey) };
+}
+
+function withReceiptKey(item: NotificationItem) {
+  const versionKey = createHash('sha256').update(JSON.stringify([item.id, item.status, item.createdAt, item.description])).digest('hex');
+  // An immutable chat message stays read even if its order title changes. Honor previously stored version keys.
+  const key = item.chat ? createHash('sha256').update(item.id).digest('hex') : versionKey;
+  return { ...item, key, versionKey };
 }
 
 // Receipt keys identify an observed version. A later status change remains unread.
@@ -348,10 +389,12 @@ export async function GET(request: NextRequest) {
   if (!userId) return NextResponse.json({ message: '请先登录' }, { status: 401 });
   try {
     const { items, partial } = await collectFeed(request, userId);
-    const read = await receipts(request, userId, items.map(n => n.key), false);
-    const messages = items.map(item => ({...item, read: read.has(item.key)}));
-    return NextResponse.json({ success: true, data: { items: messages, partial, totalCount: items.length,
-      actionableCount: items.filter(n => n.actionable).length, unreadCount: messages.filter(n => !n.read).length } },
+    const read = await receipts(request, userId, items.flatMap(n => n.chat ? [n.versionKey, n.key] : [n.key]), false);
+    const chatOnly = request.nextUrl.searchParams.get('scope') === 'dispatch-chat';
+    const messages = items.map(({ versionKey, ...item }) => ({ ...item, read: read.has(item.key) || read.has(versionKey) }))
+      .filter(item => !chatOnly || !item.read);
+    return NextResponse.json({ success: true, data: { userId, items: messages, partial, totalCount: messages.length,
+      actionableCount: messages.filter(n => n.actionable).length, unreadCount: messages.filter(n => !n.read).length } },
       { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
     return NextResponse.json({ message: '通知暂时无法加载' }, { status: 503 });
@@ -362,13 +405,20 @@ export async function PATCH(request: NextRequest) {
   const userId = getCookieUser(request)?.id;
   if (!userId) return NextResponse.json({ message: '请先登录' }, { status: 401 });
   const body = await request.json().catch(() => null);
-  if (!Array.isArray(body?.keys) || body.keys.length > 200 || !body.keys.every((key: unknown) => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key))) {
+  const rendered = request.nextUrl.searchParams.get('scope') === 'dispatch-chat'
+    && typeof body?.orderId === 'string' && body.orderId.length > 0 && body.orderId.length <= 100
+    && Array.isArray(body.messageIds) && body.messageIds.length <= 200
+    && body.messageIds.every((id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 100);
+  const byKey = Array.isArray(body?.keys) && body.keys.length <= 200
+    && body.keys.every((key: unknown) => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key));
+  if (!rendered && !byKey) {
     return NextResponse.json({ message: '无效的通知' }, { status: 400 });
   }
   try {
-    const { items, partial } = await collectFeed(request, userId);
-    const requested = new Set(body.keys);
-    const keys = items.filter(n => requested.has(n.key)).map(n => n.key);
+    const { items, partial } = await collectFeed(request, userId, rendered ? body.orderId : undefined);
+    const requested = new Set<string>(body.keys);
+    const keys = rendered ? renderedChatKeys(items, body.orderId, body.messageIds)
+      : items.filter(n => requested.has(n.key) || requested.has(n.versionKey)).map(n => n.key);
     if (partial && keys.length < requested.size) return NextResponse.json({ message: '请稍后重试' }, { status: 503 });
     await receipts(request, userId, keys, true);
     return NextResponse.json({ success: true, keys });

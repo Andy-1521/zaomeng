@@ -296,6 +296,17 @@ export async function initializeDatabase() {
   await ensureColumn('dispatch_orders', 'designer_user_id', 'ALTER TABLE dispatch_orders ADD COLUMN designer_user_id VARCHAR(36) NULL');
 
   await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_delivery_versions (
+      order_id VARCHAR(36) NOT NULL, version INT NOT NULL,
+      designer_id VARCHAR(36) NULL, designer_name VARCHAR(80) NULL,
+      comparison_image_url TEXT NULL, source_file_key VARCHAR(500) NULL,
+      delivered_at DATETIME(3) NULL, client_id VARCHAR(64) NULL, fingerprint CHAR(64) NULL,
+      buyer_messages INT NOT NULL,
+      UNIQUE KEY dispatch_delivery_version_unique (order_id, version)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_revision_messages (
       id VARCHAR(36) PRIMARY KEY NOT NULL,
       order_id VARCHAR(36) NOT NULL,

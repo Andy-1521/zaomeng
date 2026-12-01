@@ -5,6 +5,9 @@ import type { NormalizedDispatchOrderInput } from "@/storage/database/dispatchOr
 import { adjustmentDelta, dispatchPrice, quoteDiamonds, type DiamondAdjustment } from "./diamondWallet";
 import { getDispatchClaimError } from "./dispatchClaim";
 import { isDispatchTransitionAllowed } from "./dispatchTransitions";
+import { deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "./dispatchDeliveryHistory";
+import { listPreviewRevisionMessages } from "./localPreviewRevisionMessages";
+import { listLegacyDispatchPreviewTickets } from "./devPreviewSupportTickets";
 import { createDispatchClaimQueue } from "./dispatchClaimQueue";
 
 export type PreviewDispatchOrder = NormalizedDispatchOrderInput & {
@@ -31,8 +34,8 @@ function cachePath() {
 }
 
 const LOCAL_PREVIEW_DEFAULT = process.env.NODE_ENV !== "production" || process.cwd().startsWith("/Users/andy/Documents/zaomeng/");
-type Entry = { userId: string; reference_id: string; kind: string; ordinary_delta: number; vip_delta: number; list_cents: number };
-type State = { orders: PreviewDispatchOrder[]; entries: Entry[] };
+type Entry = { created_at?: string; userId: string; reference_id: string; kind: string; ordinary_delta: number; vip_delta: number; list_cents: number };
+type State = { orders: PreviewDispatchOrder[]; entries: Entry[]; versions: (DeliveryVersion & { orderId: string })[] };
 const runtime = globalThis as typeof globalThis & { localDispatchQueue?: ReturnType<typeof createDispatchClaimQueue> };
 export const previewDispatchQueue = runtime.localDispatchQueue ??= createDispatchClaimQueue();
 
@@ -40,18 +43,18 @@ async function readState(): Promise<State> {
   try {
     const data = JSON.parse(await readFile(cachePath(), "utf8"));
     if (!Array.isArray(data.orders)) throw new Error("本地派单数据无效");
-    return { orders: data.orders, entries: data.entries ?? [] };
+    return { orders: data.orders, entries: data.entries ?? [], versions: data.versions ?? [] };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { orders: [], entries: [] };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { orders: [], entries: [], versions: [] };
     throw error;
   }
 }
 
-function mutate<T>(operation: (state: State) => T) {
+function mutate<T>(operation: (state: State) => T | Promise<T>) {
   if (!isAllowed(LOCAL_PREVIEW_DEFAULT)) throw new Error("仅支持本地预览");
   return previewDispatchQueue.run(async () => {
     const state = await readState();
-    const result = operation(state);
+    const result = await operation(state);
     await mkdir(join(process.cwd(), ".cache"), { recursive: true });
     const temp = cachePath() + "." + randomUUID();
     await writeFile(temp, JSON.stringify(state), "utf8");
@@ -60,17 +63,17 @@ function mutate<T>(operation: (state: State) => T) {
   });
 }
 
-function wallet(state: State, userId: string) {
+function wallet(state: State, userId: string, limit = 50) {
   const entries = state.entries.filter(entry => entry.userId === userId);
   return { balance: {
     ordinaryCents: entries.reduce((sum, entry) => sum + entry.ordinary_delta, 0),
     vipCents: entries.reduce((sum, entry) => sum + entry.vip_delta, 0),
-  }, entries: entries.slice(-50).reverse() };
+  }, entries: entries.slice(-limit).reverse() };
 }
 
-export async function previewWallet(userId: string) {
+export async function previewWallet(userId: string, limit = 50) {
   if (!isAllowed(LOCAL_PREVIEW_DEFAULT)) throw new Error("仅支持本地预览");
-  return wallet(await readState(), userId);
+  return wallet(await readState(), userId, limit);
 }
 
 export function setPreviewBalance(userId: string, reference: string, change: DiamondAdjustment) {
@@ -78,7 +81,7 @@ export function setPreviewBalance(userId: string, reference: string, change: Dia
     const { balance } = wallet(state, userId);
     if (state.entries.some(e => e.userId === userId && e.reference_id === reference && e.kind === "admin-adjust")) return balance;
     const { ordinary, vip } = adjustmentDelta(balance, change);
-    state.entries.push({ userId, reference_id: reference, kind: "admin-adjust", ordinary_delta: ordinary, vip_delta: vip, list_cents: 0 });
+    state.entries.push({ created_at: new Date().toISOString(), userId, reference_id: reference, kind: "admin-adjust", ordinary_delta: ordinary, vip_delta: vip, list_cents: 0 });
     return { ...balance, [change.pocket]: change.target };
   });
 }
@@ -97,7 +100,7 @@ export async function createPreviewDispatchOrder(userId: string, input: Normaliz
     const quote = quoteDiamonds(price, balance.ordinaryCents, balance.vipCents, true);
     if (expectedCents !== quote.payable) throw new Error("实付金额已变化，请刷新后确认");
     if (!quote.affordable) throw new Error("钻石余额不足，请前往充值中心");
-    state.entries.push({ userId, reference_id: requestId, kind: "dispatch", ordinary_delta: -quote.ordinary, vip_delta: -quote.vip, list_cents: price });
+    state.entries.push({ created_at: new Date().toISOString(), userId, reference_id: requestId, kind: "dispatch", ordinary_delta: -quote.ordinary, vip_delta: -quote.vip, list_cents: price });
     const now = new Date().toISOString();
     const order: PreviewDispatchOrder = {
       ...input,
@@ -158,5 +161,46 @@ export async function claimPreviewDispatchOrder(id: string, actorId: string, des
     };
     state.orders = orders.map((order) => order.id === id ? updated : order);
     return updated;
+  });
+}
+
+async function previewBuyerCounts(orders: PreviewDispatchOrder[]) {
+  const [messages, tickets] = await Promise.all([listPreviewRevisionMessages(), listLegacyDispatchPreviewTickets()]);
+  const byNumber = new Map(orders.map(order => [order.orderNumber, order.id]));
+  const counts = new Map<string, number>();
+  function add(id: string) { counts.set(id, (counts.get(id) ?? 0) + 1); }
+  for (const message of messages) if (message.role === "buyer") add(message.orderId);
+  for (const ticket of tickets) {
+    const id = byNumber.get(ticket.relatedOrderNumber || "");
+    if (id) add(id);
+  }
+  return counts;
+}
+
+export async function previewDeliverySummaries(orders: PreviewDispatchOrder[]) {
+  const [state, counts] = await Promise.all([readState(), previewBuyerCounts(orders)]);
+  const histories = new Map<string, DeliveryVersion[]>();
+  for (const version of state.versions) {
+    const versions = histories.get(version.orderId) ?? [];
+    versions.push(version);
+    histories.set(version.orderId, versions);
+  }
+  return new Map(orders.map(order => [order.id, deliverySummary(order, histories.get(order.id) ?? [], counts.get(order.id) ?? 0)]));
+}
+
+export function deliverPreviewDispatchOrder(id: string, designer: { id: string; username: string }, submission: DeliverySubmission) {
+  return mutate(async state => {
+    const order = state.orders.find(row => row.id === id);
+    if (!order) return null;
+    const counts = await previewBuyerCounts([order]);
+    const history = state.versions.filter(version => version.orderId === id);
+    const added = nextDeliveryVersions(order, history, designer, submission, counts.get(id) ?? 0);
+    const latest = added.at(-1);
+    if (latest) {
+      state.versions.push(...added.map(version => ({...version, orderId: id})));
+      Object.assign(order, { comparisonImageUrl: latest.comparisonImageUrl, sourceFileKey: latest.sourceFileKey,
+        status: "delivered", deliveredAt: latest.deliveredAt, updatedAt: latest.deliveredAt });
+    }
+    return order;
   });
 }

@@ -66,7 +66,7 @@ const pageNameByPath: Record<string, string> = {
   "/market": "图市",
   "/profile": "个人中心",
   "/profile/security": "安全中心",
-  "/profile/transactions": "积分明细",
+  "/profile/transactions": "账户明细",
   "/profile/recharge": "充值中心",
   "/plugin": "插件安装",
   "/login": "登录注册",

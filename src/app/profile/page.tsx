@@ -1,49 +1,18 @@
 "use client";
 
-import { useState, useEffect, type ChangeEvent, type ReactNode } from "react";
+import { useState, useEffect, type ChangeEvent } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import VipAvatarBadge from "@/components/VipAvatarBadge";
 import Navbar from "@/components/Navbar";
-import PointsIconLabel from "@/components/PointsIconLabel";
+import AccountLedger from "@/components/AccountLedger";
 import RechargePanel from "@/components/RechargePanel";
 import { useUser } from "@/contexts/UserContext";
-import { isRechargeTransaction } from "@/lib/recharge";
 import { toUserFacingErrorMessage } from "@/lib/userFacingError";
 import { getProfileSectionFromLegacyTab, getProfileSectionHref } from "@/lib/profileSectionHref";
 
-type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
-
-interface JsonObject {
-  [key: string]: JsonValue;
-}
-
-interface Transaction {
-  id: string;
-  orderNumber: string;
-  toolPage?: string;
-  description: string;
-  points: number;
-  actualPoints?: number;
-  remainingPoints: number;
-  time: number;
-  status: string;
-  prompt: string;
-  requestParams: JsonValue;
-  resultData: JsonValue;
-}
-
 type ProfileTab = "info" | "security" | "transactions" | "recharge";
-type TransactionFilter = "all" | "recharge" | "usage" | "pending" | "success";
-
-const TRANSACTION_FILTERS: Array<{ key: TransactionFilter; label: string }> = [
-  { key: "all", label: "全部" },
-  { key: "recharge", label: "兑换" },
-  { key: "usage", label: "消费" },
-  { key: "pending", label: "待支付" },
-  { key: "success", label: "成功" },
-];
-
 const passthroughImageLoader = ({ src }: ImageLoaderProps) => src;
 
 function SafeImage({ alt, ...props }: Omit<ImageProps, "loader">) {
@@ -56,7 +25,6 @@ export default function ProfilePage() {
   const router = useRouter();
   const pathname = usePathname();
   const { user, setUser, isLoading, refreshUser } = useUser();
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(true);
   const activeTab: ProfileTab = pathname.endsWith("/security")
     ? "security"
@@ -66,9 +34,6 @@ export default function ProfilePage() {
         ? "recharge"
         : "info";
   const [showCopySuccess, setShowCopySuccess] = useState(false);
-  const [transactionFilter, setTransactionFilter] =
-    useState<TransactionFilter>("all");
-
   // 表单状态
   const [editUsername, setEditUsername] = useState("");
   const [showEditUsername, setShowEditUsername] = useState(false);
@@ -97,7 +62,7 @@ export default function ProfilePage() {
     }
   }, [router, user?.isAdmin]);
 
-  // 获取用户信息和积分明细
+  // 获取用户信息
   useEffect(() => {
     if (isLoading) return;
     if (!userId) {
@@ -109,16 +74,6 @@ export default function ProfilePage() {
       try {
         // 刷新用户信息
         await refreshUser();
-
-        // 获取积分明细
-        const transResponse = await fetch(
-          `/api/user/transactions?userId=${userId}`,
-        );
-        const transResult = await transResponse.json();
-
-        if (transResult.success) {
-          setTransactions(transResult.data);
-        }
 
         setEditUsername(username);
       } catch (error) {
@@ -134,160 +89,6 @@ export default function ProfilePage() {
   const showMessage = (type: "success" | "error", text: string) => {
     setMessage({ type, text });
     setTimeout(() => setMessage(null), 3000);
-  };
-
-  const handleTabChange = (tab: ProfileTab) => {
-    router.push(getProfileSectionHref(tab));
-  };
-
-  const refreshTransactions = async () => {
-    if (!user?.id) return;
-
-    try {
-      const transResponse = await fetch(
-        `/api/user/transactions?userId=${user.id}`,
-        { credentials: "include" },
-      );
-      const transResult = await transResponse.json();
-
-      if (transResult.success) {
-        setTransactions(transResult.data);
-      }
-    } catch (error) {
-      console.error("[Profile] 刷新积分明细失败:", error);
-    }
-  };
-
-  const filteredTransactions = transactions.filter((trans) => {
-    if (transactionFilter === "all") return true;
-
-    if (transactionFilter === "recharge") {
-      return isRechargeTransaction(trans.toolPage);
-    }
-
-    if (transactionFilter === "usage") {
-      return !isRechargeTransaction(trans.toolPage);
-    }
-
-    if (transactionFilter === "pending") {
-      return trans.status === "待支付" || trans.status === "处理中";
-    }
-
-    return trans.status === "成功";
-  });
-
-  // 获取状态标签
-  const getStatusBadge = (status: string) => {
-    const statusConfig: Record<string, { className: string; icon: ReactNode }> =
-      {
-        处理中: {
-          className: "bg-violet-500/20 text-violet-100",
-          icon: (
-            <svg
-              className="w-3 h-3 animate-spin"
-              fill="none"
-              viewBox="0 0 24 24"
-            >
-              <circle
-                className="opacity-25"
-                cx="12"
-                cy="12"
-                r="10"
-                stroke="currentColor"
-                strokeWidth="4"
-              ></circle>
-              <path
-                className="opacity-75"
-                fill="currentColor"
-                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-              ></path>
-            </svg>
-          ),
-        },
-        待支付: {
-          className: "bg-violet-500/20 text-violet-100",
-          icon: (
-            <svg
-              className="w-3 h-3"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
-          ),
-        },
-        成功: {
-          className: "bg-green-500/20 text-green-300",
-          icon: (
-            <svg
-              className="w-3 h-3"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M5 13l4 4L19 7"
-              />
-            </svg>
-          ),
-        },
-        失败: {
-          className: "bg-red-500/20 text-red-300",
-          icon: (
-            <svg
-              className="w-3 h-3"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M6 18L18 6M6 6l12 12"
-              />
-            </svg>
-          ),
-        },
-        超时: {
-          className: "bg-yellow-500/20 text-yellow-300",
-          icon: (
-            <svg
-              className="w-3 h-3"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
-          ),
-        },
-      };
-
-    // 如果状态不在配置中，使用默认的失败样式
-    const config = statusConfig[status] || statusConfig["失败"];
-    return (
-      <div
-        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs ${config.className}`}
-      >
-        {config.icon}
-        <span>{status}</span>
-      </div>
-    );
   };
 
   // 格式化时间
@@ -472,11 +273,11 @@ export default function ProfilePage() {
         <Navbar />
 
         <main className="mx-auto max-w-6xl px-4 py-5 sm:px-6 sm:py-8">
-          <div className={`mb-5 flex items-end justify-between gap-4 px-1 ${activeTab === "recharge" ? "mx-auto max-w-4xl" : ""}`}>
+          <div className={`mb-5 flex items-end justify-between gap-4 px-1 ${activeTab === "recharge" || activeTab === "transactions" ? "mx-auto max-w-4xl" : ""}`}>
             <div>
               {activeTab !== "recharge" && <p className="text-xs font-medium uppercase tracking-[0.18em] text-white/30">ACCOUNT</p>}
               <h1 className="mt-1 text-2xl font-semibold tracking-tight text-white">
-                {activeTab === "info" ? "个人资料" : activeTab === "security" ? "安全中心" : activeTab === "transactions" ? "积分明细" : "充值中心"}
+                {activeTab === "info" ? "个人资料" : activeTab === "security" ? "安全中心" : activeTab === "transactions" ? "账户明细" : "充值中心"}
               </h1>
             </div>
           </div>
@@ -511,6 +312,7 @@ export default function ProfilePage() {
                       sizes="48px"
                       className="rounded-2xl object-cover"
                     />
+                    <VipAvatarBadge vipCents={user.vipCents} roundedSquare />
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-white">头像</p>
@@ -671,131 +473,10 @@ export default function ProfilePage() {
 
           {/* 充值中心标签页 */}
           {activeTab === "recharge" && (
-            <RechargePanel
-              onRechargeUpdated={async () => {
-                await refreshUser();
-                await refreshTransactions();
-              }}
-            />
+            <RechargePanel onRechargeUpdated={refreshUser} />
           )}
 
-          {activeTab === "transactions" && (
-            <div className="space-y-4">
-              <div className="flex items-end justify-between gap-4 px-1">
-                <div>
-                  <h3 className="text-base font-semibold text-white">
-                    积分明细
-                  </h3>
-                  <p className="mt-1 text-sm text-white/38">
-                    共 {filteredTransactions.length} / {transactions.length}{" "}
-                    条记录
-                  </p>
-                </div>
-                <Link
-                  href="/home"
-                  prefetch
-                  className="zaomeng-ghost-button shrink-0 rounded-full px-4 py-2 text-sm"
-                >
-                  订单记录
-                </Link>
-              </div>
-
-              <div className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                {TRANSACTION_FILTERS.map((filter) => {
-                  const active = transactionFilter === filter.key;
-
-                  return (
-                    <button
-                      key={filter.key}
-                      type="button"
-                      onClick={() => setTransactionFilter(filter.key)}
-                      className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                        active
-                          ? "border-cyan-200/28 bg-cyan-300/[0.14] text-cyan-50 shadow-sm shadow-cyan-500/10"
-                          : "border-white/10 bg-white/[0.045] text-white/58 hover:bg-white/[0.08] hover:text-white"
-                      }`}
-                    >
-                      {filter.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {filteredTransactions.length === 0 ? (
-                <section className="rounded-[1.4rem] border border-dashed border-white/14 bg-white/[0.035] px-4 py-10 text-center">
-                  <p className="text-sm text-white/48">暂无积分明细</p>
-                  <button
-                    type="button"
-                    onClick={() => handleTabChange("recharge")}
-                    className="zaomeng-primary-button mt-4 rounded-full px-4 py-2 text-sm font-medium"
-                  >
-                    去兑换
-                  </button>
-                </section>
-              ) : (
-                <section className="zaomeng-glass-panel max-h-[620px] overflow-y-auto overflow-x-hidden rounded-[1.4rem] history-scrollbar">
-                  {filteredTransactions.map((trans, index) => {
-                    const isRecharge = isRechargeTransaction(trans.toolPage);
-                    const pointValue = isRecharge
-                      ? trans.actualPoints || trans.points
-                      : trans.points;
-                    const amountClass =
-                      trans.status !== "成功"
-                        ? "text-white/38"
-                        : isRecharge
-                          ? "text-emerald-300"
-                          : "text-rose-300";
-
-                    return (
-                      <div key={trans.id}>
-                        {index > 0 && <div className="mx-4 h-px bg-white/10" />}
-                        <div className="px-4 py-3.5 transition hover:bg-white/[0.05]">
-                          <div className="flex items-start gap-3">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                <p className="min-w-0 max-w-full truncate text-sm font-medium text-white">
-                                  {trans.description}
-                                </p>
-                                {getStatusBadge(trans.status)}
-                              </div>
-                              <p className="mt-1 text-xs text-white/34">
-                                {formatTime(trans.time)}
-                              </p>
-                              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-white/34">
-                                <button
-                                  type="button"
-                                  disabled={!trans.orderNumber}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void copyText(trans.orderNumber);
-                                  }}
-                                  className="min-w-0 max-w-full truncate rounded-full border border-white/10 bg-white/[0.045] px-2.5 py-1 text-left transition hover:bg-white/[0.08] disabled:cursor-default disabled:opacity-50"
-                                  title="复制编号"
-                                >
-                                  编号 {trans.orderNumber || "-"}
-                                </button>
-                              </div>
-                            </div>
-                            <div
-                              className={`shrink-0 pt-0.5 text-sm font-semibold ${amountClass}`}
-                            >
-                              <div className="flex items-center justify-end gap-0.5">
-                                <span>{isRecharge ? "+" : "-"}</span>
-                                <PointsIconLabel
-                                  points={pointValue}
-                                  iconClassName="h-4 w-4"
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </section>
-              )}
-            </div>
-          )}
+          {activeTab === "transactions" && <AccountLedger key={user.id} copy={copyText} />}
 
           </section>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-6 text-xs text-white/32">

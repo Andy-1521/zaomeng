@@ -1,6 +1,8 @@
 "use client";
 
 import Image from "next/image";
+import VipAvatarBadge from "@/components/VipAvatarBadge";
+import type { RevisionMessage } from "@/lib/dispatchRevisionConversation";
 import { getDispatchStatusLabel } from "@/lib/dispatchCardState";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -8,12 +10,10 @@ import {
   type DispatchRevisionAttachment as Attachment,
 } from "@/lib/dispatchRevision";
 
-type Role = "buyer" | "designer" | "admin";
-type Message = { id: string; role: Role; text: string; attachments: Attachment[]; createdAt: string };
-type Thread = { messages: Message[]; canSend: boolean };
+type Thread = { messages: RevisionMessage[]; canSend: boolean };
 type Props = {
-  order: { id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; designerName: string | null; hasAfterSale?: boolean };
-  ownRole: Role;
+  order: { id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; designerName: string | null; hasAfterSale?: boolean; revisionAwaitingReview?: boolean };
+  onMessagesRendered?: (orderId: string, renderedMessageIds: string[]) => void;
   close: () => void;
   onSent: () => void;
   upload: (file: File, folder: string) => Promise<Attachment>;
@@ -28,7 +28,7 @@ async function readThread(response: Response) {
   return result.data as Thread;
 }
 
-export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent, upload }: Props) {
+export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, upload }: Props) {
   const endpoint = `/api/dispatch/orders/${encodeURIComponent(order.id)}/revision`;
   const dialog = useRef<HTMLDialogElement>(null);
   const history = useRef<HTMLDivElement>(null);
@@ -70,7 +70,7 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
   useEffect(() => {
     const controller = new AbortController();
     const update = () => { if (document.visibilityState === "visible") void refresh(controller.signal); };
-    void refresh(controller.signal);
+    queueMicrotask(() => { if (!controller.signal.aborted) void refresh(controller.signal); });
     const timer = window.setInterval(update, 4000);
     document.addEventListener("visibilitychange", update);
     return () => {
@@ -81,10 +81,26 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
   }, [refresh]);
 
   const inChat = Boolean(thread?.messages.length || order.hasAfterSale);
+  const headerStatus = order.status === "delivered" && order.revisionAwaitingReview ? "修改稿待验收"
+    : inChat && order.status === "delivered" ? "售后中" : getDispatchStatusLabel(order.status);
   const latest = thread?.messages.at(-1)?.id;
   useLayoutEffect(() => {
     if (followLatest.current && history.current) history.current.scrollTop = history.current.scrollHeight;
   }, [latest]);
+
+  useEffect(() => {
+    if (!onMessagesRendered || !thread?.messages.length) return;
+    const incoming = thread.messages.filter(message => !message.isOwn).map(message => message.id);
+    if (!incoming.length) return;
+    const markVisible = () => {
+      if (document.visibilityState === "visible" && dialog.current?.open && history.current) {
+        onMessagesRendered(order.id, incoming);
+      }
+    };
+    markVisible();
+    document.addEventListener("visibilitychange", markVisible);
+    return () => document.removeEventListener("visibilitychange", markVisible);
+  }, [thread, order.id, onMessagesRendered]);
 
   async function addFiles(selection: File[]) {
     if (busy.current || !selection.length) return;
@@ -172,29 +188,41 @@ export default function DispatchAfterSaleDialog({ order, ownRole, close, onSent,
           <h2 id="dispatch-after-sale-title" className="text-base font-semibold">{inChat ? "订单售后" : "申请售后工单"}</h2>
           <p className="mt-0.5 truncate text-sm text-white/85">{order.title}</p>
           <details className="mt-1 text-xs text-white/55">
-            <summary className="cursor-pointer">{getDispatchStatusLabel(order.status)} · {order.material === "自定义" ? order.customMaterial : order.material} · {order.deliveryHours} 小时内交付</summary>
+            <summary className="cursor-pointer">{headerStatus} · {order.material === "自定义" ? order.customMaterial : order.material} · {order.deliveryHours} 小时内交付</summary>
             <p className="mt-1.5 select-all break-all">订单号 {order.orderNumber}</p>
           </details>
         </div>
         <button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" className="grid size-9 shrink-0 place-items-center rounded-full border border-white/10 text-white/65 hover:bg-white/10 focus-visible:outline-indigo-300"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m4 4 8 8m0-8-8 8" /></svg></button>
       </header>
-      {inChat && thread && <div ref={history} role="log" aria-label="售后消息" aria-live="polite"
+      {inChat && thread && <div ref={history} role="log" tabIndex={0} aria-label="售后消息" aria-live="polite"
         onScroll={event => { const el = event.currentTarget; followLatest.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72; }}
-        className="min-h-0 grow space-y-4 overflow-y-auto bg-[#0b101a] px-4 py-4 sm:px-5" style={{height:"min(42dvh, 340px)"}}>
+        className="min-h-0 grow space-y-4 overflow-y-auto bg-[#0b101a] px-4 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-300 sm:px-5" style={{height:"min(42dvh, 340px)"}}>
         {thread.messages.map(message => {
-          const own = message.role === ownRole;
+          const own = message.isOwn;
+          const roleLabel = roleNames[message.role];
           const date = new Date(message.createdAt);
-          return <article key={message.id} className={own ? "flex flex-col items-end" : "flex flex-col items-start"}>
-            <div className="mb-1 flex items-baseline gap-2 text-[11px] text-white/55">
-              <span>{own ? "我" : (message.role === "designer" && order.designerName ? `画师 · ${order.designerName}` : roleNames[message.role])}</span>
-              {!Number.isNaN(date.getTime()) && <time dateTime={message.createdAt}>{date.toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>}
+          return <article key={message.id} className={`flex items-start gap-2.5 ${own ? "flex-row-reverse" : ""}`}>
+            <div className="relative mt-0.5 size-8 shrink-0">
+              <Image src={message.sender.avatar || "/images/avatar.png"} alt="" width={32} height={32} unoptimized
+                onError={event => {
+                  if (event.currentTarget.getAttribute("src") !== "/images/avatar.png") event.currentTarget.src = "/images/avatar.png";
+                }}
+                className="size-8 rounded-full bg-white/10 object-cover" />
+              <VipAvatarBadge isVip={message.sender.isVip} />
             </div>
-            <div className={`max-w-[88%] space-y-2 rounded-xl px-3 py-2 ${own ? "rounded-tr-sm bg-indigo-400/20" : "rounded-tl-sm bg-white/[.08]"}`}>
-              {message.text && <p className="whitespace-pre-wrap break-words text-sm leading-6">{message.text}</p>}
-              {!!message.attachments?.length && <div className="flex flex-wrap gap-2">{message.attachments.map((item, i) =>
-                <a key={i} href={item.url} target="_blank" rel="noreferrer" aria-label={`查看图片 ${item.name}`}>
-                  <Image src={item.url} alt={item.name} width={104} height={96} unoptimized className="h-24 w-24 rounded-lg object-contain" />
-                </a>)}</div>}
+            <div className={`flex min-w-0 max-w-[calc(100%_-_3rem)] flex-col ${own ? "items-end" : "items-start"}`}>
+              <div className={`mb-1 flex max-w-full items-baseline gap-1.5 text-xs text-white/65 ${own ? "flex-row-reverse text-right" : ""}`}>
+                <span className="min-w-0 break-all font-medium text-white/90">{message.sender.name}</span>
+                {(own || message.sender.name !== roleLabel) && <span className="shrink-0 whitespace-nowrap">{own ? `我 · ${roleLabel}` : roleLabel}</span>}
+                {!Number.isNaN(date.getTime()) && <time className="shrink-0 whitespace-nowrap" dateTime={message.createdAt}>{date.toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>}
+              </div>
+              <div className={`min-w-0 max-w-full space-y-2 rounded-xl px-3 py-2 ${own ? "rounded-tr-sm bg-indigo-400/20" : "rounded-tl-sm bg-white/[.08]"}`}>
+                {message.text && <p className="whitespace-pre-wrap break-words text-sm leading-6">{message.text}</p>}
+                {!!message.attachments?.length && <div className="flex flex-wrap gap-2">{message.attachments.map((item, i) =>
+                  <a key={i} href={item.url} target="_blank" rel="noreferrer" aria-label={`查看图片 ${item.name}`}>
+                    <Image src={item.url} alt={item.name} width={104} height={96} unoptimized className="h-24 w-24 rounded-lg object-contain" />
+                  </a>)}</div>}
+              </div>
             </div>
           </article>;
         })}

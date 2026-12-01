@@ -1,11 +1,13 @@
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, inArray, desc, eq, isNull, or, sql } from "drizzle-orm";
+import type { DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
 import { randomUUID } from "crypto";
 import { dispatchPrice } from "@/lib/diamondWallet";
 import { payDiamonds, walletBalance } from "./diamondWallet";
 import type { RowDataPacket } from "mysql2/promise";
 import { getDb, getMysqlPool } from "./client";
-import { dispatchOrders } from "./shared/schema";
+import { dispatchDeliveryVersions, dispatchOrders } from "./shared/schema";
 import type { DispatchOrder } from "./shared/schema";
+import { deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "@/lib/dispatchDeliveryHistory";
 import { getDispatchClaimError } from "@/lib/dispatchClaim";
 
 export const DISPATCH_MATERIALS = [
@@ -97,6 +99,12 @@ export function normalizeDispatchOrderInput(value: unknown): NormalizedDispatchO
   };
 }
 
+// Count requests while the dispatch order is locked for both messages and delivery writes.
+const buyerMessages = sql<number>`((SELECT COUNT(*) FROM dispatch_revision_messages m
+  WHERE m.order_id = dispatch_orders.id AND m.sender_role = 'buyer') +
+  (SELECT COUNT(*) FROM support_tickets t WHERE t.page_url = '/dispatch'
+    AND t.related_order_number = dispatch_orders.order_number AND t.user_id = dispatch_orders.user_id))`;
+
 export class DispatchOrderManager {
   async create(userId: string, input: NormalizedDispatchOrderInput, expectedCents: number, requestId: string) {
     const connection = await (await getMysqlPool()).getConnection();
@@ -133,7 +141,7 @@ export class DispatchOrderManager {
     return order ?? null;
   }
 
-  async list(options: { userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all"; limit?: number; recentUpdates?: boolean } = {}) {
+  async list(options: { userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all"; limit?: number; recentUpdates?: boolean; group?: DispatchOrderGroup; offset?: number } = {}) {
     const db = await getDb();
     const filters = [];
     if (options.userId) filters.push(eq(dispatchOrders.userId, options.userId));
@@ -143,33 +151,65 @@ export class DispatchOrderManager {
         : eq(dispatchOrders.designerUserId, options.designerUserId));
     }
     if (options.status && options.status !== "all") filters.push(eq(dispatchOrders.status, options.status));
+    if (options.group === "completed") filters.push(eq(dispatchOrders.status, "completed"));
+    if (options.group === "processing") filters.push(or(eq(dispatchOrders.status, "in_progress"), eq(dispatchOrders.status, "pending_assignment"))!);
+    if (options.group === "review" || options.group === "aftersale") {
+      const hasChat = sql`(EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = ${dispatchOrders.id})
+        OR EXISTS (SELECT 1 FROM support_tickets t WHERE t.page_url = '/dispatch'
+          AND t.related_order_number = ${dispatchOrders.orderNumber} AND t.user_id = ${dispatchOrders.userId}))`;
+      const revised = sql`EXISTS (SELECT 1 FROM dispatch_delivery_versions v
+        WHERE v.order_id = ${dispatchOrders.id} AND v.version > 0 AND v.buyer_messages = ${buyerMessages}
+        AND v.version = (SELECT MAX(last_v.version) FROM dispatch_delivery_versions last_v WHERE last_v.order_id = v.order_id))`;
+      const needsRevision = sql`(${hasChat} AND NOT ${revised})`;
+      filters.push(eq(dispatchOrders.status, "delivered"), options.group === "aftersale" ? needsRevision : sql`NOT ${needsRevision}`);
+    }
     if (options.recentUpdates) filters.push(sql`${dispatchOrders.status} <> 'pending_assignment'`);
     const query = db.select().from(dispatchOrders);
     return (filters.length ? query.where(and(...filters)) : query)
-      .orderBy(options.recentUpdates ? desc(sql`COALESCE(${dispatchOrders.updatedAt},${dispatchOrders.createdAt})`) : desc(dispatchOrders.createdAt))
-      .limit(Math.max(1, Math.min(200, options.limit || 80)));
+      .orderBy(options.recentUpdates ? desc(sql`COALESCE(${dispatchOrders.updatedAt},${dispatchOrders.createdAt})`) : desc(dispatchOrders.createdAt), desc(dispatchOrders.id))
+      .limit(Math.max(1, Math.min(200, options.limit || 80))).offset(options.offset || 0);
   }
 
-  async deliver(id: string, designerId: string, designerName: string, delivery: Pick<DispatchOrder,
-    "comparisonImageUrl" | "sourceFileKey"
-  >, revision = false) {
+  async deliverySummaries(orders: DispatchOrder[]) {
+    const result = new Map<string, ReturnType<typeof deliverySummary>>();
+    if (!orders.length) return result;
+    const ids = orders.map(order => order.id);
     const db = await getDb();
-    const result = await db.update(dispatchOrders).set({
-      comparisonImageUrl: delivery.comparisonImageUrl ?? undefined,
-      sourceFileKey: delivery.sourceFileKey ?? undefined,
-      deliveredAt: sql`UTC_TIMESTAMP()`,
-      status: "delivered",
-      updatedAt: sql`UTC_TIMESTAMP()` as unknown as string,
-    }).where(and(
-      eq(dispatchOrders.id, id),
-      eq(dispatchOrders.status, revision ? "delivered" : "in_progress"),
-      or(
-        eq(dispatchOrders.designerUserId, designerId),
-        and(isNull(dispatchOrders.designerUserId), eq(dispatchOrders.designerName, designerName)),
-      ),
-    ));
-    if (!result[0]?.affectedRows) return null;
-    return this.getById(id);
+    const [versions, counts] = await Promise.all([
+      db.select().from(dispatchDeliveryVersions).where(inArray(dispatchDeliveryVersions.orderId, ids)).orderBy(asc(dispatchDeliveryVersions.version)),
+      db.select({ id: dispatchOrders.id, count: buyerMessages }).from(dispatchOrders).where(inArray(dispatchOrders.id, ids)),
+    ]);
+    const countsById = new Map(counts.map(row => [row.id, Number(row.count)]));
+    const byOrder = new Map<string, DeliveryVersion[]>();
+    for (const row of versions) {
+      const history = byOrder.get(row.orderId) ?? [];
+      history.push(row);
+      byOrder.set(row.orderId, history);
+    }
+    for (const order of orders) result.set(order.id, deliverySummary(order, byOrder.get(order.id) ?? [], countsById.get(order.id) ?? 0));
+    return result;
+  }
+
+  async deliver(id: string, designerId: string, designerName: string, submission: DeliverySubmission) {
+    const db = await getDb();
+    return db.transaction(async tx => {
+      const [order] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id)).for("update");
+      if (!order) return null;
+      const history = await tx.select().from(dispatchDeliveryVersions).where(eq(dispatchDeliveryVersions.orderId, id)).orderBy(asc(dispatchDeliveryVersions.version));
+      const [count] = await tx.select({ total: buyerMessages }).from(dispatchOrders).where(eq(dispatchOrders.id, id));
+      const added = nextDeliveryVersions(order, history, { id: designerId, username: designerName }, submission, Number(count.total));
+      if (!added.length) return order;
+      await tx.insert(dispatchDeliveryVersions).values(added.map(version => ({
+        ...version, orderId: id, deliveredAt: version.deliveredAt?.replace("T", " ").replace("Z", "") ?? null,
+      })));
+      const latest = added[added.length - 1];
+      await tx.update(dispatchOrders).set({
+        comparisonImageUrl: latest.comparisonImageUrl, sourceFileKey: latest.sourceFileKey,
+        deliveredAt: sql`UTC_TIMESTAMP()`, updatedAt: sql`UTC_TIMESTAMP()` as unknown as string, status: "delivered",
+      }).where(eq(dispatchOrders.id, id));
+      const [updated] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id));
+      return updated;
+    });
   }
 
   async confirm(id: string, userId: string) {

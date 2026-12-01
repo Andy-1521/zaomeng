@@ -8,6 +8,8 @@ import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
+import vipStyles from "@/components/VipAvatarBadge.module.css";
+import VipAvatarBadge from "@/components/VipAvatarBadge";
 import DiamondIcon from "@/components/DiamondIcon";
 import NotificationBell from "@/components/NotificationBell";
 import { DISPATCH_HALL_HREF } from "@/lib/dispatchView";
@@ -248,18 +250,22 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
                 <button
                   type="button"
                   onClick={() => setAccountMenuOpen((current) => !current)}
-                  aria-label="打开个人菜单"
+                  aria-label={(user.vipCents ?? 0) > 0 ? "打开个人菜单，VIP 用户" : "打开个人菜单"}
                   aria-haspopup="menu"
                   aria-expanded={accountMenuOpen}
-                  className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] p-0.5 backdrop-blur-md transition-all hover:border-white/18 hover:bg-white/[0.12] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200/60 sm:gap-3 sm:py-0.5 sm:pl-0.5 sm:pr-3"
+                  data-vip={(user.vipCents ?? 0) > 0}
+                  className={`${vipStyles.account} flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] p-0.5 backdrop-blur-md transition-all hover:border-white/18 hover:bg-white/[0.12] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200/60 sm:gap-3 sm:py-0.5 sm:pl-0.5 sm:pr-3`}
                 >
-                  <SafeImage
-                    src={user.avatar || "/images/avatar.png"}
-                    alt="用户头像"
-                    width={36}
-                    height={36}
-                    className="h-8 w-8 rounded-full border border-cyan-100/20 object-cover"
-                  />
+                  <span className="relative inline-flex shrink-0">
+                    <SafeImage
+                      src={user.avatar || "/images/avatar.png"}
+                      alt="用户头像"
+                      width={36}
+                      height={36}
+                      className="h-8 w-8 rounded-full border border-cyan-100/20 object-cover"
+                    />
+                    <VipAvatarBadge vipCents={user.vipCents} />
+                  </span>
                   <span className="hidden max-w-[150px] truncate text-sm font-medium text-white/84 sm:inline">{user.username}</span>
                   <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className="mr-1 hidden h-3.5 w-3.5 text-white/38 transition-transform group-hover:rotate-180 group-focus-within:rotate-180 sm:block"><path d="m5 7.5 5 5 5-5" /></svg>
                 </button>
@@ -278,15 +284,17 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
                           className="inline-flex items-center gap-1 whitespace-nowrap rounded py-1 text-xs tabular-nums text-cyan-200 hover:text-cyan-50">
                           钻石 <span>{formatDiamonds((user.ordinaryCents || 0) + (user.vipCents || 0))}</span>
                           <DiamondIcon className="h-3.5 w-3.5 shrink-0" />
-                          {!!user.vipCents && <span className="ml-1 text-[10px] font-medium text-amber-200">VIP</span>}
                         </button>
 
 
                       </div>
                       {walletDetails && <div id="diamond-balance-help" className="mt-2 rounded-lg bg-white/[0.06] p-2.5 text-xs leading-5 text-white/75">VIP 余额 {formatDiamonds(user.vipCents || 0)} 钻 · 普通余额 {formatDiamonds(user.ordinaryCents || 0)} 钻<br />VIP 余额够付整单折后价时，派单、图市买图享九折。</div>}
                     </div>
-                    <div className="flex items-center gap-3 border-b border-white/[0.08] px-4 py-3">
-                      <SafeImage src={user.avatar || "/images/avatar.png"} alt="" width={40} height={40} className="h-10 w-10 shrink-0 rounded-full border border-white/10 object-cover" />
+                    <div data-vip={(user.vipCents ?? 0) > 0} className={`${vipStyles.identity} flex items-center gap-3 border-b border-white/[0.08] px-4 py-3`}>
+                      <span className="relative inline-flex shrink-0">
+                        <SafeImage src={user.avatar || "/images/avatar.png"} alt="" width={40} height={40} className="h-10 w-10 shrink-0 rounded-full border border-white/10 object-cover" />
+                        <VipAvatarBadge vipCents={user.vipCents} />
+                      </span>
                       <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-white">{user.username}</p><p className="mt-1 truncate text-[11px] text-white/42">{user.email || "个人账户"}</p></div>
                     </div>
                     <div className="space-y-2 px-3 py-2.5">
@@ -302,7 +310,7 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
                         {
                           label: "积分与账户",
                           items: [
-                            { href: "/profile/transactions", label: "积分明细" },
+                            { href: "/profile/transactions", label: "账户明细" },
                             { href: "/profile/recharge", label: "充值中心" },
                           ],
                         },

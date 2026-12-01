@@ -16,7 +16,8 @@ test("order revision API persists private conversations, atomically retries send
   const cache = join(root, ".cache");
   const order = { id: "order", orderNumber: "DP001", userId: "buyer", designerUserId: "designer", designerName: "画师", status: "delivered" };
   const users = [
-    { id: "buyer", username: "买家" }, { id: "designer", username: "画师", isDesigner: true },
+    { id: "buyer", username: "小雨", avatar: "/buyer.png", email: "buyer@example.test" },
+    { id: "designer", username: "小林", avatar: "/artist.png", isDesigner: true },
     { id: "admin", username: "管理员", isAdmin: true }, { id: "stranger", username: "其他", isDesigner: true },
   ];
   const mysql = process.env.MYSQL_URL;
@@ -37,7 +38,8 @@ test("order revision API persists private conversations, atomically retries send
     process.chdir(root);
     await mkdir(cache);
     await save("dev-users-preview.json", { users });
-    await save("dispatch-orders-preview.json", { orders: [order] });
+    const entries = [{ userId: "designer", vip_delta: 500, ordinary_delta: 100 }];
+    await save("dispatch-orders-preview.json", { orders: [order], entries });
     assert.equal((await call(null)).status, 401);
     assert.equal((await call("stranger")).status, 403);
     assert.deepEqual((await call("buyer")).data, { messages: [], canSend: true });
@@ -60,7 +62,13 @@ test("order revision API persists private conversations, atomically retries send
       root,
     ], { cwd });
     assert.equal(freshProcess.stdout, "3");
-    assert.deepEqual(Object.keys(result.data.messages[0]).sort(), ["attachments", "createdAt", "id", "role", "text"]);
+    assert.deepEqual(Object.keys(result.data.messages[0]).sort(), ["attachments", "createdAt", "id", "isOwn", "role", "sender", "text"]);
+    assert.equal(result.data.messages[0].isOwn, false);
+    assert.equal(result.data.messages.find((message: { role: string }) => message.role === "designer").isOwn, true);
+    assert.deepEqual(result.data.messages[0].sender, { name: "小雨", avatar: "/buyer.png", isVip: false });
+    assert.deepEqual(result.data.messages.find((message: { role: string }) => message.role === "designer").sender,
+      { name: "小林", avatar: "/artist.png", isVip: true });
+    assert.ok(file.messages.every((message: object) => !("sender" in message)));
     await assert.rejects(readFile(join(cache, "support-tickets-preview.json")), { code: "ENOENT" });
     assert.equal((await call("admin")).data.canSend, false);
     const picture = { name: "旧图", url: "https://old.example.com/image.png", size: 20 };
@@ -76,6 +84,11 @@ test("order revision API persists private conversations, atomically retries send
     assert.deepEqual(history.messages.slice(0, 3).map((m: { text: string }) => m.text), ["原申请", "已回复", "第二次申请"]);
     assert.deepEqual(history.messages[0].attachments, [picture]);
     assert.equal(history.messages[1].role, "admin");
+    assert.equal(history.messages[0].isOwn, true);
+    assert.equal(history.messages[1].isOwn, false);
+    assert.deepEqual(history.messages[0].sender, { name: "小雨", avatar: "/buyer.png", isVip: false });
+    assert.deepEqual(history.messages[1].sender, { name: "客服", avatar: null, isVip: false });
+    assert.equal(history.messages.find((message: { role: string }) => message.role === "designer").sender.isVip, false);
     assert.equal((await call("designer", { description: "新消息" })).status, 409);
     assert.equal((await call("buyer", payload)).status, 200);
   } finally {

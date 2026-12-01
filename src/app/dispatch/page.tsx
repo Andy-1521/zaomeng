@@ -12,6 +12,8 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
 import { toUserFacingErrorMessage } from "@/lib/userFacingError";
+import { dispatchGroupLabels, getDispatchGroup, parseDispatchGroup, type DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
+import { useDispatchChatUnread } from "@/lib/useDispatchChatUnread";
 import { DISPATCH_HALL_HINT, getDispatchView, type DispatchView } from "@/lib/dispatchView";
 import { canAccessDispatchView } from "@/lib/dispatchPermissions";
 import { estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel } from "@/lib/dispatchCardState";
@@ -87,6 +89,9 @@ type DeliveryDraft = Partial<Record<DeliveryKind, DeliveryFile>>;
 
 type DispatchOrder = {
   hasAfterSale?: boolean;
+  revisionCount?: number;
+  revisionAwaitingReview?: boolean;
+  deliveryVersions?: { comparisonImageUrl: string | null; deliveredAt: string | null }[];
   buyerName?: string;
   id: string;
   orderNumber: string;
@@ -147,7 +152,9 @@ function OrderNumber({ orderNumber, onCopy }: { orderNumber: string; onCopy: (or
   </span>;
 }
 
-function DispatchStatusBadge({ status }: { status: string }) {
+function DispatchStatusBadge({ status, afterSale = false, revisionAwaitingReview }: { status: string; afterSale?: boolean; revisionAwaitingReview?: boolean }) {
+  if (status === "delivered" && revisionAwaitingReview) return <span className="rounded-full border border-cyan-200/25 bg-cyan-300/10 px-2.5 py-1 text-[11px] font-medium text-cyan-100">修改稿待验收</span>;
+  if (getDispatchGroup(status, afterSale) === "aftersale") return <span className="rounded-full border border-violet-300/30 bg-violet-400/10 px-2.5 py-1 text-[11px] font-medium text-violet-200">售后中</span>;
   if (status === "in_progress") return <StatusBadge status="处理中" className="border border-blue-300/20 px-2.5 py-1 text-[11px]" />;
   return <span className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${statusClass(status)}`}>{getDispatchStatusLabel(status)}</span>;
 }
@@ -159,6 +166,11 @@ function DispatchPageContent() {
   const [publishOpen, setPublishOpen] = useState(false);
   const [orders, setOrders] = useState<DispatchOrder[]>([]);
   const view = getDispatchView(searchParams.get("view"));
+  const group = parseDispatchGroup(searchParams.get("group"));
+  const page = Math.max(1, Number(searchParams.get("page")) || 1);
+  const [hasMore, setHasMore] = useState(false);
+  const { unreadByOrder, markRendered } = useDispatchChatUnread(user?.id);
+  const unreadOrderIds = Object.keys(unreadByOrder).filter(id => unreadByOrder[id] > 0).sort().join(",");
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -169,12 +181,14 @@ function DispatchPageContent() {
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [deliveryOrderId, setDeliveryOrderId] = useState<string | null>(null);
+  const [comparisonSelection, setComparisonSelection] = useState<{orderId: string; version: number} | null>(null);
   const [sourceImagePreviewOpen, setSourceImagePreviewOpen] = useState(false);
   const [sourceImageDownloading, setSourceImageDownloading] = useState(false);
   const [claimingOrderId, setClaimingOrderId] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const serverClockOffsetRef = useRef(0);
   const [deliveryDrafts, setDeliveryDrafts] = useState<Record<string, DeliveryDraft>>({});
+  const deliveryClientIds = useRef(new Map<string, string>());
   const [deliveryErrors, setDeliveryErrors] = useState<Record<string, string>>({});
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [sendingDelivery, setSendingDelivery] = useState(false);
@@ -205,6 +219,11 @@ function DispatchPageContent() {
   const revisionOrder = orders.find((order) => order.id === revisionFor);
   const reviewDelivery = selectedOrder?.status === "delivered" || selectedOrder?.status === "completed";
   const compareImages = Boolean(reviewDelivery && selectedOrder?.comparisonImageUrl);
+  const earlierVersions = selectedOrder?.deliveryVersions?.slice(0, -1) ?? [];
+  const previousVersionIndex = selectedOrder && comparisonSelection?.orderId === selectedOrder.id ? comparisonSelection.version : -1;
+  const previousImage = earlierVersions[previousVersionIndex]?.comparisonImageUrl;
+  const previousTitle = previousVersionIndex === 0 ? "首版交付" : `第 ${previousVersionIndex} 次修改`;
+  const inheritedImage = Boolean(selectedOrder?.comparisonImageUrl && earlierVersions.at(-1)?.comparisonImageUrl === selectedOrder.comparisonImageUrl);
   const selectedOrderIsMine = selectedOrder?.userId === user?.id;
   const selectedOrderIsClaimedByMe = selectedOrder?.designerUserId
     ? selectedOrder.designerUserId === user?.id
@@ -276,31 +295,49 @@ function DispatchPageContent() {
       return;
     }
     const controller = new AbortController();
-    async function fetchOrders() {
-      setLoadingOrders(true);
-      setOrdersError(null);
+    let fetching = false;
+    async function fetchOrders(quiet = false) {
+      if (fetching) return;
+      fetching = true;
+      if (!quiet) {
+        setLoadingOrders(true);
+        setOrdersError(null);
+      }
       const requestStartedAt = Date.now();
       try {
         const orderQuery = linkedOrder ? "&order=" + encodeURIComponent(linkedOrder) : "";
-        const response = await fetch(`/api/dispatch/orders?view=${view}${orderQuery}`, { credentials: "include", signal: controller.signal });
-        const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: DispatchOrder[]; serverTime?: string };
+        const filterQuery = view === "hall" ? "" : `&group=${group}&page=${page}`;
+        const response = await fetch(`/api/dispatch/orders?view=${view}${filterQuery}${orderQuery}`, { credentials: "include", signal: controller.signal });
+        const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: DispatchOrder[]; hasMore?: boolean; serverTime?: string };
         if (controller.signal.aborted) return;
         if (!response.ok || !result.success) throw new Error(result.message || "加载派单失败");
         const responseReceivedAt = Date.now();
         serverClockOffsetRef.current = estimateServerClockOffset(result.serverTime || "", requestStartedAt, responseReceivedAt);
         setClockNow(responseReceivedAt + serverClockOffsetRef.current);
+        setOrdersError(null);
+        setHasMore(result.hasMore === true);
         setOrders(Array.isArray(result.data) ? result.data : []);
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || quiet) return;
         setOrdersError(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单列表加载失败，请稍后重试"));
         showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单列表加载失败，请稍后重试"), "error");
       } finally {
-        if (!controller.signal.aborted) setLoadingOrders(false);
+        fetching = false;
+        if (!controller.signal.aborted && !quiet) setLoadingOrders(false);
       }
     }
     void fetchOrders();
-    return () => controller.abort();
-  }, [isLoading, router, user?.id, isAdmin, isDesigner, view, linkedOrder, listRevision]);
+    const refreshVisibleOrders = () => {
+      if (document.visibilityState === "visible") void fetchOrders(true);
+    };
+    const timer = window.setInterval(refreshVisibleOrders, 30000);
+    document.addEventListener("visibilitychange", refreshVisibleOrders);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisibleOrders);
+    };
+  }, [isLoading, router, user?.id, isAdmin, isDesigner, view, linkedOrder, listRevision, group, page, unreadOrderIds]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(Date.now() + serverClockOffsetRef.current), 30_000);
@@ -485,9 +522,10 @@ function DispatchPageContent() {
   }
 
   function chatAction(order: DispatchOrder, inCard = false) {
+    const unread = unreadByOrder[order.id] || 0;
     return <button type="button" onClick={() => setRevisionFor(order.id)}
       className={`zaomeng-ghost-button ${inCard ? getDispatchCardDeliveryActionClassName() : "rounded-full px-3 py-2 text-xs"}`}>
-      {order.hasAfterSale ? "售后沟通" : "申请工单"}
+      {unread ? <><span aria-hidden="true" className="mr-1.5 inline-block size-1.5 rounded-full bg-rose-400" /><span className="text-rose-200">售后新消息 · {unread}</span></> : order.hasAfterSale ? "售后沟通" : "申请工单"}
     </button>;
   }
 
@@ -524,6 +562,7 @@ function DispatchPageContent() {
     function updateFile(state: DeliveryFile) {
       setDeliveryDrafts(current => ({ ...current, [order.id]: { ...current[order.id], [kind]: state } }));
     }
+    deliveryClientIds.current.delete(order.id);
     setBusyOrderId(order.id);
     setDeliveryErrors(current => ({ ...current, [order.id]: "" }));
     updateFile({ status: "uploading", name: file.name });
@@ -561,11 +600,14 @@ function DispatchPageContent() {
     setDeliveryErrors(current => ({ ...current, [order.id]: "" }));
     setBusyOrderId(order.id);
     try {
+      const clientId = deliveryClientIds.current.get(order.id) ?? crypto.randomUUID();
+      deliveryClientIds.current.set(order.id, clientId);
       const response = await fetch(`/api/dispatch/orders/${order.id}/deliver`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          clientId,
           comparisonImageUrl: draft.comparison?.value,
           sourceFileKey: draft.psd?.value,
         }),
@@ -573,6 +615,7 @@ function DispatchPageContent() {
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
       if (!response.ok || !result.success) throw new Error(result.message || "提交交付失败");
       setDeliveryOrderId(null);
+      deliveryClientIds.current.delete(order.id);
       setDeliveryDrafts(current => {
         const next = { ...current };
         delete next[order.id];
@@ -580,7 +623,7 @@ function DispatchPageContent() {
       });
       refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
-      showToast("交付已提交，等待用户确认", "success");
+      showToast(order.status === "delivered" ? "修改稿已提交，等待买家验收" : "交付已提交，等待买家确认", "success");
     } catch (error) {
       setDeliveryErrors(current => ({ ...current, [order.id]: toUserFacingErrorMessage(error instanceof Error ? error.message : "", "提交交付失败，请重试") }));
     } finally {
@@ -617,15 +660,28 @@ function DispatchPageContent() {
       {deliveryErrors[order.id] && <p role="alert" className="mt-3 text-xs text-rose-200">{deliveryErrors[order.id]}</p>}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         {showCancel && <button type="button" disabled={busy} onClick={() => setDeliveryOrderId(null)} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">取消</button>}
-        <button type="button" disabled={busy || !ready} onClick={() => void submitHallDelivery(order)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40">{sendingDelivery && busyOrderId === order.id ? "提交中…" : "提交交付"}</button>
+        <button type="button" disabled={busy || !ready} onClick={() => void submitHallDelivery(order)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40">{sendingDelivery && busyOrderId === order.id ? "提交中…" : order.status === "delivered" ? "提交修改稿" : "提交交付"}</button>
       </div>
     </>;
   }
 
+  const changeGroup = (nextGroup: DispatchOrderGroup, nextPage = 1) => {
+    const params = new URLSearchParams(window.location.search);
+    params.set("view", view);
+    if (nextGroup === "all") params.delete("group"); else params.set("group", nextGroup);
+    if (nextPage === 1) params.delete("page"); else params.set("page", String(nextPage));
+    params.delete("chat");
+    params.delete("order");
+    window.history.replaceState(null, "", `/dispatch?${params}`);
+  };
+  const personalOrders = orders.filter(order => group === "all" || getDispatchGroup(order.status, !!(order.hasAfterSale || unreadByOrder[order.id]), order.revisionAwaitingReview) === group)
+    .sort((left, right) => Number(!!unreadByOrder[right.id]) - Number(!!unreadByOrder[left.id]));
   const changeView = (nextView: DispatchView) => {
     const params = new URLSearchParams(window.location.search);
     params.set("view", nextView);
     if (nextView === view) return;
+    params.delete("group");
+    params.delete("page");
     params.delete("order");
     params.delete("chat");
     setRevisionFor(null);
@@ -665,13 +721,18 @@ function DispatchPageContent() {
         </div>
 
         {view !== "hall" ? <section aria-label={view === "mine" ? "我的派单" : "我接的单"} className={getDispatchOrderListClassName()}>
-          {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载{view === "accepted" ? "接单记录" : "派单"}…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><button type="button" onClick={refreshOrders} className="zaomeng-ghost-button mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</button></div> : orders.length === 0 ? (
+          <div role="group" aria-label="订单状态" className="mb-4 flex flex-wrap gap-x-1 gap-y-2 border-b border-white/10 pb-3">
+            {(Object.entries(dispatchGroupLabels) as [DispatchOrderGroup, string][]).map(([key,label]) =>
+              <button key={key} type="button" aria-pressed={group === key} onClick={() => changeGroup(key)}
+                className={`rounded-lg px-3 py-1.5 text-xs transition focus-visible:outline-2 focus-visible:outline-violet-300 ${group === key ? "bg-violet-300/12 font-medium text-violet-100" : "text-white/55 hover:bg-white/5 hover:text-white"}`}>{label}</button>)}
+          </div>
+          {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载{view === "accepted" ? "接单记录" : "派单"}…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><button type="button" onClick={refreshOrders} className="zaomeng-ghost-button mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</button></div> : personalOrders.length === 0 ? (
             <div className="zaomeng-glass-panel rounded-2xl px-5 py-14 text-center">
-              <p className="text-sm font-medium text-white/78">{view === "accepted" ? "还没有接单记录" : "还没有派单需求"}</p>
-              <p className="mt-1 text-xs text-white/38">{view === "accepted" ? "你接下的制作中、待用户确认和已完成订单都会保留在这里。" : "发布一条需求，设计师可以在接单大厅自行领取。"}</p>
+              <p className="text-sm font-medium text-white/78">{group !== "all" ? `暂无${dispatchGroupLabels[group]}订单` : view === "accepted" ? "还没有接单记录" : "还没有派单需求"}</p>
+              {group !== "all" ? <button onClick={() => changeGroup("all")} className="mt-3 text-xs text-cyan-200">查看全部订单</button> : <p className="mt-1 text-xs text-white/38">{view === "accepted" ? "接单后可在这里跟进交付。" : "发布需求后，可在这里查看进度。"}</p>}
             </div>
           ) : <div className="space-y-2">
-            {orders.map((order) => <article
+            {personalOrders.map((order) => <article
               key={order.id}
               role="button"
               tabIndex={0}
@@ -688,18 +749,18 @@ function DispatchPageContent() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/62">要求 {order.deliveryHours} 小时内交付</span></div></div>
-                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
+                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} revisionAwaitingReview={order.revisionAwaitingReview} afterSale={!!(order.hasAfterSale || unreadByOrder[order.id])} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
                   <p className={`mt-2 truncate text-[11px] text-white/50 ${view === "accepted" && (order.hasAfterSale || order.status === "in_progress") ? "pr-20" : ""}`}>{isAdmin && <span className="mr-2" title={order.buyerName || order.userId}>下单用户 · {order.buyerName || order.userId}</span>}{order.confirmedAt ? `收货于 ${formatDate(order.confirmedAt)}` : order.deliveredAt ? `交付于 ${formatDate(order.deliveredAt)}` : `发布于 ${formatDate(order.createdAt)}`}</p>
                   {view !== "accepted" && order.designerName ? <p className="mt-0.5 text-[11px] text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : null}
                 </div>
               </div>
-              {view === "accepted" && order.hasAfterSale && order.status !== "in_progress" && chatAction(order, true)}
+              {view === "accepted" && (order.hasAfterSale || unreadByOrder[order.id] > 0) && order.status !== "in_progress" && chatAction(order, true)}
               {view === "accepted" && order.status === "in_progress" && (order.designerUserId ? order.designerUserId === user.id : order.designerName === user.username) ? <button type="button" title="提交交付" aria-label={`提交交付 ${order.orderNumber}`} onClick={(event) => { event.stopPropagation(); setDeliveryOrderId(order.id); }} className={`zaomeng-primary-button ${getDispatchCardDeliveryActionClassName()}`}>交付</button> : null}
               {view === "mine" && order.userId === user.id && (order.status === "delivered" || order.status === "completed") ? <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.07] pt-3">
                 {order.comparisonImageUrl ? <button type="button" onClick={(event) => { event.stopPropagation(); setSelectedOrderId(order.id); }} className="group flex min-w-0 items-center gap-2 text-left" aria-label="查看交付效果图和原图对比">
                   <span className="relative h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black/25"><Image src={order.comparisonImageUrl} alt={`${order.title}交付效果图缩略图`} fill unoptimized sizes="64px" className="object-cover transition group-hover:scale-105" /></span>
-                  <span className="text-xs text-white/55">查看交付效果</span>
+                  <span className="text-xs text-white/55">{order.revisionAwaitingReview ? "查看修改稿" : "查看交付效果"}</span>
                 </button> : <span className="text-xs text-white/42">PSD 源文件已交付</span>}
                 <div className="ml-auto flex shrink-0 items-center gap-2">
                   {(order.hasAfterSale || order.status === "delivered") && chatAction(order)}
@@ -708,6 +769,10 @@ function DispatchPageContent() {
               </div> : null}
             </article>)}
           </div>}
+          {!loadingOrders && !ordersError && (page > 1 || hasMore) && <nav aria-label="订单分页" className="mt-4 flex items-center justify-center gap-5 text-xs text-white/65">
+            <button disabled={page <= 1} className="disabled:opacity-30" onClick={() => changeGroup(group, page - 1)}>上一页</button>
+            <span>第 {page} 页</span><button disabled={!hasMore} className="disabled:opacity-30" onClick={() => changeGroup(group, page + 1)}>下一页</button>
+          </nav>}
         </section> : <section aria-label="接单大厅" className={getDispatchOrderListClassName()}>
           {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载接单大厅…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><button type="button" onClick={refreshOrders} className="zaomeng-ghost-button mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</button></div> : orders.length === 0 ? (
             <div className="zaomeng-glass-panel rounded-2xl px-5 py-14 text-center">
@@ -747,27 +812,34 @@ function DispatchPageContent() {
           <section id={`dispatch-order-details-${selectedOrder.id}`} role="dialog" aria-modal="true" aria-labelledby="dispatch-order-detail-title" className="zaomeng-glass-panel max-h-[min(92vh,820px)] w-full max-w-4xl overflow-y-auto rounded-2xl p-4 sm:p-6">
             <header className="mb-4 flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2"><DispatchStatusBadge status={selectedOrder.status} /></div>
+                <div className="flex flex-wrap items-center gap-2"><DispatchStatusBadge status={selectedOrder.status} revisionAwaitingReview={selectedOrder.revisionAwaitingReview} afterSale={!!(selectedOrder.hasAfterSale || unreadByOrder[selectedOrder.id])} /></div>
                 <h2 id="dispatch-order-detail-title" className="mt-2 truncate text-lg font-semibold text-white sm:text-xl">{selectedOrder.title}</h2>
                 <div className="mt-1 text-xs text-white/55">{selectedOrder.confirmedAt ? `收货于 ${formatDate(selectedOrder.confirmedAt)}` : selectedOrder.deliveredAt ? `交付于 ${formatDate(selectedOrder.deliveredAt)}` : `发布于 ${formatDate(selectedOrder.createdAt)}`}</div>
               </div>
               <button type="button" aria-label="关闭订单详情" onClick={() => setSelectedOrderId(null)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 transition hover:bg-white/[0.1] hover:text-white">×</button>
             </header>
 
+            {compareImages && earlierVersions.some(v => v.comparisonImageUrl) && <label className="mb-2 inline-flex items-center gap-2 text-xs text-white/65">
+              左侧对照
+              <select value={previousImage ? previousVersionIndex : -1} onChange={event => setComparisonSelection({ orderId: selectedOrder.id, version: Number(event.target.value) })} className="max-w-full rounded-lg border border-white/15 bg-[#191c27] px-2 py-1.5 text-white">
+                <option value={-1}>需求原图</option>
+                {earlierVersions.map((v, i) => v.comparisonImageUrl && <option key={i} value={i}>{i === 0 ? "首版交付" : `第 ${i} 次修改`}{v.deliveredAt ? ` · ${formatDate(v.deliveredAt)}` : ""}</option>)}
+              </select>
+            </label>}
             <div className={compareImages ? "grid grid-cols-2 gap-2 sm:gap-3" : "grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(290px,0.9fr)]"}>
               <div className="group relative w-full aspect-square max-h-[36vh] overflow-hidden sm:aspect-[4/3] rounded-xl border border-white/[0.09] bg-black/25">
-                <Image src={selectedOrder.sourceImageUrl} alt={`${selectedOrder.title}主图`} fill unoptimized sizes="(max-width: 1024px) 100vw, 58vw" className="object-contain" />
-                <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white/75">需求原图</span>
-                <div className="absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-full border border-white/15 bg-black/65 p-1 opacity-90 shadow-lg backdrop-blur-md transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
+                <Image src={previousImage || selectedOrder.sourceImageUrl} alt={`${selectedOrder.title}${previousImage ? previousTitle : "主图"}`} fill unoptimized sizes="(max-width: 1024px) 100vw, 58vw" className="object-contain" />
+                <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white/75">{previousImage ? previousTitle : "需求原图"}</span>
+                {previousImage ? <a href={previousImage} target="_blank" rel="noreferrer" className="absolute inset-0" aria-label={`打开${previousTitle}`}/> : <div className="absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-full border border-white/15 bg-black/65 p-1 opacity-90 shadow-lg backdrop-blur-md transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
                   <button type="button" title="查看主图" aria-label="查看主图" onClick={() => setSourceImagePreviewOpen(true)} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-1.5 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-3.5"><Icon name="image" /><span className="hidden sm:inline">查看</span></button>
                   <span aria-hidden="true" className="h-5 w-px bg-white/20" />
                   <button type="button" title="下载主图" aria-label={sourceImageDownloading ? "正在准备下载主图" : "下载主图"} disabled={sourceImageDownloading} onClick={() => void downloadSourceImage(selectedOrder)} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-1.5 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 disabled:opacity-50 sm:px-3.5"><Icon name="download" /><span className="hidden sm:inline">{sourceImageDownloading ? "准备中…" : "下载"}</span></button>
-                </div>
+                </div>}
               </div>
 
               {compareImages && selectedOrder.comparisonImageUrl ? <a href={selectedOrder.comparisonImageUrl} target="_blank" rel="noreferrer" className="group relative block w-full aspect-square max-h-[36vh] overflow-hidden sm:aspect-[4/3] rounded-xl border border-white/[0.09] bg-black/25" aria-label="打开交付效果图">
                 <Image src={selectedOrder.comparisonImageUrl} alt={`${selectedOrder.title}交付效果图`} fill unoptimized sizes="(max-width: 640px) 50vw, 800px" className="object-contain" />
-                <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white/75">交付效果</span>
+                <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white/75">{inheritedImage ? "沿用上一版效果图" : selectedOrder.revisionCount ? `第 ${selectedOrder.revisionCount} 次修改` : "交付效果"}</span>
               </a> : null}
 
               <details open={reviewDelivery ? undefined : true} className={compareImages ? "col-span-2 min-w-0" : "min-w-0"}>
@@ -800,7 +872,7 @@ function DispatchPageContent() {
                 </p>
                 <div className="ml-auto flex gap-2">
                   {selectedOrder.hasAfterSale && selectedOrder.status === "delivered" && selectedOrderIsClaimedByMe &&
-                    <button type="button" onClick={() => { setSelectedOrderId(null); setDeliveryOrderId(selectedOrder.id); }} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold">提交修订稿</button>}
+                    <button type="button" onClick={() => { setSelectedOrderId(null); setDeliveryOrderId(selectedOrder.id); }} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold">提交修改稿</button>}
                   {(selectedOrder.hasAfterSale || (selectedOrderIsMine && selectedOrder.status === "delivered")) && chatAction(selectedOrder)}
                   {selectedOrderIsMine && selectedOrder.status === "delivered" &&
                     <button type="button" disabled={Boolean(confirmingId)} onClick={() => void confirmDelivery(selectedOrder.id)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold">确认收货</button>}
@@ -815,15 +887,15 @@ function DispatchPageContent() {
         </div> : null}
 
         {revisionOrder && <DispatchAfterSaleDialog key={revisionOrder.id} order={revisionOrder}
-          ownRole={revisionOrder.userId === user.id ? "buyer" : "designer"} close={closeTicket} upload={uploadImage}
+          onMessagesRendered={markRendered} close={closeTicket} upload={uploadImage}
           onSent={() => {
-            setOrders(items => items.map(item => item.id === revisionOrder.id ? { ...item, hasAfterSale: true } : item));
+            setOrders(items => items.map(item => item.id === revisionOrder.id ? { ...item, hasAfterSale: true, revisionAwaitingReview: revisionOrder.userId === user?.id ? false : item.revisionAwaitingReview } : item));
             window.dispatchEvent(new Event("dispatchOrdersChanged"));
           }} />}
 
         {deliveryOrder ? <div className="fixed inset-0 z-[175] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget && busyOrderId !== deliveryOrder.id) setDeliveryOrderId(null); }}>
           <section role="dialog" aria-modal="true" aria-labelledby="dispatch-delivery-title" className="zaomeng-glass-panel w-full max-w-lg rounded-2xl p-4 sm:p-5">
-            <div className="flex items-start justify-between gap-4"><div className="min-w-0"><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">提交交付 · {deliveryOrder.title}</h2></div><button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => setDeliveryOrderId(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button></div>
+            <div className="flex items-start justify-between gap-4"><div className="min-w-0"><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">{deliveryOrder.status === "delivered" ? "提交修改稿" : "提交交付"} · {deliveryOrder.title}</h2></div><button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => setDeliveryOrderId(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button></div>
             {deliveryControls(deliveryOrder, true)}
           </section>
         </div> : null}
