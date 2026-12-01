@@ -3,7 +3,8 @@ import { transactionManager, userManager } from '@/storage/database';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
 import { tryCreateAndUploadResultThumbnail } from '@/lib/resultThumbnail';
 import { createUpsamplingTask, waitForUpsamplingTaskComplete } from '@/lib/runningHubWatermark';
-import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
+import sharp from 'sharp';
+import { downloadRunningHubOutput } from '@/lib/runningHubResultImage';
 import { getHdUpscalePoints } from '@/lib/pricing';
 import { getCookieUserId, isBodyUserMismatch } from '@/lib/serverAuth';
 
@@ -28,19 +29,6 @@ function isTimeoutLikeError(error: unknown) {
 function getUserFacingMessage(error: unknown) {
   if (isTimeoutLikeError(error)) return '高清放大处理超时，请稍后重试';
   return '高清放大暂时未能完成，请稍后重试';
-}
-
-async function downloadImageBuffer(imageUrl: string, localMaterialOrigin?: string | null) {
-  const image = await downloadSafeRemoteImage(imageUrl, {
-    timeoutMs: 60000,
-    maxBytes: IMAGE_DOWNLOAD_MAX_BYTES,
-    allowLocalMaterialFile: true,
-    localMaterialOrigin,
-  });
-  return {
-    buffer: image.buffer,
-    contentType: image.contentType || 'image/png',
-  };
 }
 
 export async function runHdUpscaleRoute(request: NextRequest) {
@@ -133,10 +121,11 @@ export async function runHdUpscaleRoute(request: NextRequest) {
         console.log('[高清放大] ========== 后台任务开始 ==========', { orderId });
         const upsamplingTaskId = await createUpsamplingTask(resolvedInputImageUrl);
         const upsamplingResultUrl = await waitForUpsamplingTaskComplete(upsamplingTaskId, 5);
-        const result = await downloadImageBuffer(upsamplingResultUrl, request.nextUrl.origin);
-        const finalResultUrl = await uploadToCozeStorage(result.buffer, `hd-upscale/${orderId}.png`, result.contentType);
+        const output = await downloadRunningHubOutput(upsamplingResultUrl, IMAGE_DOWNLOAD_MAX_BYTES, 60000);
+        const result = await sharp(output).png().toBuffer();
+        const finalResultUrl = await uploadToCozeStorage(result, `hd-upscale/${orderId}.png`, 'image/png');
         const thumbnailUrl = await tryCreateAndUploadResultThumbnail(
-          result.buffer,
+          result,
           `thumbnails/hd-upscale/${orderId}.webp`,
           '高清放大',
         );

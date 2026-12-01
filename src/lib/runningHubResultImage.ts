@@ -1,6 +1,6 @@
 import { request } from 'node:https';
 import { isIPv4 } from 'node:net';
-import { assertSafeRemoteImageUrl } from './safeRemoteImage';
+import { assertSafeRemoteImageUrl, downloadSafeRemoteImage } from './safeRemoteImage';
 
 const resultHost = 'rh-hk-images-1252422369.cos.ap-hongkong.myqcloud.com';
 
@@ -38,4 +38,13 @@ export async function readPublicRunningHubImage(url: URL, maxBytes: number, time
     req.on('error', reject);
     req.end();
   });
+}
+
+export async function downloadRunningHubOutput(source: string, maxBytes: number, timeoutMs: number) {
+  const url = new URL(source);
+  if (isRunningHubStorageUrl(url)) {
+    return readPublicRunningHubImage(url, maxBytes, timeoutMs);
+  }
+  const image = await downloadSafeRemoteImage(source, { maxBytes, timeoutMs });
+  return image.buffer;
 }

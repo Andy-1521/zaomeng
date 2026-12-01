@@ -1,7 +1,9 @@
 import { after, NextRequest, NextResponse } from 'next/server';
 import axios from 'axios';
 import { transactionManager, userManager } from '@/storage/database';
-import { uploadFromUrlToCozeStorage } from '@/lib/dualStorage';
+import sharp from 'sharp';
+import { downloadRunningHubOutput } from '@/lib/runningHubResultImage';
+import { uploadToCozeStorage } from '@/lib/dualStorage';
 import { getRemoveBackgroundPoints } from '@/lib/pricing';
 import { tryCreateAndUploadResultThumbnailFromUrl } from '@/lib/resultThumbnail';
 import { getCookieUserId, isBodyUserMismatch } from '@/lib/serverAuth';
@@ -154,9 +156,19 @@ async function waitForBackgroundRemovalTaskComplete(taskId: string, maxWaitMinut
     });
 
     if (result.status === 'SUCCESS') {
-      const outputUrl = result.results.find((item) => item.url)?.url;
-      if (!outputUrl) throw new Error('移除背景任务完成但未返回结果图');
-      return outputUrl;
+      for (const output of result.results) {
+        if (!output.url) continue;
+        const buffer = await downloadRunningHubOutput(output.url, 100 * 1024 * 1024, 60000);
+        const image = sharp(buffer);
+        const metadata = await image.metadata();
+        if (!metadata.hasAlpha) continue;
+        const stats = await image.stats();
+        const alpha = stats.channels[stats.channels.length - 1];
+        if (alpha.min < 255 && alpha.max > 0) {
+          return { url: output.url, buffer: await image.png().toBuffer() };
+        }
+      }
+      throw new Error('移除背景工作流未返回透明底图片');
     }
 
     if (result.status === 'FAILED') {
@@ -265,8 +277,8 @@ export async function runBackgroundRemovalRoute(request: NextRequest) {
       try {
         console.log('[移除背景] ========== 后台API任务开始 ==========', { orderId });
         const taskId = await createBackgroundRemovalTask(resolvedInputImageUrl);
-        const outputUrl = await waitForBackgroundRemovalTaskComplete(taskId, 8);
-        const finalResultUrl = await uploadFromUrlToCozeStorage(outputUrl, `remove-background/${orderId}.png`, 'image/png');
+        const output = await waitForBackgroundRemovalTaskComplete(taskId, 8);
+        const finalResultUrl = await uploadToCozeStorage(output.buffer, `remove-background/${orderId}.png`, 'image/png');
         const thumbnailUrl = await tryCreateAndUploadResultThumbnailFromUrl(
           finalResultUrl,
           `thumbnails/remove-background/${orderId}.webp`,
@@ -287,7 +299,7 @@ export async function runBackgroundRemovalRoute(request: NextRequest) {
             imageFieldName: REMOVE_BACKGROUND_IMAGE_FIELD_NAME,
             requiredPoints,
             runningHubTaskId: taskId,
-            runningHubOutputUrl: outputUrl,
+            runningHubOutputUrl: output.url,
             thumbnailUrl,
           }),
         });
