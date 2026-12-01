@@ -972,7 +972,18 @@ function DispatchPageContent() {
 
             <div className="flex shrink-0 items-center justify-end gap-3 border-t border-white/[.08] bg-[#101923] px-5 py-3 sm:px-6">
               <button type="button" onClick={() => setPublishOpen(false)} disabled={submitting || uploading} className="zaomeng-ghost-button rounded-full px-4 py-2.5 text-sm disabled:opacity-40">取消</button>
-              <button type="button" onClick={() => void submitOrder()} disabled={submitting || uploading} title={savings ? discountHint : paymentLabel} aria-label={savings ? `${paymentLabel}，${discountHint}` : paymentLabel} className="zaomeng-primary-button inline-flex min-w-24 items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold tabular-nums disabled:opacity-45">{submitting ? "提交中…" : <>{savings > 0 && <VipShield />}<DiamondIcon className="h-4 w-4" />{formatDiamonds(quote.payable)}</>}</button>
+              <span className="relative inline-flex">
+                <button type="button" onClick={() => void submitOrder()} disabled={submitting || uploading}
+                  title={savings ? discountHint : paymentLabel} aria-label={savings ? `${paymentLabel}，${discountHint}` : paymentLabel}
+                  className="zaomeng-primary-button inline-flex min-w-24 items-center justify-center gap-1.5 rounded-full px-5 py-2.5 text-sm font-semibold tabular-nums disabled:opacity-45">
+                  {submitting ? "提交中…" : <>
+                    <DiamondIcon className="h-4 w-4" />
+                    <span>{formatDiamonds(quote.payable)}</span>
+                    {savings > 0 && <del className="ml-0.5 text-[11px] font-normal text-white/75">{formatDiamonds(listPrice)}</del>}
+                  </>}
+                </button>
+                {savings > 0 && <span aria-hidden="true" className="pointer-events-none absolute -right-1 -top-2 scale-90 drop-shadow-sm"><VipShield /></span>}
+              </span>
             </div>
           </section>
         </div> : null}
