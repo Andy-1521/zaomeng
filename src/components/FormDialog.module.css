@@ -1,0 +1,37 @@
+.panel {
+  --accent: #c4b5fd;
+  --muted: #a8afbe;
+  --dialog-field: #1a202c;
+  --dialog-edge: #3a414f;
+  --dialog-inset: 24px;
+  max-height: calc(100dvh - 40px);
+  overflow: hidden;
+  border: 1px solid var(--dialog-edge);
+  border-radius: 18px;
+  background: #121722;
+  color: #f3f4fa;
+  color-scheme: dark;
+  box-shadow: 0 24px 72px #0006;
+}
+.header, .footer {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 12px;
+  padding: 17px var(--dialog-inset);
+}
+.header h2 { margin: 0; font-size: 20px; line-height: 1.4; font-weight: 650; }
+.icon { display: grid; place-items: center; flex: none; width: 35px; height: 35px; border: 1px solid #49435e; border-radius: 10px; background: #282637; color: #c9baff; }
+.close { margin-left: auto; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--muted); font-size: 21px; }
+.close:hover { color: white; background: #ffffff0c; }
+.body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #505565 transparent; }
+.footer { padding-block: 13px; border-top: 1px solid #303541; background: #141a25; }
+.primary { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 8px 18px; border-radius: 9px; font-size: 13px; font-weight: 600; }
+.panel :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.panel :is(input[type=text], input:not([type]), select) { background-color: var(--dialog-field); border-color: var(--dialog-edge); }
+@media (max-width: 520px) {
+  .panel { --dialog-inset: 16px; max-height: calc(100dvh - 24px); border-radius: 15px; }
+  .header { padding-block: 13px; }
+  .header h2 { font-size: 18px; }
+  .footer { padding-block: 11px; }
+}

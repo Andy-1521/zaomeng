@@ -1,0 +1,7 @@
+export type MarketPreviewKind = 'image' | 'thumb' | 'layer';
+
+export function marketPreviewImageUrl(itemId: string | number, kind: MarketPreviewKind, layerIndex?: number) {
+  const params = new URLSearchParams({ id: String(itemId), kind });
+  if (kind === 'layer' && layerIndex !== undefined) params.set('index', String(layerIndex));
+  return `/api/market/preview?${params}`;
+}

@@ -211,6 +211,8 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await ensureColumn('market_items', 'price_cents', 'ALTER TABLE market_items ADD COLUMN price_cents INT NULL');
+
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS market_purchases (
       id VARCHAR(36) PRIMARY KEY NOT NULL,

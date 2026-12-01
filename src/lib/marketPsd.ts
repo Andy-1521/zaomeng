@@ -62,7 +62,12 @@ function flattenLayers(nodes: PsdLayerNode[] | undefined, output: PsdLayerNode[]
   return output;
 }
 
-async function createLayerPreview(layer: PsdLayerNode, keyPrefix: string, index: number) {
+type PreviewOptions = {
+  keyPrefix: string;
+  saveLayer?: (buffer: Buffer, key: string) => Promise<string>;
+};
+
+async function createLayerPreview(layer: PsdLayerNode, options: PreviewOptions, index: number) {
   const data = layer.imageData?.data;
   const width = Number(layer.imageData?.width || 0);
   const height = Number(layer.imageData?.height || 0);
@@ -83,10 +88,11 @@ async function createLayerPreview(layer: PsdLayerNode, keyPrefix: string, index:
     .webp({ quality: 78 })
     .toBuffer();
 
-  return uploadToCozeStorage(previewBuffer, `${keyPrefix}/layer-${index + 1}.webp`, 'image/webp');
+  const key = `${options.keyPrefix}/layer-${index + 1}.webp`;
+  return options.saveLayer ? options.saveLayer(previewBuffer, key) : uploadToCozeStorage(previewBuffer, key, 'image/webp');
 }
 
-export async function inspectMarketPsd(buffer: Buffer, options: { keyPrefix: string }) {
+export async function inspectMarketPsd(buffer: Buffer, options: PreviewOptions) {
   if (buffer.length > MAX_PSD_PARSE_BYTES) {
     return {
       layers: [],
@@ -111,7 +117,7 @@ export async function inspectMarketPsd(buffer: Buffer, options: { keyPrefix: str
     let previewUrl: string | undefined;
 
     try {
-      previewUrl = await createLayerPreview(layer, options.keyPrefix, index);
+      previewUrl = await createLayerPreview(layer, options, index);
     } catch (error) {
       console.warn('[图市PSD] 图层预览生成失败:', layer.name, error);
     }
@@ -134,7 +140,7 @@ export async function inspectMarketPsd(buffer: Buffer, options: { keyPrefix: str
   };
 }
 
-export async function inspectMarketPsdFromUrl(url: string, options: { keyPrefix: string }) {
+export async function inspectMarketPsdFromUrl(url: string, options: PreviewOptions) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 60_000);
 

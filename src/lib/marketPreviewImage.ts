@@ -1,0 +1,148 @@
+import { open, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import sharp from 'sharp';
+import { getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
+import { localUploadRoots } from '@/lib/localUploadStorage';
+import type { MarketPreviewKind } from '@/lib/marketPreviewImageUrl';
+import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
+
+const historicalBuckets = new Set([
+  'zaomengai-hk-20260527.oss-cn-hongkong.aliyuncs.com',
+  'oss-pai-ka782xl0c1sqwpwipw-cn-shanghai.oss-cn-shanghai.aliyuncs.com',
+]);
+const MAX_EDGE = { image: 960, thumb: 360, layer: 360 };
+const MAX_SOURCE_BYTES = 24 * 1024 * 1024;
+const MAX_CACHE_BYTES = 32 * 1024 * 1024;
+const CACHE_TTL = 10 * 60_000;
+const cached = new Map<string, { bytes: Buffer; expires: number }>();
+let cacheBytes = 0;
+const pending = new Map<string, Promise<Buffer>>();
+const waiting: (() => void)[] = [];
+let active = 0;
+
+export class MarketPreviewBusyError extends Error {}
+
+async function withRenderSlot(render: () => Promise<Buffer>) {
+  if (active < 4) active++;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
+
+  try {
+    return await render();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else active--;
+  }
+}
+
+async function readLocalPreviewImage(pathname: string) {
+  const parts = decodeURIComponent(pathname).replace(/^\/(?:api\/material-file\/)?/, '').split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..' || /[\\\x00]/.test(part))) {
+    throw new Error('预览路径无效');
+  }
+  const root = parts[0];
+  if (root !== 'assets' && !localUploadRoots.has(root)) throw new Error('预览路径无效');
+  const publicRoot = await realpath(path.join(process.cwd(), 'public'));
+  const resolved = await realpath(path.join(publicRoot, ...parts));
+  if (!resolved.startsWith(path.join(publicRoot, root) + path.sep)) throw new Error('预览路径无效');
+  const file = await open(resolved, 'r');
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || !info.size || info.size > MAX_SOURCE_BYTES) throw new Error('预览文件无效');
+    return await file.readFile();
+  } finally {
+    await file.close();
+  }
+}
+
+export async function readMarketPreviewSource(source: string, edge: number, localPreview: boolean) {
+  if (source.startsWith('/') && !source.startsWith('//')) {
+    return readLocalPreviewImage(source.split(/[?#]/, 1)[0]);
+  }
+  const url = new URL(source);
+  if (url.username || url.password) throw new Error('预览来源无效');
+  const appOrigin = process.env.NEXT_PUBLIC_SITE_URL;
+  if ((appOrigin && url.origin === new URL(appOrigin).origin) ||
+    (localPreview && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && /^https?:$/.test(url.protocol))) {
+    return readLocalPreviewImage(url.pathname);
+  }
+  if (url.protocol !== 'https:' || url.port) throw new Error('预览来源无效');
+
+  // Existing orders span the project's Shanghai and Hong Kong buckets.
+  const signed = await getAliyunOSSThumbnailUrlFromUrl(source, edge, 90);
+  if (!signed && !historicalBuckets.has(url.hostname)) throw new Error('预览来源无效');
+
+  const image = await downloadSafeRemoteImage(signed || source, {
+    maxBytes: MAX_SOURCE_BYTES,
+    maxRedirects: 0,
+    timeoutMs: 12_000,
+  });
+  return image.buffer;
+}
+
+function watermark(width: number, height: number) {
+  const size = Math.max(1, Math.min(26, width / 15, height / 5));
+  const stepX = Math.ceil(size * 8.6);
+  const stepY = Math.ceil(size * 4.8);
+  const x = width / 2 - stepX / 2;
+  const y = height / 2 - stepY / 2;
+  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+    <defs><pattern id="mark" patternUnits="userSpaceOnUse" x="${x}" y="${y}" width="${stepX}" height="${stepY}">
+      <g transform="translate(${stepX / 2} ${stepY / 2}) rotate(-22)" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif" font-size="${size}" font-weight="bold">
+        <text y="${size * .34}" stroke="#111" stroke-opacity=".45" stroke-width="${size * .1}" stroke-linejoin="round" fill="none">ZAOMENG AI</text>
+        <text y="${size * .34}" fill="white" fill-opacity=".56">ZAOMENG AI</text>
+      </g>
+    </pattern></defs>
+    <rect width="100%" height="100%" fill="url(#mark)"/>
+  </svg>`);
+}
+
+export async function renderMarketPreviewImage(source: Buffer, kind: MarketPreviewKind) {
+  const pipeline = sharp(source, { limitInputPixels: 64 * 1024 * 1024 });
+  const { format } = await pipeline.metadata();
+  if (!format || !['jpeg', 'png', 'webp', 'gif', 'heif', 'tiff'].includes(format)) throw new Error('预览文件无效');
+  const edge = MAX_EDGE[kind];
+  const { data, info } = await pipeline.rotate()
+    .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true })
+    .toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return sharp(data, { raw: { width: info.width, height: info.height, channels: info.channels } })
+    .composite([{ input: watermark(info.width, info.height) }])
+    .webp({ quality: 80, effort: 3 }).toBuffer();
+}
+
+export function getMarketPreviewImage(source: string, kind: MarketPreviewKind, version: string, localPreview: boolean, original?: string) {
+  const key = JSON.stringify([source, kind, version, localPreview, original]);
+  const entry = cached.get(key);
+  if (entry) {
+    cached.delete(key);
+    if (entry.expires > Date.now()) {
+      cached.set(key, entry);
+      return Promise.resolve(entry.bytes);
+    }
+    cacheBytes -= entry.bytes.byteLength;
+  }
+  const rendering = pending.get(key);
+  if (rendering) return rendering;
+  if (pending.size >= 48) throw new MarketPreviewBusyError();
+
+  const result = withRenderSlot(async () => {
+    async function render(url: string) {
+      return renderMarketPreviewImage(await readMarketPreviewSource(url, MAX_EDGE[kind], localPreview), kind);
+    }
+    const bytes = await render(source).catch((error) => {
+      if (!original || original === source || kind === 'layer') throw error;
+      return render(original);
+    });
+    cached.set(key, { bytes, expires: Date.now() + CACHE_TTL });
+    cacheBytes += bytes.byteLength;
+    while (cacheBytes > MAX_CACHE_BYTES || cached.size > 256) {
+      const oldest = cached.entries().next().value;
+      if (!oldest) break;
+      cached.delete(oldest[0]);
+      cacheBytes -= oldest[1].bytes.byteLength;
+    }
+    return bytes;
+  }).finally(() => pending.delete(key));
+  pending.set(key, result);
+  return result;
+}

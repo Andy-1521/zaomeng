@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { marketManager, userManager } from '@/storage/database';
+import { isLocalPreviewRequestHost, readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
+import { readDevPreviewUserById } from '@/lib/devPreviewUser';
+import { localPsdLayers } from '@/lib/localMarketPsdPreview';
+import { marketListingView } from '@/lib/marketListingView';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { inspectMarketPsdFromUrl } from '@/lib/marketPsd';
 
@@ -15,7 +19,27 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, message: '缺少素材 ID' }, { status: 400 });
     }
 
-    const item = await marketManager.getItemById(body.itemId, userId);
+    let item;
+    try {
+      item = await marketManager.getItemById(body.itemId, userId);
+    } catch (error) {
+      if (!isLocalPreviewRequestHost(request.nextUrl.hostname)) throw error;
+      const items = await readLocalPreviewMarketItems(true);
+      if (!items) throw error;
+      const entry = items.find((row) => row.id === body.itemId);
+      const bought = entry?.buyerId === userId || entry?.purchasedBy?.includes(userId);
+      if (!entry || (entry.status !== 'approved' && entry.sellerId !== userId && !bought &&
+        !(await readDevPreviewUserById(userId, true))?.isAdmin)) {
+        return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
+      }
+      if (!entry.psdUrl) return NextResponse.json({ success: false, message: '该素材不包含 PSD' }, { status: 404 });
+      const view = { ...entry, purchased: Boolean(bought) };
+      if (Array.isArray(entry.psdLayers) && entry.psdLayers.length) {
+        return NextResponse.json({ success: true, data: marketListingView(view, userId) });
+      }
+      const { layers, layerCount } = await localPsdLayers(entry);
+      return NextResponse.json({ success: true, data: marketListingView({ ...view, psdLayers: layers, psdLayerCount: layerCount }, userId) });
+    }
     if (!item) {
       return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
     }
@@ -30,7 +54,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (item.psdLayers && item.psdLayers.length > 0) {
-      return NextResponse.json({ success: true, data: item });
+      return NextResponse.json({ success: true, data: marketListingView(item, userId) });
     }
 
     const inspected = await inspectMarketPsdFromUrl(item.psdUrl, {
@@ -41,7 +65,7 @@ export async function POST(request: NextRequest) {
       psdLayers: inspected.layers,
     }, userId);
 
-    return NextResponse.json({ success: true, data: updatedItem });
+    return NextResponse.json({ success: true, data: updatedItem && marketListingView(updatedItem, userId) });
   } catch (error) {
     console.error('[图市] PSD预览生成失败:', error);
     return NextResponse.json({ success: false, message: 'PSD 图层预览生成失败' }, { status: 500 });

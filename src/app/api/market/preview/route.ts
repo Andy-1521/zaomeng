@@ -1,0 +1,74 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { localPsdLayerImage } from '@/lib/localMarketPsdPreview';
+import { readDevPreviewUserById } from '@/lib/devPreviewUser';
+import { isLocalPreviewRequestHost, readLocalPreviewMarketItems, type LocalPreviewMarketItem } from '@/lib/localPreviewMarket';
+import { getMarketPreviewImage, MarketPreviewBusyError } from '@/lib/marketPreviewImage';
+import type { MarketPreviewKind } from '@/lib/marketPreviewImageUrl';
+import { getCookieUserId } from '@/lib/serverAuth';
+import { marketManager, userManager } from '@/storage/database';
+
+const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
+
+function failure(status: number) {
+  return NextResponse.json({ success: false, message: '暂时无法查看该预览' }, { status, headers });
+}
+
+async function findItem(id: string, viewerId: string | null, localPreview: boolean) {
+  try {
+    const item = await marketManager.getItemById(id, viewerId);
+    return { item, local: false };
+  } catch (error) {
+    if (!localPreview) throw error;
+    const items = await readLocalPreviewMarketItems(true);
+    if (!items) throw error;
+    const entry = items.find((i) => i.id === id);
+    const purchased = !!viewerId && (entry?.buyerId === viewerId || entry?.purchasedBy?.includes(viewerId));
+    const item: LocalPreviewMarketItem | null = entry ? { ...entry, purchased } : null;
+    return { item, local: true };
+  }
+}
+
+function selectSource(item: Record<string, unknown>, kind: MarketPreviewKind, index: number) {
+  if (kind === 'layer') {
+    if (!item.psdUrl || !Array.isArray(item.psdLayers)) return null;
+    return item.psdLayers[index]?.previewUrl;
+  }
+  if (kind === 'thumb' && item.thumbnailUrl) return item.thumbnailUrl;
+  return item.previewImageUrl || item.sourceImageUrl;
+}
+
+export async function GET(request: NextRequest) {
+  const params = request.nextUrl.searchParams;
+  const id = params.get('id') || '';
+  const kind = params.get('kind');
+  const index = params.get('index');
+  if (!/^[\w-]{1,128}$/.test(id) || (kind !== 'image' && kind !== 'thumb' && kind !== 'layer')) return failure(400);
+  if (kind === 'layer' && (!index || !/^\d{1,4}$/.test(index))) return failure(400);
+  const viewerId = getCookieUserId(request);
+  if (kind === 'layer' && !viewerId) return failure(401);
+
+  try {
+    const localPreview = isLocalPreviewRequestHost(request.nextUrl.hostname);
+    const { item, local } = await findItem(id, viewerId, localPreview);
+    if (!item) return failure(404);
+    if (item.status !== 'approved' && !(viewerId && (item.sellerId === viewerId || item.purchased))) {
+      if (!viewerId) return failure(404);
+      const viewer = local ? await readDevPreviewUserById(viewerId, true) : await userManager.getUserById(viewerId);
+      if (!viewer?.isAdmin) return failure(404);
+    }
+    if (kind === 'layer' && local && 'psdUrl' in item && item.psdUrl &&
+      (!Array.isArray(item.psdLayers) || !item.psdLayers.length)) {
+      const bytes = await localPsdLayerImage(item, Number(index));
+      if (!bytes) return failure(404);
+      return new NextResponse(new Uint8Array(bytes), { headers: { ...headers, 'Content-Type': 'image/webp' } });
+    }
+    const source = selectSource(item, kind, Number(index));
+    if (typeof source !== 'string' || !source) return failure(404);
+    const original = kind !== 'layer' && 'sourceImageUrl' in item && typeof item.sourceImageUrl === 'string'
+      ? item.sourceImageUrl : undefined;
+    const bytes = await getMarketPreviewImage(source, kind, String(item.updatedAt || ''), localPreview, original);
+    return new NextResponse(new Uint8Array(bytes), { headers: { ...headers, 'Content-Type': 'image/webp' } });
+  } catch (error) {
+    return failure(error instanceof MarketPreviewBusyError ? 503 : 502);
+  }
+}
