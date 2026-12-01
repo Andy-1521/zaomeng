@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { rechargeCodeManager } from '@/storage/database';
+import { getRedis } from '@/lib/redis';
 import { getCookieUserId } from '@/lib/serverAuth';
 
 function getSafeRedeemError(error: unknown) {
@@ -37,6 +38,18 @@ export async function POST(request: NextRequest) {
     const wallet = body.wallet;
     if (wallet !== undefined && wallet !== 'diamonds' && wallet !== 'points') {
       return NextResponse.json({ success: false, message: '请选择有效的充值账户' }, { status: 400 });
+    }
+    // Reserve an attempt atomically so simultaneous submissions share the same limit.
+    const windowSeconds = 600;
+    const attemptKey = 'recharge:attempts:' + userId;
+    const count = await getRedis().eval(
+      "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]) end; return n",
+      1, attemptKey, windowSeconds,
+    );
+    if (Number(count) > 10) {
+      return NextResponse.json({ success: false, message: '尝试次数较多，请稍后再兑换' }, {
+        status: 429, headers: { 'Retry-After': String(Math.max(1, await getRedis().ttl(attemptKey))) },
+      });
     }
     const result = await rechargeCodeManager.redeemCode({ code, userId, wallet });
 
