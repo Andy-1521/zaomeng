@@ -1,3 +1,4 @@
+import { isRunningHubStorageUrl, readPublicRunningHubImage } from './runningHubResultImage';
 import sharp from 'sharp';
 import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
@@ -275,16 +276,9 @@ async function fetchRunningHubResultBuffer(resultUrl: string, deadlineAt: number
   while (Date.now() < deadlineAt) {
     attempt += 1;
     try {
-      // RunningHub's own COS bucket resolves to an internal storage endpoint in Hong Kong.
-      const origin = new URL(resultUrl);
-      if (origin.origin === 'https://rh-hk-images-1252422369.cos.ap-hongkong.myqcloud.com' && !origin.username && !origin.password) {
-        const image = await downloadSafeRemoteImage(resultUrl, {
-          timeoutMs: IMAGE_DOWNLOAD_TIMEOUT_MS,
-          maxBytes: IMAGE_RESULT_DOWNLOAD_MAX_BYTES,
-          maxRedirects: 0,
-          skipPrivateNetworkCheck: true,
-        });
-        return image.buffer;
+      const result = new URL(resultUrl);
+      if (isRunningHubStorageUrl(result)) {
+        return await readPublicRunningHubImage(result, IMAGE_RESULT_DOWNLOAD_MAX_BYTES, IMAGE_DOWNLOAD_TIMEOUT_MS);
       }
       return await fetchImageBuffer(resultUrl, IMAGE_RESULT_DOWNLOAD_MAX_BYTES);
     } catch (error) {
