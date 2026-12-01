@@ -69,3 +69,15 @@ test('dispatch references resolve only to an existing order owned by the user; a
   assert.equal(JSON.stringify(admin).includes('internal-uuid'), false);
   assert.equal(admin.reference, null);
 });
+
+test('points record distinguishes a pending payment, a prepaid task and a settled balance', () => {
+  const base = { id: 'tx', order_number: 'RC123', description: '充值', created_at: '2026-12-01', status: '待支付', tool_page: '积分充值', actual_points: 0, points: 400, remaining_points: 80 };
+  const pending = pointsEntry(base);
+  assert.equal(pending.delta, 0);
+  assert.equal(pending.status, '待支付');
+  assert.equal(pending.remainingPoints, undefined);
+  const paid = pointsEntry({ ...base, actual_points: 400, status: '成功', remaining_points: 480 });
+  assert.deepEqual([paid.status, paid.delta, paid.remainingPoints], ['已到账', 400, 480]);
+  const prepaid = pointsEntry({ ...base, tool_page: '彩绘提取', actual_points: 15, status: '处理中', remaining_points: 65 });
+  assert.deepEqual([prepaid.status, prepaid.delta, prepaid.remainingPoints], ['任务处理中', -15, 65]);
+});

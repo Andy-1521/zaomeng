@@ -50,7 +50,9 @@ function notification(event: Event): NotificationItem {
     href: "/dispatch?view=" + event.view + "&order=" + encodeURIComponent(event.orderId) + "&chat=1",
     tone: "info",
     createdAt: event.createdAt,
-    actionable: true,
+    orderId: event.orderId,
+    orderTitle: event.title,
+    actionable: false,
   };
 }
 

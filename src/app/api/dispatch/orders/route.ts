@@ -112,7 +112,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ message: "请刷新并确认派单实付金额" }, { status: 400 });
     }
     const input = normalizeDispatchOrderInput(body);
-    const attachmentUrls = [input.sourceImageUrl, ...input.hollowAttachments.map((item) => item.url), ...input.noteAttachments.map((item) => item.url)];
+    const attachmentUrls = [...input.sourceImageUrls, ...input.hollowAttachments.map((item) => item.url), ...input.noteAttachments.map((item) => item.url)];
     const allowPreviewAssets = isLocalDispatchPreviewRequest(request.nextUrl);
     if (attachmentUrls.some((url) => !isAllowedDispatchAssetUrl(url, allowPreviewAssets))) {
       return NextResponse.json({ success: false, message: "图片或附件需先上传到本站" }, { status: 400 });

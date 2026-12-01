@@ -4,12 +4,24 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getNotificationPanelClassName } from '@/lib/notificationPanelClassName';
 import { useUser } from '@/contexts/UserContext';
 import { useDispatchChatUnread } from '@/lib/useDispatchChatUnread';
-import { sortFeed, notificationTime, type InboxItem } from '@/lib/notificationFeed';
+import { groupNotifications, notificationTime, type NotificationSection, type InboxItem } from '@/lib/notificationFeed';
 import { showToast } from '@/lib/toast';
 
 const sourceLabel: Record<InboxItem['kind'], string> = { wallet: '钱包', market: '图市', support: '反馈', dispatch: '派单', 'admin-market': '图市管理', 'admin-support': '客服管理' };
 const events = ['marketPendingChanged', 'supportTicketsChanged', 'dispatchOrdersChanged', 'dispatchChatRead', 'focus'];
 type Filter = 'all' | 'todo' | 'unread';
+const sections: { key: NotificationSection; label: string }[] = [
+  { key: 'action', label: '需要你处理' },
+  { key: 'chat', label: '未读售后消息' },
+  { key: 'updates', label: '最近动态' },
+];
+
+function EventTime({ item }: { item: InboxItem }) {
+  const time = notificationTime(item.createdAt);
+  if (!time) return null;
+  const date = new Date(time);
+  return <time className="shrink-0 text-[11px] font-normal text-white/50" dateTime={date.toISOString()}>{date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}</time>;
+}
 
 export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
   const { user } = useUser();
@@ -57,11 +69,12 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, [open]);
 
-  const items = chat.loaded ? sortFeed([
+  const unreadChatKeys = new Set(chat.items.map(item => item.key));
+  const items = chat.loaded ? [
     ...baseItems.filter(item => !item.chat),
-    ...baseItems.filter(item => item.chat && !chat.items.some(unread => unread.key === item.key)).map(item => ({ ...item, read: true })),
+    ...baseItems.filter(item => item.chat && !unreadChatKeys.has(item.key)).map(item => ({ ...item, read: true })),
     ...chat.items,
-  ]) : baseItems;
+  ] : baseItems;
 
   async function markRead(selected: InboxItem[]) {
     if (!selected.length) return;
@@ -83,8 +96,12 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
   }
 
   const unread = items.filter(n => !n.read);
-  const tasks = items.filter(n => n.actionable);
-  const visible = filter === 'todo' ? tasks : filter === 'unread' ? unread : items;
+  const groups = groupNotifications(items);
+  const tasks = groups.filter(group => group.section === 'action');
+  const visible = filter === 'todo' ? tasks : filter === 'unread' ? groupNotifications(unread) : groups;
+  function openEvent(item: InboxItem) {
+    if (!item.read && !item.chat) void markRead([item]);
+  }
   return <div className="relative" ref={root}>
     <button type="button" ref={trigger} aria-label={unread.length ? '通知，' + unread.length + ' 条未读' : '通知'} aria-expanded={open}
       onClick={() => { if (!open) { onOpen(); void refresh(); } setOpen(!open); }}
@@ -95,21 +112,52 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
     {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
       <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</button></header>
       <div className="mt-3 flex gap-1 border-b border-white/10 px-3 pb-2">
-        {([['all','全部',items.length],['todo','待处理',tasks.length],['unread','未读',unread.length]] as const).map(([key,label,count]) =>
+        {([['all','全部',groups.length],['todo','需我处理',tasks.length],['unread','未读',unread.length]] as const).map(([key,label,count]) =>
           <button type="button" key={key} aria-pressed={filter === key} onClick={() => setFilter(key)} className={'rounded-lg px-2.5 py-1.5 text-xs ' + (filter === key ? 'bg-white/10 text-white' : 'text-white/55')}>{label} <span className="tabular-nums">{count}</span></button>)}
       </div>
       {warning && <div role="status" className="flex justify-between px-4 py-2 text-xs text-amber-200">{warning}<button onClick={() => void refresh()}>重试</button></div>}
-      <div className="max-h-[min(55dvh,410px)] overflow-y-auto px-2">
-        {!visible.length && (!warning || !loaded) && <p className="p-8 text-center text-sm text-white/55">{!loaded ? '正在加载通知…' : filter === 'todo' ? '没有待处理事项' : filter === 'unread' ? '未读消息已看完' : '暂无通知'}</p>}
-        {visible.map(item => {
-          const time = notificationTime(item.createdAt);
-          return <a key={item.key} href={item.href}
-            onClick={() => { if (!item.read && !item.chat) void markRead([item]); }}
-            className="flex items-start gap-2 rounded-lg border-b border-white/[.06] px-2 py-3 hover:bg-white/[.06]">
-            <span aria-hidden="true" className={'mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ' + (item.read ? 'bg-transparent' : 'bg-cyan-300')} />
-            <span className="min-w-0 flex-1"><span className="flex items-baseline justify-between gap-2 text-[11px] text-white/48"><span>{sourceLabel[item.kind]}{item.actionable ? ' · 待处理' : ''}</span>{!!time && <time dateTime={new Date(time).toISOString()}>{new Date(time).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})}</time>}</span>
-            <span className={'mt-1 block text-sm font-medium ' + (item.read ? 'text-white/70' : 'text-white')}>{item.title}</span><span className="mt-0.5 line-clamp-2 block text-xs leading-5 text-white/55">{item.description}</span></span>
-          </a>;
+      <div className="max-h-[min(62dvh,470px)] overflow-y-auto overscroll-contain px-3 pb-2">
+        {!visible.length && (!warning || !loaded) && <p className="p-8 text-center text-sm text-white/55">{!loaded ? '正在加载通知…' : filter === 'todo' ? '没有需要你处理的事项' : filter === 'unread' ? '未读消息已看完' : '暂无通知'}</p>}
+        {sections.map(section => {
+          const rows = visible.filter(group => group.section === section.key);
+          if (!rows.length) return null;
+          return <section key={section.key} aria-label={section.label}>
+            <h3 className="flex items-center gap-2 px-1 pb-1 pt-3 text-xs font-semibold text-white/65">
+              <span aria-hidden="true" className={'h-3 w-0.5 rounded-full ' + (section.key === 'action' ? 'bg-amber-300' : section.key === 'chat' ? 'bg-cyan-300' : 'bg-white/30')} />
+              {section.label}<span className="font-normal tabular-nums text-white/45">{rows.length}</span>
+            </h3>
+            {rows.map(group => {
+              const item = group.primary;
+              const orderTitle = item.orderTitle;
+              const title = orderTitle || item.title;
+              const label = item.actionLabel || (item.chat ? '查看售后消息' : item.title);
+              return <article key={group.key} className="min-w-0 border-b border-white/[.07] py-1 last:border-b-0">
+                <a href={item.href} onClick={() => openEvent(item)} className="block rounded-lg px-2 py-2 hover:bg-white/[.06] focus-visible:outline-cyan-300">
+                  <span className="flex items-center gap-2 text-[11px] text-white/55">
+                    <span>{sourceLabel[item.kind]}</span>
+                    {group.unreadCount > 0 && <span className="text-cyan-200">● {group.unreadCount} 条未读</span>}
+                    <span className="ml-auto"><EventTime item={group.items[0]} /></span>
+                  </span>
+                  <span className="mt-1 block break-words text-sm font-semibold text-white/90">{title}</span>
+                  {orderTitle || item.actionLabel ? <span className={'mt-0.5 block text-xs leading-5 ' + (item.actionable ? 'text-amber-200' : 'text-white/65')}>{label} ›</span> : null}
+                  {(!orderTitle || item.chat) && <span className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-white/55">{item.description}</span>}
+                </a>
+                {group.items.length > 1 && <details className="mx-2 mb-2">
+                  <summary className="w-fit cursor-pointer rounded py-1 text-xs text-white/65 hover:text-white">查看 {group.items.length} 条记录</summary>
+                  <ul className="ml-1 mt-1 border-l border-white/15 pl-3">
+                    {group.items.map(event => <li key={event.key}>
+                      <a href={event.href} onClick={() => openEvent(event)} className="block break-words rounded px-1 py-2 text-xs hover:bg-white/[.06]">
+                        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-white/85">
+                          {event.title}{!event.read && <span className="text-[10px] text-cyan-200">未读</span>}<EventTime item={event} />
+                        </span>
+                        <span className="mt-1 block leading-5 text-white/55">{event.description}</span>
+                      </a>
+                    </li>)}
+                  </ul>
+                </details>}
+              </article>;
+            })}
+          </section>;
         })}
       </div>
     </section>}

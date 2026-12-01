@@ -8,14 +8,13 @@ import { getMysqlPool } from '@/storage/database/client';
 import { RECHARGE_TOOL_PAGE } from '@/lib/recharge';
 
 const pageSize = 50;
-const filters: LedgerFilter[] = ['all', 'income', 'expense', 'pending', 'success'];
+const filters: LedgerFilter[] = ['all', 'income', 'expense'];
 
 async function readDiamonds(userId: string, filter: LedgerFilter, cursor: string | null) {
   const conditions = ['d.user_id=?'];
   const values = [userId];
   if (filter === 'income') conditions.push('ordinary_delta + vip_delta > 0');
   if (filter === 'expense') conditions.push('ordinary_delta + vip_delta < 0');
-  if (filter === 'pending') return [];
   if (cursor) {
     conditions.push(`(d.created_at, d.reference_id, d.kind) < (SELECT created_at, reference_id, kind FROM diamond_entries
       WHERE user_id=? AND SHA2(CONCAT(kind, ':', reference_id),256)=?)`);
@@ -48,14 +47,12 @@ async function readPoints(userId: string, filter: LedgerFilter, cursor: string |
     conditions.push('actual_points > 0', filter === 'income' ? 'tool_page IN (?, ?)' : 'tool_page NOT IN (?, ?)');
     values.push(RECHARGE_TOOL_PAGE, '图市收益');
   }
-  if (filter === 'pending') conditions.push("status IN ('待支付','处理中')");
-  if (filter === 'success') conditions.push("status='成功'");
   if (cursor) {
     conditions.push('(created_at, id) < (SELECT created_at, id FROM transactions WHERE user_id=? AND id=?)');
     values.push(userId, cursor);
   }
   const [rows] = await (await getMysqlPool()).query<(RowDataPacket & PointsRow)[]>(
-    `SELECT id, order_number, tool_page, description, actual_points, status, created_at FROM transactions
+    `SELECT id, order_number, tool_page, description, actual_points, remaining_points, status, created_at FROM transactions
      WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`, [...values, pageSize + 1]);
   return rows.map(pointsEntry);
 }
@@ -100,10 +97,11 @@ export async function GET(request: NextRequest) {
     } catch (error) {
       const unavailable = ['ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND'].includes((error as NodeJS.ErrnoException).code || '');
       if (!unavailable || !isLocalDevPreviewHost(request.nextUrl.hostname) || !await readDevPreviewUserById(userId, true)) throw error;
-      const entries = wallet === 'points' ? [] : (await previewWallet(userId, Infinity)).entries;
-      const walletRows = wallet === 'redemptions' ? previewRedemptions(entries)
+      const entries = (await previewWallet(userId, Infinity)).entries;
+      const walletRows = wallet === 'points' ? previewRedemptions(entries).filter(row => row.wallet === 'points')
+        : wallet === 'redemptions' ? previewRedemptions(entries)
         : previewDiamondEntries(entries, entries.length ? await listPreviewDispatchOrders(userId) ?? [] : [], userId);
-      const filtered = walletRows.filter(row => filter === 'all' || filter === 'success'
+      const filtered = walletRows.filter(row => filter === 'all'
         || (filter === 'income' && row.delta > 0) || (filter === 'expense' && row.delta < 0));
       const index = cursor ? filtered.findIndex(row => row.id === cursor) : -1;
       rows = cursor && index === -1 ? [] : filtered.slice(index + 1, index + pageSize + 2);

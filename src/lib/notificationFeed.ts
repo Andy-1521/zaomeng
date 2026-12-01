@@ -8,6 +8,10 @@ export type NotificationItem = {
   tone: 'info' | 'success' | 'warning' | 'danger';
   createdAt?: string | null;
   actionable?: boolean;
+  actionLabel?: string;
+  orderId?: string;
+  orderTitle?: string;
+  deliveryVersion?: number;
   chat?: { orderId: string; messageId: string };
 };
 export type InboxItem = NotificationItem & { key: string; read: boolean };
@@ -34,4 +38,26 @@ export function renderedChatKeys(items: (Pick<InboxItem, 'chat' | 'key'> & { rea
   const rendered = new Set(messageIds);
   return items.filter(item => !item.read && item.chat?.orderId === orderId && rendered.has(item.chat.messageId))
     .map(item => item.key);
+}
+
+export type NotificationSection = 'action' | 'chat' | 'updates';
+
+export function groupNotifications(items: InboxItem[]) {
+  const byKey = new Map<string, InboxItem[]>();
+  for (const item of sortFeed(items)) {
+    const orderId = item.orderId ?? item.chat?.orderId;
+    const key = orderId ? 'order-' + orderId : 'event-' + item.key;
+    const group = byKey.get(key);
+    if (group) group.push(item);
+    else byKey.set(key, [item]);
+  }
+  const groups = Array.from(byKey, ([key, events]) => {
+    const action = events.find(item => item.actionable);
+    const unreadChat = events.find(item => item.chat && !item.read);
+    const section: NotificationSection = action ? 'action' : unreadChat ? 'chat' : 'updates';
+    const primary = action ?? unreadChat ?? events[0];
+    return { key, section, primary, items: events, unreadCount: events.filter(item => !item.read).length };
+  });
+  const rank = { action: 0, chat: 1, updates: 2 };
+  return groups.sort((a, b) => rank[a.section] - rank[b.section]);
 }

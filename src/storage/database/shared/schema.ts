@@ -243,6 +243,7 @@ export const dispatchOrders = mysqlTable(
     userId: varchar("user_id", { length: 36 }).notNull(),
     title: varchar("title", { length: 100 }).notNull(),
     sourceImageUrl: text("source_image_url").notNull(),
+    sourceImageUrls: json("source_image_urls").$type<string[]>(),
     material: varchar("material", { length: 40 }).notNull(),
     customMaterial: varchar("custom_material", { length: 60 }),
     hollow: boolean("hollow").default(false).notNull(),

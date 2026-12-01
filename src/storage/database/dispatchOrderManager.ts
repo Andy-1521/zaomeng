@@ -1,5 +1,6 @@
 import { and, asc, inArray, desc, eq, isNull, or, sql } from "drizzle-orm";
 import type { DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
+import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_ATTACHMENT_BYTES } from "@/lib/dispatchPublishImages";
 import { randomUUID } from "crypto";
 import { dispatchPrice } from "@/lib/diamondWallet";
 import { payDiamonds, walletBalance } from "./diamondWallet";
@@ -26,6 +27,7 @@ export type DispatchAttachment = { name: string; url: string; size: number };
 export type NormalizedDispatchOrderInput = {
   title: string;
   sourceImageUrl: string;
+  sourceImageUrls: string[];
   material: typeof DISPATCH_MATERIALS[number];
   customMaterial: string | null;
   hollow: boolean;
@@ -62,7 +64,7 @@ function normalizeAttachments(value: unknown): DispatchAttachment[] {
     const name = cleanText(record.name, 160);
     const url = cleanUrl(record.url, true);
     const size = Number(record.size);
-    if (!name || !url || !Number.isFinite(size) || size <= 0 || size > 8 * 1024 * 1024) {
+    if (!name || !url || !Number.isFinite(size) || size <= 0 || size > MAX_DISPATCH_ATTACHMENT_BYTES) {
       throw new Error("附件信息无效，请重新上传");
     }
     return { name, url, size };
@@ -85,9 +87,15 @@ export function normalizeDispatchOrderInput(value: unknown): NormalizedDispatchO
   }
   const deliveryHours = Number(record.deliveryHours) as typeof DISPATCH_DELIVERY_HOURS[number];
   if (!DISPATCH_DELIVERY_HOURS.includes(deliveryHours)) throw new Error("交付时效无效");
+  const images = record.sourceImageUrls === undefined ? [record.sourceImageUrl] : record.sourceImageUrls;
+  if (!Array.isArray(images) || !images.length || images.length > MAX_DISPATCH_SOURCE_IMAGES) {
+    throw new Error(`请上传 1 至 ${MAX_DISPATCH_SOURCE_IMAGES} 张彩绘主图`);
+  }
+  const sourceImageUrls = images.map((url) => cleanUrl(url, true)!);
   return {
     title,
-    sourceImageUrl: cleanUrl(record.sourceImageUrl, true)!,
+    sourceImageUrl: sourceImageUrls[0],
+    sourceImageUrls,
     material,
     customMaterial: customMaterial || null,
     hollow,
@@ -121,10 +129,10 @@ export class DispatchOrderManager {
       } else {
         await payDiamonds(connection, userId, orderNumber, 'dispatch', dispatchPrice(input.deliveryHours), expectedCents);
         await connection.execute(
-          `INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,material,custom_material,hollow,
+          `INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,source_image_urls,material,custom_material,hollow,
           hollow_details,hollow_attachments,note,note_attachments,delivery_hours,status)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_assignment')`,
-          [id,orderNumber,userId,input.title,input.sourceImageUrl,input.material,input.customMaterial,input.hollow,
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_assignment')`,
+          [id,orderNumber,userId,input.title,input.sourceImageUrl,JSON.stringify(input.sourceImageUrls),input.material,input.customMaterial,input.hollow,
            input.hollowDetails,JSON.stringify(input.hollowAttachments),input.note,JSON.stringify(input.noteAttachments),input.deliveryHours]);
       }
       await connection.commit();

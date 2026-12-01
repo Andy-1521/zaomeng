@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import OrderNumber from './OrderNumber';
 import DiamondIcon from './DiamondIcon';
 import PointsIconLabel from './PointsIconLabel';
 import { formatDiamonds } from '@/lib/diamondWallet';
@@ -10,7 +11,6 @@ import type { LedgerEntry, LedgerFilter, LedgerTab } from '@/lib/accountLedger';
 
 const filters: { key: LedgerFilter; label: string }[] = [
   { key: 'all', label: '全部' }, { key: 'income', label: '收入' }, { key: 'expense', label: '支出' },
-  { key: 'pending', label: '待处理' }, { key: 'success', label: '成功' },
 ];
 
 function signedDiamonds(cents: number) {
@@ -59,17 +59,13 @@ function LedgerRows({ wallet, filter, copy }: { wallet: LedgerTab; filter: Ledge
             {wallet !== 'diamonds' && <span className="rounded-full bg-white/[0.07] px-2 py-0.5 text-xs text-white/70">{row.status}</span>}
           </div>
           {row.time && <time dateTime={row.time} className="mt-1 block text-xs text-white/55">{new Date(row.time).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</time>}
-          {row.reference && <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-white/55">
-            {row.orderHref
-              ? <Link href={row.orderHref} className="min-w-0 break-all text-cyan-200 underline underline-offset-2" title="查看派单详情">订单号 {row.reference}</Link>
-              : <span>订单号 {row.reference.length > 18 ? row.reference.slice(0, 6) + '…' + row.reference.slice(-6) : row.reference}</span>}
-            <button type="button" onClick={() => copy(row.reference!)} aria-label={'复制订单号 ' + row.reference} className="shrink-0 hover:text-white">复制</button>
-          </div>}
+          {row.reference && <div className="mt-0.5"><OrderNumber orderNumber={row.reference} href={row.orderHref} onCopy={copy} /></div>}
         </div>
         <div className="text-right">
           <strong className={'inline-flex items-center gap-1 text-sm tabular-nums ' + (row.delta > 0 ? 'text-emerald-300' : row.delta < 0 ? 'text-rose-300' : 'text-white/55')}>
-            {row.orderPoints !== undefined ? <>订单 {row.orderPoints.toLocaleString('zh-CN')} 积分</> : row.wallet === 'diamonds' ? <>{signedDiamonds(row.delta)} 钻</> : <>{row.delta > 0 ? '+' : ''}<PointsIconLabel points={row.delta} />{wallet === 'redemptions' && ' 积分'}</>}
+            {row.orderPoints !== undefined ? <>订单 {row.orderPoints.toLocaleString('zh-CN')} 积分</> : row.wallet === 'diamonds' ? <>{signedDiamonds(row.delta)} 钻</> : row.delta === 0 ? '积分无变动' : <>{row.delta > 0 ? '+' : ''}<PointsIconLabel points={row.delta} />{wallet === 'redemptions' && ' 积分'}</>}
           </strong>
+          {row.remainingPoints !== undefined && <p className="mt-1 text-xs tabular-nums text-white/55">变动后余额 {row.remainingPoints.toLocaleString('zh-CN')} 积分</p>}
           {row.pockets && <div className="mt-1 flex flex-col text-xs text-white/55">
             {row.pockets.ordinary !== 0 && <span>普通 {signedDiamonds(row.pockets.ordinary)} 钻</span>}
             {row.pockets.vip !== 0 && <span>VIP {signedDiamonds(row.pockets.vip)} 钻</span>}
@@ -106,9 +102,9 @@ export default function AccountLedger({ copy }: { copy: (value: string) => void 
       </button>
     </div>
     {!showHistory && <div role="group" aria-label="交易筛选" className="flex flex-wrap items-center gap-2">
-      {filters.filter(item => !isDiamonds || (item.key !== 'pending' && item.key !== 'success')).map(item =>
+      {filters.map(item =>
         <button type="button" key={item.key} aria-pressed={filter === item.key} onClick={() => setFilter(item.key)}
-          className={'rounded-full border px-3 py-1.5 text-xs font-medium ' + (filter === item.key ? 'border-cyan-200/28 bg-cyan-300/[0.14] text-cyan-50' : 'border-white/10 text-white/60 hover:text-white')}>{item.label}</button>)}
+          className={'rounded-full border px-3 py-1.5 text-xs font-medium ' + (filter === item.key ? 'border-cyan-200/28 bg-cyan-300/[0.14] text-cyan-50' : 'border-white/10 text-white/60 hover:text-white')}>{!isDiamonds && item.key !== 'all' ? (item.key === 'income' ? '积分入账' : '积分消耗') : item.label}</button>)}
     </div>}
     <LedgerRows key={showHistory ? 'redemptions' : wallet + filter} wallet={showHistory ? 'redemptions' : wallet} filter={showHistory ? 'all' : filter} copy={copy} />
     <Link href="/profile/recharge" className="inline-block text-sm text-cyan-200">前往充值中心 →</Link>

@@ -5,6 +5,10 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { quoteDiamonds, dispatchPrice, formatDiamonds } from "@/lib/diamondWallet";
+import DispatchImageField, { DispatchThumbnails } from "@/components/DispatchImageField";
+import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_SOURCE_BYTES, MAX_DISPATCH_ATTACHMENT_BYTES, DISPATCH_SOURCE_FOLDER, DISPATCH_ATTACHMENT_FOLDER } from "@/lib/dispatchPublishImages";
+import { VipShield } from "@/components/VipAvatarBadge";
+import OrderNumber from "@/components/OrderNumber";
 import DiamondIcon from "@/components/DiamondIcon";
 import DispatchAfterSaleDialog from "@/components/DispatchAfterSaleDialog";
 import Navbar from "@/components/Navbar";
@@ -51,7 +55,7 @@ function MaterialPicker({ value, customMaterial, onSelect, onCustomChange }: {
       setOpen(false);
     }
   }}>
-    <label htmlFor="dispatch-material" className="mb-1.5 block text-xs font-medium text-white/60">手机壳材质</label>
+    <label htmlFor="dispatch-material" className="mb-1.5 block text-xs font-medium text-white/60">手机壳材质 <span className="text-rose-200">必填</span></label>
     <button ref={trigger} id="dispatch-material" type="button" aria-expanded={open} aria-controls={open ? "dispatch-material-options" : undefined}
       onClick={() => setOpen(!open)}
       className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-white/15 bg-white/[.035] px-3 py-2 text-sm hover:border-white/30 focus-visible:outline-violet-300 aria-expanded:border-violet-300/45">
@@ -97,6 +101,7 @@ type DispatchOrder = {
   orderNumber: string;
   title: string;
   sourceImageUrl: string;
+  sourceImageUrls?: string[] | null;
   material: string;
   customMaterial: string | null;
   hollow: boolean;
@@ -117,7 +122,6 @@ type DispatchOrder = {
 };
 
 const MAX_ATTACHMENTS = 3;
-const MAX_ATTACHMENT_SIZE = 8 * 1024 * 1024;
 function formatDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "刚刚提交";
@@ -132,24 +136,58 @@ function statusClass(status: string) {
   return "border-white/12 bg-white/[0.045] text-white/64";
 }
 
-function Icon({ name }: { name: "upload" | "image" | "plus" | "download" | "clock" | "copy" }) {
+function Icon({ name }: { name: "upload" | "image" | "plus" | "download" | "clock" }) {
   const paths = {
     upload: <><path d="M12 16V4m0 0L7 9m5-5 5 5" /><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" /></>,
     image: <><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>,
     plus: <path d="M12 5v14m-7-7h14" />,
     download: <><path d="M12 3v12m0 0 5-5m-5 5-5-5" /><path d="M4 17v3h16v-3" /></>,
     clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7v5l3 2" /></>,
-    copy: <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3" /></>,
   };
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">{paths[name]}</svg>;
 }
 
-function OrderNumber({ orderNumber, onCopy }: { orderNumber: string; onCopy: (orderNumber: string) => void }) {
-  return <span className="inline-flex max-w-full items-center gap-2 text-[11px]">
-    <span className="shrink-0 text-white/42">订单号：</span>
-    <span className="truncate font-mono font-medium text-white/76">{orderNumber}</span>
-    <button type="button" title="复制订单号" aria-label={`复制订单号 ${orderNumber}`} onClick={(event) => { event.stopPropagation(); onCopy(orderNumber); }} className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-white/42 transition hover:bg-white/[0.08] hover:text-white/90"><Icon name="copy" /></button>
-  </span>;
+function DeliveryTimeBadge({ hours }: { hours: number }) {
+  const tier = hours === 3 ? { name: "特急", color: "border-rose-300/40 bg-rose-400/18 text-rose-100" }
+    : hours === 9 ? { name: "加急", color: "border-amber-300/40 bg-amber-400/16 text-amber-100" }
+    : { name: "标准", color: "border-sky-300/30 bg-sky-400/12 text-sky-100" };
+  return <span className={`inline-flex items-center whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-semibold ${tier.color}`} title={`${hours} 小时内交付`}>{tier.name} · {hours} 小时</span>;
+}
+
+function OrderImage({ url, label, onView, onDownload }: {
+  url: string; label: string; onView: (url: string, label: string) => void; onDownload: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const buttonClass = "inline-flex min-h-10 min-w-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-2 text-xs font-medium text-white hover:bg-white/15 focus-visible:outline-cyan-300 sm:px-3";
+  return <figure aria-label={label} className="min-w-0">
+    <div className="group relative grid aspect-square max-h-[36vh] w-full place-items-center overflow-hidden rounded-xl border border-white/10 bg-black/25 sm:aspect-[4/3]">
+      <Image src={url} alt={label} fill unoptimized sizes="(max-width: 640px) 75vw, 480px" className="object-contain" />
+      <div role="group" aria-label={label + "操作"} className="relative flex items-center rounded-full border border-white/20 bg-black/75 p-0.5 backdrop-blur-md transition-opacity [@media(hover:hover)]:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+        <button type="button" title={"查看" + label} aria-label={"查看" + label} className={buttonClass} onClick={() => onView(url, label)}><Icon name="image" /><span className="hidden sm:inline">查看</span></button>
+        <span aria-hidden="true" className="h-4 w-px bg-white/25" />
+        <button type="button" disabled={busy} title={"下载" + label} aria-label={"下载" + label} className={buttonClass + " disabled:opacity-50"} onClick={async () => {
+          setBusy(true);
+          try { await onDownload(); } finally { setBusy(false); }
+        }}><Icon name="download" /><span className="hidden sm:inline">{busy ? "准备中" : "下载"}</span></button>
+      </div>
+    </div>
+    <figcaption className="mt-1 px-1 text-[11px] text-white/65">{label}</figcaption>
+  </figure>;
+}
+
+function ImagePreview({ image, close }: { image: { url: string; title: string }; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  return <dialog ref={dialog} aria-label={image.title + "预览"} onCancel={event => { event.preventDefault(); close(); }}
+    className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none bg-black/90 p-4 text-white backdrop:bg-black/50"
+    onClick={event => { if (event.target === event.currentTarget) close(); }}>
+    <button type="button" aria-label="关闭图片预览" onClick={close} className="absolute right-4 top-4 z-10 grid h-11 w-11 place-items-center rounded-full border border-white/20 bg-black/65 text-2xl text-white">×</button>
+    <Image src={image.url} alt={image.title} width={1600} height={1600} unoptimized className="pointer-events-none h-full w-full object-contain" />
+  </dialog>;
 }
 
 function DispatchStatusBadge({ status, afterSale = false, revisionAwaitingReview }: { status: string; afterSale?: boolean; revisionAwaitingReview?: boolean }) {
@@ -182,8 +220,9 @@ function DispatchPageContent() {
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [deliveryOrderId, setDeliveryOrderId] = useState<string | null>(null);
   const [comparisonSelection, setComparisonSelection] = useState<{orderId: string; version: number} | null>(null);
-  const [sourceImagePreviewOpen, setSourceImagePreviewOpen] = useState(false);
-  const [sourceImageDownloading, setSourceImageDownloading] = useState(false);
+  const [imagePreview, setImagePreview] = useState<{ url: string; title: string } | null>(null);
+  const [sourceSelection, setSourceSelection] = useState<{ orderId: string; url: string } | null>(null);
+  const openImagePreview = (url: string, title: string) => setImagePreview({ url, title });
   const [claimingOrderId, setClaimingOrderId] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const serverClockOffsetRef = useRef(0);
@@ -194,8 +233,7 @@ function DispatchPageContent() {
   const [sendingDelivery, setSendingDelivery] = useState(false);
   const [form, setForm] = useState({
     title: "",
-    sourceImageUrl: "",
-    sourceImageName: "",
+
     material: "",
     customMaterial: "",
     hollow: false,
@@ -203,11 +241,15 @@ function DispatchPageContent() {
     note: "",
     deliveryHours: 24,
   });
-  const quote = quoteDiamonds(dispatchPrice(form.deliveryHours), user?.ordinaryCents || 0, user?.vipCents || 0, true);
+  const listPrice = dispatchPrice(form.deliveryHours);
+  const quote = quoteDiamonds(listPrice, user?.ordinaryCents || 0, user?.vipCents || 0, true);
+  const savings = listPrice - quote.payable;
+  const paymentLabel = `确认发布，实付 ${formatDiamonds(quote.payable)} 钻`;
+  const discountHint = `VIP 九折 · 原价 ${formatDiamonds(listPrice)} 钻，省 ${formatDiamonds(savings)} 钻`;
+
   const requestId = useRef("");
-  const mainImageRef = useRef<HTMLInputElement | null>(null);
-  const hollowFileRef = useRef<HTMLInputElement | null>(null);
-  const noteFileRef = useRef<HTMLInputElement | null>(null);
+  const [mainImages, setMainImages] = useState<DispatchAttachment[]>([]);
+  const uploadInFlight = useRef(false);
   const selectedOrder = orders.find((order) => order.id === selectedOrderId) || null;
   const linkedOrder = searchParams.get("order");
   const linkedChat = searchParams.get("chat") === "1";
@@ -222,6 +264,9 @@ function DispatchPageContent() {
   const earlierVersions = selectedOrder?.deliveryVersions?.slice(0, -1) ?? [];
   const previousVersionIndex = selectedOrder && comparisonSelection?.orderId === selectedOrder.id ? comparisonSelection.version : -1;
   const previousImage = earlierVersions[previousVersionIndex]?.comparisonImageUrl;
+  const sourceImages = selectedOrder ? [...new Set([selectedOrder.sourceImageUrl, ...(selectedOrder.sourceImageUrls ?? [])])] : [];
+  const sourceIndex = sourceSelection?.orderId === selectedOrder?.id && sourceSelection ? Math.max(0, sourceImages.indexOf(sourceSelection.url)) : 0;
+  const sourceLabel = sourceImages.length > 1 ? `需求原图 ${sourceIndex + 1}` : "需求原图";
   const previousTitle = previousVersionIndex === 0 ? "首版交付" : `第 ${previousVersionIndex} 次修改`;
   const inheritedImage = Boolean(selectedOrder?.comparisonImageUrl && earlierVersions.at(-1)?.comparisonImageUrl === selectedOrder.comparisonImageUrl);
   const selectedOrderIsMine = selectedOrder?.userId === user?.id;
@@ -238,16 +283,16 @@ function DispatchPageContent() {
     }
   };
 
-  const downloadSourceImage = async (order: DispatchOrder) => {
-    if (!order.sourceImageUrl.startsWith("http")) {
+  const downloadOrderImage = async (rawUrl: string, fileStem: string) => {
+    const resolved = URL.parse(rawUrl, window.location.href);
+    if (!resolved || !["http:", "https:"].includes(resolved.protocol)) {
       showToast("当前图片链接暂不支持下载", "error");
       return;
     }
-    const extension = new URL(order.sourceImageUrl).pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase() || "jpg";
-    const fileName = `dispatch-${order.orderNumber || "order"}-reference.${extension}`;
-    setSourceImageDownloading(true);
+    const extension = resolved.pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase() || "jpg";
+    const fileName = fileStem + "." + extension;
     try {
-      const signedResponse = await fetch(`/api/image/download-url?url=${encodeURIComponent(order.sourceImageUrl)}&filename=${encodeURIComponent(fileName)}`, { credentials: "include" });
+      const signedResponse = await fetch(`/api/image/download-url?url=${encodeURIComponent(resolved.href)}&filename=${encodeURIComponent(fileName)}`, { credentials: "include" });
       const signedResult = signedResponse.ok ? await signedResponse.json().catch(() => null) as { success?: boolean; data?: { downloadUrl?: string } } | null : null;
       if (signedResult?.success && signedResult.data?.downloadUrl) {
         const link = document.createElement("a");
@@ -260,7 +305,7 @@ function DispatchPageContent() {
         return;
       }
 
-      const response = await fetch(`/api/image/download?url=${encodeURIComponent(order.sourceImageUrl)}&filename=${encodeURIComponent(fileName)}`, { credentials: "include" });
+      const response = await fetch(`/api/image/download?url=${encodeURIComponent(resolved.href)}&filename=${encodeURIComponent(fileName)}`, { credentials: "include" });
       if (!response.ok) throw new Error(`下载失败: ${response.status}`);
       const blobUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
@@ -273,8 +318,6 @@ function DispatchPageContent() {
       showToast("下载已开始", "success");
     } catch {
       showToast("下载失败，请重试", "error");
-    } finally {
-      setSourceImageDownloading(false);
     }
   };
 
@@ -345,13 +388,13 @@ function DispatchPageContent() {
   }, []);
 
   useEffect(() => {
-    if (!selectedOrderId || revisionFor || sourceImagePreviewOpen) return;
+    if (!selectedOrderId || revisionFor || imagePreview) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setSelectedOrderId(null);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [selectedOrderId, revisionFor, sourceImagePreviewOpen]);
+  }, [selectedOrderId, revisionFor, imagePreview]);
 
   useEffect(() => {
     if (!deliveryOrderId || busyOrderId === deliveryOrderId) return;
@@ -363,34 +406,21 @@ function DispatchPageContent() {
   }, [busyOrderId, deliveryOrderId]);
 
   useEffect(() => {
-    if (!sourceImagePreviewOpen) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSourceImagePreviewOpen(false);
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [sourceImagePreviewOpen]);
-
-  useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const imageUrl = params.get("image");
     if (!imageUrl) return;
-    setForm((current) => ({
-      ...current,
-      sourceImageUrl: imageUrl,
-      sourceImageName: params.get("name") || "图库素材",
-    }));
+    setMainImages([{ url: imageUrl, name: params.get("name") || "图库素材", size: 0 }]);
     setPublishOpen(true);
   }, []);
 
   useEffect(() => {
-    if (!publishOpen) return;
+    if (!publishOpen || imagePreview) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !submitting && !uploading) setPublishOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [publishOpen, submitting, uploading]);
+  }, [publishOpen, submitting, uploading, imagePreview]);
 
   const uploadImage = async (file: File, folder: string) => {
     const body = new FormData();
@@ -404,55 +434,37 @@ function DispatchPageContent() {
     return { name: file.name, url: result.data.url, size: file.size } satisfies DispatchAttachment;
   };
 
-  const uploadImageGroup = async (event: ChangeEvent<HTMLInputElement>, group: "hollow" | "note") => {
-    const files = Array.from(event.target.files || []);
-    event.target.value = "";
-    if (!files.length) return;
-    const current = group === "hollow" ? hollowAttachments : noteAttachments;
-    if (current.length + files.length > MAX_ATTACHMENTS) {
-      showToast(`每处最多上传 ${MAX_ATTACHMENTS} 个附件`, "info");
-      return;
+  const uploadImageGroup = async (files: File[], group: "main" | "hollow" | "note") => {
+    if (!files.length || uploadInFlight.current || submitting) return;
+    const main = group === "main";
+    const limit = main ? MAX_DISPATCH_SOURCE_IMAGES : MAX_ATTACHMENTS;
+    const items = main ? mainImages : group === "hollow" ? hollowAttachments : noteAttachments;
+    if (items.length + files.length > limit) return showToast(`最多上传 ${limit} 张${main ? "主图" : "附图"}`, "info");
+    const maxSize = main ? MAX_DISPATCH_SOURCE_BYTES : MAX_DISPATCH_ATTACHMENT_BYTES;
+    if (files.some(file => !file.type.startsWith("image/") || !file.size || file.size > maxSize)) {
+      return showToast(`请选择 ${maxSize / 1024 / 1024} MB 内的图片`, "error");
     }
-    const invalid = files.find((file) => !file.type.startsWith("image/") || file.size > MAX_ATTACHMENT_SIZE);
-    if (invalid) {
-      showToast("附件仅支持 8MB 内图片", "error");
-      return;
-    }
+    uploadInFlight.current = true;
     setUploading(true);
     try {
-      const uploaded = await Promise.all(files.map((file) => uploadImage(file, "dispatch-attachments")));
-      if (group === "hollow") setHollowAttachments((items) => [...items, ...uploaded]);
-      else setNoteAttachments((items) => [...items, ...uploaded]);
-      showToast("附件已上传", "success");
-    } catch (error) {
-      showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "附件上传失败，请重试"), "error");
+      const results = await Promise.allSettled(files.map(file => uploadImage(file, main ? DISPATCH_SOURCE_FOLDER : DISPATCH_ATTACHMENT_FOLDER)));
+      const uploaded = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+      const setItems = main ? setMainImages : group === "hollow" ? setHollowAttachments : setNoteAttachments;
+      setItems(current => [...current, ...uploaded]);
+      const failed = results.length - uploaded.length;
+      if (failed) showToast(`已上传 ${uploaded.length} 张，${failed} 张失败，请重新选择失败的图片`, "error");
     } finally {
-      setUploading(false);
-    }
-  };
-
-  const uploadMainImage = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    if (!file.type.startsWith("image/") || file.size > 15 * 1024 * 1024) {
-      showToast("主图仅支持 15MB 内图片", "error");
-      return;
-    }
-    setUploading(true);
-    try {
-      const uploaded = await uploadImage(file, "dispatch-reference");
-      setForm((current) => ({ ...current, sourceImageUrl: uploaded.url, sourceImageName: file.name }));
-      showToast("主图已上传", "success");
-    } catch (error) {
-      showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "主图上传失败，请重试"), "error");
-    } finally {
+      uploadInFlight.current = false;
       setUploading(false);
     }
   };
 
   const submitOrder = async () => {
-    if (!form.sourceImageUrl) return showToast("请先上传彩绘主图", "error");
+    if (form.title.trim().length < 2) return showToast("请填写至少两个字的彩绘图案名称", "error");
+    if (!mainImages.length) return showToast("请先上传彩绘主图", "error");
+    if (!form.material) return showToast("请选择手机壳材质", "error");
+    if (form.material === "自定义" && !form.customMaterial.trim()) return showToast("请填写自定义材质", "error");
+    if (form.hollow && !form.hollowDetails.trim()) return showToast("请填写需要镂空的位置", "error");
     if (!quote.affordable) return showToast("钻石余额不足，请前往充值中心", "error");
     if (!requestId.current) requestId.current = crypto.randomUUID();
     setSubmitting(true);
@@ -464,12 +476,12 @@ function DispatchPageContent() {
         body: JSON.stringify({
           expectedCents: quote.payable, requestId: requestId.current,
           title: form.title,
-          sourceImageUrl: form.sourceImageUrl,
+          sourceImageUrls: mainImages.map(file => file.url),
           material: form.material,
           customMaterial: form.customMaterial,
           hollow: form.hollow,
-          hollowDetails: form.hollowDetails,
-          hollowAttachments,
+          hollowDetails: form.hollow ? form.hollowDetails : "",
+          hollowAttachments: form.hollow ? hollowAttachments : [],
           note: form.note,
           noteAttachments,
           deliveryHours: form.deliveryHours,
@@ -479,7 +491,8 @@ function DispatchPageContent() {
       if (!response.ok || !result.success) { await refreshUser(); throw new Error(result.message || "提交失败"); }
       requestId.current = "";
       await refreshUser();
-      setForm({ title: "", sourceImageUrl: "", sourceImageName: "", material: "", customMaterial: "", hollow: false, hollowDetails: "", note: "", deliveryHours: 24 });
+      setMainImages([]);
+      setForm({ title: "", material: "", customMaterial: "", hollow: false, hollowDetails: "", note: "", deliveryHours: 24 });
       setHollowAttachments([]);
       setNoteAttachments([]);
       refreshOrders();
@@ -748,7 +761,7 @@ function DispatchPageContent() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/62">要求 {order.deliveryHours} 小时内交付</span></div></div>
+                    <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<DeliveryTimeBadge hours={order.deliveryHours} /></div></div>
                     <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} revisionAwaitingReview={order.revisionAwaitingReview} afterSale={!!(order.hasAfterSale || unreadByOrder[order.id])} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
                   <p className={`mt-2 truncate text-[11px] text-white/50 ${view === "accepted" && (order.hasAfterSale || order.status === "in_progress") ? "pr-20" : ""}`}>{isAdmin && <span className="mr-2" title={order.buyerName || order.userId}>下单用户 · {order.buyerName || order.userId}</span>}{order.confirmedAt ? `收货于 ${formatDate(order.confirmedAt)}` : order.deliveredAt ? `交付于 ${formatDate(order.deliveredAt)}` : `发布于 ${formatDate(order.createdAt)}`}</p>
@@ -796,10 +809,10 @@ function DispatchPageContent() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/62">要求 {order.deliveryHours} 小时内交付</span></div></div>
+                    <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<DeliveryTimeBadge hours={order.deliveryHours} /></div></div>
                     <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
-                  <div className="mt-1.5 flex flex-col items-start gap-0.5 text-[11px]"><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">{isAdmin && <span className="mr-2">下单用户 · {order.buyerName || order.userId}</span>}发布于 {formatDate(order.createdAt)}</span></div>
+                  <div className={`mt-1.5 flex min-w-0 flex-col items-start gap-0.5 text-[11px] ${order.status === "pending_assignment" && order.userId !== user.id ? "pr-[5.25rem]" : ""}`}><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">{isAdmin && <span className="mr-2">下单用户 · {order.buyerName || order.userId}</span>}发布于 {formatDate(order.createdAt)}</span></div>
                   {order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : order.designerName ? <p className="mt-2 text-xs text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : null}
                 </div>
               </div>
@@ -827,20 +840,19 @@ function DispatchPageContent() {
               </select>
             </label>}
             <div className={compareImages ? "grid grid-cols-2 gap-2 sm:gap-3" : "grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(290px,0.9fr)]"}>
-              <div className="group relative w-full aspect-square max-h-[36vh] overflow-hidden sm:aspect-[4/3] rounded-xl border border-white/[0.09] bg-black/25">
-                <Image src={previousImage || selectedOrder.sourceImageUrl} alt={`${selectedOrder.title}${previousImage ? previousTitle : "主图"}`} fill unoptimized sizes="(max-width: 1024px) 100vw, 58vw" className="object-contain" />
-                <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white/75">{previousImage ? previousTitle : "需求原图"}</span>
-                {previousImage ? <a href={previousImage} target="_blank" rel="noreferrer" className="absolute inset-0" aria-label={`打开${previousTitle}`}/> : <div className="absolute right-1.5 top-1.5 flex items-center gap-0.5 rounded-full border border-white/15 bg-black/65 p-1 opacity-90 shadow-lg backdrop-blur-md transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
-                  <button type="button" title="查看主图" aria-label="查看主图" onClick={() => setSourceImagePreviewOpen(true)} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-1.5 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 sm:px-3.5"><Icon name="image" /><span className="hidden sm:inline">查看</span></button>
-                  <span aria-hidden="true" className="h-5 w-px bg-white/20" />
-                  <button type="button" title="下载主图" aria-label={sourceImageDownloading ? "正在准备下载主图" : "下载主图"} disabled={sourceImageDownloading} onClick={() => void downloadSourceImage(selectedOrder)} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-1.5 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 disabled:opacity-50 sm:px-3.5"><Icon name="download" /><span className="hidden sm:inline">{sourceImageDownloading ? "准备中…" : "下载"}</span></button>
+              <div className="min-w-0">
+                <OrderImage url={previousImage || sourceImages[sourceIndex]} label={previousImage ? previousTitle : sourceLabel} onView={openImagePreview}
+                  onDownload={() => downloadOrderImage(previousImage || sourceImages[sourceIndex], `dispatch-${selectedOrder.orderNumber}-${previousImage ? "version-" + (previousVersionIndex + 1) : "reference-" + (sourceIndex + 1)}`)} />
+                {!previousImage && sourceImages.length > 1 && <div role="group" aria-label="选择需求原图" className="mt-2 flex flex-wrap gap-1.5">
+                  {sourceImages.map((url, index) => <button key={url} type="button" aria-label={`切换到需求原图 ${index + 1}`} aria-pressed={sourceIndex === index}
+                    onClick={() => setSourceSelection({ orderId: selectedOrder.id, url })} className={`relative h-10 w-10 overflow-hidden rounded-md border-2 ${sourceIndex === index ? "border-cyan-200" : "border-white/15"}`}>
+                    <Image src={url} alt="" fill unoptimized sizes="40px" className="object-cover" />
+                  </button>)}
                 </div>}
               </div>
-
-              {compareImages && selectedOrder.comparisonImageUrl ? <a href={selectedOrder.comparisonImageUrl} target="_blank" rel="noreferrer" className="group relative block w-full aspect-square max-h-[36vh] overflow-hidden sm:aspect-[4/3] rounded-xl border border-white/[0.09] bg-black/25" aria-label="打开交付效果图">
-                <Image src={selectedOrder.comparisonImageUrl} alt={`${selectedOrder.title}交付效果图`} fill unoptimized sizes="(max-width: 640px) 50vw, 800px" className="object-contain" />
-                <span className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white/75">{inheritedImage ? "沿用上一版效果图" : selectedOrder.revisionCount ? `第 ${selectedOrder.revisionCount} 次修改` : "交付效果"}</span>
-              </a> : null}
+              {compareImages && selectedOrder.comparisonImageUrl && <OrderImage url={selectedOrder.comparisonImageUrl}
+                label={inheritedImage ? "沿用上一版效果图" : selectedOrder.revisionCount ? `第 ${selectedOrder.revisionCount} 次修改效果图` : "交付效果图"}
+                onView={openImagePreview} onDownload={() => downloadOrderImage(selectedOrder.comparisonImageUrl!, `dispatch-${selectedOrder.orderNumber}-delivery`)} />}
 
               <details open={reviewDelivery ? undefined : true} className={compareImages ? "col-span-2 min-w-0" : "min-w-0"}>
                 <summary className="cursor-pointer py-2 text-xs font-medium text-white/65">需求与订单信息</summary>
@@ -849,15 +861,15 @@ function DispatchPageContent() {
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3">
                   {isAdmin && <div><p className="text-[10px] text-white/38">下单用户</p><p className="mt-1 break-all text-sm text-white/82">{selectedOrder.buyerName || selectedOrder.userId}</p></div>}
                   <div><p className="text-[10px] text-white/38">手机壳材质</p><p className="mt-1 truncate text-sm font-medium text-white/82">{selectedOrder.material === "自定义" ? selectedOrder.customMaterial : selectedOrder.material}</p></div>
-                  <div><p className="text-[10px] text-white/38">期望交付</p><p className="mt-1 text-sm font-medium text-white/82">{selectedOrder.deliveryHours} 小时内</p></div>
+                  <div><p className="text-[10px] text-white/38">期望交付</p><div className="mt-1"><DeliveryTimeBadge hours={selectedOrder.deliveryHours} /></div></div>
                   {selectedOrder.status === "pending_assignment" ? <div><p className="text-[10px] text-white/38">已等待</p><p className="mt-1 text-sm font-medium text-amber-100">{formatDispatchWaitTime(selectedOrder.createdAt, clockNow)}</p></div> : null}
                   <div><p className="text-[10px] text-white/38">接单设计师</p><div className="mt-1 inline-flex max-w-full items-center gap-2 rounded-lg border border-white/[0.09] bg-black/20 px-2.5 py-1.5">{selectedOrder.designerName && <span className="shrink-0 rounded-md border border-purple-300/20 bg-purple-400/[0.12] px-1.5 py-0.5 text-[10px] font-medium text-purple-100/85">账号</span>}<p className="truncate text-sm font-medium text-white/82">{getDispatchDesignerName(selectedOrder.designerName)}</p></div></div>
                   {selectedOrder.hollow ? <div><p className="text-[10px] text-white/38">工艺</p><p className="mt-1 text-sm font-medium text-white/82">需要镂空</p></div> : null}
                 </div>
 
-                {selectedOrder.hollow ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">镂空位置</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.hollowDetails || "已勾选镂空"}</p>{selectedOrder.hollowAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2">{selectedOrder.hollowAttachments.map((file) => <a key={file.url} href={file.url} target="_blank" rel="noreferrer" className="rounded-lg border border-white/10 px-2 py-1 text-[11px] text-white/58 transition hover:bg-white/[0.06]">查看附件 · {file.name}</a>)}</div> : null}</div> : null}
+                {selectedOrder.hollow ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">镂空位置</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.hollowDetails || "已勾选镂空"}</p>{selectedOrder.hollowAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.hollowAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}
 
-                {(selectedOrder.note || selectedOrder.noteAttachments?.length) ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">需求备注</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.note}</p>{selectedOrder.noteAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2">{selectedOrder.noteAttachments.map((file) => <a key={file.url} href={file.url} target="_blank" rel="noreferrer" className="rounded-lg border border-white/10 px-2 py-1 text-[11px] text-white/58 transition hover:bg-white/[0.06]">查看附件 · {file.name}</a>)}</div> : null}</div> : null}
+                {(selectedOrder.note || selectedOrder.noteAttachments?.length) ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">需求备注</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.note}</p>{selectedOrder.noteAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.noteAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}
                 </div>
               </details>
             </div>
@@ -900,10 +912,7 @@ function DispatchPageContent() {
           </section>
         </div> : null}
 
-        {sourceImagePreviewOpen && selectedOrder ? <div role="dialog" aria-modal="true" aria-label="需求主图预览" className="fixed inset-0 z-[180] flex items-center justify-center bg-black/90 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setSourceImagePreviewOpen(false); }}>
-          <button type="button" aria-label="关闭主图预览" onClick={() => setSourceImagePreviewOpen(false)} className="absolute right-4 top-4 z-10 grid h-10 w-10 place-items-center rounded-full border border-white/15 bg-black/45 text-xl text-white/75 hover:bg-white/10">×</button>
-          <div className="relative h-[88vh] w-[94vw] max-w-6xl"><Image src={selectedOrder.sourceImageUrl} alt={`${selectedOrder.title}主图大图`} fill unoptimized sizes="94vw" className="object-contain" /></div>
-        </div> : null}
+        {imagePreview && <ImagePreview image={imagePreview} close={() => setImagePreview(null)} />}
 
         {publishOpen ? <div className="fixed inset-0 z-[170] flex items-center justify-center bg-black/72 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget && !submitting && !uploading) setPublishOpen(false); }}>
           <section role="dialog" aria-modal="true" aria-labelledby="dispatch-publish-title" aria-label="发布手机壳彩绘需求" className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-[22px] border border-white/15 bg-[#0d141e] text-white shadow-2xl">
@@ -915,18 +924,15 @@ function DispatchPageContent() {
             <div className="min-h-0 overflow-y-auto px-5 py-4 sm:px-6">
               <div className="space-y-4">
                 <label className="block">
-                  <span className="mb-1.5 block text-xs font-medium text-white/60">彩绘图案名称</span>
-                  <input value={form.title} onChange={(event) => setForm((value) => ({ ...value, title: event.target.value }))} maxLength={100} placeholder="例如：海浪蓝鲸" className="zaomeng-input w-full rounded-xl px-3 py-2.5 text-sm" />
+                  <span className="mb-1.5 block text-xs font-medium text-white/60">彩绘图案名称 <span className="text-rose-200">必填</span></span>
+                  <input required minLength={2} value={form.title} onChange={(event) => setForm((value) => ({ ...value, title: event.target.value }))} maxLength={100} placeholder="例如：海浪蓝鲸" className="zaomeng-input w-full rounded-xl px-3 py-2.5 text-sm" />
                 </label>
 
                 <div>
-                  <div className="mb-1.5 flex items-center justify-between"><span className="text-xs font-medium text-white/60">彩绘主图 <span className="text-rose-200">必填</span></span><span className="text-[11px] text-white/32">JPG / PNG / WebP，15MB 内</span></div>
-                  {form.sourceImageUrl ? <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-black/15 p-2">
-                    <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg"><Image src={form.sourceImageUrl} alt="彩绘主图预览" fill unoptimized sizes="64px" className="object-cover" /></div>
-                    <span className="min-w-0 flex-1 truncate text-xs text-white/70">{form.sourceImageName || "已上传主图"}</span>
-                    <button type="button" onClick={() => setForm((value) => ({ ...value, sourceImageUrl: "", sourceImageName: "" }))} className="zaomeng-ghost-button rounded-full px-3 py-1.5 text-xs">移除</button>
-                  </div> : <button type="button" onClick={() => mainImageRef.current?.click()} disabled={uploading} className="flex min-h-20 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-white/16 bg-white/[0.025] text-white/42 transition hover:border-cyan-200/30 hover:bg-white/[0.04] hover:text-white/70 disabled:opacity-50"><Icon name="image" /><span className="text-sm">{uploading ? "正在上传…" : "上传彩绘主图"}</span></button>}
-                  <input ref={mainImageRef} type="file" accept="image/*" className="hidden" onChange={uploadMainImage} />
+                  <div className="mb-1.5 flex items-center justify-between"><span className="text-xs font-medium text-white/60">彩绘主图 <span className="text-rose-200">必填</span></span><span className="text-[11px] text-white/45">{mainImages.length}/{MAX_DISPATCH_SOURCE_IMAGES} 张 · 每张 15 MB 内</span></div>
+                  <DispatchImageField label="彩绘主图" files={mainImages} limit={MAX_DISPATCH_SOURCE_IMAGES} busy={uploading || submitting}
+                    onUpload={files => void uploadImageGroup(files, "main")} onPreview={openImagePreview}
+                    onRemove={index => setMainImages(items => items.filter((_, i) => i !== index))} />
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
@@ -943,32 +949,30 @@ function DispatchPageContent() {
                 <div className="border-t border-white/[0.08] pt-3">
                   <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-white/75"><input type="checkbox" checked={form.hollow} onChange={(event) => setForm((value) => ({ ...value, hollow: event.target.checked }))} className="h-4 w-4 accent-violet-400" /><span>镂空</span></label>
                   {form.hollow ? <div className="mt-3">
-                    <div className="relative">
-                      <textarea value={form.hollowDetails} onChange={(event) => setForm((value) => ({ ...value, hollowDetails: event.target.value }))} rows={2} maxLength={800} placeholder="填写需要镂空的位置，例如摄像头孔、按键位…" className="zaomeng-input w-full resize-y rounded-xl px-3 pb-11 pt-3 text-sm" />
-                      <div className="absolute bottom-2.5 right-2.5 flex items-center gap-2">
-                        <span className="text-[10px] text-white/28">{form.hollowDetails.length}/800</span>
-                        <button type="button" title="上传镂空位置参考图" aria-label="上传镂空位置参考图" disabled={uploading} onClick={() => hollowFileRef.current?.click()} className="grid h-8 w-8 place-items-center rounded-lg border border-white/10 bg-white/[0.06] text-white/56 transition hover:bg-white/[0.12] hover:text-white disabled:opacity-50"><Icon name="upload" /></button>
-                      </div>
-                      <input ref={hollowFileRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => void uploadImageGroup(event, "hollow")} />
-                    </div>
-                    {hollowAttachments.length ? <div className="mt-2 flex flex-wrap gap-2">{hollowAttachments.map((file, index) => <span key={file.url} className="inline-flex max-w-full items-center gap-2 rounded-lg border border-white/10 bg-black/15 px-2 py-1 text-[11px] text-white/55"><span className="max-w-40 truncate">{file.name}</span><button type="button" aria-label={`移除${file.name}`} onClick={() => setHollowAttachments((items) => items.filter((_, itemIndex) => itemIndex !== index))} className="text-white/40 hover:text-white">×</button></span>)}</div> : null}
+                    <DispatchImageField label="镂空位置参考图" files={hollowAttachments} limit={MAX_ATTACHMENTS} busy={uploading || submitting}
+                      onUpload={files => void uploadImageGroup(files, "hollow")} onPreview={openImagePreview}
+                      onRemove={index => setHollowAttachments(items => items.filter((_, i) => i !== index))} counter={`${form.hollowDetails.length}/800`}>
+                      <textarea aria-label="镂空位置" value={form.hollowDetails} onChange={event => setForm(value => ({ ...value, hollowDetails: event.target.value }))}
+                        rows={2} maxLength={800} placeholder="填写需要镂空的位置，例如摄像头孔、按键位…" className="block w-full resize-y bg-transparent text-sm outline-none placeholder:text-white/40" />
+                    </DispatchImageField>
                   </div> : null}
                 </div>
 
-                <label className="block"><span className="mb-1.5 block text-xs font-medium text-white/60">备注 <span className="font-normal text-white/30">（选填）</span></span>
-                  <div className="relative"><textarea value={form.note} onChange={(event) => setForm((value) => ({ ...value, note: event.target.value }))} rows={2} maxLength={2000} placeholder="补充绘制细节、颜色或其他要求…" className="zaomeng-input w-full resize-y rounded-xl px-3 pb-11 pt-3 text-sm" />
-                    <div className="absolute bottom-2.5 right-2.5 flex items-center gap-2"><span className="text-[10px] text-white/28">{form.note.length}/2000</span><button type="button" title="上传备注附件" aria-label="上传备注附件" disabled={uploading} onClick={() => noteFileRef.current?.click()} className="grid h-8 w-8 place-items-center rounded-lg border border-white/10 bg-white/[0.06] text-white/56 transition hover:bg-white/[0.12] hover:text-white disabled:opacity-50"><Icon name="upload" /></button></div>
-                    <input ref={noteFileRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => void uploadImageGroup(event, "note")} />
-                  </div>
-                  {noteAttachments.length ? <div className="mt-2 flex flex-wrap gap-2">{noteAttachments.map((file, index) => <span key={file.url} className="inline-flex max-w-full items-center gap-2 rounded-lg border border-white/10 bg-black/15 px-2 py-1 text-[11px] text-white/55"><span className="max-w-40 truncate">{file.name}</span><button type="button" aria-label={`移除${file.name}`} onClick={() => setNoteAttachments((items) => items.filter((_, itemIndex) => itemIndex !== index))} className="text-white/40 hover:text-white">×</button></span>)}</div> : null}
-                </label>
+                <div><label htmlFor="dispatch-note" className="mb-1.5 block text-xs font-medium text-white/60">备注 <span className="font-normal text-white/40">（选填）</span></label>
+                  <DispatchImageField label="备注附件" files={noteAttachments} limit={MAX_ATTACHMENTS} busy={uploading || submitting}
+                    onUpload={files => void uploadImageGroup(files, "note")} onPreview={openImagePreview}
+                    onRemove={index => setNoteAttachments(items => items.filter((_, i) => i !== index))} counter={`${form.note.length}/2000`}>
+                    <textarea id="dispatch-note" value={form.note} onChange={event => setForm(value => ({ ...value, note: event.target.value }))}
+                      rows={2} maxLength={2000} placeholder="补充绘制细节、颜色或其他要求…" className="block w-full resize-y bg-transparent text-sm outline-none placeholder:text-white/40" />
+                  </DispatchImageField>
+                </div>
               </div>
 
             </div>
 
             <div className="flex shrink-0 items-center justify-end gap-3 border-t border-white/[.08] bg-[#101923] px-5 py-3 sm:px-6">
               <button type="button" onClick={() => setPublishOpen(false)} disabled={submitting || uploading} className="zaomeng-ghost-button rounded-full px-4 py-2.5 text-sm disabled:opacity-40">取消</button>
-              <button type="button" onClick={() => void submitOrder()} disabled={submitting || uploading} title={`确认发布，实付 ${formatDiamonds(quote.payable)} 钻`} aria-label={`确认发布，实付 ${formatDiamonds(quote.payable)} 钻`} className="zaomeng-primary-button inline-flex min-w-24 items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold tabular-nums disabled:opacity-45">{submitting ? "提交中…" : <><DiamondIcon className="h-4 w-4" />{formatDiamonds(quote.payable)}</>}</button>
+              <button type="button" onClick={() => void submitOrder()} disabled={submitting || uploading} title={savings ? discountHint : paymentLabel} aria-label={savings ? `${paymentLabel}，${discountHint}` : paymentLabel} className="zaomeng-primary-button inline-flex min-w-24 items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold tabular-nums disabled:opacity-45">{submitting ? "提交中…" : <>{savings > 0 && <VipShield />}<DiamondIcon className="h-4 w-4" />{formatDiamonds(quote.payable)}</>}</button>
             </div>
           </section>
         </div> : null}

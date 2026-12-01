@@ -5,11 +5,12 @@ import { readDevPreviewUserById } from '@/lib/devPreviewUser';
 import { isLocalSupportPreviewRequest, listDevPreviewSupportTickets } from '@/lib/devPreviewSupportTickets';
 import { readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
 import { listPreviewDispatchOrders, previewDeliverySummaries } from '@/lib/localPreviewDispatchOrders';
-import { listDispatchChatNotifications } from '@/lib/dispatchAfterSale';
+import { getOrdersWithAfterSale, listDispatchChatNotifications } from '@/lib/dispatchAfterSale';
 import { supportTicketManager } from '@/storage/database/supportTicketManager';
 import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
 import type { SupportTicket } from '@/storage/database/shared/schema';
 
+import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
 import { formatDiamonds } from "@/lib/diamondWallet";
 import { renderedChatKeys, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
 import { createHash } from 'node:crypto';
@@ -31,12 +32,8 @@ type MarketNotificationSource = {
 };
 
 type DispatchNotificationSource = {
-  id?: string;
-  title?: string | null;
-  status?: string | null;
-  designerName?: string | null;
-  createdAt?: string | null;
-  updatedAt?: string | null;
+  id: string; orderNumber: string; userId: string; title: string; status: string;
+  designerName: string | null; createdAt: string; updatedAt: string | null;
 };
 
 function isDatabaseUnavailable(error: unknown) {
@@ -80,26 +77,28 @@ function dispatchTone(status: string): NotificationTone {
   return 'info';
 }
 
-function toDispatchNotification(order: DispatchNotificationSource): NotificationItem | null {
-  const id = String(order.id || '');
-  const status = String(order.status || '');
+function toDispatchNotification(order: DispatchNotificationSource, designer: boolean, afterSale: boolean, history?: { revisionAwaitingReview: boolean; revisionCount: number }): NotificationItem | null {
+  const { id, status } = order;
   if (!id || !status || status === 'pending_assignment') return null;
-  const label = dispatchStatusLabel(status);
-  const title = typeof order.title === 'string' && order.title.trim() ? order.title.trim() : '手机壳彩绘派单';
-  const designer = order.designerName ? `画师：${order.designerName}` : '';
-  const description = status === 'delivered'
-    ? `${title} 已提交交付，请确认收货${designer ? `，${designer}` : ''}`
-    : `${title} 当前${label}${designer ? `，${designer}` : ''}`;
+  const group = getDispatchGroup(status, afterSale, history?.revisionAwaitingReview);
+  if (designer && group === 'review') return null;
+  const title = order.title?.trim() || '手机壳彩绘派单';
+  const label = group === 'aftersale' ? '售后中' : dispatchStatusLabel(status);
+  const artist = order.designerName ? `画师：${order.designerName}` : '';
+  const actionLabel = designer
+    ? (group === 'aftersale' ? '处理修改需求' : status === 'in_progress' ? '交付作品' : undefined)
+    : (group === 'review' ? (history?.revisionAwaitingReview ? '确认修改稿' : '确认交付') : undefined);
+  const description = group === 'review'
+    ? `${title} 已提交交付，请确认收货${artist ? `，${artist}` : ''}`
+    : `${title} 当前${label}${artist ? `，${artist}` : ''}`;
+  const href = `/dispatch?view=${designer ? 'accepted' : 'mine'}&order=${encodeURIComponent(id)}`;
   return {
-    id: `dispatch-${id}`,
-    kind: 'dispatch',
-    title: `派单${label}`,
-    description,
-    href: '/dispatch?view=mine&order=' + encodeURIComponent(id),
-    status: label,
-    tone: dispatchTone(status),
-    createdAt: order.updatedAt || order.createdAt || null,
-    actionable: status === 'delivered',
+    id: `dispatch-${id}`, kind: 'dispatch', orderId: id, orderTitle: title,
+    title: designer ? (group === 'aftersale' ? '客户已提交修改需求' : status === 'completed' ? '客户已确认收货' : '接单待交付') : `派单${label}`,
+    description: designer ? title : description,
+    href: designer && group === 'aftersale' ? href + '&chat=1' : href,
+    status: label, tone: dispatchTone(status), createdAt: order.updatedAt || order.createdAt || null,
+    actionable: Boolean(actionLabel), actionLabel, deliveryVersion: history?.revisionCount,
   };
 }
 
@@ -138,7 +137,7 @@ function toMarketNotification(item: MarketNotificationSource): NotificationItem 
     status: label,
     tone: marketTone(status),
     createdAt: item.updatedAt || item.approvedAt || item.createdAt || null,
-    actionable: status === 'rejected',
+    actionable: false,
   };
 }
 
@@ -182,16 +181,25 @@ async function listUserMarketNotifications(request: NextRequest, userId: string)
   }
 }
 
-async function listUserDispatchNotifications(request: NextRequest, userId: string) {
+async function listUserDispatchNotifications(request: NextRequest, userId: string, designerName?: string) {
+  const designer = designerName !== undefined;
+  async function notifications<T extends DispatchNotificationSource>(rows: T[], preview: boolean,
+    summaries: (orders: T[]) => Promise<Map<string, { revisionAwaitingReview: boolean; revisionCount: number }>>) {
+    const orders = designer ? rows.filter(order => order.userId !== userId) : rows;
+    const delivered = orders.filter(order => order.status === 'delivered');
+    const [afterSale, histories] = await Promise.all([getOrdersWithAfterSale(delivered, preview), summaries(delivered)]);
+    return orders.map(order => toDispatchNotification(order, designer, afterSale.has(order.id), histories.get(order.id)))
+      .filter((item): item is NotificationItem => !!item);
+  }
   try {
-    return (await dispatchOrderManager.list({ userId, limit: 24, recentUpdates: true }))
-      .map(toDispatchNotification)
-      .filter((item): item is NotificationItem => Boolean(item));
+    const role = designer ? { designerUserId: userId, designerName } : { userId };
+    const orders = await dispatchOrderManager.list({ ...role, limit: 24, recentUpdates: true });
+    return await notifications(orders, false, rows => dispatchOrderManager.deliverySummaries(rows));
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
-    return ((await listPreviewDispatchOrders(userId, true)) || [])
-      .map(toDispatchNotification)
-      .filter((item): item is NotificationItem => Boolean(item));
+    const orders = designer ? await listPreviewDispatchOrders(undefined, true, { userId, username: designerName! })
+      : await listPreviewDispatchOrders(userId, true);
+    return notifications(orders || [], true, previewDeliverySummaries);
   }
 }
 
@@ -211,7 +219,7 @@ async function listDeliveryRevisionNotifications(request: NextRequest, userId: s
       version && row.deliveredAt ? [{ orderId: order.id, title: order.title, version, deliveredAt: row.deliveredAt }] : []));
   }
   return events.map(row => ({
-    id: `dispatch-delivery-${row.orderId}-${row.version}`, kind: 'dispatch', title: '画师已交付修改稿',
+    orderId: row.orderId, orderTitle: row.title, deliveryVersion: row.version, id: `dispatch-delivery-${row.orderId}-${row.version}`, kind: 'dispatch', title: '画师已交付修改稿',
     description: `${row.title} · 第 ${row.version} 次修改交付`, href: '/dispatch?view=mine&order=' + encodeURIComponent(row.orderId),
     createdAt: new Date(row.deliveredAt).toISOString(), tone: 'info',
   }));
@@ -239,7 +247,7 @@ async function getAdminMarketPendingNotification(request: NextRequest): Promise<
     description: `${pendingCount} 个素材等待审核`,
     href: '/market?tab=pending',
     status: '待审核',
-    tone: 'warning',
+    tone: 'warning', actionLabel: '审核素材',
     createdAt: null,
     actionable: true,
   };
@@ -262,7 +270,7 @@ async function getAdminSupportPendingNotification(request: NextRequest): Promise
     description: `${tickets.length >= 50 ? '50+' : tickets.length} 条反馈等待处理`,
     href: '/admin/generations?tab=support-tickets',
     status: '待处理',
-    tone: 'danger',
+    tone: 'warning', actionLabel: '处理反馈',
     createdAt: null,
     actionable: true,
   };
@@ -309,20 +317,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
     (async () => {
       const user = await actor;
       if (!user?.isDesigner && !user?.isAdmin) return [];
-      let orders;
-      try {
-        orders = await dispatchOrderManager.list({ designerUserId: user.id, designerName: user.username, recentUpdates: true, limit: 24 });
-      } catch (error) {
-        if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
-        orders = await listPreviewDispatchOrders(undefined, true, { userId: user.id, username: user.username }) || [];
-      }
-      return orders.filter(order => order.userId !== userId && order.status !== 'delivered').map(order => {
-        const item = toDispatchNotification(order);
-        if (!item) return null;
-        return { ...item, href: '/dispatch?view=accepted&order=' + encodeURIComponent(order.id),
-          title: order.status === 'completed' ? '客户已确认收货' : '接单待交付', description: order.title,
-          actionable: order.status === 'in_progress' };
-      }).filter((item): item is NonNullable<typeof item> => !!item);
+      return listUserDispatchNotifications(request, userId, user.username);
     })(),
     (async () => {
       if (!(await actor)?.isAdmin) return [];
@@ -339,13 +334,13 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
   const partial = sources.some(source => source.status === 'rejected');
   if (sources.every(source => source.status === 'rejected')) throw new Error('通知来源不可用');
   const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).slice(0, 24) : []));
-  // A revised order has its own delivery notification. Keep the latest version actionable in place of the generic delivery row.
-  const latestRevision = new Map<string, NotificationItem>();
-  for (const item of sorted) if (item.id.startsWith('dispatch-delivery-') && !latestRevision.has(item.href)) latestRevision.set(item.href, item);
+  const eventsById = new Map(sorted.map(item => [item.id, item]));
   const items = sorted.filter(item => {
-    const replacement = item.kind === 'dispatch' && item.status === '待确认' && latestRevision.get(item.href);
-    if (!replacement) return true;
-    replacement.actionable = true;
+    if (item.kind !== 'dispatch' || item.status !== '待确认' || !item.deliveryVersion) return true;
+    const currentDelivery = eventsById.get(`dispatch-delivery-${item.orderId}-${item.deliveryVersion}`);
+    if (!currentDelivery) return true;
+    currentDelivery.actionable = item.actionable;
+    currentDelivery.actionLabel = item.actionLabel;
     return false;
   });
   return { partial, items: items.map(withReceiptKey) };

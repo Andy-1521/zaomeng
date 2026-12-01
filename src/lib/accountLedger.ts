@@ -3,7 +3,7 @@ import { isRechargeTransaction, RECHARGE_EXCHANGE_RATE } from './recharge';
 
 export type LedgerWallet = 'diamonds' | 'points';
 export type LedgerTab = LedgerWallet | 'redemptions';
-export type LedgerFilter = 'all' | 'income' | 'expense' | 'pending' | 'success';
+export type LedgerFilter = 'all' | 'income' | 'expense';
 export type LedgerEntry = {
   id: string;
   reference: string | null;
@@ -14,6 +14,7 @@ export type LedgerEntry = {
   wallet: LedgerWallet;
   delta: number;
   orderPoints?: number;
+  remainingPoints?: number;
   vipSavingsCents?: number;
   pockets?: { ordinary: number; vip: number };
 };
@@ -23,7 +24,7 @@ export type DiamondRow = {
 };
 export type PointsRow = {
   id: string; order_number: string; tool_page: string; description: string;
-  actual_points: number; status: string; created_at: Date | string;
+  actual_points: number; remaining_points?: number; status: string; created_at: Date | string;
 };
 
 const diamondLabels: Record<string, string> = {
@@ -60,11 +61,15 @@ export function previewDiamondEntries(entries: DiamondRow[], orders: { id: strin
 }
 
 export function pointsEntry(row: PointsRow): LedgerEntry {
-  const income = isRechargeTransaction(row.tool_page) || row.tool_page === '图市收益';
+  const recharge = isRechargeTransaction(row.tool_page);
+  const market = row.tool_page === '图市收益' || row.tool_page === '图市购买';
+  const income = recharge || row.tool_page === '图市收益';
+  const status = recharge || market ? (row.status === '成功' && income ? '已到账' : row.status) : '任务' + row.status;
   const amount = Number(row.actual_points);
   return {
     id: row.id, reference: row.order_number, description: row.description || row.tool_page,
-    status: row.status, time: new Date(row.created_at).toISOString(),
+    status, time: new Date(row.created_at).toISOString(),
+    remainingPoints: amount !== 0 && row.remaining_points != null ? Number(row.remaining_points) : undefined,
     wallet: 'points',
     delta: amount === 0 || income ? amount : -amount,
   };
