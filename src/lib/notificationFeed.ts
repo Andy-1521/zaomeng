@@ -12,6 +12,7 @@ export type NotificationItem = {
   orderId?: string;
   orderTitle?: string;
   deliveryVersion?: number;
+  pendingClaim?: boolean;
   chat?: { orderId: string; messageId: string };
 };
 export type InboxItem = NotificationItem & { key: string; read: boolean };

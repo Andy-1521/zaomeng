@@ -66,9 +66,9 @@ export async function GET(request: NextRequest) {
     const hasMore = orders.length > pageSize;
     if (hasMore) orders.pop();
     const target = request.nextUrl.searchParams.get("order");
-    if (target && !orders.some(order => order.id === target) && dispatchView !== "hall") {
+    if (target && !orders.some(order => order.id === target)) {
       const extra = await dispatchOrderManager.getById(target);
-      if (extra && (dispatchView === "mine" ? extra.userId === actor.id :
+      if (extra && (dispatchView === "hall" ? isDispatchHallOrder(extra) : dispatchView === "mine" ? extra.userId === actor.id :
         (extra.designerUserId === actor.id || (!extra.designerUserId && extra.designerName === actor.username)))) orders.push(extra);
     }
     const [afterSale, names, histories] = await Promise.all([getOrdersWithAfterSale(orders), buyerNames(orders, actor.isAdmin), dispatchOrderManager.deliverySummaries(orders)]);
@@ -86,7 +86,7 @@ export async function GET(request: NextRequest) {
       const matching = orders.filter(order => dispatchView === "hall" || group === "all" || getDispatchGroup(order.status, afterSale.has(order.id), histories.get(order.id)?.revisionAwaitingReview) === group);
       const batch = matching.slice(paging.offset, paging.offset + pageSize);
       const linked = orders.find(order => order.id === request.nextUrl.searchParams.get("order"));
-      if (linked && dispatchView !== "hall" && !batch.includes(linked)) batch.push(linked);
+      if (linked && !batch.includes(linked)) batch.push(linked);
       return NextResponse.json({ success: true, hasMore: matching.length > paging.offset + pageSize, data: batch.map(order => ({
         ...hideSourceFileKey(order), ...histories.get(order.id), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
       })), preview: true, serverTime: new Date().toISOString() });

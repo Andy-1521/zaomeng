@@ -203,6 +203,26 @@ async function listUserDispatchNotifications(request: NextRequest, userId: strin
   }
 }
 
+async function listClaimableNotifications(request: NextRequest, userId: string): Promise<NotificationItem[]> {
+  type Pending = { id: string; title: string; createdAt: string; deliveryHours: number };
+  let orders: Pending[];
+  try {
+    [orders] = await (await getMysqlPool()).query<(RowDataPacket & Pending)[]>(
+      `SELECT id, title, created_at AS createdAt, delivery_hours AS deliveryHours FROM dispatch_orders
+       WHERE status = 'pending_assignment' AND user_id <> ? ORDER BY created_at DESC`, [userId]);
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    const preview = await listPreviewDispatchOrders(undefined, true);
+    orders = (preview || []).filter(order => order.status === 'pending_assignment' && order.userId !== userId);
+  }
+  return orders.map(order => ({
+    id: 'dispatch-claim-' + order.id, kind: 'dispatch', pendingClaim: true, orderId: order.id, orderTitle: order.title,
+    title: '新派单待接单', status: '待接单', description: '要求 ' + order.deliveryHours + ' 小时内交付',
+    actionLabel: '查看并接单', actionable: true, tone: 'warning', createdAt: order.createdAt,
+    href: '/dispatch?view=hall&order=' + encodeURIComponent(order.id),
+  }));
+}
+
 async function listDeliveryRevisionNotifications(request: NextRequest, userId: string): Promise<NotificationItem[]> {
   type RevisionEvent = { orderId: string; title: string; version: number; deliveredAt: string };
   let events: RevisionEvent[];
@@ -308,6 +328,10 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
   }
   if (chatOnly) return { partial: false, items: (await chatItems()).map(withReceiptKey) };
   const sources = await Promise.allSettled([
+    (async () => {
+      const user = await actor;
+      return user?.isAdmin || user?.isDesigner ? listClaimableNotifications(request, userId) : [];
+    })(),
     listSales(request, userId),
     listUserSupportNotifications(request, userId),
     listUserMarketNotifications(request, userId),
@@ -333,7 +357,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
   }
   const partial = sources.some(source => source.status === 'rejected');
   if (sources.every(source => source.status === 'rejected')) throw new Error('通知来源不可用');
-  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).slice(0, 24) : []));
+  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).filter((item, index) => item.pendingClaim || index < 24) : []));
   const eventsById = new Map(sorted.map(item => [item.id, item]));
   const items = sorted.filter(item => {
     if (item.kind !== 'dispatch' || item.status !== '待确认' || !item.deliveryVersion) return true;

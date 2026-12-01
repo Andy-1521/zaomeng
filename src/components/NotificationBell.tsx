@@ -34,6 +34,8 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
   const [warning, setWarning] = useState('');
   const [saving, setSaving] = useState(false);
   const seq = useRef(0);
+  const previousClaims = useRef<Set<string> | null>(null);
+  const canClaim = Boolean(user?.isAdmin || user?.isDesigner);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const refresh = useCallback(async () => {
@@ -44,14 +46,22 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
       if (!res.ok) throw new Error();
       const { data } = await res.json();
       if (stamp !== seq.current || data.userId !== user?.id) return;
-      setItems(data.items);
+      const incoming: InboxItem[] = data.items;
+      if (!data.partial) {
+        const claims = incoming.filter(item => item.pendingClaim);
+        const previous = previousClaims.current;
+        const added = previous ? claims.filter(item => !item.read && !previous.has(item.id)) : [];
+        if (added.length) showToast(`有 ${added.length} 笔新派单，请查看通知中心`, 'warning');
+        previousClaims.current = new Set(claims.map(item => item.id));
+      }
+      setItems(incoming);
       setWarning(data.partial ? '部分通知暂时无法加载' : '');
     } catch { if (stamp === seq.current) setWarning('通知暂时无法加载'); }
     finally { if (stamp === seq.current) setLoaded(true); }
   }, [user?.id]);
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(refresh, 60000);
+    const timer = window.setInterval(refresh, canClaim ? 15000 : 60000);
     for (const name of events) window.addEventListener(name, refresh);
     document.addEventListener('visibilitychange', refresh);
     return () => {
@@ -60,7 +70,7 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
       for (const name of events) window.removeEventListener(name, refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [refresh]);
+  }, [refresh, canClaim]);
   useEffect(() => {
     if (!open) return;
     const outside = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
@@ -85,10 +95,14 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
       if (chats.length) await chat.markRead(chats.map(item => item.key));
       const keys = selected.filter(item => !item.chat).map(item => item.key);
       if (!keys.length) return;
-      const res = await fetch('/api/notifications', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keys }), keepalive: true });
-      if (!res.ok) throw new Error();
-      const data = await res.json();
-      const saved = new Set<string>(data.keys);
+      const saved = new Set<string>();
+      for (let offset = 0; offset < keys.length; offset += 200) {
+        const batch = keys.slice(offset, offset + 200);
+        const res = await fetch('/api/notifications', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keys: batch }), keepalive: true });
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        for (const key of data.keys) saved.add(key);
+      }
       ++seq.current;
       setItems(old => old.map(item => saved.has(item.key) ? { ...item, read: true } : item));
       await refresh();
@@ -99,15 +113,18 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
   const unread = items.filter(n => !n.read);
   const groups = groupNotifications(items);
   const tasks = groups.filter(group => group.section === 'action');
+  const pending = tasks.filter(group => group.primary.pendingClaim).length;
   const visible = filter === 'todo' ? tasks : filter === 'unread' ? groupNotifications(unread) : groups;
   function openEvent(item: InboxItem) {
     if (!item.read && !item.chat) void markRead([item]);
   }
   return <div className="relative" ref={root}>
-    <button type="button" ref={trigger} aria-label={unread.length ? '通知，' + unread.length + ' 条未读' : '通知'} aria-expanded={open}
-      onClick={() => { if (!open) { onOpen(); void refresh(); } setOpen(!open); }}
-      className="relative grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-white/75 hover:bg-white/10">
+    <button type="button" ref={trigger} aria-label={['通知', pending && pending + ' 笔待接单', unread.length && unread.length + ' 条未读'].filter(Boolean).join('，')} aria-expanded={open}
+      onClick={() => { if (!open) { onOpen(); if (pending) setFilter('todo'); void refresh(); } setOpen(!open); }}
+      className={'relative inline-flex h-9 items-center justify-center gap-1 rounded-full border ' + (pending
+        ? 'border-amber-300/45 bg-amber-300/10 px-2.5 text-amber-200' : 'w-9 border-white/10 bg-white/[0.05] text-white/75 hover:bg-white/10')}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 4-1 5-3 8h18c-2-3-3-4-3-8ZM10 20a2.1 2.1 0 0 0 4 0"/></svg>
+      {pending > 0 && <span className="whitespace-nowrap text-xs font-semibold">{pending} 待接单</span>}
       <UnreadBadge count={unread.length} className="absolute -right-1 -top-1 ring-2 ring-[#101722]" />
     </button>
     {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
@@ -137,12 +154,12 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
               return <article key={group.key} className="min-w-0 border-b border-white/[.07] py-1 last:border-b-0">
                 <a href={item.href} onClick={() => openEvent(item)} className="block rounded-lg px-2 py-2 hover:bg-white/[.06] focus-visible:outline-cyan-300">
                   <span className="flex items-start justify-between gap-3 text-[11px] text-white/55">
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span>{sourceLabel[item.kind]}</span><EventTime item={group.items[0]} /></span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span>{item.pendingClaim ? '派单 · 待接单' : sourceLabel[item.kind]}</span><EventTime item={group.items[0]} /></span>
                     <UnreadBadge count={group.unreadCount} variant="text" />
                   </span>
                   <span className="mt-1 block break-words text-sm font-semibold text-white/90">{title}</span>
                   {orderTitle || item.actionLabel ? <span className={'mt-0.5 block text-xs leading-5 ' + (item.actionable ? 'text-amber-200' : 'text-white/65')}>{label} ›</span> : null}
-                  {(!orderTitle || item.chat) && <span className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-white/55">{item.description}</span>}
+                  {(!orderTitle || item.chat || item.pendingClaim) && <span className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-white/55">{item.description}</span>}
                 </a>
                 {group.items.length > 1 && <details className="mx-2 mb-2">
                   <summary className="w-fit cursor-pointer rounded py-1 text-xs text-white/65 hover:text-white">查看 {group.items.length} 条记录</summary>
