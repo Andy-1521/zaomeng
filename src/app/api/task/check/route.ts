@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getCookieUserId } from '@/lib/serverAuth';
 import { transactionManager } from '@/storage/database';
 
 function getErrorMessage(error: unknown) {
@@ -51,6 +52,10 @@ export async function GET(request: NextRequest) {
   console.log('[CheckOrder] ========== 开始处理请求 ==========');
 
   try {
+    const userId = getCookieUserId(request);
+    if (!userId) {
+      return NextResponse.json({ success: false, message: '请先登录' }, { status: 401 });
+    }
     const { searchParams } = new URL(request.url);
     const orderId = searchParams.get('orderId');
 
@@ -69,7 +74,7 @@ export async function GET(request: NextRequest) {
     // 查询消费记录
     const transaction = await transactionManager.getTransactionByOrderNumber(orderId);
 
-    if (!transaction) {
+    if (!transaction || transaction.userId !== userId) {
       console.log('[CheckOrder] 步骤1完成：订单不存在');
       return NextResponse.json({
         success: false,
