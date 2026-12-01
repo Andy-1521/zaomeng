@@ -134,6 +134,7 @@ function inferRunningHubAspectRatio(params: ImageEditFormParams) {
 }
 
 function inferRunningHubResolution(params: ImageEditFormParams) {
+  if (params.runningHubRoute === 'color-extraction-fidelity' || params.runningHubRoute === 'color-extraction-pro') return '2k';
   if (!params.size) return '1k';
   const match = params.size.match(/^(\d+)x(\d+)$/);
   if (!match) return '1k';

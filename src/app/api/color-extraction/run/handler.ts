@@ -111,7 +111,6 @@ async function submitExtractionTask(imageUrl: string, tier: ExtractionTier, loca
       quality: 'high',
       timeoutMs: COLOR_EXTRACTION_IMAGE_EDIT_TIMEOUT_MS,
       aspectRatio: '9:16',
-      resolution: tier === 'pro' ? '2k' : '1k',
       runningHubRoute: tier === 'pro' ? 'color-extraction-pro' : 'color-extraction-fidelity',
       localMaterialOrigin,
     });

@@ -23,12 +23,11 @@ test('each extraction tier submits one global request with the existing portrait
         imageUrl: 'https://example.com/sample.png',
         prompt: 'extract',
         size: '1024x1792',
-        resolution: tier === 'pro' ? '2k' : '1k',
         runningHubRoute: tier === 'pro' ? 'color-extraction-pro' : 'color-extraction-fidelity',
       }), /test rejection/);
     }
     assert.deepEqual(calls.map(call => [call.url, call.payload.aspectRatio, call.payload.resolution]), [
-      ['https://www.runninghub.ai/openapi/v2/rhart-image-g-2.5-official-token/sunburst/edit', '9:16', '1k'],
+      ['https://www.runninghub.ai/openapi/v2/rhart-image-g-2.5-official-token/sunburst/edit', '9:16', '2k'],
       ['https://www.runninghub.ai/openapi/v2/rhart-image-n-pro-official/edit', '9:16', '2k'],
     ]);
   } finally {
