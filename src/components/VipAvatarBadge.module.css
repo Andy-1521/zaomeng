@@ -1,0 +1,53 @@
+.frame {
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #d6cfdd, 0 0 0 3px #292730;
+}
+.square { border-radius: 1rem; }
+.shield {
+  display: grid;
+  place-items: stretch;
+  width: 21px;
+  height: 23px;
+  padding: 1.5px;
+  clip-path: polygon(50% 0, 96% 20%, 87% 70%, 50% 100%, 13% 70%, 4% 20%);
+  background: linear-gradient(135deg, #fbf5ff, #a196ad 42%, #e2d9ea 68%, #81778c);
+}
+.shield i {
+  display: grid;
+  place-items: center;
+  clip-path: inherit;
+  color: #eee6f5;
+  background: linear-gradient(150deg, #65596d, #2a2631 62%, #514656);
+  font: 600 14px/1 Georgia, serif;
+}
+.corner {
+  position: absolute;
+  bottom: -3px;
+  right: -5px;
+  filter: drop-shadow(0 1px 1px #19151d);
+}
+.corner .shield { width: 15px; height: 17px; padding: 1px; }
+.corner .shield i { font-size: 10px; }
+.account[data-vip="true"] {
+  border-color: #86808d;
+  background: linear-gradient(112deg, #49434c, #252229 37%, #201f29 68%, #403b49);
+  box-shadow: inset 0 1px 0 #fff2;
+}
+.identity[data-vip="true"] {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: linear-gradient(105deg, #28252e, #211f29 64%, #393140);
+}
+.identity[data-vip="true"]::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 55%;
+  opacity: .46;
+  background: repeating-radial-gradient(ellipse at 108% 154%, transparent 0 5px, #b5a4bd66 5.5px 6px, transparent 6.5px 9px);
+  mask-image: linear-gradient(90deg, transparent, black);
+}

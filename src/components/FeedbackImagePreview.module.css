@@ -1,0 +1,9 @@
+.preview { position: fixed; inset: 0; margin: auto; padding: 0; border: 1px solid #47444d; border-radius: 12px; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow: hidden; background: #151517; color: #f2f0f5; }
+.preview::backdrop { background: #08080bd9; }
+.previewHeader { display: flex; align-items: center; gap: 14px; padding: 10px 14px; background: #222226; }
+.previewHeader strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+.previewHeader a, .previewHeader button { flex-shrink: 0; border: 0; padding: 4px; background: transparent; color: #d6c3ed; font-size: 12px; }
+.previewBody > img { display: block; width: auto; height: auto; max-width: min(1100px, calc(100vw - 28px)); max-height: calc(100dvh - 86px); margin: auto; object-fit: contain; }
+
+.preview :is(button, a):focus-visible { outline: 2px solid #c8b4ec; outline-offset: 2px; }
+.preview button { cursor: pointer; }

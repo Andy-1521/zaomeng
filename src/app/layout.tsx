@@ -3,6 +3,7 @@ import "./globals.css";
 import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 import { GlobalEventHandler } from "@/components/GlobalEventHandler";
 import { triggerInitialization } from "@/lib/app-init";
+import { DispatchChatUnreadProvider } from "@/lib/useDispatchChatUnread";
 import { UserProvider } from "@/contexts/UserContext";
 
 // 触发应用初始化（在应用启动时自动执行）
@@ -27,7 +28,7 @@ export default function RootLayout({
         <UserProvider>
           <GlobalEventHandler />
           <ServiceWorkerRegister />
-          {children}
+          <DispatchChatUnreadProvider>{children}</DispatchChatUnreadProvider>
         </UserProvider>
       </body>
     </html>

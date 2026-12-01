@@ -1,10 +1,16 @@
 "use client";
 
+import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS } from "@/lib/recharge";
+import type { CodeCounts, CodeGroup } from "@/storage/database/rechargeCodeManager";
+import { diamondPackages, formatDiamonds } from "@/lib/diamondWallet";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter } from "next/navigation";
-import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS } from "@/lib/recharge";
-import { diamondPackages } from "@/lib/diamondWallet";
+import AdminDispatchQueue from "@/components/AdminDispatchQueue";
+import AdminSupportDesk, { type SupportTicketRecord, type SupportTicketStatusFilter, type SupportTicketPriorityFilter, type SupportTicketTypeFilter } from "@/components/AdminSupportDesk";
+import AdminUsersPanel from "@/components/AdminUsersPanel";
+import WorkspaceSelect from "@/components/WorkspaceSelect";
+import styles from "./AdminWorkspace.module.css";
 import Navbar from "@/components/Navbar";
 import { showToast } from "@/lib/toast";
 import {
@@ -32,17 +38,7 @@ interface GenerationRecord {
   uploadedImage?: string;
 }
 
-interface UserInfo {
-  id: string;
-  username: string;
-  email: string;
-  avatar: string;
-  points: number;
-  isAdmin: boolean;
-  createdAt: string;
-}
-
-type TabType = "generations" | "market-stats" | "users" | "recharge-codes";
+type TabType = "dispatch" | "generations" | "market-stats" | "users" | "recharge-codes" | "support-tickets";
 
 type RequestParamsValue = Record<string, unknown> | null;
 
@@ -75,15 +71,6 @@ type ResultDataObject = {
 };
 
 type ResultDataValue = string | string[] | ResultDataObject | null;
-
-type EditModalValue = string | number | null;
-
-type EditModalState = {
-  open: boolean;
-  type: "points" | "avatar" | null;
-  userId: string;
-  currentData: EditModalValue;
-};
 
 type RechargeCodeRecord = {
   currency: string;
@@ -123,6 +110,7 @@ type StatsState = {
 };
 
 type MarketStatsState = {
+  paidCents?: number; sellerCents?: number; subsidyCents?: number;
   totalItems: number;
   pendingItems: number;
   approvedItems: number;
@@ -178,25 +166,8 @@ type FilterDropdownOption = {
   description?: string;
 };
 
-type AdminDropdownId = "tool-page" | "status" | "diagnostic" | "time-range";
 
 type RechargeCodeStatusFilter = "all" | "unused" | "redeemed" | "voided";
-
-const EMPTY_MARKET_STATS: MarketStatsState = {
-  totalItems: 0,
-  pendingItems: 0,
-  approvedItems: 0,
-  rejectedItems: 0,
-  delistedItems: 0,
-  psdItems: 0,
-  totalPurchases: 0,
-  totalSalesPoints: 0,
-  totalSellerPoints: 0,
-  totalPlatformFeePoints: 0,
-  todayPurchases: 0,
-  todaySalesPoints: 0,
-};
-
 const adminToolOptions: ToolOption[] = [
   { label: "彩绘提取", value: "彩绘提取" },
   { label: "AI生图", value: "AI生图" },
@@ -640,95 +611,39 @@ function SafeImage({ alt, ...props }: Omit<ImageProps, "loader">) {
   );
 }
 
-type AdminFilterDropdownProps = {
-  dropdownId: AdminDropdownId;
-  value: string;
-  options: FilterDropdownOption[];
-  isOpen: boolean;
-  onToggle: (dropdownId: AdminDropdownId) => void;
-  onSelect: (value: string) => void;
-  align?: "left" | "right";
-  menuWidthClassName?: string;
-};
-
-function AdminFilterDropdown({
-  dropdownId,
-  value,
-  options,
-  isOpen,
-  onToggle,
-  onSelect,
-  align = "left",
-  menuWidthClassName = "min-w-[148px]",
-}: AdminFilterDropdownProps) {
-  const selectedOption =
-    options.find((option) => option.value === value) || options[0];
-  const positionClassName = align === "right" ? "right-0" : "left-0";
-
-  return (
-    <div
-      className="relative w-full sm:w-auto"
-      data-role="admin-filter-dropdown"
-    >
-      <button
-        type="button"
-        onClick={() => onToggle(dropdownId)}
-        aria-expanded={isOpen}
-        aria-haspopup="listbox"
-        className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/15 bg-black/40 px-4 py-2.5 text-sm text-white transition-colors hover:border-purple-500/45 hover:bg-black/55 focus:outline-none focus:border-purple-500 sm:min-w-[136px]"
-      >
-        <span className={`truncate ${value ? "text-white" : "text-white/70"}`}>
-          {selectedOption?.label || "请选择"}
-        </span>
-        <span
-          className={`text-[10px] text-white/45 transition-transform ${isOpen ? "rotate-180" : ""}`}
-        >
-          ▾
-        </span>
-      </button>
-
-      {isOpen ? (
-        <div
-          className={`absolute ${positionClassName} top-full z-30 mt-2 max-w-[calc(100vw-2rem)] ${menuWidthClassName} overflow-hidden rounded-[1rem] border border-white/12 bg-[#0d0d12]/98 p-1 shadow-[0_18px_40px_rgba(0,0,0,0.4)] backdrop-blur-xl`}
-        >
-          {options.map((option) => {
-            const selected = option.value === value;
-            return (
-              <button
-                key={`${dropdownId}-${option.value || "all"}`}
-                type="button"
-                onClick={() => onSelect(option.value)}
-                title={option.description || option.label}
-                className={`flex w-full items-start gap-2 rounded-[0.8rem] border px-3 py-2 text-left text-xs transition ${selected ? "border-purple-300/24 bg-purple-500/16 text-purple-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]" : "border-transparent text-white/72 hover:bg-white/[0.08] hover:text-white"}`}
-              >
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{option.label}</span>
-                  {option.description ? (
-                    <span
-                      className={`mt-0.5 text-[11px] leading-4 ${selected ? "text-purple-100/70" : "text-white/42"}`}
-                    >
-                      {option.description}
-                    </span>
-                  ) : null}
-                </span>
-                {selected ? (
-                  <span className="pt-0.5 text-[10px] text-purple-100">✓</span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
-    </div>
-  );
-}
+const adminTabs: { key: TabType; label: string; icon: string }[] = [
+  { key: "generations", label: "生图记录", icon: "M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h2" },
+  { key: "dispatch", label: "派单订单", icon: "M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h4" },
+  { key: "market-stats", label: "图市统计", icon: "M4 4v16h16 M8 16v-5 M13 16V6 M18 16v-8" },
+  { key: "users", label: "用户管理", icon: "M14 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M4 19v-1a7 7 0 0 1 14 0v1 M17 6a3 3 0 0 1 0 5 M19 14a5 5 0 0 1 2 4" },
+  { key: "recharge-codes", label: "兑换码", icon: "M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4z M15 8v1 M15 12v1 M15 16v1" },
+  { key: "support-tickets", label: "用户反馈", icon: "M4 4h16v12H9l-5 4z M8 9h8 M8 12h5" },
+];
 
 export default function AdminGenerationsPage() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<TabType>("generations");
+  useEffect(() => {
+    function syncTab() {
+      const key = new URLSearchParams(window.location.search).get("tab");
+      setActiveTab(adminTabs.find(tab => tab.key === key)?.key ?? "generations");
+    }
+    syncTab();
+    window.addEventListener("popstate", syncTab);
+    return () => window.removeEventListener("popstate", syncTab);
+  }, []);
   const [records, setRecords] = useState<GenerationRecord[]>([]);
-  const [users, setUsers] = useState<UserInfo[]>([]);
   const [rechargeCodes, setRechargeCodes] = useState<RechargeCodeRecord[]>([]);
+  const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
+  const [supportTicketStatusFilter, setSupportTicketStatusFilter] =
+    useState<SupportTicketStatusFilter>("all");
+  const [supportTicketPriorityFilter, setSupportTicketPriorityFilter] =
+    useState<SupportTicketPriorityFilter>("all");
+  const [supportTicketTypeFilter, setSupportTicketTypeFilter] =
+    useState<SupportTicketTypeFilter>("all");
+  const [supportTicketKeyword, setSupportTicketKeyword] = useState("");
+  const [updatingSupportTicketId, setUpdatingSupportTicketId] = useState<string | null>(null);
+  const [supportTicketNoteDrafts, setSupportTicketNoteDrafts] = useState<Record<string, string>>({});
   const [codeWallet, setCodeWallet] = useState<"diamonds" | "points">("diamonds");
   const [rechargeCodeAmount, setRechargeCodeAmount] = useState(6);
   const [codeCount, setCodeCount] = useState(1);
@@ -739,6 +654,14 @@ export default function AdminGenerationsPage() {
   const [rechargeCodeStatusFilter, setRechargeCodeStatusFilter] =
     useState<RechargeCodeStatusFilter>("all");
   const [rechargeCodeKeyword, setRechargeCodeKeyword] = useState("");
+  const [codeSearch, setCodeSearch] = useState("");
+  const [codeGroup, setCodeGroup] = useState("");
+  const [codePage, setCodePage] = useState(1);
+  const [codePageCount, setCodePageCount] = useState(1);
+  const [codeMatchingTotal, setCodeMatchingTotal] = useState(0);
+  const [rechargeCodeCounts, setRechargeCodeCounts] = useState<CodeCounts>({all:0, unused:0, redeemed:0, voided:0});
+  const [codeGroups, setCodeGroups] = useState<CodeGroup[]>([]);
+  const codeRequest = useRef(0);
   const [voidingRechargeCodeId, setVoidingRechargeCodeId] = useState<
     string | null
   >(null);
@@ -750,7 +673,6 @@ export default function AdminGenerationsPage() {
   const [hasMore, setHasMore] = useState(true);
   const [currentAdminId, setCurrentAdminId] = useState<string | null>(null);
   const [sessionRefreshed, setSessionRefreshed] = useState(false);
-  const [selectedUser, setSelectedUser] = useState<UserInfo | null>(null);
   const [showDiagnosticBreakdown, setShowDiagnosticBreakdown] = useState(false);
 
   // 详情模态框状态
@@ -771,9 +693,6 @@ export default function AdminGenerationsPage() {
   const [filterTimeRange, setFilterTimeRange] = useState("");
   const [filterStartDate, setFilterStartDate] = useState("");
   const [filterEndDate, setFilterEndDate] = useState("");
-  const [openDropdownId, setOpenDropdownId] = useState<AdminDropdownId | null>(
-    null,
-  );
 
   // 统计数据
   const [totalStats, setTotalStats] = useState<StatsState>({
@@ -789,24 +708,36 @@ export default function AdminGenerationsPage() {
       otherFailureCount: 0,
     },
   });
-  const [marketStats, setMarketStats] =
-    useState<MarketStatsState>(EMPTY_MARKET_STATS);
+  const [marketStats, setMarketStats] = useState<MarketStatsState | null>(null);
+  const [marketError, setMarketError] = useState(false);
+  const [marketAttempt, setMarketAttempt] = useState(0);
+  const [marketPreview, setMarketPreview] = useState(false);
+  useEffect(() => {
+    if (activeTab !== "market-stats" || !sessionRefreshed || !currentAdminId) return;
+    const controller = new AbortController();
+    setMarketError(false);
+    setMarketStats(null);
+    async function load() {
+      try {
+        const response = await fetch("/api/market/stats?view=overview", { signal: controller.signal, cache: "no-store" });
+        const payload = await response.json();
+        if (!response.ok || !payload.success) throw new Error();
+        if (!controller.signal.aborted) {
+          setMarketPreview(payload.preview === true);
+          setMarketStats(payload.data);
+        }
+      } catch {
+        if (!controller.signal.aborted) setMarketError(true);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [activeTab, currentAdminId, sessionRefreshed, marketAttempt]);
 
   // 全局统计（不受筛选影响，首次加载时固定）
   const [globalStats, setGlobalStats] = useState({
     total: 0,
   });
-
-  // 用户搜索参数
-  const [userSearchKeyword, setUserSearchKeyword] = useState("");
-
-  const [editModal, setEditModal] = useState<EditModalState>({
-    open: false,
-    type: null,
-    userId: "",
-    currentData: null,
-  });
-  const [editValue, setEditValue] = useState("");
 
   // 计算派生统计
   const successRate =
@@ -852,50 +783,20 @@ export default function AdminGenerationsPage() {
     filterEndDate,
   ].filter(Boolean).length;
 
-  const rechargeCodeCounts = useMemo(() => {
-    return rechargeCodes.reduce(
-      (acc, item) => {
-        acc.all += 1;
-        acc[item.status] += 1;
-        return acc;
-      },
-      { all: 0, unused: 0, redeemed: 0, voided: 0 },
-    );
-  }, [rechargeCodes]);
-
-  const filteredRechargeCodes = useMemo(() => {
-    const keyword = rechargeCodeKeyword.trim().toLowerCase();
-    return rechargeCodes.filter((item) => {
-      if (
-        rechargeCodeStatusFilter !== "all" &&
-        item.status !== rechargeCodeStatusFilter
-      ) {
-        return false;
-      }
-
-      if (!keyword) return true;
-      return [
-        item.code,
-        String(item.amountYuan),
-        String(item.points),
-        item.redeemedByName || "",
-        item.redeemedByEmail || "",
-      ].some((value) => value.toLowerCase().includes(keyword));
-    });
-  }, [rechargeCodeKeyword, rechargeCodeStatusFilter, rechargeCodes]);
+  const [supportTicketCounts,setSupportTicketCounts] = useState({all:0,pending:0,processing:0,resolved:0,closed:0,urgent:0});
+  const [supportPage,setSupportPage] = useState(1);
+  const [supportPages,setSupportPages] = useState(1);
+  const [supportMatched,setSupportMatched] = useState(0);
+  const [supportSearch,setSupportSearch] = useState("");
+  const [supportRevision,setSupportRevision] = useState(0);
+  const supportRequest = useRef(0);
+  useEffect(() => {
+    const timer = setTimeout(() => { setSupportSearch(supportTicketKeyword.trim()); setSupportPage(1); },300);
+    return () => clearTimeout(timer);
+  }, [supportTicketKeyword]);
 
   const searchDebounceRef = useRef<NodeJS.Timeout | null>(null);
   const hasRecordsRef = useRef(false);
-
-  const toggleDropdown = useCallback((dropdownId: AdminDropdownId) => {
-    setOpenDropdownId((current) =>
-      current === dropdownId ? null : dropdownId,
-    );
-  }, []);
-
-  const closeDropdowns = useCallback(() => {
-    setOpenDropdownId(null);
-  }, []);
 
   useEffect(() => {
     hasRecordsRef.current = records.length > 0;
@@ -974,10 +875,6 @@ export default function AdminGenerationsPage() {
               },
             };
             setTotalStats(newStats);
-            setMarketStats({
-              ...EMPTY_MARKET_STATS,
-              ...(data.data.marketStats || {}),
-            });
             // 无筛选条件时缓存全局统计
             const hasFilter =
               keyword ||
@@ -1063,73 +960,96 @@ export default function AdminGenerationsPage() {
     return getResultImageUrls(data).length;
   };
 
-  const loadUsers = useCallback(
-    async (keyword?: string) => {
-      setLoading(true);
-      setError(null);
-
-      try {
-        const userId =
-          currentAdminId ||
-          (localStorage.getItem("user")
-            ? JSON.parse(localStorage.getItem("user")!).id
-            : "");
-        const params = new URLSearchParams({ userId });
-        if (keyword) {
-          params.append("keyword", keyword);
-        }
-
-        const response = await fetch(`/api/user/users?${params.toString()}`, {
-          credentials: "include",
-        });
-        const data = await response.json();
-
-        if (data.success) {
-          setUsers(data.data);
-        } else {
-          setError(
-            toUserFacingErrorMessage(
-              data.message,
-              "获取用户列表失败，请稍后重试",
-            ),
-          );
-        }
-      } catch {
-        setError("获取用户列表失败，请稍后重试");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [currentAdminId],
-  );
-
   const loadRechargeCodes = useCallback(async () => {
+    const request = ++codeRequest.current;
     setLoading(true);
     setError(null);
-
     try {
-      const response = await fetch("/api/admin/recharge-codes", {
-        credentials: "include",
+      const params = new URLSearchParams({ page:String(codePage), status:rechargeCodeStatusFilter, group:codeGroup });
+      const response = await fetch("/api/admin/recharge-codes?" + params, {
+        credentials: "include", cache: "no-store",
+        headers: { "X-Recharge-Search": encodeURIComponent(codeSearch) },
       });
-      const data = (await response.json()) as {
-        success?: boolean;
-        data?: RechargeCodeRecord[];
-        message?: string;
-      };
-
-      if (data.success) {
-        setRechargeCodes(Array.isArray(data.data) ? data.data : []);
-      } else {
-        setError(
-          toUserFacingErrorMessage(data.message, "加载兑换码失败，请稍后重试"),
-        );
-      }
+      const result = await response.json();
+      if (request !== codeRequest.current) return;
+      if (!response.ok || !result.success) throw new Error("加载兑换码失败");
+      setRechargeCodes(result.data);
+      setRechargeCodeCounts(result.counts);
+      setCodeGroups(result.groups);
+      setCodeMatchingTotal(result.total);
+      setCodePageCount(Math.max(1, Math.ceil(result.total / result.pageSize)));
+      setCodePage(result.page);
     } catch {
-      setError("加载兑换码失败，请稍后重试");
+      if (request === codeRequest.current) setError("加载兑换码失败，请稍后重试");
     } finally {
-      setLoading(false);
+      if (request === codeRequest.current) setLoading(false);
     }
-  }, []);
+  }, [codePage, rechargeCodeStatusFilter, codeGroup, codeSearch]);
+
+  const loadSupportTickets = useCallback(async () => {
+    const request = ++supportRequest.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams({page:String(supportPage),status:supportTicketStatusFilter,priority:supportTicketPriorityFilter,type:supportTicketTypeFilter,keyword:supportSearch});
+      const response = await fetch("/api/admin/support-tickets?" + params, { credentials:"include", cache:"no-store" });
+      const result = await response.json();
+      if (supportRequest.current !== request) return;
+      if (!response.ok || !result.success) throw new Error("加载用户反馈失败");
+      setSupportTickets(result.data);
+      setSupportTicketCounts(result.counts);
+      setSupportMatched(result.total);
+      setSupportPages(Math.max(1,Math.ceil(result.total / result.pageSize)));
+      setSupportPage(result.page);
+    } catch {
+      if (supportRequest.current === request) setError("加载用户反馈失败，请稍后重试");
+    } finally {
+      if (supportRequest.current === request) setLoading(false);
+    }
+  }, [supportPage,supportSearch,supportTicketPriorityFilter,supportTicketStatusFilter,supportTicketTypeFilter]);
+
+  const updateSupportTicket = useCallback(
+    async (ticket: SupportTicketRecord, patch: Partial<Pick<SupportTicketRecord, "status" | "priority" | "adminNote">>) => {
+      setUpdatingSupportTicketId(ticket.id);
+      try {
+        const response = await fetch("/api/admin/support-tickets", {
+          method: "PATCH",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: ticket.id, ...patch }),
+        });
+        const data = (await response.json()) as {
+          success?: boolean;
+          data?: SupportTicketRecord;
+          message?: string;
+        };
+
+        if (!response.ok || !data.success || !data.data) {
+          showToast(toUserFacingErrorMessage(data.message, "更新反馈失败，请稍后重试"), "error");
+          return;
+        }
+
+        const updated = data.data;
+        setSupportTickets(current => current.map(item => item.id === updated.id ? updated : item));
+        setSupportRevision(value => value + 1);
+        if (patch.adminNote !== undefined) {
+          setSupportTicketNoteDrafts(current => {
+            if (current[updated.id] !== patch.adminNote) return current;
+            const next = { ...current };
+            delete next[updated.id];
+            return next;
+          });
+        }
+        window.dispatchEvent(new Event("supportTicketsChanged"));
+        showToast("反馈已更新", "success");
+      } catch (error) {
+        showToast(toUserFacingErrorFromUnknown(error, "更新反馈失败，请稍后重试"), "error");
+      } finally {
+        setUpdatingSupportTicketId(null);
+      }
+    },
+    [],
+  );
 
   const createRechargeCode = async () => {
     if (
@@ -1167,7 +1087,7 @@ export default function AdminGenerationsPage() {
       const batch = data.records || [data.data];
       setGeneratedRechargeCode(data.data);
       setGeneratedBatch(batch);
-      setRechargeCodes(prev => [...batch.map(record => ({ ...record, code: "•••• " + record.code.slice(-4) })), ...prev]);
+      await loadRechargeCodes();
       showToast("兑换码已生成", "success");
     } catch {
       showToast("生成兑换码失败，请稍后重试", "error");
@@ -1318,9 +1238,8 @@ export default function AdminGenerationsPage() {
           return;
         }
 
-        setRechargeCodes((current) =>
-          current.map((code) => (code.id === item.id ? data.data! : code)),
-        );
+        await loadRechargeCodes();
+        setGeneratedBatch(current => current.filter(record => record.id !== item.id));
         if (generatedRechargeCode?.id === item.id) {
           setGeneratedRechargeCode(data.data);
         }
@@ -1334,29 +1253,29 @@ export default function AdminGenerationsPage() {
         setVoidingRechargeCodeId(null);
       }
     },
-    [generatedRechargeCode],
+    [generatedRechargeCode, loadRechargeCodes],
   );
 
   const handleToolPageChange = (value: string) => {
-    closeDropdowns();
+
     setFilterToolPage(value);
     triggerRecordSearch({ toolPage: value });
   };
 
   const handleStatusChange = (value: string) => {
-    closeDropdowns();
+
     setFilterStatus(value);
     triggerRecordSearch({ status: value });
   };
 
   const handleDiagnosticChange = (value: string) => {
-    closeDropdowns();
+
     setFilterDiagnostic(value);
     triggerRecordSearch({ diagnostic: value });
   };
 
   const handleDiagnosticShortcut = (diagnosticKey: DiagnosticKey) => {
-    closeDropdowns();
+
     if (diagnosticKey === "healthy") {
       setFilterDiagnostic("");
       triggerRecordSearch({ diagnostic: "" });
@@ -1370,7 +1289,7 @@ export default function AdminGenerationsPage() {
   };
 
   const handleTimeRangeChange = (value: string) => {
-    closeDropdowns();
+
     const now = new Date();
     const formatDate = (date: Date) => date.toISOString().split("T")[0];
     let startDate = "";
@@ -1430,14 +1349,6 @@ export default function AdminGenerationsPage() {
 
       const user = JSON.parse(userStr);
 
-      if (user?.id) {
-        setCurrentAdminId(user.id);
-      }
-
-      if (user?.isAdmin) {
-        setSessionRefreshed(true);
-      }
-
       const response = await fetch("/api/auth/refresh", {
         method: "POST",
         credentials: "include",
@@ -1449,47 +1360,20 @@ export default function AdminGenerationsPage() {
 
       if (data.success) {
         localStorage.setItem("user", JSON.stringify(data.data));
-        setCurrentAdminId(data.data.id);
-        setSessionRefreshed(true);
-
         if (!data.data.isAdmin) {
           showToast("当前账号暂无管理员权限", "error");
-          router.push("/home");
+          router.replace("/home");
           return;
         }
-      } else {
-        if (response.status === 401) {
-          if (user?.isAdmin) {
-            console.warn("[Admin] refresh 返回 401，继续使用本地管理员状态");
-            return;
-          }
-
-          showToast("登录状态已失效，请重新登录", "error");
-          router.push("/login?next=/admin/generations");
-          return;
-        }
-
-        showToast(
-          toUserFacingErrorMessage(data.message, "管理员权限校验失败"),
-          "error",
-        );
-        if (!user?.isAdmin) {
-          router.push("/home");
-        }
-      }
-    } catch (error) {
-      console.error("[Admin] 刷新管理员会话失败:", error);
-      const userStr = localStorage.getItem("user");
-      const localUser = userStr ? JSON.parse(userStr) : null;
-      if (localUser?.isAdmin) {
-        console.warn("[Admin] refresh 异常，继续使用本地管理员状态");
-        setCurrentAdminId(localUser.id);
+        setCurrentAdminId(data.data.id);
         setSessionRefreshed(true);
-        return;
+      } else if (response.status === 401) {
+        router.replace("/login?next=" + encodeURIComponent(window.location.pathname + window.location.search));
+      } else {
+        setError("管理员身份校验失败，请刷新重试");
       }
-
-      showToast("管理员会话校验失败，请稍后重试", "error");
-      router.push("/home");
+    } catch {
+      setError("管理员身份暂时无法校验，请刷新重试");
     }
   }, [router]);
 
@@ -1509,34 +1393,14 @@ export default function AdminGenerationsPage() {
     };
   }, []);
 
-  useEffect(() => {
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Element | null;
-      if (target?.closest('[data-role="admin-filter-dropdown"]')) return;
-      closeDropdowns();
-    };
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        closeDropdowns();
-      }
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [closeDropdowns]);
 
   useEffect(() => {
     if (sessionRefreshed && currentAdminId) {
       const timeoutId = window.setTimeout(() => {
         if (activeTab === "generations") {
           void loadRecords(0);
-        } else if (activeTab === "users") {
-          void loadUsers();
+
         } else if (activeTab === "recharge-codes") {
           void loadRechargeCodes();
         }
@@ -1549,50 +1413,14 @@ export default function AdminGenerationsPage() {
     sessionRefreshed,
     currentAdminId,
     loadRecords,
-    loadUsers,
     loadRechargeCodes,
   ]);
 
-  const handleToggleAdmin = async (
-    userId: string,
-    currentIsAdmin: boolean,
-    username: string,
-  ) => {
-    const action = currentIsAdmin ? "取消" : "设置";
-    if (!confirm(`确定要${action}用户 "${username}" 为管理员吗？`)) {
-      return;
-    }
-
-    try {
-      const response = await fetch("/api/admin/set-admin", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          targetUserId: userId,
-          isAdmin: !currentIsAdmin,
-        }),
-      });
-
-      const data = await response.json();
-      if (data.success) {
-        setSelectedUser((current) =>
-          current?.id === userId
-            ? { ...current, isAdmin: !currentIsAdmin }
-            : current,
-        );
-        void loadUsers();
-        showToast(data.message || "操作成功", "success");
-      } else {
-        showToast(
-          toUserFacingErrorMessage(data.message, "操作失败，请稍后重试"),
-          "error",
-        );
-      }
-    } catch {
-      showToast("操作失败，请稍后重试", "error");
-    }
-  };
+  useEffect(() => {
+    if (activeTab !== "support-tickets" || !sessionRefreshed || !currentAdminId) return;
+    void loadSupportTickets();
+    return () => { supportRequest.current++; };
+  }, [activeTab, sessionRefreshed, currentAdminId, loadSupportTickets, supportRevision]);
 
   const handleLoadMore = () => {
     const nextPage = page + 1;
@@ -1601,7 +1429,7 @@ export default function AdminGenerationsPage() {
   };
 
   const handleResetFilters = () => {
-    closeDropdowns();
+
     setSearchKeyword("");
     setFilterToolPage("");
     setFilterStatus("");
@@ -1626,7 +1454,7 @@ export default function AdminGenerationsPage() {
     nextStatus?: string,
     nextDiagnostic?: string,
   ) => {
-    closeDropdowns();
+
     const newToolPage =
       toolPage !== undefined
         ? toolPage === filterToolPage
@@ -1677,6 +1505,15 @@ export default function AdminGenerationsPage() {
     }, 300);
   };
 
+  const resetSupportTicketFilters = () => {
+    setSupportTicketStatusFilter("all");
+    setSupportTicketPriorityFilter("all");
+    setSupportTicketTypeFilter("all");
+    setSupportTicketKeyword("");
+    setSupportSearch("");
+    setSupportPage(1);
+  };
+
   // 获取状态标签
   const getStatusBadge = (status: string) => {
     const statusConfig: Record<
@@ -1715,101 +1552,6 @@ export default function AdminGenerationsPage() {
         {toolLabel}
       </span>
     );
-  };
-
-  const openEditModal = (
-    userId: string,
-    type: "points" | "avatar",
-    currentValue: EditModalValue,
-  ) => {
-    setEditModal({
-      open: true,
-      type,
-      userId,
-      currentData: currentValue,
-    });
-    if (type === "points") {
-      setEditValue(
-        typeof currentValue === "number" ? currentValue.toString() : "",
-      );
-      return;
-    }
-
-    setEditValue(typeof currentValue === "string" ? currentValue : "");
-  };
-
-  const closeEditModal = () => {
-    setEditModal({
-      open: false,
-      type: null,
-      userId: "",
-      currentData: null,
-    });
-    setEditValue("");
-  };
-
-  const handleSaveEdit = async () => {
-    const { userId, type } = editModal;
-    if (!userId || !type) return;
-
-    try {
-      const updateData: { points?: number; avatar?: string } = {};
-
-      if (type === "points") {
-        const points = parseInt(editValue);
-        if (isNaN(points) || points < 0) {
-          showToast("请输入有效的积分数值", "error");
-          return;
-        }
-        updateData.points = points;
-      } else if (type === "avatar") {
-        updateData.avatar = editValue.trim();
-      }
-
-      const adminUserId =
-        currentAdminId ||
-        (localStorage.getItem("user")
-          ? JSON.parse(localStorage.getItem("user")!).id
-          : "");
-      const response = await fetch(
-        `/api/admin/update-user?userId=${adminUserId}`,
-        {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            userId,
-            ...updateData,
-          }),
-        },
-      );
-
-      const data = await response.json();
-      if (data.success) {
-        showToast("更新成功", "success");
-        setSelectedUser((current) => {
-          if (!current || current.id !== userId) return current;
-          return {
-            ...current,
-            ...(updateData.points !== undefined
-              ? { points: updateData.points }
-              : {}),
-            ...(updateData.avatar !== undefined
-              ? { avatar: updateData.avatar }
-              : {}),
-          };
-        });
-        void loadUsers();
-        closeEditModal();
-      } else {
-        showToast(
-          toUserFacingErrorMessage(data.message, "更新失败，请稍后重试"),
-          "error",
-        );
-      }
-    } catch {
-      showToast("操作失败，请稍后重试", "error");
-    }
   };
 
   // 格式化时间（更简洁）
@@ -1856,102 +1598,60 @@ export default function AdminGenerationsPage() {
     ? getCustomerSummary(detailRecord)
     : "";
 
-  const activeTabHasNoData =
-    activeTab === "generations"
-      ? records.length === 0
-      : activeTab === "users"
-        ? users.length === 0
-        : activeTab === "recharge-codes"
-          ? rechargeCodes.length === 0
-          : false;
-
-  if (loading && activeTabHasNoData) {
-    return (
-      <div className="min-h-screen bg-black text-white flex items-center justify-center relative overflow-hidden">
-        <div className="absolute inset-0">
-          <div className="absolute inset-0 bg-gradient-to-b from-black via-neutral-900 to-black" />
-          <div className="absolute top-1/4 left-1/4 w-[800px] h-[800px] bg-purple-600/12 rounded-full blur-[120px] animate-pulse" />
-          <div
-            className="absolute bottom-1/4 right-1/4 w-[700px] h-[700px] bg-blue-600/12 rounded-full blur-[120px] animate-pulse"
-            style={{ animationDelay: "1.5s" }}
-          />
-        </div>
-        <div className="relative z-10 text-center">
-          <div className="animate-spin rounded-full h-10 w-10 border-2 border-white/20 border-t-white mx-auto mb-4" />
-          <p className="text-white/60">加载中...</p>
-        </div>
-      </div>
-    );
-  }
+  if (!sessionRefreshed) return <main role="status" className="grid min-h-dvh place-content-center gap-3 bg-[#0b1019] text-sm text-white/70">
+    {error || "正在验证管理员身份…"}
+    {error && <button className="zaomeng-ghost-button rounded-lg py-2" onClick={() => { setError(null); void refreshSession(); }}>重试</button>}
+  </main>;
 
   return (
     <>
-      <div className="h-screen bg-black text-white relative overflow-hidden flex flex-col">
-        {/* 动态背景 */}
-        <div className="absolute inset-0">
-          <div className="absolute inset-0 bg-gradient-to-b from-black via-neutral-900 to-black" />
-          <div className="absolute top-1/4 left-1/4 w-[800px] h-[800px] bg-purple-600/12 rounded-full blur-[120px] animate-pulse" />
-          <div
-            className="absolute bottom-1/4 right-1/4 w-[700px] h-[700px] bg-blue-600/12 rounded-full blur-[120px] animate-pulse"
-            style={{ animationDelay: "1.5s" }}
-          />
-        </div>
-
+      <div className={styles.workspace}>
         <Navbar showUserMenu={false} />
-
-        <div className="relative z-10 flex flex-col flex-1 min-h-0 px-5 py-3">
-          <div className="max-w-7xl mx-auto w-full flex flex-col flex-1 min-h-0">
-            {/* Page header */}
-            <div className="mb-3 flex-shrink-0">
-              <h1 className="text-xl font-bold bg-gradient-to-r from-purple-400 to-blue-400 bg-clip-text text-transparent">
+        <div className={styles.frame}>
+          <aside className={styles.rail}>
+            <div className={styles.railInner}>
+              <div className={styles.railTitle}>
+                <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="m12 2 8 3v6c0 5-4 8.5-8 11-4-2.5-8-6-8-11V5z"/><path d="m8.5 11.5 2.5 2.5 4.5-5"/></svg>
                 管理员后台
-              </h1>
-            </div>
-
-            {/* Tab switcher */}
-            <div className="mb-3 flex flex-shrink-0 rounded-lg border border-white/20 bg-white/10 p-1">
-              {[
-                { key: "generations" as TabType, label: "生图记录" },
-                { key: "market-stats" as TabType, label: "图市统计" },
-                { key: "users" as TabType, label: "用户管理" },
-                { key: "recharge-codes" as TabType, label: "兑换码" },
-              ].map((tab) => (
-                <button
-                  key={tab.key}
+              </div>
+              <nav className={styles.nav} aria-label="后台栏目">
+                {adminTabs.map(tab => <button key={tab.key} type="button" aria-current={activeTab === tab.key ? "page" : undefined}
                   onClick={() => {
-                    closeDropdowns();
+                    if (tab.key === activeTab) return;
                     setError(null);
+                    const url = new URL(window.location.href);
+                    url.searchParams.set("tab", tab.key);
+                    window.history.pushState(null, "", url);
                     setActiveTab(tab.key);
                     setPage(0);
-                  }}
-                  className={`flex-1 rounded-md py-2 text-sm font-medium transition-all ${
-                    activeTab === tab.key
-                      ? "bg-gradient-to-r from-purple-600 to-blue-600 text-white shadow-lg shadow-purple-500/30"
-                      : "text-white/40 hover:text-white/70"
-                  }`}
-                >
+                    window.scrollTo(0, 0);
+                  }}>
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={tab.icon} /></svg>
                   {tab.label}
-                </button>
-              ))}
+                </button>)}
+              </nav>
             </div>
-
+          </aside>
+          <main className={styles.main}>
+            <h1 className={styles.title}>{adminTabs.find(tab => tab.key === activeTab)?.label}</h1>
+            <div className={styles.content}>
             {error && (
               <div className="bg-red-500/10 border border-red-500/20 rounded-lg px-4 py-3 mb-6">
-                <p className="text-red-600 text-sm">{error}</p>
+                <p role="alert" className="text-rose-200 text-sm">{error}</p>
               </div>
             )}
 
             {/* ===== Market Stats Tab ===== */}
-            {activeTab === "market-stats" && (
+            {activeTab === "dispatch" && sessionRefreshed && <AdminDispatchQueue />}
+            {activeTab === "market-stats" && !marketStats && <div role="status" className="p-6 text-sm text-white/65">{marketError ? <>图市统计暂时无法读取。<button onClick={() => setMarketAttempt(n => n + 1)} className="ml-2 text-cyan-200">重试</button></> : "正在加载图市统计…"}</div>}
+            {activeTab === "market-stats" && marketStats && (
               <div className="flex-1 min-h-0 flex flex-col gap-3">
-                <section className="rounded-xl border border-white/10 bg-white/[0.04] p-4 flex-shrink-0">
+                <section className={styles.surface+" p-4"}>
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-lg font-semibold text-white">
-                        图市统计
-                      </h2>
+                      <h2 className="font-semibold">交易概况</h2>
                       <p className="mt-1 text-sm text-white/42">
-                        统计上架审核、PSD 素材、成交积分、卖家收益和平台收益。
+                        {marketPreview ? "本地预览仅提供素材数量" : "今日按北京时间统计"}
                       </p>
                     </div>
                     <button
@@ -1969,9 +1669,9 @@ export default function AdminGenerationsPage() {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-                    <div className="rounded-xl border border-purple-300/16 bg-purple-500/[0.08] p-4">
-                      <div className="text-xs text-purple-100/60">总上架</div>
+                  <div className={styles.stats}>
+                    <div>
+                      <div className="text-xs text-purple-100/60">素材总数</div>
                       <div className="mt-1 text-3xl font-semibold tabular-nums text-purple-100">
                         {marketStats.totalItems}
                       </div>
@@ -1979,7 +1679,7 @@ export default function AdminGenerationsPage() {
                         PSD {marketStats.psdItems} 个
                       </div>
                     </div>
-                    <div className="rounded-xl border border-amber-300/16 bg-amber-500/[0.08] p-4">
+                    <div>
                       <div className="text-xs text-amber-100/60">待审核</div>
                       <div className="mt-1 text-3xl font-semibold tabular-nums text-amber-200">
                         {marketStats.pendingItems}
@@ -1988,29 +1688,28 @@ export default function AdminGenerationsPage() {
                         已上架 {marketStats.approvedItems} 个
                       </div>
                     </div>
-                    <div className="rounded-xl border border-emerald-300/16 bg-emerald-500/[0.08] p-4">
+                    <div>
                       <div className="text-xs text-emerald-100/60">成交</div>
                       <div className="mt-1 text-3xl font-semibold tabular-nums text-emerald-200">
-                        {marketStats.totalPurchases}
+                        {marketStats.totalPurchases ?? "—"}
                       </div>
                       <div className="mt-1 text-xs text-emerald-100/42">
-                        今日 {marketStats.todayPurchases} 单
+                        今日 {marketStats.todayPurchases ?? "—"} 单
                       </div>
                     </div>
-                    <div className="rounded-xl border border-cyan-300/16 bg-cyan-500/[0.08] p-4">
+                    <div>
                       <div className="text-xs text-cyan-100/60">平台收益</div>
                       <div className="mt-1 text-3xl font-semibold tabular-nums text-cyan-200">
-                        {marketStats.totalPlatformFeePoints}
+                        {marketPreview ? "—" : formatDiamonds((marketStats.paidCents || 0) - (marketStats.sellerCents || 0))} 钻
                       </div>
                       <div className="mt-1 text-xs text-cyan-100/42">
-                        成交 {marketStats.totalSalesPoints} / 卖家{" "}
-                        {marketStats.totalSellerPoints}
+                        {!marketPreview && <>实收 {formatDiamonds(marketStats.paidCents || 0)} 钻 · 卖家 {formatDiamonds(marketStats.sellerCents || 0)} 钻 · 补贴 {formatDiamonds(marketStats.subsidyCents || 0)} 钻</>}
                       </div>
                     </div>
                   </div>
                 </section>
 
-                <section className="grid gap-3 md:grid-cols-3">
+                <section className="grid gap-3 md:grid-cols-2">
                   <div className="rounded-xl border border-white/10 bg-white/[0.04] p-4">
                     <div className="text-sm font-semibold text-white/82">
                       素材状态
@@ -2045,7 +1744,7 @@ export default function AdminGenerationsPage() {
 
                   <div className="rounded-xl border border-white/10 bg-white/[0.04] p-4">
                     <div className="text-sm font-semibold text-white/82">
-                      交易积分
+                      历史积分交易
                     </div>
                     <div className="mt-4 space-y-3 text-sm">
                       <div className="flex items-center justify-between text-white/58">
@@ -2075,349 +1774,17 @@ export default function AdminGenerationsPage() {
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-white/10 bg-white/[0.04] p-4">
-                    <div className="text-sm font-semibold text-white/82">
-                      运营提示
-                    </div>
-                    <div className="mt-4 space-y-3 text-sm text-white/52">
-                      <p>
-                        待审核大于 0
-                        时，优先进入图市待审核处理，避免用户上架素材长时间不展示。
-                      </p>
-                      <p>
-                        PSD 数量可以反映高价值素材占比，后续可以按 PSD
-                        素材做单独筛选和推荐。
-                      </p>
-                    </div>
-                  </div>
                 </section>
               </div>
             )}
 
-            {/* ===== Users Tab ===== */}
-            {activeTab === "users" && (
-              <div className="flex-1 min-h-0 flex flex-col gap-4">
-                {/* User search */}
-                <div className="flex flex-shrink-0 flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.04] p-3 sm:flex-row sm:items-center">
-                  <div className="min-w-0 flex-1">
-                    <input
-                      type="text"
-                      value={userSearchKeyword}
-                      onChange={(e) => setUserSearchKeyword(e.target.value)}
-                      onKeyDown={(e) =>
-                        e.key === "Enter" && void loadUsers(userSearchKeyword)
-                      }
-                      placeholder="搜索用户名、邮箱或 UID..."
-                      className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white placeholder-white/35 transition-colors focus:outline-none focus:border-purple-500"
-                    />
-                  </div>
-                  <button
-                    onClick={() => void loadUsers(userSearchKeyword)}
-                    className="rounded-xl bg-gradient-to-r from-purple-600 to-blue-600 px-4 py-2 text-sm font-medium transition-opacity hover:opacity-90"
-                  >
-                    搜索
-                  </button>
-                  <button
-                    onClick={() => {
-                      setUserSearchKeyword("");
-                      setSelectedUser(null);
-                      void loadUsers("");
-                    }}
-                    className="rounded-xl border border-white/12 px-4 py-2 text-sm font-medium text-white/70 transition-colors hover:bg-white/10 hover:text-white"
-                  >
-                    重置
-                  </button>
-                  <div className="text-xs text-white/42 sm:ml-auto">
-                    当前 {users.length} 个用户
-                  </div>
-                </div>
-
-                {users.length === 0 && !loading ? (
-                  <div className="flex-1 flex items-center justify-center bg-white/5 rounded-xl border border-white/10">
-                    <p className="text-white/60">暂无用户</p>
-                  </div>
-                ) : (
-                  <div className="grid flex-1 min-h-0 gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
-                    <div className="min-h-0 overflow-y-auto rounded-xl border border-white/10 bg-white/5">
-                      <table className="w-full min-w-[760px]">
-                        <thead className="sticky top-0 z-[1]">
-                          <tr className="border-b border-white/10 bg-neutral-900/95 backdrop-blur">
-                            <th className="text-left px-5 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                              用户
-                            </th>
-                            <th className="text-left px-5 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                              邮箱
-                            </th>
-                            <th className="text-left px-5 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                              积分
-                            </th>
-                            <th className="text-left px-5 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                              角色
-                            </th>
-                            <th className="text-left px-5 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                              操作
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {users.map((user, idx) => {
-                            const selected = selectedUser?.id === user.id;
-                            return (
-                              <tr
-                                key={user.id}
-                                onClick={() => setSelectedUser(user)}
-                                className={`border-b border-white/10 last:border-0 cursor-pointer ${selected ? "bg-purple-500/16 ring-1 ring-inset ring-purple-300/25" : idx % 2 === 1 ? "bg-white/[0.08]" : ""} hover:bg-white/20 transition-colors`}
-                              >
-                                <td className="px-5 py-3">
-                                  <div className="flex items-center gap-3">
-                                    <div
-                                      className="relative h-8 w-8 cursor-pointer overflow-hidden rounded-full group"
-                                      onClick={(event) => {
-                                        event.stopPropagation();
-                                        openEditModal(
-                                          user.id,
-                                          "avatar",
-                                          user.avatar,
-                                        );
-                                      }}
-                                    >
-                                      <SafeImage
-                                        src={
-                                          user.avatar || "/images/avatar.png"
-                                        }
-                                        alt={user.username}
-                                        fill
-                                        sizes="32px"
-                                        className="object-cover"
-                                      />
-                                      <div className="absolute inset-0 flex items-center justify-center bg-black/50 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
-                                        <svg
-                                          className="w-4 h-4 text-white"
-                                          fill="none"
-                                          stroke="currentColor"
-                                          viewBox="0 0 24 24"
-                                        >
-                                          <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            strokeWidth={2}
-                                            d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"
-                                          />
-                                          <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            strokeWidth={2}
-                                            d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"
-                                          />
-                                        </svg>
-                                      </div>
-                                    </div>
-                                    <span className="min-w-0 truncate text-sm font-medium">
-                                      {user.username}
-                                    </span>
-                                  </div>
-                                </td>
-                                <td className="px-5 py-3 text-sm text-white/60">
-                                  <button
-                                    type="button"
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      void copyText(user.email, "邮箱已复制");
-                                    }}
-                                    className="max-w-[260px] truncate text-left transition hover:text-white"
-                                  >
-                                    {user.email || "-"}
-                                  </button>
-                                </td>
-                                <td className="px-5 py-3">
-                                  <div className="flex items-center gap-2">
-                                    <SafeImage
-                                      src="/points-icon.png"
-                                      alt="积分"
-                                      width={16}
-                                      height={16}
-                                      className="h-4 w-4"
-                                    />
-                                    <span className="text-sm font-medium text-amber-600">
-                                      {user.points}
-                                    </span>
-                                    <button
-                                      onClick={(event) => {
-                                        event.stopPropagation();
-                                        openEditModal(
-                                          user.id,
-                                          "points",
-                                          user.points,
-                                        );
-                                      }}
-                                      className="text-white/60 hover:text-white text-xs transition-colors"
-                                      title="修改积分"
-                                    >
-                                      ✎
-                                    </button>
-                                  </div>
-                                </td>
-                                <td className="px-5 py-3">
-                                  {user.isAdmin ? (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-white/10 text-white">
-                                      管理员
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-white/20 text-white/60">
-                                      普通用户
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="px-5 py-3">
-                                  {user.id !== currentAdminId && (
-                                    <button
-                                      onClick={(event) => {
-                                        event.stopPropagation();
-                                        void handleToggleAdmin(
-                                          user.id,
-                                          user.isAdmin,
-                                          user.username,
-                                        );
-                                      }}
-                                      className="text-sm text-white/60 hover:text-white transition-colors"
-                                    >
-                                      {user.isAdmin
-                                        ? "取消管理员"
-                                        : "设为管理员"}
-                                    </button>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <aside className="min-h-0 rounded-xl border border-white/10 bg-white/[0.045] p-4">
-                      {selectedUser ? (
-                        <div className="space-y-4">
-                          <div className="flex items-center gap-3">
-                            <div className="relative h-12 w-12 overflow-hidden rounded-2xl border border-white/10">
-                              <SafeImage
-                                src={
-                                  selectedUser.avatar || "/images/avatar.png"
-                                }
-                                alt={selectedUser.username}
-                                fill
-                                sizes="48px"
-                                className="object-cover"
-                              />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="truncate text-base font-semibold text-white">
-                                {selectedUser.username}
-                              </div>
-                              <div className="mt-1 text-xs text-white/42">
-                                {selectedUser.isAdmin ? "管理员" : "普通用户"}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="space-y-2 text-sm">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void copyText(selectedUser.id, "UID 已复制")
-                              }
-                              className="flex w-full items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-left text-white/68 hover:bg-white/8 hover:text-white"
-                            >
-                              <span>UID</span>
-                              <span className="truncate font-mono text-xs">
-                                {selectedUser.id}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void copyText(selectedUser.email, "邮箱已复制")
-                              }
-                              className="flex w-full items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-left text-white/68 hover:bg-white/8 hover:text-white"
-                            >
-                              <span>邮箱</span>
-                              <span className="truncate text-xs">
-                                {selectedUser.email || "-"}
-                              </span>
-                            </button>
-                            <div className="flex items-center justify-between rounded-xl border border-amber-300/16 bg-amber-500/[0.08] px-3 py-2 text-sm text-amber-100">
-                              <span>积分</span>
-                              <span className="font-semibold tabular-nums">
-                                {selectedUser.points}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="grid gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openEditModal(
-                                  selectedUser.id,
-                                  "points",
-                                  selectedUser.points,
-                                )
-                              }
-                              className="rounded-xl bg-white text-sm font-semibold text-black py-2.5 transition hover:bg-white/88"
-                            >
-                              修改积分
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openEditModal(
-                                  selectedUser.id,
-                                  "avatar",
-                                  selectedUser.avatar,
-                                )
-                              }
-                              className="rounded-xl border border-white/12 bg-white/[0.055] py-2.5 text-sm text-white/72 transition hover:bg-white/[0.11] hover:text-white"
-                            >
-                              修改头像
-                            </button>
-                            {selectedUser.id !== currentAdminId && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleToggleAdmin(
-                                    selectedUser.id,
-                                    selectedUser.isAdmin,
-                                    selectedUser.username,
-                                  )
-                                }
-                                className="rounded-xl border border-purple-300/18 bg-purple-500/[0.08] py-2.5 text-sm text-purple-100 transition hover:bg-purple-500/[0.14]"
-                              >
-                                {selectedUser.isAdmin
-                                  ? "取消管理员"
-                                  : "设为管理员"}
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs leading-5 text-white/42">
-                            后续可在这里继续接用户最近订单、充值明细和失败次数，日常客服排查会更快。
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex h-full min-h-[240px] items-center justify-center rounded-xl border border-dashed border-white/12 text-center text-sm leading-6 text-white/42">
-                          选择一个用户后查看详情和快捷操作
-                        </div>
-                      )}
-                    </aside>
-                  </div>
-                )}
-              </div>
-            )}
+            {activeTab === "users" && sessionRefreshed && currentAdminId && <AdminUsersPanel adminId={currentAdminId} />}
 
             {/* ===== Recharge Codes Tab ===== */}
             {activeTab === "recharge-codes" && (
-              <div className="flex-1 min-h-0 flex flex-col gap-4">
-                <section className="rounded-2xl border border-white/10 bg-white/[0.05] p-4">
-                  <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+              <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-4">
+                <section className={styles.surface+" p-4"}>
+                  <div className="flex flex-col gap-4">
                     <div>
                       <h2 className="text-lg font-semibold text-white">
                         生成充值兑换码
@@ -2427,36 +1794,31 @@ export default function AdminGenerationsPage() {
                       </p>
                     </div>
 
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                      <label className="text-xs text-white/65">账户
-                        <select value={codeWallet} disabled={isCreatingRechargeCode} onChange={event => {
-                          const wallet = event.target.value === "points" ? "points" : "diamonds";
-                          setCodeWallet(wallet);
-                          setRechargeCodeAmount(wallet === "points" ? RECHARGE_PRESET_AMOUNTS[0] : diamondPackages[0].amount);
-                          setGeneratedRechargeCode(null);
-                          setGeneratedBatch([]);
-                        }} className="ml-2 rounded-xl bg-slate-900 px-3 py-2">
-                          <option value="diamonds">钻石</option><option value="points">积分</option>
-                        </select>
-                      </label>
-                      <label className="min-w-[180px]">
-                        <span className="mb-1 block text-xs text-white/45">
-                          兑换额度（元）
-                        </span>
-                        <select value={rechargeCodeAmount} onChange={e => setRechargeCodeAmount(Number(e.target.value))} className="w-full rounded-xl bg-slate-900 px-3 py-2">
-                          {codeWallet === "points" ? RECHARGE_PRESET_AMOUNTS.map(yuan =>
-                            <option key={yuan} value={yuan}>¥{yuan} · {calculateRechargePoints(yuan).toLocaleString()} 积分</option>
-                          ) : diamondPackages.map(item => <option key={item.amount} value={item.amount}>{item.amount} 钻 · {item.vip ? "VIP" : "普通"}</option>)}
-                        </select>
-                      </label>
-                      <label className="text-xs text-white/65">数量
-                        <input type="number" min="1" max="200" value={codeCount} onChange={e => setCodeCount(Number(e.target.value))} className="ml-2 w-20 rounded-lg bg-black/40 p-2" />
+                    <div className="flex flex-wrap items-end gap-3">
+                      <div className="grid gap-1 text-xs text-white/65">账户
+                        <WorkspaceSelect label="充值账户" value={codeWallet} disabled={isCreatingRechargeCode}
+                          options={[{value:"diamonds",label:"钻石"},{value:"points",label:"积分"}]} onChange={value => {
+                            const wallet = value === "points" ? "points" : "diamonds";
+                            setCodeWallet(wallet);
+                            setRechargeCodeAmount(wallet === "points" ? RECHARGE_PRESET_AMOUNTS[0] : diamondPackages[0].amount);
+                            setGeneratedRechargeCode(null);
+                            setGeneratedBatch([]);
+                          }} />
+                      </div>
+                      <div className="grid gap-1 text-xs text-white/65">兑换额度（元）
+                        <WorkspaceSelect label="兑换额度（元）" value={String(rechargeCodeAmount)}
+                          onChange={value => setRechargeCodeAmount(Number(value))}
+                          options={codeWallet === "points" ? RECHARGE_PRESET_AMOUNTS.map(yuan => ({value:String(yuan),label:`¥${yuan} · ${calculateRechargePoints(yuan).toLocaleString()} 积分`}))
+                          : diamondPackages.map(item => ({value:String(item.amount),label:`${item.amount} 钻 · ${item.vip ? "VIP" : "普通"}`}))} />
+                      </div>
+                      <label className="grid gap-1 text-xs text-white/65">数量
+                        <input type="number" min="1" max="200" value={codeCount} onChange={e => setCodeCount(Number(e.target.value))} className="h-9 w-20 rounded-lg border bg-black/25 px-2 text-sm" />
                       </label>
                       <button
                         type="button"
                         onClick={() => void createRechargeCode()}
                         disabled={isCreatingRechargeCode}
-                        className="rounded-xl bg-gradient-to-r from-purple-600 to-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                        className={styles.action}
                       >
                         {isCreatingRechargeCode ? "生成中..." : "生成兑换码"}
                       </button>
@@ -2468,7 +1830,7 @@ export default function AdminGenerationsPage() {
                       <p className="text-sm text-emerald-100/70">最新生成</p>
                       <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div>
-                          <p className="font-mono text-2xl font-semibold tracking-[0.12em] text-emerald-100">
+                          <p className="break-all font-mono text-lg sm:text-2xl font-semibold tracking-[0.12em] text-emerald-100">
                             {generatedRechargeCode.code}
                           </p>
                           <p className="mt-1 text-sm text-emerald-100/62">
@@ -2518,74 +1880,46 @@ export default function AdminGenerationsPage() {
                   )}
                 </section>
 
-                <section className="flex-1 min-h-0 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.05]">
-                  <div className="flex flex-col gap-3 border-b border-white/10 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
-                    <div>
-                      <h2 className="text-base font-semibold text-white">
-                        兑换码记录
-                      </h2>
-                      <p className="mt-0.5 text-xs text-white/38">
-                        共 {rechargeCodes.length} 条，当前显示{" "}
-                        {filteredRechargeCodes.length} 条
-                      </p>
+                <section className={styles.surface+" p-4"}>
+                  <h2 className="text-base font-semibold text-white">站内兑换码统计</h2>
+                  <p className="mt-1 text-xs text-white/55">按站内生成与核销记录统计。链动小铺可售库存待核对。</p>
+                  <div className="mt-3 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+                    {([["已生成",rechargeCodeCounts.all], ["未兑换",rechargeCodeCounts.unused], ["已兑换",rechargeCodeCounts.redeemed], ["已作废",rechargeCodeCounts.voided]] as const).map(([label,count]) =>
+                      <div key={label} className="border-l border-white/15 pl-3"><span className="text-white/62">{label}</span><strong className="block text-lg text-white">{count.toLocaleString()}</strong></div>)}
+                  </div>
+                  {codeGroups.length > 0 && <details className="mt-3 text-sm"><summary className="cursor-pointer text-white/75">按账户和面额查看</summary>
+                    <div className="mt-2 overflow-x-auto"><table className="w-full text-left text-xs">
+                      <thead className="text-white/55"><tr>{["账户","面额","生成","未兑","已兑","作废"].map(label=><th key={label} className="px-2 py-2">{label}</th>)}</tr></thead>
+                      <tbody>{codeGroups.map(g=><tr key={g.currency+g.amount} className="border-t border-white/10 text-white/80">
+                        <td className="px-2 py-2">{g.currency === "points" ? "积分" : g.currency === "vip" ? "VIP 钻石" : "普通钻石"}</td><td>¥{g.amount}</td><td>{g.all}</td><td>{g.unused}</td><td>{g.redeemed}</td><td>{g.voided}</td>
+                      </tr>)}</tbody></table></div>
+                  </details>}
+                </section>
+                <section className={styles.surface+" min-w-0"}>
+                  <div className="space-y-3 border-b border-white/10 px-4 py-3">
+                    <div className="flex items-center justify-between gap-2"><h2 className="text-base font-semibold text-white">兑换码记录</h2><button type="button" className="text-sm text-white/70" onClick={() => void loadRechargeCodes()}>刷新</button></div>
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <WorkspaceSelect label="账户和面额" value={codeGroup} onChange={value => {setCodePage(1);setCodeGroup(value);}}
+                        options={[{value:"",label:"全部账户和面额"}, ...codeGroups.map(g => ({value:g.currency+":"+g.amount,label:`${g.currency === "points" ? "积分" : g.currency === "vip" ? "VIP 钻石" : "普通钻石"} · ¥${g.amount}`}))]} />
+                      <WorkspaceSelect label="兑换码状态" value={rechargeCodeStatusFilter} onChange={value => {setCodePage(1);setRechargeCodeStatusFilter(value as RechargeCodeStatusFilter);}}
+                        options={[{value:"all",label:"全部状态"},{value:"unused",label:"未兑换"},{value:"redeemed",label:"已兑换"},{value:"voided",label:"已作废"}]} />
+                      <form className="flex min-w-[min(100%,240px)] flex-1 items-center gap-2" onSubmit={event=>{event.preventDefault();setCodePage(1);setCodeSearch(rechargeCodeKeyword.trim());}}>
+                        <input aria-label="搜索兑换码记录" type="search" value={rechargeCodeKeyword} maxLength={128} onChange={event=>{setRechargeCodeKeyword(event.target.value);if(!event.target.value){setCodePage(1);setCodeSearch("");}}} placeholder="卡密末四位、额度或完整账号" className="min-w-32 flex-1 rounded-lg border border-white/15 bg-black/40 px-2.5 py-2 text-white placeholder-white/45" />
+                        <button className="shrink-0 rounded-lg border border-white/15 px-3 py-2">搜索</button>
+                      </form>
                     </div>
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                      <input
-                        type="text"
-                        value={rechargeCodeKeyword}
-                        onChange={(event) =>
-                          setRechargeCodeKeyword(event.target.value)
-                        }
-                        placeholder="搜索兑换码、额度或用户..."
-                        className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white placeholder-white/35 transition-colors focus:outline-none focus:border-purple-500 sm:w-[240px]"
-                      />
-                      <div className="flex rounded-xl border border-white/10 bg-black/24 p-1">
-                        {[
-                          {
-                            key: "all" as RechargeCodeStatusFilter,
-                            label: `全部 ${rechargeCodeCounts.all}`,
-                          },
-                          {
-                            key: "unused" as RechargeCodeStatusFilter,
-                            label: `未兑换 ${rechargeCodeCounts.unused}`,
-                          },
-                          {
-                            key: "redeemed" as RechargeCodeStatusFilter,
-                            label: `已兑换 ${rechargeCodeCounts.redeemed}`,
-                          },
-                          {
-                            key: "voided" as RechargeCodeStatusFilter,
-                            label: `已作废 ${rechargeCodeCounts.voided}`,
-                          },
-                        ].map((item) => (
-                          <button
-                            key={item.key}
-                            type="button"
-                            onClick={() =>
-                              setRechargeCodeStatusFilter(item.key)
-                            }
-                            className={`rounded-lg px-2.5 py-1.5 text-xs transition ${rechargeCodeStatusFilter === item.key ? "bg-white text-black" : "text-white/58 hover:bg-white/10 hover:text-white"}`}
-                          >
-                            {item.label}
-                          </button>
-                        ))}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void loadRechargeCodes()}
-                        className="rounded-xl border border-white/12 px-3 py-2 text-sm text-white/70 transition hover:bg-white/10 hover:text-white"
-                      >
-                        刷新
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/65"><span>共 {codeMatchingTotal} 条 · 第 {codePage} / {codePageCount} 页</span>
+                      <div className="flex gap-2"><button type="button" disabled={loading || codePage<=1} className="rounded-md border border-white/15 px-2 py-1 disabled:opacity-35" onClick={()=>setCodePage(n=>n-1)}>上一页</button>
+                      <button type="button" disabled={loading || codePage>=codePageCount} className="rounded-md border border-white/15 px-2 py-1 disabled:opacity-35" onClick={()=>setCodePage(n=>n+1)}>下一页</button></div>
                     </div>
                   </div>
 
-                  {filteredRechargeCodes.length === 0 && !loading ? (
+                  {rechargeCodes.length === 0 && !loading ? (
                     <div className="flex h-full items-center justify-center py-20 text-sm text-white/50">
                       暂无兑换码
                     </div>
                   ) : (
-                    <div className="h-full overflow-auto">
+                    <div className="max-h-[52vh] overflow-auto">
                       <table className="w-full min-w-[980px]">
                         <thead className="sticky top-0 z-[1]">
                           <tr className="border-b border-white/10 bg-neutral-900/95 backdrop-blur">
@@ -2613,7 +1947,7 @@ export default function AdminGenerationsPage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {filteredRechargeCodes.map((item, idx) => (
+                          {rechargeCodes.map((item, idx) => (
                             <tr
                               key={item.id}
                               className={`border-b border-white/10 last:border-0 ${idx % 2 === 1 ? "bg-white/[0.06]" : ""}`}
@@ -2689,10 +2023,37 @@ export default function AdminGenerationsPage() {
               </div>
             )}
 
+            {/* ===== Support Tickets Tab ===== */}
+            {activeTab === "support-tickets" && (
+              <AdminSupportDesk
+                tickets={supportTickets}
+                counts={supportTicketCounts}
+                matched={supportMatched}
+                page={supportPage}
+                pages={supportPages}
+                loading={loading}
+                filters={{ status: supportTicketStatusFilter, priority: supportTicketPriorityFilter, type: supportTicketTypeFilter }}
+                keyword={supportTicketKeyword}
+                onKeyword={setSupportTicketKeyword}
+                onStatus={(value) => { setSupportPage(1); setSupportTicketStatusFilter(value); }}
+                onPriority={(value) => { setSupportPage(1); setSupportTicketPriorityFilter(value); }}
+                onType={(value) => { setSupportPage(1); setSupportTicketTypeFilter(value); }}
+                onReset={resetSupportTicketFilters}
+                onRefresh={loadSupportTickets}
+                onPage={setSupportPage}
+                drafts={supportTicketNoteDrafts}
+                onDraft={(id, value) => setSupportTicketNoteDrafts(current => ({ ...current, [id]: value }))}
+                updatingId={updatingSupportTicketId}
+                onUpdate={updateSupportTicket}
+                copyText={copyText}
+                formatTime={formatTime}
+              />
+            )}
+
             {/* ===== Generations Tab ===== */}
             {activeTab === "generations" && (
               <div className="flex-1 min-h-0 flex flex-col gap-3">
-                <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6 flex-shrink-0">
+                <div className={styles.metrics}>
                   <button
                     onClick={handleResetFilters}
                     className="rounded-xl border border-white/10 bg-white/[0.05] p-3 text-left transition-colors hover:bg-white/[0.08]"
@@ -2701,39 +2062,33 @@ export default function AdminGenerationsPage() {
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-white">
                       {globalStats.total || totalStats.total}
                     </div>
-                    <div className="mt-1 text-[11px] text-white/35">
-                      点击重置筛选
-                    </div>
                   </button>
 
                   <button
                     onClick={() => handleQuickFilter(undefined, "处理中")}
+                    aria-pressed={filterStatus === "处理中"}
                     className={`rounded-xl border p-3 text-left transition-colors ${filterStatus === "处理中" ? "border-sky-400/40 bg-sky-500/10" : "border-white/10 bg-white/[0.05] hover:bg-white/[0.08]"}`}
                   >
                     <div className="text-xs text-white/45">处理中</div>
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-sky-300">
                       {processingCount}
                     </div>
-                    <div className="mt-1 text-[11px] text-white/35">
-                      积压订单
-                    </div>
                   </button>
 
                   <button
                     onClick={() => handleQuickFilter(undefined, "失败")}
+                    aria-pressed={filterStatus === "失败"}
                     className={`rounded-xl border p-3 text-left transition-colors ${filterStatus === "失败" ? "border-red-400/40 bg-red-500/10" : "border-white/10 bg-white/[0.05] hover:bg-white/[0.08]"}`}
                   >
                     <div className="text-xs text-white/45">失败</div>
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-red-300">
                       {totalStats.failureCount}
                     </div>
-                    <div className="mt-1 text-[11px] text-white/35">
-                      异常任务
-                    </div>
                   </button>
 
                   <button
                     onClick={() => handleQuickFilter(undefined, "成功")}
+                    aria-pressed={filterStatus === "成功"}
                     className={`rounded-xl border p-3 text-left transition-colors ${filterStatus === "成功" ? "border-emerald-400/40 bg-emerald-500/10" : "border-white/10 bg-white/[0.05] hover:bg-white/[0.08]"}`}
                   >
                     <div className="text-xs text-white/45">成功率</div>
@@ -2750,14 +2105,12 @@ export default function AdminGenerationsPage() {
 
                   <button
                     onClick={() => handleQuickFilter("彩绘提取")}
+                    aria-pressed={filterToolPage === "彩绘提取"}
                     className={`rounded-xl border p-3 text-left transition-colors ${filterToolPage === "彩绘提取" ? "border-violet-400/40 bg-violet-500/10" : "border-white/10 bg-white/[0.05] hover:bg-white/[0.08]"}`}
                   >
                     <div className="text-xs text-white/45">彩绘提取</div>
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-violet-200">
                       {totalStats.colorExtractionCount}
-                    </div>
-                    <div className="mt-1 text-[11px] text-white/35">
-                      核心工具
                     </div>
                   </button>
 
@@ -2765,9 +2118,6 @@ export default function AdminGenerationsPage() {
                     <div className="text-xs text-white/45">本页消耗积分</div>
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-amber-300">
                       {totalPointsConsumed}
-                    </div>
-                    <div className="mt-1 text-[11px] text-white/35">
-                      当前列表
                     </div>
                   </div>
                 </div>
@@ -2808,57 +2158,10 @@ export default function AdminGenerationsPage() {
                       />
                     </div>
 
-                    <AdminFilterDropdown
-                      dropdownId="tool-page"
-                      value={filterToolPage}
-                      options={adminToolFilterOptions}
-                      isOpen={openDropdownId === "tool-page"}
-                      onToggle={toggleDropdown}
-                      onSelect={(value) => {
-                        closeDropdowns();
-                        handleToolPageChange(value);
-                      }}
-                    />
-
-                    <AdminFilterDropdown
-                      dropdownId="status"
-                      value={filterStatus}
-                      options={statusFilterOptions}
-                      isOpen={openDropdownId === "status"}
-                      onToggle={toggleDropdown}
-                      onSelect={(value) => {
-                        closeDropdowns();
-                        handleStatusChange(value);
-                      }}
-                    />
-
-                    <AdminFilterDropdown
-                      dropdownId="diagnostic"
-                      value={filterDiagnostic}
-                      options={diagnosticFilterOptions}
-                      isOpen={openDropdownId === "diagnostic"}
-                      onToggle={toggleDropdown}
-                      onSelect={(value) => {
-                        closeDropdowns();
-                        handleDiagnosticChange(value);
-                      }}
-                      align="right"
-                      menuWidthClassName="min-w-[240px]"
-                    />
-
-                    <AdminFilterDropdown
-                      dropdownId="time-range"
-                      value={filterTimeRange}
-                      options={timeRangeFilterOptions}
-                      isOpen={openDropdownId === "time-range"}
-                      onToggle={toggleDropdown}
-                      onSelect={(value) => {
-                        closeDropdowns();
-                        handleTimeRangeChange(value);
-                      }}
-                      align="right"
-                    />
-
+                    <WorkspaceSelect label="工具" value={filterToolPage} options={adminToolFilterOptions} onChange={handleToolPageChange} />
+                    <WorkspaceSelect label="订单状态" value={filterStatus} options={statusFilterOptions} onChange={handleStatusChange} />
+                    <WorkspaceSelect label="诊断" value={filterDiagnostic} options={diagnosticFilterOptions} onChange={handleDiagnosticChange} />
+                    <WorkspaceSelect label="时间范围" value={filterTimeRange} options={timeRangeFilterOptions} onChange={handleTimeRangeChange} />
                     {filterTimeRange === "custom" && (
                       <>
                         <input
@@ -2875,7 +2178,7 @@ export default function AdminGenerationsPage() {
                         />
                         <button
                           onClick={() => {
-                            closeDropdowns();
+
                             triggerRecordSearch();
                           }}
                           className="w-full rounded-xl bg-gradient-to-r from-purple-600 to-blue-600 px-4 py-2 text-sm font-medium hover:opacity-90 transition-opacity sm:w-auto"
@@ -2914,30 +2217,6 @@ export default function AdminGenerationsPage() {
                       })}
                     </div>
                   )}
-
-                  <div
-                    className={`${showGenerationFilters ? "flex" : "hidden"} mt-2 flex-wrap gap-2 sm:flex`}
-                  >
-                    {diagnosticOptions.map((option) => {
-                      const active = filterDiagnostic === option.value;
-                      return (
-                        <button
-                          key={option.value}
-                          onClick={() =>
-                            handleQuickFilter(
-                              undefined,
-                              undefined,
-                              option.value,
-                            )
-                          }
-                          title={option.description}
-                          className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs transition-colors ${active ? "border-red-400/35 bg-red-500/10 text-red-100" : "border-white/12 bg-white/[0.03] text-white/65 hover:bg-white/[0.08]"}`}
-                        >
-                          {option.label}
-                        </button>
-                      );
-                    })}
-                  </div>
 
                   {(totalStats.failureCount > 0 ||
                     totalStats.failureBreakdown.missingResultCount > 0) && (
@@ -3840,111 +3119,6 @@ export default function AdminGenerationsPage() {
               </div>
             )}
 
-            {/* Edit modal */}
-            {editModal.open && (
-              <div
-                className="fixed inset-0 z-50 flex items-center justify-center p-8"
-                style={{ backgroundColor: "rgba(0, 0, 0, 0.6)" }}
-              >
-                <div className="bg-black border border-white/20 rounded-2xl p-6 max-w-md w-full shadow-xl">
-                  <div className="mb-4">
-                    <h2 className="text-lg font-bold">
-                      {editModal.type === "points" ? "修改积分" : "修改头像"}
-                    </h2>
-                    <p className="mt-1 text-xs text-white/42">
-                      请确认修改对象和数值，保存后会直接影响用户账号。
-                    </p>
-                  </div>
-
-                  {editModal.type === "points" ? (
-                    <div className="mb-6">
-                      <label className="block text-white/60 text-sm mb-2">
-                        积分数值
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        value={editValue}
-                        onChange={(e) => setEditValue(e.target.value)}
-                        className="w-full bg-white/10 border border-white/20 rounded-lg px-4 py-2 text-white focus:outline-none focus:ring-2 focus:ring-white/20"
-                      />
-                      <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                        <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3">
-                          <div className="text-white/38">当前积分</div>
-                          <div className="mt-1 text-base font-semibold tabular-nums text-white">
-                            {editModal.currentData}
-                          </div>
-                        </div>
-                        <div className="rounded-xl border border-amber-300/16 bg-amber-500/[0.08] p-3">
-                          <div className="text-amber-100/62">保存后</div>
-                          <div className="mt-1 text-base font-semibold tabular-nums text-amber-100">
-                            {editValue || 0}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="mb-6">
-                      <label className="block text-white/60 text-sm mb-2">
-                        头像URL
-                      </label>
-                      <input
-                        type="text"
-                        value={editValue}
-                        onChange={(e) => setEditValue(e.target.value)}
-                        placeholder="输入图片URL"
-                        className="w-full bg-white/10 border border-white/20 rounded-lg px-4 py-2 text-white focus:outline-none focus:ring-2 focus:ring-white/20"
-                      />
-                      {typeof editModal.currentData === "string" &&
-                        editModal.currentData && (
-                          <div className="mt-4">
-                            <p className="text-white/60 text-xs mb-2">
-                              当前头像:
-                            </p>
-                            <SafeImage
-                              src={editModal.currentData}
-                              alt="当前头像"
-                              width={48}
-                              height={48}
-                              className="h-12 w-12 rounded-full object-cover"
-                            />
-                          </div>
-                        )}
-                      {editValue && (
-                        <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.04] p-3">
-                          <p className="text-white/60 text-xs mb-2">
-                            新头像预览:
-                          </p>
-                          <SafeImage
-                            src={editValue}
-                            alt="新头像预览"
-                            width={48}
-                            height={48}
-                            className="h-12 w-12 rounded-full object-cover"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="flex gap-3 justify-end">
-                    <button
-                      onClick={closeEditModal}
-                      className="px-4 py-2 border border-white/10 rounded-lg text-sm hover:bg-white/20 transition-colors"
-                    >
-                      取消
-                    </button>
-                    <button
-                      onClick={handleSaveEdit}
-                      className="px-4 py-2 bg-gradient-to-r from-purple-600 to-blue-600 rounded-lg text-sm font-medium hover:opacity-90 transition-opacity"
-                    >
-                      保存
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
             {/* Detail modal */}
             {detailModal.open && detailRecord && (
               <div
@@ -4418,6 +3592,7 @@ export default function AdminGenerationsPage() {
               </div>
             )}
           </div>
+          </main>
         </div>
       </div>
     </>

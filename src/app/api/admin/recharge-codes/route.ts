@@ -19,8 +19,22 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, message: '无权限访问' }, { status: 403 });
     }
 
-    const records = await rechargeCodeManager.listCodes(200);
-    return NextResponse.json({ success: true, data: records }, { headers: { 'Cache-Control': 'private, no-store' } });
+    const params = request.nextUrl.searchParams;
+    const status = params.get('status') || 'all';
+    const group = params.get('group') || '';
+    let keyword: string;
+    try {
+      keyword = decodeURIComponent(request.headers.get('X-Recharge-Search') || '').trim();
+    } catch {
+      return NextResponse.json({ success: false, message: '查询条件无效' }, { status: 400 });
+    }
+    const page = Number(params.get('page') || 1);
+    if ((status !== 'all' && status !== 'unused' && status !== 'redeemed' && status !== 'voided') ||
+        (group && !/^(ordinary|vip|points):[0-9]{1,6}$/.test(group)) || keyword.length > 128 || !Number.isSafeInteger(page) || page < 1) {
+      return NextResponse.json({ success: false, message: '查询条件无效' }, { status: 400 });
+    }
+    const report = await rechargeCodeManager.listCodes({ status, group, keyword, page, pageSize:25 });
+    return NextResponse.json({ success: true, ...report }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
     console.error('[Admin] 加载兑换码失败');
     return NextResponse.json(
@@ -41,7 +55,7 @@ export async function POST(request: NextRequest) {
     const amountYuan = Number(body.amountYuan);
 
     const count = Number(body.count ?? 1);
-    const wallet = body.wallet === undefined ? 'points' : body.wallet;
+    const wallet = body.wallet === undefined ? 'diamonds' : body.wallet;
     const validPack = wallet === 'points' ? RECHARGE_PRESET_AMOUNTS.some(yuan => yuan === amountYuan)
       : wallet === 'diamonds' && diamondPackages.some(item => item.amount === amountYuan);
     if (!validPack || !Number.isInteger(count) || count < 1 || count > 200) {

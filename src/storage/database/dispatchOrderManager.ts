@@ -1,0 +1,270 @@
+import { and, asc, inArray, desc, eq, isNull, or, sql } from "drizzle-orm";
+import type { DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
+import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_ATTACHMENT_BYTES } from "@/lib/dispatchPublishImages";
+import { randomUUID } from "crypto";
+import { dispatchPrice } from "@/lib/diamondWallet";
+import { payDiamonds, walletBalance } from "./diamondWallet";
+import type { RowDataPacket } from "mysql2/promise";
+import { getDb, getMysqlPool } from "./client";
+import { dispatchDeliveryVersions, dispatchOrders } from "./shared/schema";
+import type { DispatchOrder } from "./shared/schema";
+import { deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "@/lib/dispatchDeliveryHistory";
+import { getDispatchClaimError } from "@/lib/dispatchClaim";
+
+export const DISPATCH_MATERIALS = [
+  "菲林壳",
+  "液态硅胶硅胶壳",
+  "透明壳",
+  "天生眼手机壳",
+  "肤感镜面全屏的",
+  "金属漆仿原水凝壳",
+  "自定义",
+] as const;
+export const DISPATCH_DELIVERY_HOURS = [24, 9, 3] as const;
+export type DispatchStatus = "pending_assignment" | "in_progress" | "delivered" | "completed";
+
+export type DispatchAttachment = { name: string; url: string; size: number };
+export type NormalizedDispatchOrderInput = {
+  title: string;
+  sourceImageUrl: string;
+  sourceImageUrls: string[];
+  material: typeof DISPATCH_MATERIALS[number];
+  customMaterial: string | null;
+  hollow: boolean;
+  hollowDetails: string | null;
+  hollowAttachments: DispatchAttachment[];
+  note: string;
+  noteAttachments: DispatchAttachment[];
+  deliveryHours: typeof DISPATCH_DELIVERY_HOURS[number];
+};
+
+function cleanText(value: unknown, maxLength: number) {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, maxLength) : "";
+}
+
+function cleanUrl(value: unknown, required = false): string | null {
+  if (typeof value !== "string" || !value.trim()) {
+    if (required) throw new Error("请先上传彩绘主图");
+    return null;
+  }
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "https:") throw new Error();
+    return url.toString().slice(0, 2000);
+  } catch {
+    throw new Error("图片地址无效，请重新上传");
+  }
+}
+
+function normalizeAttachments(value: unknown): DispatchAttachment[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > 3) throw new Error("每处最多上传 3 个附件");
+  return value.map((entry) => {
+    const record = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
+    const name = cleanText(record.name, 160);
+    const url = cleanUrl(record.url, true);
+    const size = Number(record.size);
+    if (!name || !url || !Number.isFinite(size) || size <= 0 || size > MAX_DISPATCH_ATTACHMENT_BYTES) {
+      throw new Error("附件信息无效，请重新上传");
+    }
+    return { name, url, size };
+  });
+}
+
+export function normalizeDispatchOrderInput(value: unknown): NormalizedDispatchOrderInput {
+  const record = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const title = cleanText(record.title, 100);
+  if (title.length < 2) throw new Error("请填写彩绘图案名称");
+  const material = record.material as typeof DISPATCH_MATERIALS[number];
+  if (!DISPATCH_MATERIALS.includes(material)) throw new Error("手机壳材质选项无效");
+  const customMaterial = material === "自定义" ? cleanText(record.customMaterial, 60) : "";
+  if (material === "自定义" && !customMaterial) throw new Error("请填写自定义材质");
+  const hollow = record.hollow === true;
+  const hollowDetails = cleanText(record.hollowDetails, 800);
+  if (hollow && !hollowDetails) throw new Error("请填写需要镂空的位置");
+  if (!hollow && (hollowDetails || (Array.isArray(record.hollowAttachments) && record.hollowAttachments.length))) {
+    throw new Error("未选择镂空，不能填写镂空位置或附件");
+  }
+  const deliveryHours = Number(record.deliveryHours) as typeof DISPATCH_DELIVERY_HOURS[number];
+  if (!DISPATCH_DELIVERY_HOURS.includes(deliveryHours)) throw new Error("交付时效无效");
+  const images = record.sourceImageUrls === undefined ? [record.sourceImageUrl] : record.sourceImageUrls;
+  if (!Array.isArray(images) || !images.length || images.length > MAX_DISPATCH_SOURCE_IMAGES) {
+    throw new Error(`请上传 1 至 ${MAX_DISPATCH_SOURCE_IMAGES} 张彩绘主图`);
+  }
+  const sourceImageUrls = images.map((url) => cleanUrl(url, true)!);
+  return {
+    title,
+    sourceImageUrl: sourceImageUrls[0],
+    sourceImageUrls,
+    material,
+    customMaterial: customMaterial || null,
+    hollow,
+    hollowDetails: hollow ? hollowDetails : null,
+    hollowAttachments: hollow ? normalizeAttachments(record.hollowAttachments) : [],
+    note: cleanText(record.note, 2000),
+    noteAttachments: normalizeAttachments(record.noteAttachments),
+    deliveryHours,
+  };
+}
+
+// Count requests while the dispatch order is locked for both messages and delivery writes.
+const buyerMessages = sql<number>`((SELECT COUNT(*) FROM dispatch_revision_messages m
+  WHERE m.order_id = dispatch_orders.id AND m.sender_role = 'buyer') +
+  (SELECT COUNT(*) FROM support_tickets t WHERE t.page_url = '/dispatch'
+    AND t.related_order_number = dispatch_orders.order_number AND t.user_id = dispatch_orders.user_id))`;
+
+export class DispatchOrderManager {
+  async create(userId: string, input: NormalizedDispatchOrderInput, expectedCents: number, requestId: string) {
+    const connection = await (await getMysqlPool()).getConnection();
+    const orderNumber = "DP" + requestId;
+    let id = randomUUID() as string;
+    try {
+      await connection.beginTransaction();
+      await walletBalance(userId, connection);
+      const [existing] = await connection.execute<RowDataPacket[]>(
+        'SELECT id, user_id FROM dispatch_orders WHERE order_number = ? FOR UPDATE', [orderNumber]);
+      if (existing.length) {
+        if (existing[0].user_id !== userId) throw new Error('请重新提交');
+        id = existing[0].id;
+      } else {
+        await payDiamonds(connection, userId, orderNumber, 'dispatch', dispatchPrice(input.deliveryHours), expectedCents);
+        await connection.execute(
+          `INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,source_image_urls,material,custom_material,hollow,
+          hollow_details,hollow_attachments,note,note_attachments,delivery_hours,status)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_assignment')`,
+          [id,orderNumber,userId,input.title,input.sourceImageUrl,JSON.stringify(input.sourceImageUrls),input.material,input.customMaterial,input.hollow,
+           input.hollowDetails,JSON.stringify(input.hollowAttachments),input.note,JSON.stringify(input.noteAttachments),input.deliveryHours]);
+      }
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally { connection.release(); }
+    return this.getById(id);
+  }
+
+  async getById(id: string): Promise<DispatchOrder | null> {
+    const db = await getDb();
+    const [order] = await db.select().from(dispatchOrders).where(eq(dispatchOrders.id, id)).limit(1);
+    return order ?? null;
+  }
+
+  async list(options: { keyword?: string; userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all"; limit?: number; recentUpdates?: boolean; group?: DispatchOrderGroup; offset?: number } = {}) {
+    const db = await getDb();
+    const filters = [];
+    if (options.keyword) {
+      const pattern = `%${options.keyword}%`;
+      filters.push(sql`(${dispatchOrders.orderNumber} LIKE ${pattern} OR ${dispatchOrders.title} LIKE ${pattern}
+        OR ${dispatchOrders.designerName} LIKE ${pattern} OR ${dispatchOrders.userId} = ${options.keyword}
+        OR EXISTS (SELECT 1 FROM users buyer WHERE buyer.id=${dispatchOrders.userId} AND buyer.username LIKE ${pattern}))`);
+    }
+    if (options.userId) filters.push(eq(dispatchOrders.userId, options.userId));
+    if (options.designerUserId) {
+      filters.push(options.designerName
+        ? or(eq(dispatchOrders.designerUserId, options.designerUserId), and(isNull(dispatchOrders.designerUserId), eq(dispatchOrders.designerName, options.designerName)))!
+        : eq(dispatchOrders.designerUserId, options.designerUserId));
+    }
+    if (options.status && options.status !== "all") filters.push(eq(dispatchOrders.status, options.status));
+    if (options.group === "completed") filters.push(eq(dispatchOrders.status, "completed"));
+    if (options.group === "processing") filters.push(or(eq(dispatchOrders.status, "in_progress"), eq(dispatchOrders.status, "pending_assignment"))!);
+    if (options.group === "review" || options.group === "aftersale") {
+      const hasChat = sql`(EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = ${dispatchOrders.id})
+        OR EXISTS (SELECT 1 FROM support_tickets t WHERE t.page_url = '/dispatch'
+          AND t.related_order_number = ${dispatchOrders.orderNumber} AND t.user_id = ${dispatchOrders.userId}))`;
+      const revised = sql`EXISTS (SELECT 1 FROM dispatch_delivery_versions v
+        WHERE v.order_id = ${dispatchOrders.id} AND v.version > 0 AND v.buyer_messages = ${buyerMessages}
+        AND v.version = (SELECT MAX(last_v.version) FROM dispatch_delivery_versions last_v WHERE last_v.order_id = v.order_id))`;
+      const needsRevision = sql`(${hasChat} AND NOT ${revised})`;
+      filters.push(eq(dispatchOrders.status, "delivered"), options.group === "aftersale" ? needsRevision : sql`NOT ${needsRevision}`);
+    }
+    if (options.recentUpdates) filters.push(sql`${dispatchOrders.status} <> 'pending_assignment'`);
+    const query = db.select().from(dispatchOrders);
+    return (filters.length ? query.where(and(...filters)) : query)
+      .orderBy(options.recentUpdates ? desc(sql`COALESCE(${dispatchOrders.updatedAt},${dispatchOrders.createdAt})`) : desc(dispatchOrders.createdAt), desc(dispatchOrders.id))
+      .limit(Math.max(1, Math.min(200, options.limit || 80))).offset(options.offset || 0);
+  }
+
+  async deliverySummaries(orders: DispatchOrder[]) {
+    const result = new Map<string, ReturnType<typeof deliverySummary>>();
+    if (!orders.length) return result;
+    const ids = orders.map(order => order.id);
+    const db = await getDb();
+    const [versions, counts] = await Promise.all([
+      db.select().from(dispatchDeliveryVersions).where(inArray(dispatchDeliveryVersions.orderId, ids)).orderBy(asc(dispatchDeliveryVersions.version)),
+      db.select({ id: dispatchOrders.id, count: buyerMessages }).from(dispatchOrders).where(inArray(dispatchOrders.id, ids)),
+    ]);
+    const countsById = new Map(counts.map(row => [row.id, Number(row.count)]));
+    const byOrder = new Map<string, DeliveryVersion[]>();
+    for (const row of versions) {
+      const history = byOrder.get(row.orderId) ?? [];
+      history.push(row);
+      byOrder.set(row.orderId, history);
+    }
+    for (const order of orders) result.set(order.id, deliverySummary(order, byOrder.get(order.id) ?? [], countsById.get(order.id) ?? 0));
+    return result;
+  }
+
+  async deliver(id: string, designerId: string, designerName: string, submission: DeliverySubmission) {
+    const db = await getDb();
+    return db.transaction(async tx => {
+      const [order] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id)).for("update");
+      if (!order) return null;
+      const history = await tx.select().from(dispatchDeliveryVersions).where(eq(dispatchDeliveryVersions.orderId, id)).orderBy(asc(dispatchDeliveryVersions.version));
+      const [count] = await tx.select({ total: buyerMessages }).from(dispatchOrders).where(eq(dispatchOrders.id, id));
+      const added = nextDeliveryVersions(order, history, { id: designerId, username: designerName }, submission, Number(count.total));
+      if (!added.length) return order;
+      await tx.insert(dispatchDeliveryVersions).values(added.map(version => ({
+        ...version, orderId: id, deliveredAt: version.deliveredAt?.replace("T", " ").replace("Z", "") ?? null,
+      })));
+      const latest = added[added.length - 1];
+      await tx.update(dispatchOrders).set({
+        comparisonImageUrl: latest.comparisonImageUrl, sourceFileKey: latest.sourceFileKey,
+        deliveredAt: sql`UTC_TIMESTAMP()`, updatedAt: sql`UTC_TIMESTAMP()` as unknown as string, status: "delivered",
+      }).where(eq(dispatchOrders.id, id));
+      const [updated] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id));
+      return updated;
+    });
+  }
+
+  async confirm(id: string, userId: string) {
+    const db = await getDb();
+    const result = await db.update(dispatchOrders).set({
+      status: "completed",
+      confirmedAt: sql`UTC_TIMESTAMP()`,
+      updatedAt: sql`UTC_TIMESTAMP()` as unknown as string,
+    }).where(and(
+      eq(dispatchOrders.id, id),
+      eq(dispatchOrders.userId, userId),
+      eq(dispatchOrders.status, "delivered"),
+    ));
+    if (!result[0]?.affectedRows) return null;
+    return this.getById(id);
+  }
+
+  async claim(id: string, actorId: string, designerName: string) {
+    const current = await this.getById(id);
+    if (!current) throw new Error("派单不存在");
+    const claimError = getDispatchClaimError(current, actorId);
+    if (claimError) throw new Error(claimError);
+    const db = await getDb();
+    const result = await db.update(dispatchOrders).set({
+      status: "in_progress",
+      designerName: designerName.trim().slice(0, 80),
+      designerUserId: actorId,
+      updatedAt: sql`UTC_TIMESTAMP()` as unknown as string,
+    }).where(and(
+      eq(dispatchOrders.id, id),
+      eq(dispatchOrders.status, "pending_assignment"),
+      sql`${dispatchOrders.userId} <> ${actorId}`,
+    ));
+    if (!result[0]?.affectedRows) {
+      const latest = await this.getById(id);
+      if (!latest) throw new Error("派单不存在");
+      const latestError = getDispatchClaimError(latest, actorId);
+      throw new Error(latestError || "该需求已被其他设计师接单");
+    }
+    return this.getById(id);
+  }
+}
+
+export const dispatchOrderManager = new DispatchOrderManager();

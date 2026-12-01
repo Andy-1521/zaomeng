@@ -112,11 +112,16 @@ body::selection {
     transform 160ms ease;
 }
 
-.zaomeng-primary-button:hover {
+.zaomeng-primary-button:focus-visible, .zaomeng-ghost-button:focus-visible {
+  outline: 2px solid #c4b5fd;
+  outline-offset: 3px;
+}
+
+.zaomeng-primary-button:hover:not(:disabled) {
   filter: brightness(1.08);
 }
 
-.zaomeng-primary-button:active {
+.zaomeng-primary-button:active:not(:disabled) {
   transform: translateY(1px);
 }
 

@@ -1,9 +1,10 @@
+import { POINTS_CREDIT, POINTS_DEBIT } from '@/lib/adminPointAdjustment';
 import { NextRequest, NextResponse } from 'next/server';
 import { readFile } from 'fs/promises';
 import { join } from 'path';
 import { getDb } from '@/storage/database/client';
 import { transactions } from '@/storage/database/shared/schema';
-import { eq, and, desc, sql } from 'drizzle-orm';
+import { eq, and, desc, sql, notInArray } from 'drizzle-orm';
 import { reconcileProcessingTransactions } from '@/lib/reconcileProcessingTransactions';
 import { getAliyunOSSThumbnailUrlFromUrl, refreshAliyunOSSUrlFromUrl, refreshAliyunOSSUrlsInValue } from '@/lib/aliyunOSS';
 import { getCookieUserId } from '@/lib/serverAuth';
@@ -228,7 +229,7 @@ export async function GET(request: NextRequest) {
     const db = await getDb();
 
     // 构建查询条件
-    const conditions = [eq(transactions.userId, userId)];
+    const conditions = [eq(transactions.userId, userId), notInArray(transactions.toolPage, ['积分充值', POINTS_CREDIT, POINTS_DEBIT])];
 
     if (toolPage) {
       // 兼容"彩绘提取"和"彩绘提取2"
@@ -248,9 +249,7 @@ export async function GET(request: NextRequest) {
       .orderBy(desc(transactions.createdAt))
       .limit(limit);
 
-    const visibleOrders = orders.filter((order) => order.toolPage !== '积分充值');
-
-    const reconciledOrders = await reconcileProcessingTransactions(visibleOrders, {
+    const reconciledOrders = await reconcileProcessingTransactions(orders, {
       logPrefix: '订单查询',
     });
 

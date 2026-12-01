@@ -61,6 +61,7 @@ export async function initializeDatabase() {
       avatar TEXT NULL,
       points INT NOT NULL DEFAULT 100,
       is_admin BOOLEAN NOT NULL DEFAULT FALSE,
+      is_designer BOOLEAN NOT NULL DEFAULT FALSE,
       is_active BOOLEAN NOT NULL DEFAULT TRUE,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NULL DEFAULT NULL,
@@ -70,6 +71,21 @@ export async function initializeDatabase() {
       KEY users_email_idx (email)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS admin_point_adjustments (
+      request_id VARCHAR(36) PRIMARY KEY,
+      user_id VARCHAR(36) NOT NULL,
+      actor_id VARCHAR(36) NOT NULL,
+      reason VARCHAR(240) NOT NULL,
+      before_points INT NOT NULL,
+      after_points INT NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY admin_point_user_idx (user_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await ensureColumn('users', 'is_designer', 'ALTER TABLE users ADD COLUMN is_designer BOOLEAN NOT NULL DEFAULT FALSE');
 
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS transactions (
@@ -234,10 +250,103 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS support_tickets (
+      id VARCHAR(36) PRIMARY KEY NOT NULL,
+      user_id VARCHAR(36) NOT NULL,
+      type VARCHAR(40) NOT NULL,
+      title VARCHAR(120) NOT NULL,
+      description TEXT NOT NULL,
+      attachments JSON NULL,
+      priority VARCHAR(20) NOT NULL DEFAULT 'normal',
+      status VARCHAR(20) NOT NULL DEFAULT 'pending',
+      related_order_number VARCHAR(80) NULL,
+      page_url TEXT NULL,
+      contact VARCHAR(120) NULL,
+      admin_note TEXT NULL,
+      handled_by VARCHAR(36) NULL,
+      handled_at TIMESTAMP NULL DEFAULT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NULL DEFAULT NULL,
+      KEY support_tickets_user_created_idx (user_id, created_at),
+      KEY support_tickets_status_priority_idx (status, priority),
+      KEY support_tickets_created_at_idx (created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await ensureColumn('support_tickets', 'attachments', 'ALTER TABLE support_tickets ADD COLUMN attachments JSON NULL');
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_orders (
+      id VARCHAR(36) PRIMARY KEY NOT NULL,
+      order_number VARCHAR(50) NOT NULL,
+      user_id VARCHAR(36) NOT NULL,
+      title VARCHAR(100) NOT NULL,
+      source_image_url TEXT NOT NULL,
+      source_image_urls JSON NULL,
+      material VARCHAR(40) NOT NULL,
+      custom_material VARCHAR(60) NULL,
+      hollow BOOLEAN NOT NULL DEFAULT FALSE,
+      hollow_details TEXT NULL,
+      hollow_attachments JSON NULL,
+      note TEXT NULL,
+      note_attachments JSON NULL,
+      delivery_hours INT NOT NULL,
+      status VARCHAR(30) NOT NULL DEFAULT 'pending_assignment',
+      designer_name VARCHAR(80) NULL,
+      designer_user_id VARCHAR(36) NULL,
+      comparison_image_url TEXT NULL,
+      source_file_key VARCHAR(500) NULL,
+      delivered_at TIMESTAMP NULL DEFAULT NULL,
+      confirmed_at TIMESTAMP NULL DEFAULT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NULL DEFAULT NULL,
+      UNIQUE KEY dispatch_orders_order_number_unique (order_number),
+      KEY dispatch_orders_user_created_idx (user_id, created_at),
+      KEY dispatch_orders_status_created_idx (status, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await ensureColumn('dispatch_orders', 'source_image_urls', 'ALTER TABLE dispatch_orders ADD COLUMN source_image_urls JSON NULL');
+  await ensureColumn('dispatch_orders', 'designer_user_id', 'ALTER TABLE dispatch_orders ADD COLUMN designer_user_id VARCHAR(36) NULL');
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_delivery_versions (
+      order_id VARCHAR(36) NOT NULL, version INT NOT NULL,
+      designer_id VARCHAR(36) NULL, designer_name VARCHAR(80) NULL,
+      comparison_image_url TEXT NULL, source_file_key VARCHAR(500) NULL,
+      delivered_at DATETIME(3) NULL, client_id VARCHAR(64) NULL, fingerprint CHAR(64) NULL,
+      buyer_messages INT NOT NULL,
+      UNIQUE KEY dispatch_delivery_version_unique (order_id, version)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_revision_messages (
+      id VARCHAR(36) PRIMARY KEY NOT NULL,
+      order_id VARCHAR(36) NOT NULL,
+      sender_id VARCHAR(36) NOT NULL,
+      sender_role VARCHAR(16) NOT NULL,
+      message_text TEXT NOT NULL,
+      attachments JSON NOT NULL,
+      client_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+      created_at DATETIME(3) NOT NULL,
+      UNIQUE KEY dispatch_revision_client_unique (order_id, sender_id, client_id),
+      KEY dispatch_revision_order_time_idx (order_id, created_at, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
   await ensureColumn('captured_images', 'folder_id', 'ALTER TABLE captured_images ADD COLUMN folder_id VARCHAR(36) NULL');
   await ensureColumn('captured_images', 'is_favorite', 'ALTER TABLE captured_images ADD COLUMN is_favorite BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureIndex('captured_images', 'captured_images_user_folder_idx', 'CREATE INDEX captured_images_user_folder_idx ON captured_images (user_id, folder_id)');
   await ensureIndex('captured_images', 'captured_images_user_favorite_idx', 'CREATE INDEX captured_images_user_favorite_idx ON captured_images (user_id, is_favorite)');
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS notification_reads (
+      user_id VARCHAR(36) NOT NULL, event_key CHAR(64) NOT NULL,
+      PRIMARY KEY (user_id, event_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+  `);
 
   initialized = true;
 }

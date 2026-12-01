@@ -1,0 +1,128 @@
+import { getDispatchGroup, parseDispatchGroup } from "@/lib/dispatchOrderGroup";
+import { NextRequest, NextResponse } from "next/server";
+import { getOrdersWithAfterSale } from "@/lib/dispatchAfterSale";
+import { getDispatchActor } from "@/lib/dispatchActor";
+import { canAccessDispatchView, isDispatchHallOrder } from "@/lib/dispatchPermissions";
+import { isAllowedDispatchAssetUrl } from "@/lib/dispatchAccess";
+import { dispatchOrderManager, normalizeDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
+import { createPreviewDispatchOrder, previewDeliverySummaries, isLocalDispatchPreviewRequest, listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
+
+import { readDevPreviewUsers } from "@/lib/devPreviewUser";
+import { getMysqlPool } from "@/storage/database/client";
+import type { RowDataPacket } from "mysql2/promise";
+
+async function buyerNames(orders: {userId: string}[], admin: boolean, preview = false) {
+  const names = new Map<string, string>();
+  if (!admin || !orders.length) return names;
+  const ids = [...new Set(orders.map(order => order.userId))];
+  const users = preview ? await readDevPreviewUsers(true) :
+    (await (await getMysqlPool()).query<RowDataPacket[]>("SELECT id, username FROM users WHERE id IN (?)", [ids]))[0];
+  for (const user of users) names.set(user.id, user.username);
+  return names;
+}
+
+function isDatabaseUnavailable(error: unknown) {
+  const message = [error instanceof Error ? error.message : "", error instanceof Error && error.cause instanceof Error ? error.cause.message : ""].join(" ");
+  return /ECONNREFUSED|ETIMEDOUT|connect |缺少 MYSQL_URL/i.test(message);
+}
+
+function safeMessage(error: unknown) {
+  const message = error instanceof Error ? error.message : "";
+  return /^(实付金额|钻石余额|请|手机壳材质|交付时效|图片地址|图片或附件|附件信息|未选择)/.test(message) ? message : "派单暂时无法处理，请稍后重试";
+}
+
+function hideSourceFileKey<T extends { sourceFileKey?: unknown }>(order: T) {
+  const { sourceFileKey: _sourceFileKey, ...safeOrder } = order;
+  return { ...safeOrder, hasSourceFile: Boolean(_sourceFileKey) };
+}
+
+export async function GET(request: NextRequest) {
+  let actor;
+  try {
+    actor = await getDispatchActor(request);
+  } catch (error) {
+    console.error("[Dispatch] 读取当前用户权限失败", error);
+    return NextResponse.json({ success: false, message: "派单暂时无法加载" }, { status: 500 });
+  }
+  if (!actor) return NextResponse.json({ success: false, message: "请先登录" }, { status: 401 });
+  const view = request.nextUrl.searchParams.get("view");
+  const dispatchView = view === "hall" || view === "accepted" ? view : "mine";
+  if (!canAccessDispatchView(actor, dispatchView)) {
+    return NextResponse.json({ success: false, message: "当前账号无权访问此派单视图" }, { status: 403 });
+  }
+  const group = parseDispatchGroup(request.nextUrl.searchParams.get("group"));
+  const page = Number(request.nextUrl.searchParams.get("page") || "1");
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) {
+    return NextResponse.json({ success: false, message: "页码无效" }, { status: 400 });
+  }
+  const pageSize = 100;
+  const paging = { limit: pageSize + 1, offset: (page - 1) * pageSize, group };
+  try {
+    const orders = await dispatchOrderManager.list(dispatchView === "hall"
+      ? { status: "pending_assignment", limit: 100 }
+      : dispatchView === "accepted"
+        ? { designerUserId: actor.id, designerName: actor.username, ...paging }
+        : { userId: actor.id, ...paging });
+    const hasMore = orders.length > pageSize;
+    if (hasMore) orders.pop();
+    const target = request.nextUrl.searchParams.get("order");
+    if (target && !orders.some(order => order.id === target) && dispatchView !== "hall") {
+      const extra = await dispatchOrderManager.getById(target);
+      if (extra && (dispatchView === "mine" ? extra.userId === actor.id :
+        (extra.designerUserId === actor.id || (!extra.designerUserId && extra.designerName === actor.username)))) orders.push(extra);
+    }
+    const [afterSale, names, histories] = await Promise.all([getOrdersWithAfterSale(orders), buyerNames(orders, actor.isAdmin), dispatchOrderManager.deliverySummaries(orders)]);
+    return NextResponse.json({ success: true, data: orders.map(order => ({
+      ...hideSourceFileKey(order), ...histories.get(order.id), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
+    })), hasMore, serverTime: new Date().toISOString() });
+  } catch (error) {
+    if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
+      const orders = dispatchView === "hall"
+        ? (await listPreviewDispatchOrders() || []).filter(isDispatchHallOrder)
+        : dispatchView === "accepted"
+          ? await listPreviewDispatchOrders(undefined, undefined, { userId: actor.id, username: actor.username }) || []
+          : await listPreviewDispatchOrders(actor.id) || [];
+      const [afterSale, names, histories] = await Promise.all([getOrdersWithAfterSale(orders, true), buyerNames(orders, actor.isAdmin, true), previewDeliverySummaries(orders)]);
+      const matching = orders.filter(order => dispatchView === "hall" || group === "all" || getDispatchGroup(order.status, afterSale.has(order.id), histories.get(order.id)?.revisionAwaitingReview) === group);
+      const batch = matching.slice(paging.offset, paging.offset + pageSize);
+      const linked = orders.find(order => order.id === request.nextUrl.searchParams.get("order"));
+      if (linked && dispatchView !== "hall" && !batch.includes(linked)) batch.push(linked);
+      return NextResponse.json({ success: true, hasMore: matching.length > paging.offset + pageSize, data: batch.map(order => ({
+        ...hideSourceFileKey(order), ...histories.get(order.id), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
+      })), preview: true, serverTime: new Date().toISOString() });
+    }
+    console.error("[Dispatch] 查询用户派单失败", error);
+    return NextResponse.json({ success: false, message: safeMessage(error) }, { status: 500 });
+  }
+}
+
+export async function POST(request: NextRequest) {
+  let actor;
+  try {
+    actor = await getDispatchActor(request);
+  } catch (error) {
+    console.error("[Dispatch] 读取当前用户权限失败", error);
+    return NextResponse.json({ success: false, message: "派单暂时无法处理" }, { status: 500 });
+  }
+  if (!actor) return NextResponse.json({ success: false, message: "请先登录" }, { status: 401 });
+  if (actor.isDesigner && !actor.isAdmin) return NextResponse.json({ success: false, message: "画师账号不能发布派单需求" }, { status: 403 });
+  try {
+    const body = await request.json().catch(() => ({}));
+    if (!Number.isSafeInteger(body.expectedCents) || typeof body.requestId !== "string" || !/^[a-f0-9-]{36}$/i.test(body.requestId)) {
+      return NextResponse.json({ message: "请刷新并确认派单实付金额" }, { status: 400 });
+    }
+    const input = normalizeDispatchOrderInput(body);
+    const attachmentUrls = [...input.sourceImageUrls, ...input.hollowAttachments.map((item) => item.url), ...input.noteAttachments.map((item) => item.url)];
+    const allowPreviewAssets = isLocalDispatchPreviewRequest(request.nextUrl);
+    if (attachmentUrls.some((url) => !isAllowedDispatchAssetUrl(url, allowPreviewAssets))) {
+      return NextResponse.json({ success: false, message: "图片或附件需先上传到本站" }, { status: 400 });
+    }
+    const order = actor.preview && allowPreviewAssets
+      ? await createPreviewDispatchOrder(actor.id, input, body.expectedCents, body.requestId)
+      : await dispatchOrderManager.create(actor.id, input, body.expectedCents, body.requestId);
+    return NextResponse.json({ success: true, data: order });
+  } catch (error) {
+    console.error("[Dispatch] 创建派单失败", error);
+    return NextResponse.json({ success: false, message: safeMessage(error) }, { status: /^(实付金额|钻石余额|请|手机壳材质|交付时效|图片地址|图片或附件|附件信息|未选择)/.test(error instanceof Error ? error.message : "") ? 400 : 500 });
+  }
+}

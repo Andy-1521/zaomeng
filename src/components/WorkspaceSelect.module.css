@@ -1,0 +1,85 @@
+.field {
+  display: inline-flex;
+  position: relative;
+  min-width: 0;
+  align-items: center;
+  max-width: 100%;
+}
+.control {
+  color-scheme: dark;
+  appearance: none;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 32px 8px 12px;
+  border: 1px solid #414148;
+  border-radius: 8px;
+  background: #222226;
+  color: #f1f0f3;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: start;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.control:hover:enabled { border-color: #65636e; }
+.control:focus-visible, .control:open {
+  border-color: #ad9ed5;
+  outline: 2px solid #b6a1ef52;
+  outline-offset: 1px;
+}
+.control:disabled { opacity: .5; cursor: default; }
+.chevron {
+  position: absolute;
+  right: 12px;
+  color: #adaab7;
+  pointer-events: none;
+}
+.control:open + .chevron { transform: rotate(180deg); }
+.control option { color: #f1f0f3; background: #26262b; }
+@supports (appearance: base-select) {
+  .control, .control::picker(select) { appearance: base-select; }
+  .control { align-items: center; }
+  .control::picker-icon { display: none; }
+  .control::picker(select) {
+    margin-block: 4px;
+    min-width: anchor-size(width);
+    max-height: min(320px, 56dvh);
+    padding: 4px;
+    color: #efedf4;
+    background: #26262b;
+    border: 1px solid #4c4953;
+    border-radius: 9px;
+    box-shadow: 0 8px 26px #0005;
+    scrollbar-width: thin;
+    scrollbar-color: #686271 transparent;
+    overscroll-behavior: contain;
+  }
+  .control option {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 9px;
+    gap: 10px;
+    border-radius: 5px;
+    font-size: 13px;
+    line-height: 1.4;
+    cursor: pointer;
+  }
+  .control option:hover, .control option:focus-visible { background: #37363e; outline: none; }
+  .control option:checked { background: #3d374c; color: #e0d5fa; }
+  .control option::checkmark { order: 1; color: #d2bcef; }
+}
+@supports (appearance: base-select) {
+  .detailed::picker(select) { min-width: min(260px, calc(100vw - 24px)); max-width: min(320px, calc(100vw - 24px)); }
+  .detailed option { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; }
+  .detailed option::checkmark { grid-area: 1 / 2; }
+  .detailed option[data-description]::after {
+    content: attr(data-description);
+    grid-column: 1 / -1;
+    font-size: 11px;
+    line-height: 1.6;
+    color: #bcb7c4;
+    white-space: normal;
+  }
+}

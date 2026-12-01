@@ -290,8 +290,8 @@ export default function AuthPage() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
 
     let newErrors;
 
@@ -486,6 +486,7 @@ export default function AuthPage() {
           {mode !== "reset" && (
             <div className="flex mb-6 bg-white/10 rounded-lg p-1 border border-white/20">
               <button
+                type="button"
                 onClick={() => setMode("login")}
                 className={`flex-1 py-2.5 rounded-md text-sm font-medium transition-all ${
                   mode === "login"
@@ -496,6 +497,7 @@ export default function AuthPage() {
                 登录
               </button>
               <button
+                type="button"
                 onClick={() => setMode("register")}
                 className={`flex-1 py-2.5 rounded-md text-sm font-medium transition-all ${
                   mode === "register"
@@ -509,7 +511,7 @@ export default function AuthPage() {
           )}
 
           {/* 表单 */}
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="space-y-4">
             {/* 邮箱 */}
             <div>
               <label className="block text-neutral-400 text-sm mb-1.5">
@@ -677,7 +679,8 @@ export default function AuthPage() {
 
             {/* 提交按钮 */}
             <button
-              type="submit"
+              type="button"
+              onClick={() => void handleSubmit()}
               disabled={loading}
               className="w-full py-3 bg-gradient-to-r from-purple-600 to-blue-600 text-white font-medium rounded-lg hover:from-purple-700 hover:to-blue-700 transition-all duration-300 shadow-lg shadow-purple-500/20 hover:shadow-purple-500/40 disabled:opacity-50 disabled:cursor-not-allowed"
             >
@@ -708,7 +711,7 @@ export default function AuthPage() {
                 </Link>
               </p>
             )}
-          </form>
+          </div>
 
           {/* 底部提示 */}
           <div className="mt-6 pt-5 border-t border-white/20">
@@ -717,6 +720,7 @@ export default function AuthPage() {
                 <p className="text-center text-neutral-500 text-sm mb-2">
                   还没有账号？
                   <button
+                    type="button"
                     onClick={() => setMode("register")}
                     disabled={loading}
                     className="text-purple-400 font-medium ml-1 hover:text-purple-300 transition-colors disabled:opacity-50"
@@ -727,6 +731,7 @@ export default function AuthPage() {
                 <p className="text-center text-neutral-500 text-sm">
                   忘记密码？
                   <button
+                    type="button"
                     onClick={() => setMode("reset")}
                     disabled={loading}
                     className="text-purple-400 font-medium ml-1 hover:text-purple-300 transition-colors disabled:opacity-50"
@@ -740,6 +745,7 @@ export default function AuthPage() {
               <p className="text-center text-neutral-500 text-sm">
                 {mode === "register" ? "已有账号？" : "记起密码了？"}
                 <button
+                  type="button"
                   onClick={() => setMode("login")}
                   disabled={loading}
                   className="text-purple-400 font-medium ml-1 hover:text-purple-300 transition-colors disabled:opacity-50"

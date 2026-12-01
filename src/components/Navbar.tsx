@@ -1,11 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import PointsIconLabel from "@/components/PointsIconLabel";
+import { formatDiamonds } from "@/lib/diamondWallet";
+import { useEffect, useRef, useState } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
+import vipStyles from "@/components/VipAvatarBadge.module.css";
+import VipAvatarBadge from "@/components/VipAvatarBadge";
+import DiamondIcon from "@/components/DiamondIcon";
+import NotificationBell from "@/components/NotificationBell";
+import { DISPATCH_HALL_HREF } from "@/lib/dispatchView";
+import FeedbackProblemPanel from "@/components/FeedbackProblemPanel";
 
 interface NavbarProps {
   showUserMenu?: boolean;
@@ -40,32 +48,20 @@ function scheduleIdleTask(callback: () => void, timeout = 900) {
   };
 }
 
-async function readMarketPendingCount() {
-  const response = await fetch("/api/market/stats", { credentials: "include" });
-  const text = await response.text().catch(() => "");
-  if (!response.ok || !text.trim()) return 0;
-
-  try {
-    const result = JSON.parse(text) as {
-      success?: boolean;
-      data?: { pendingCount?: number };
-    };
-    return result.success ? Number(result.data?.pendingCount || 0) : 0;
-  } catch {
-    return 0;
-  }
-}
-
 export default function Navbar({ showUserMenu = true }: NavbarProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { user, logout } = useUser();
-  const [pluginReady, setPluginReady] = useState(false);
+  const [pluginConnection, setPluginConnection] = useState<"checking" | "connected" | "disconnected">("checking");
+  const pluginReady = pluginConnection === "connected";
   const [pluginVersion, setPluginVersion] = useState<string | null>(null);
   const [latestPluginVersion, setLatestPluginVersion] = useState<string | null>(
     null,
   );
-  const [marketPendingCount, setMarketPendingCount] = useState(0);
+  const [walletDetails, setWalletDetails] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   const compareVersions = (left: string, right: string) => {
     const leftParts = left.split(".").map((part) => Number(part) || 0);
@@ -82,6 +78,10 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
     pluginReady &&
     latestPluginVersion &&
     (!pluginVersion || compareVersions(pluginVersion, latestPluginVersion) < 0);
+
+  const pluginStatus = pluginReady
+    ? (pluginNeedsUpdate ? "已连接 · 可更新" : "已连接")
+    : (pluginConnection === "checking" ? "检测中" : "未连接");
 
   const handleLogoClick = () => {
     const targetPath = user?.id ? "/home" : "/market";
@@ -104,13 +104,26 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
     router.prefetch("/home");
     router.prefetch("/plugin");
     router.prefetch("/profile");
-    router.prefetch("/profile?tab=recharge");
+    router.prefetch("/profile/security");
+    router.prefetch("/profile/transactions");
+    router.prefetch("/profile/recharge");
+    router.prefetch("/dispatch?view=mine");
+    router.prefetch(DISPATCH_HALL_HREF);
     router.prefetch("/admin/generations");
     router.prefetch("/market");
     router.prefetch("/market?tab=pending");
 
+    let connectionTimer: number;
+    const expireConnection = (delay: number) => {
+      window.clearTimeout(connectionTimer);
+      connectionTimer = window.setTimeout(() => setPluginConnection("disconnected"), delay);
+    };
+    const ping = () => {
+      window.postMessage({ source: "zaomeng-web", type: "ZAOMENG_EXTENSION_PING" }, window.location.origin);
+      expireConnection(2200);
+    };
     const handler = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
+      if (event.source !== window || event.origin !== window.location.origin) return;
       const data = event.data as {
         source?: string;
         type?: string;
@@ -120,7 +133,9 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
         data?.source === "zaomeng-extension" &&
         data.type === "ZAOMENG_EXTENSION_READY"
       ) {
-        setPluginReady(true);
+        setPluginConnection("connected");
+        // The extension also sends READY heartbeats while the page is open.
+        expireConnection(30000);
         setPluginVersion(data.payload?.version || null);
       }
     };
@@ -136,53 +151,33 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
         })
         .catch(() => undefined);
 
-      window.postMessage(
-        { source: "zaomeng-web", type: "ZAOMENG_EXTENSION_PING" },
-        window.location.origin,
-      );
     }, 1800);
 
     window.addEventListener("message", handler);
+    window.addEventListener("focus", ping);
+    ping();
     return () => {
       cancelDeferredPluginStatus();
+      window.clearTimeout(connectionTimer);
+      window.removeEventListener("focus", ping);
       window.removeEventListener("message", handler);
     };
   }, [router]);
 
   useEffect(() => {
-    if (!user?.isAdmin) {
-      setMarketPendingCount(0);
-      return;
-    }
-
-    let cancelled = false;
-    const refreshPendingCount = () => {
-      void readMarketPendingCount()
-        .then((count) => {
-          if (!cancelled) setMarketPendingCount(count);
-        })
-        .catch(() => {
-          if (!cancelled) setMarketPendingCount(0);
-        });
+    if (!accountMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!accountMenuRef.current?.contains(event.target as Node)) setAccountMenuOpen(false);
     };
-
-    const cancelInitialLoad = scheduleIdleTask(refreshPendingCount, 700);
-    const intervalId = globalThis.setInterval(refreshPendingCount, 60_000);
-    window.addEventListener("marketPendingChanged", refreshPendingCount);
-
-    return () => {
-      cancelled = true;
-      cancelInitialLoad();
-      globalThis.clearInterval(intervalId);
-      window.removeEventListener("marketPendingChanged", refreshPendingCount);
-    };
-  }, [user?.isAdmin]);
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [accountMenuOpen]);
 
   return (
     <>
       <nav className="fixed inset-x-0 top-0 z-[120] border-b border-white/[0.08] bg-[#030b14]/82 px-3 py-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-2xl sm:px-6 sm:py-2">
         <div className="mx-auto flex max-w-[92vw] items-center justify-between gap-2 2xl:max-w-[1780px]">
-          {/* Logo - 点击回到首页 */}
+          <div className="flex min-w-0 items-center gap-2">
           <button
             onClick={handleLogoClick}
             className="group flex shrink-0 items-center gap-2 rounded-full px-1.5 py-0.5 transition-colors hover:bg-white/[0.04] sm:gap-2.5 sm:px-2"
@@ -199,9 +194,28 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
             </h1>
           </button>
 
+            <div className="group/plugin relative">
+            <Link href="/plugin" aria-label={`浏览器插件，${pluginStatus}`} aria-describedby="navbar-plugin-tip"
+              className="relative grid h-8 w-8 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h5a2.5 2.5 0 1 1 5 0h5v5a2.5 2.5 0 1 1 0 5v4h-5a2.5 2.5 0 1 0-5 0H4v-5a2.5 2.5 0 1 0 0-5z"/></svg>
+              <span aria-hidden="true" className={`absolute right-0.5 top-0.5 h-2 w-2 rounded-full ring-2 ring-[#070d16] ${pluginReady ? "bg-emerald-400" : pluginConnection === "checking" ? "bg-slate-400" : "bg-rose-400"}`} />
+            </Link>
+              <div id="navbar-plugin-tip" role="tooltip" className="invisible absolute left-0 top-full z-10 w-44 pt-2 opacity-0 transition-opacity group-hover/plugin:visible group-hover/plugin:opacity-100 group-focus-within/plugin:visible group-focus-within/plugin:opacity-100">
+                <div className="rounded-xl border border-white/12 bg-[#0b1522] px-3 py-2 text-xs leading-5 text-white/75 shadow-lg">
+                  <p className="font-medium text-white">采图插件 · {pluginStatus}</p>
+                  <p>{pluginNeedsUpdate ? "点击更新插件，获取最新版采图功能。" : pluginReady ? "右键网页图片，即可保存到造梦图库。" : "点击查看安装步骤，连接后即可右键采图。"}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* 右侧用户菜单 */}
           {showUserMenu && !user && (
-            <div className="flex shrink-0 items-center">
+            <div className="flex shrink-0 items-center gap-2">
+              <FeedbackProblemPanel
+                triggerLabel="在线客服"
+                triggerClassName="hidden whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold text-white/48 transition-colors hover:bg-white/[0.06] hover:text-white sm:inline-flex"
+              />
               <Link
                 href={`/login?next=${encodeURIComponent(pathname || "/market")}`}
                 prefetch
@@ -230,120 +244,117 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
 
           {showUserMenu && user && (
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
-              {user.isAdmin && marketPendingCount > 0 ? (
-                <Link
-                  href="/market?tab=pending"
-                  prefetch
-                  className="hidden items-center gap-2 rounded-full border border-amber-300/30 bg-amber-400/14 px-3 py-1.5 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-400/20 sm:flex"
-                  title="前往图市待审核"
-                >
-                  <span className="h-2 w-2 rounded-full bg-amber-300 shadow-[0_0_12px_rgba(252,211,77,0.55)]" />
-                  图市待审 {marketPendingCount}
-                </Link>
-              ) : null}
+              <NotificationBell key={user.id} onOpen={() => setAccountMenuOpen(false)} />
 
-              <div className="group relative hidden sm:block">
-                <Link
-                  href="/plugin"
-                  prefetch
-                  className={`px-3 py-1 rounded-full border text-xs flex items-center gap-2 transition-colors ${
-                    pluginNeedsUpdate
-                      ? "bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/20"
-                      : pluginReady
-                        ? "bg-green-500/15 border-green-500/30 text-green-300 hover:bg-green-500/20"
-                        : "bg-white/[0.055] border-white/10 text-white/58 hover:bg-white/[0.1] hover:text-white"
-                  }`}
+              <div ref={accountMenuRef} className={`group relative ${accountMenuOpen ? "account-menu-open" : ""}`}>
+                <button
+                  type="button"
+                  onClick={() => setAccountMenuOpen((current) => !current)}
+                  aria-label={(user.vipCents ?? 0) > 0 ? "打开个人菜单，VIP 用户" : "打开个人菜单"}
+                  aria-haspopup="menu"
+                  aria-expanded={accountMenuOpen}
+                  data-vip={(user.vipCents ?? 0) > 0}
+                  className={`${vipStyles.account} flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] p-0.5 backdrop-blur-md transition-all hover:border-white/18 hover:bg-white/[0.12] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200/60 sm:gap-3 sm:py-0.5 sm:pl-0.5 sm:pr-3`}
                 >
-                  <span
-                    className={`w-2 h-2 rounded-full ${pluginNeedsUpdate ? "bg-amber-300" : pluginReady ? "bg-green-400" : "bg-white/40"}`}
-                  ></span>
-                  插件
-                  {pluginNeedsUpdate
-                    ? "需更新"
-                    : pluginReady
-                      ? "已连接"
-                      : "未连接"}
-                </Link>
-                <div className="absolute right-0 top-full z-[90] mt-2 w-80 rounded-2xl border border-white/15 bg-black/85 p-4 text-xs text-white/70 opacity-0 invisible transition-all group-hover:visible group-hover:opacity-100 backdrop-blur-xl">
-                  <p className="text-white font-medium mb-2">插件下载与安装</p>
-                  {pluginNeedsUpdate ? (
-                    <p className="mb-3 rounded-xl border border-amber-300/18 bg-amber-400/[0.08] px-3 py-2 leading-5 text-amber-100">
-                      当前插件版本
-                      {pluginVersion ? ` v${pluginVersion}` : "较旧"}
-                      ，最新版本 v{latestPluginVersion}。请重新下载并安装插件。
-                    </p>
-                  ) : null}
-                  <p className="text-white/52 leading-5">
-                    支持 Chrome、Edge、Brave、Arc、360
-                    极速。下载后解压安装，刷新页面即可连接。
-                  </p>
-                  <ol className="space-y-1 list-decimal pl-4">
-                    <li>打开 `chrome://extensions/`</li>
-                    <li>开启开发者模式</li>
-                    <li>点击“加载已解压的扩展程序”</li>
-                    <li>选择解压后的 `zaomeng-capture` 目录</li>
-                  </ol>
-                  <p className="mt-3 text-white/45">
-                    安装后刷新网站页面，再去目标网页右键保存图片到造梦AI。
-                  </p>
-                  <Link
-                    href="/plugin"
-                    prefetch
-                    className="mt-3 inline-flex items-center justify-center rounded-xl border border-white/12 bg-white/[0.06] px-3 py-2 text-white transition-colors hover:bg-white/[0.12]"
-                  >
-                    前往插件页面
-                  </Link>
+                  <span className="relative inline-flex shrink-0">
+                    <SafeImage
+                      src={user.avatar || "/images/avatar.png"}
+                      alt="用户头像"
+                      width={36}
+                      height={36}
+                      className="h-8 w-8 rounded-full border border-cyan-100/20 object-cover"
+                    />
+                    <VipAvatarBadge vipCents={user.vipCents} />
+                  </span>
+                  <span className="hidden max-w-[150px] truncate text-sm font-medium text-white/84 sm:inline">{user.username}</span>
+                  <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className="mr-1 hidden h-3.5 w-3.5 text-white/38 transition-transform group-hover:rotate-180 group-focus-within:rotate-180 sm:block"><path d="m5 7.5 5 5 5-5" /></svg>
+                </button>
+                <div className={`fixed right-2 top-[52px] z-[145] w-[min(calc(100vw-16px),320px)] transition duration-150 sm:absolute sm:right-0 sm:top-full sm:w-[min(90vw,320px)] sm:pt-2 ${accountMenuOpen ? "visible opacity-100" : "invisible opacity-0"} sm:group-hover:visible sm:group-hover:opacity-100 sm:group-focus-within:visible sm:group-focus-within:opacity-100`}>
+                  <div role="menu" aria-label="个人菜单" className="max-h-[min(76vh,560px)] overflow-y-auto rounded-[1.25rem] border border-white/[0.12] bg-[#07111d]/96 text-white shadow-[0_22px_64px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
+                    <div className="border-b border-white/10 px-4 py-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs tabular-nums text-amber-200">
+                          <span aria-hidden="true">积分</span><PointsIconLabel points={user.points} />
+                        </span>
+                        <button type="button" aria-expanded={walletDetails} aria-controls="diamond-balance-help"
+                          onPointerEnter={e => { if (e.pointerType === "mouse") setWalletDetails(true); }}
+                          onPointerLeave={e => { if (e.pointerType === "mouse") setWalletDetails(false); }}
+                          onFocus={() => setWalletDetails(true)} onBlur={() => setWalletDetails(false)} onClick={() => setWalletDetails(true)}
+                          onKeyDown={e => { if (e.key === "Escape") setWalletDetails(false); }}
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded py-1 text-xs tabular-nums text-cyan-200 hover:text-cyan-50">
+                          钻石 <span>{formatDiamonds((user.ordinaryCents || 0) + (user.vipCents || 0))}</span>
+                          <DiamondIcon className="h-3.5 w-3.5 shrink-0" />
+                        </button>
+
+
+                      </div>
+                      {walletDetails && <div id="diamond-balance-help" className="mt-2 rounded-lg bg-white/[0.06] p-2.5 text-xs leading-5 text-white/75">VIP 余额 {formatDiamonds(user.vipCents || 0)} 钻 · 普通余额 {formatDiamonds(user.ordinaryCents || 0)} 钻<br />VIP 余额够付整单折后价时，派单、图市买图享九折。</div>}
+                    </div>
+                    <div data-vip={(user.vipCents ?? 0) > 0} className={`${vipStyles.identity} flex items-center gap-3 border-b border-white/[0.08] px-4 py-3`}>
+                      <span className="relative inline-flex shrink-0">
+                        <SafeImage src={user.avatar || "/images/avatar.png"} alt="" width={40} height={40} className="h-10 w-10 shrink-0 rounded-full border border-white/10 object-cover" />
+                        <VipAvatarBadge vipCents={user.vipCents} />
+                      </span>
+                      <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-white">{user.username}</p><p className="mt-1 truncate text-[11px] text-white/42">{user.email || "个人账户"}</p></div>
+                    </div>
+                    <div className="space-y-2 px-3 py-2.5">
+                      {[
+                        {
+                          label: "账户",
+                          items: [
+                            { href: "/profile", label: "个人信息" },
+                            { href: "/profile/security", label: "安全中心" },
+                            { href: user.isDesigner && !user.isAdmin ? DISPATCH_HALL_HREF : "/dispatch?view=mine", label: "派单中心" },
+                          ],
+                        },
+                        {
+                          label: "积分与账户",
+                          items: [
+                            { href: "/profile/transactions", label: "账户明细" },
+                            { href: "/profile/recharge", label: "充值中心" },
+                          ],
+                        },
+                        ...(user.isAdmin
+                          ? [{
+                              label: "管理",
+                              items: [{ href: "/admin/generations", label: "管理员后台" }],
+                            }]
+                          : []),
+                      ].map((section) => (
+                        <section key={section.label}>
+                          <p className="px-2 pb-1 text-[10px] font-medium text-white/32">{section.label}</p>
+                          <div className="grid grid-cols-2 gap-1">
+                            {section.items.map((item) => (
+                              <Link
+                                key={item.href}
+                                href={item.href}
+                                prefetch
+                                role="menuitem"
+                                onClick={() => setAccountMenuOpen(false)}
+                                className="flex h-8 min-w-0 items-center rounded-lg px-2.5 text-xs text-white/68 transition hover:bg-white/[0.07] hover:text-white"
+                              >
+                                <span>{item.label}</span>
+                              </Link>
+                            ))}
+                          </div>
+                        </section>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 border-t border-white/[0.08] p-3">
+                      <button type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); setFeedbackOpen(true); }} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-white/[0.09] hover:text-white">反馈问题</button>
+                      <button type="button" role="menuitem" onClick={handleLogout} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-rose-400/[0.1] hover:text-rose-100">退出登录</button>
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              {/* 用户头像和用户名 */}
-              <Link
-                href="/profile"
-                prefetch
-                className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] p-0.5 backdrop-blur-md transition-all hover:border-white/18 hover:bg-white/[0.12] sm:gap-3 sm:py-0.5 sm:pl-0.5 sm:pr-4"
-              >
-                <SafeImage
-                  src={user.avatar || "/images/avatar.png"}
-                  alt="用户头像"
-                  width={36}
-                  height={36}
-                  className="h-8 w-8 rounded-full border-2 border-purple-500/30 object-cover"
-                />
-                <span className="hidden max-w-[180px] truncate font-medium text-white sm:inline">
-                  {user.username}
-                </span>
-              </Link>
 
-              {/* 积分显示 */}
-              <Link
-                href="/profile?tab=recharge"
-                prefetch
-                className="flex items-center gap-1.5 rounded-full border border-yellow-500/25 bg-yellow-500/12 px-2.5 py-1 transition-colors hover:bg-yellow-500/18 sm:px-3"
-                title="前往积分兑换"
-              >
-                <Image
-                  src="/points-icon.png"
-                  alt="积分"
-                  width={16}
-                  height={16}
-                  className="h-4 w-4"
-                />
-                <span className="text-sm text-yellow-300">{user.points}</span>
-              </Link>
-
-              {/* 退出登录按钮 */}
-              <button
-                onClick={handleLogout}
-                className="whitespace-nowrap rounded-full px-2 py-1 text-xs text-white/48 transition-colors hover:bg-white/[0.06] hover:text-white sm:px-3 sm:text-sm"
-              >
-                <span className="sm:hidden">退出</span>
-                <span className="hidden sm:inline">退出登录</span>
-              </button>
             </div>
           )}
         </div>
       </nav>
       <div className="h-[52px] sm:h-[57px]" aria-hidden="true" />
+      {user ? <FeedbackProblemPanel showTrigger={false} open={feedbackOpen} onOpenChange={setFeedbackOpen} /> : null}
     </>
   );
 }

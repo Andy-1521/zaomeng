@@ -25,7 +25,7 @@ type RunningHubTaskResponse = {
   results?: RunningHubOutput[] | null;
 };
 
-const RUNNINGHUB_BASE_URL = 'https://www.runninghub.cn';
+const RUNNINGHUB_BASE_URL = 'https://www.runninghub.ai';
 const RUNNINGHUB_API_KEY = process.env.RUNNINGHUB_API_KEY || '';
 const REMOVE_BACKGROUND_APP_ID = process.env.RUNNINGHUB_REMOVE_BACKGROUND_APP_ID || '1944679834197086210';
 const REMOVE_BACKGROUND_IMAGE_NODE_ID = process.env.RUNNINGHUB_REMOVE_BACKGROUND_IMAGE_NODE_ID || '3';

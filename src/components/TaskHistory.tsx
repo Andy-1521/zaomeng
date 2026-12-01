@@ -1,5 +1,6 @@
 "use client";
 
+import { POINTS_CREDIT, POINTS_DEBIT } from '@/lib/adminPointAdjustment';
 import { useState, useEffect, useCallback, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { createPortal } from "react-dom";
@@ -84,6 +85,7 @@ type ResultDataObject = {
 };
 
 type RequestParamsObject = {
+  tier?: string;
   imageUrl?: string;
   urls?: string[];
   uploadedImage?: string | string[];
@@ -616,7 +618,7 @@ const transformDatabaseData = (data: TaskRecordApiItem[]): TaskRecord[] => {
       (item) =>
         item.orderNumber &&
         (item.prompt || item.description) &&
-        item.toolPage !== "积分充值" &&
+        !["积分充值", POINTS_CREDIT, POINTS_DEBIT].includes(item.toolPage || "") &&
         item.toolPage !== "图市收益",
     ) // 过滤没有订单号、提示词或描述的记录，以及充值和图市收益记录
     .map((item) => {
@@ -927,7 +929,7 @@ const transformDatabaseData = (data: TaskRecordApiItem[]): TaskRecord[] => {
         item.description?.includes("彩绘提取")
       ) {
         tab = "color-extraction";
-        tabName = "彩绘提取";
+        tabName = params?.tier === "pro" ? "彩绘提取 Pro" : "彩绘提取";
       } else if (
         item.toolPage === "高清+扩图2" ||
         item.description?.includes("高清+扩图2") ||
@@ -1879,6 +1881,7 @@ export default function TaskHistory({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           userId: userIdToUse,
+          tier: task.tabName === "彩绘提取 Pro" ? "pro" : "standard",
           imageUrl: normalizedRetryImageUrl,
         }),
       });

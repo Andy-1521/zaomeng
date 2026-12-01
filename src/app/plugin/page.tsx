@@ -1,8 +1,9 @@
 import { readFile } from "fs/promises";
 import path from "path";
-import Link from "next/link";
 import Image from "next/image";
 import Navbar from "@/components/Navbar";
+import ContactAdminCard from "@/components/ContactAdminCard";
+import PluginInstallPanel from "@/components/PluginInstallPanel";
 
 type ManifestJson = {
   version?: string;
@@ -138,67 +139,10 @@ export default async function PluginPage() {
                   </p>
                 </div>
 
-                <div className="mt-8 max-w-2xl">
-                  <p className="mb-3 text-xs font-medium tracking-[0.2em] text-emerald-100/70">
-                    从这里开始
-                  </p>
-                  <a
-                    href="/api/plugin/download?browser=chromium"
-                    className="group flex min-h-[5.3rem] items-center gap-4 rounded-3xl border border-cyan-300/18 bg-white/[0.045] px-5 py-4 text-white shadow-[0_18px_55px_rgba(0,0,0,0.22)] transition hover:-translate-y-0.5 hover:bg-white/[0.07] sm:px-6"
-                  >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/[0.08] text-xs font-semibold text-white ring-1 ring-white/10">
-                      1
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-base font-semibold sm:text-lg">
-                        开始安装：下载插件包
-                      </span>
-                      <span className="mt-1 block text-xs leading-5 text-white/50 sm:text-sm">
-                        点这里下载 zip，随后按右侧步骤解压并加载扩展。
-                      </span>
-                    </span>
-                    <span className="hidden shrink-0 rounded-full border border-white/12 bg-white/[0.06] px-4 py-2 text-sm font-semibold text-white transition group-hover:bg-white/[0.1] sm:inline-flex">
-                      点击下载
-                    </span>
-                  </a>
-                  <a
-                    href="/api/plugin/download?browser=chromium"
-                    className="mt-3 inline-flex w-full min-h-11 items-center justify-center rounded-2xl bg-white text-sm font-semibold text-black shadow-[0_14px_36px_rgba(255,255,255,0.12)] transition hover:bg-cyan-50 sm:hidden"
-                  >
-                    下载插件包
-                  </a>
-
-                  <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-white/45">
-                    <span>已经安装过？刷新工作台查看顶部导航栏插件状态。</span>
-                    <Link
-                      href="/home"
-                      className="rounded-full border border-white/10 bg-white/[0.045] px-3 py-1.5 text-white/66 transition hover:bg-white/[0.1] hover:text-white"
-                    >
-                      登录后返回工作台检查
-                    </Link>
-                  </div>
-                </div>
-
-                {availableStoreInstallOptions.length > 0 ? (
-                  <div className="mt-5 rounded-2xl border border-emerald-300/16 bg-emerald-400/[0.06] p-3">
-                    <p className="text-sm font-semibold text-emerald-50">
-                      浏览器商店安装
-                    </p>
-                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                      {availableStoreInstallOptions.map((item) => (
-                        <a
-                          key={item.browser}
-                          href={item.href}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex min-h-10 items-center justify-center rounded-xl border border-emerald-300/22 bg-emerald-400/[0.09] px-3 text-sm font-medium text-emerald-50 transition hover:bg-emerald-400/[0.14]"
-                        >
-                          {item.browser} 商店安装
-                        </a>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
+                <PluginInstallPanel
+                  version={version}
+                  storeInstallOptions={availableStoreInstallOptions}
+                />
 
                 <div className="mt-5 flex flex-wrap items-center gap-2 text-xs text-white/46">
                   <span>支持浏览器</span>
@@ -286,7 +230,7 @@ export default async function PluginPage() {
             ))}
           </section>
 
-          <section>
+          <section className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
             <div className="rounded-3xl border border-white/[0.08] bg-black/30 p-5 backdrop-blur-2xl">
               <h2 className="text-base font-semibold text-white">常见问题</h2>
               <div className="mt-3 divide-y divide-white/[0.08]">
@@ -305,6 +249,7 @@ export default async function PluginPage() {
                 ))}
               </div>
             </div>
+            <ContactAdminCard className="self-start" />
           </section>
         </main>
       </div>

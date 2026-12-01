@@ -1,9 +1,17 @@
+import { MAX_DISPATCH_SOURCE_BYTES, MAX_DISPATCH_ATTACHMENT_BYTES, DISPATCH_SOURCE_FOLDER, DISPATCH_ATTACHMENT_FOLDER } from '@/lib/dispatchPublishImages';
 import { NextRequest, NextResponse } from 'next/server';
+import { DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE } from '@/lib/dispatchRevision';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
 import { capturedImageManager, materialFolderManager } from '@/storage/database';
 import { normalizeFileExtension, normalizeFolder } from '@/lib/localUploadStorage';
-import { isImageValidationError, validateUploadedImageBuffer } from '@/lib/serverImageValidation';
+import { isImageValidationError, MAX_UPLOAD_IMAGE_BYTES, validateUploadedImageBuffer } from '@/lib/serverImageValidation';
+
+const folderLimits = new Map([
+  [DISPATCH_SOURCE_FOLDER, MAX_DISPATCH_SOURCE_BYTES],
+  [DISPATCH_ATTACHMENT_FOLDER, MAX_DISPATCH_ATTACHMENT_BYTES],
+  [DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE],
+]);
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : '文件上传失败';
@@ -48,10 +56,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const maxBytes = folderLimits.get(folder) ?? MAX_UPLOAD_IMAGE_BYTES;
+    if (file.size > maxBytes) {
+      return NextResponse.json({ success: false, message: `单张图片大小不能超过 ${maxBytes / (1024 * 1024)}MB` }, { status: 400 });
+    }
+
     console.log(`[文件上传] 开始上传: ${file.name}, 大小: ${file.size} bytes`);
 
     const buffer = Buffer.from(await file.arrayBuffer());
-    const imageInfo = await validateUploadedImageBuffer(buffer, { declaredContentType: file.type });
+    const imageInfo = await validateUploadedImageBuffer(buffer, { declaredContentType: file.type, maxBytes });
 
     // 生成文件名
     const timestamp = Date.now();

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
+import { buildAttachmentContentDisposition } from '@/lib/contentDisposition';
 
 export const runtime = 'nodejs';
 
@@ -15,10 +16,6 @@ function sanitizeFileName(value: string | null, fallbackExtension: string) {
     .slice(0, 160);
 
   return cleaned || fallback;
-}
-
-function encodeContentDispositionFileName(fileName: string) {
-  return encodeURIComponent(fileName).replace(/['()]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
 export async function GET(request: NextRequest) {
@@ -44,7 +41,7 @@ export async function GET(request: NextRequest) {
       headers: {
         'Content-Type': image.contentType,
         'Content-Length': String(image.buffer.byteLength),
-        'Content-Disposition': `attachment; filename="${fileName.replace(/"/g, '')}"; filename*=UTF-8''${encodeContentDispositionFileName(fileName)}`,
+        'Content-Disposition': buildAttachmentContentDisposition(fileName),
         'Cache-Control': 'private, max-age=0, no-store',
       },
     });

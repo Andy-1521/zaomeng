@@ -7,6 +7,7 @@ import {
   int,
   boolean,
   timestamp,
+  datetime,
   json,
   decimal,
 } from "drizzle-orm/mysql-core";
@@ -28,6 +29,7 @@ export const users = mysqlTable(
     avatar: text("avatar"),
     points: int("points").default(100).notNull(),
     isAdmin: boolean("is_admin").default(false).notNull(),
+    isDesigner: boolean("is_designer").default(false).notNull(),
     isActive: boolean("is_active").default(true).notNull(),
     createdAt: timestamp("created_at", { mode: "string" }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { mode: "string" }),
@@ -57,6 +59,7 @@ export const updateUserSchema = createCoercedInsertSchema(users)
     avatar: true,
     points: true,
     isAdmin: true,
+    isDesigner: true,
     isActive: true,
   })
   .partial();
@@ -205,6 +208,102 @@ export const marketPurchases = mysqlTable(
   ]
 );
 
+export const supportTickets = mysqlTable(
+  "support_tickets",
+  {
+    id: varchar("id", { length: 36 }).primaryKey().notNull(),
+    userId: varchar("user_id", { length: 36 }).notNull(),
+    type: varchar("type", { length: 40 }).notNull(),
+    title: varchar("title", { length: 120 }).notNull(),
+    description: text("description").notNull(),
+    attachments: json("attachments").$type<{ name: string; url: string; size: number }[] | null>(),
+    priority: varchar("priority", { length: 20 }).default("normal").notNull(),
+    status: varchar("status", { length: 20 }).default("pending").notNull(),
+    relatedOrderNumber: varchar("related_order_number", { length: 80 }),
+    pageUrl: text("page_url"),
+    contact: varchar("contact", { length: 120 }),
+    adminNote: text("admin_note"),
+    handledBy: varchar("handled_by", { length: 36 }),
+    handledAt: timestamp("handled_at", { mode: "string" }),
+    createdAt: timestamp("created_at", { mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { mode: "string" }),
+  },
+  (table) => [
+    index("support_tickets_user_created_idx").on(table.userId, table.createdAt),
+    index("support_tickets_status_priority_idx").on(table.status, table.priority),
+    index("support_tickets_created_at_idx").on(table.createdAt),
+  ]
+);
+
+export const dispatchOrders = mysqlTable(
+  "dispatch_orders",
+  {
+    id: varchar("id", { length: 36 }).primaryKey().notNull(),
+    orderNumber: varchar("order_number", { length: 50 }).notNull(),
+    userId: varchar("user_id", { length: 36 }).notNull(),
+    title: varchar("title", { length: 100 }).notNull(),
+    sourceImageUrl: text("source_image_url").notNull(),
+    sourceImageUrls: json("source_image_urls").$type<string[]>(),
+    material: varchar("material", { length: 40 }).notNull(),
+    customMaterial: varchar("custom_material", { length: 60 }),
+    hollow: boolean("hollow").default(false).notNull(),
+    hollowDetails: text("hollow_details"),
+    hollowAttachments: json("hollow_attachments"),
+    note: text("note"),
+    noteAttachments: json("note_attachments"),
+    deliveryHours: int("delivery_hours").notNull(),
+    status: varchar("status", { length: 30 }).default("pending_assignment").notNull(),
+    designerName: varchar("designer_name", { length: 80 }),
+    designerUserId: varchar("designer_user_id", { length: 36 }),
+    comparisonImageUrl: text("comparison_image_url"),
+    sourceFileKey: varchar("source_file_key", { length: 500 }),
+    deliveredAt: timestamp("delivered_at", { mode: "string" }),
+    confirmedAt: timestamp("confirmed_at", { mode: "string" }),
+    createdAt: timestamp("created_at", { mode: "string" }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { mode: "string" }),
+  },
+  (table) => [
+    uniqueIndex("dispatch_orders_order_number_unique").on(table.orderNumber),
+    index("dispatch_orders_user_created_idx").on(table.userId, table.createdAt),
+    index("dispatch_orders_status_created_idx").on(table.status, table.createdAt),
+  ],
+);
+
+export const dispatchDeliveryVersions = mysqlTable(
+  "dispatch_delivery_versions",
+  {
+    orderId: varchar("order_id", {length: 36}).notNull(),
+    version: int("version").notNull(),
+    designerId: varchar("designer_id", {length: 36}),
+    designerName: varchar("designer_name", {length: 80}),
+    comparisonImageUrl: text("comparison_image_url"),
+    sourceFileKey: varchar("source_file_key", {length: 500}),
+    deliveredAt: datetime("delivered_at", {mode: "string", fsp: 3}),
+    clientId: varchar("client_id", {length: 64}),
+    fingerprint: varchar("fingerprint", {length: 64}),
+    buyerMessages: int("buyer_messages").notNull(),
+  },
+  table => [uniqueIndex("dispatch_delivery_version_unique").on(table.orderId, table.version)],
+);
+
+export const dispatchRevisionMessages = mysqlTable(
+  "dispatch_revision_messages",
+  {
+    id: varchar("id", { length: 36 }).primaryKey(),
+    orderId: varchar("order_id", { length: 36 }).notNull(),
+    senderId: varchar("sender_id", { length: 36 }).notNull(),
+    role: varchar("sender_role", { length: 16 }).$type<"buyer" | "designer">().notNull(),
+    text: text("message_text").notNull(),
+    attachments: json("attachments").$type<{ name: string; url: string; size: number }[]>().notNull(),
+    clientId: varchar("client_id", { length: 64 }),
+    createdAt: datetime("created_at", { mode: "string", fsp: 3 }).notNull(),
+  },
+  (table) => [
+    uniqueIndex("dispatch_revision_client_unique").on(table.orderId, table.senderId, table.clientId),
+    index("dispatch_revision_order_time_idx").on(table.orderId, table.createdAt, table.id),
+  ],
+);
+
 export const insertTransactionSchema = createCoercedInsertSchema(transactions).pick({
   userId: true,
   orderNumber: true,
@@ -273,6 +372,22 @@ export const insertMarketItemSchema = createCoercedInsertSchema(marketItems).pic
   rejectionReason: true,
 });
 
+export const insertSupportTicketSchema = createCoercedInsertSchema(supportTickets).pick({
+  userId: true,
+  type: true,
+  title: true,
+  description: true,
+  attachments: true,
+  priority: true,
+  status: true,
+  relatedOrderNumber: true,
+  pageUrl: true,
+  contact: true,
+  adminNote: true,
+  handledBy: true,
+  handledAt: true,
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = z.infer<typeof insertUserSchema>;
 export type UpdateUser = z.infer<typeof updateUserSchema>;
@@ -287,3 +402,6 @@ export type InsertMaterialFolder = z.infer<typeof insertMaterialFolderSchema>;
 export type MarketItem = typeof marketItems.$inferSelect;
 export type InsertMarketItem = z.infer<typeof insertMarketItemSchema>;
 export type MarketPurchase = typeof marketPurchases.$inferSelect;
+export type SupportTicket = typeof supportTickets.$inferSelect;
+export type InsertSupportTicket = z.infer<typeof insertSupportTicketSchema>;
+export type DispatchOrder = typeof dispatchOrders.$inferSelect;

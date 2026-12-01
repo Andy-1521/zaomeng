@@ -1,8 +1,9 @@
-import { walletBalance } from "@/storage/database/diamondWallet";
+import { previewWallet } from '@/lib/localPreviewDispatchOrders';
 import { NextRequest, NextResponse } from 'next/server';
+import { walletBalance } from "@/storage/database/diamondWallet";
 import { userManager } from '@/storage/database';
 import { getCookieUserId } from '@/lib/serverAuth';
-import { readDevPreviewUser } from '@/lib/devPreviewUser';
+import { readDevPreviewUserById } from '@/lib/devPreviewUser';
 
 
 function isLocalPreviewRequest(request: NextRequest) {
@@ -71,16 +72,17 @@ export async function GET(request: NextRequest) {
         email: user.email,
         avatar: user.avatar || '/images/avatar.png',
         points: user.points || 0,
-        ...await walletBalance(user.id),
+        ...await walletBalance(userId),
         isAdmin: user.isAdmin || false,
+        isDesigner: user.isDesigner || false,
         createTime: user.createdAt,
       },
     });
   } catch (error: unknown) {
     console.error('获取用户信息失败:', error);
-    const previewUser = await readDevPreviewUser(isLocalPreviewRequest(request));
+    const previewUser = userId ? await readDevPreviewUserById(userId, isLocalPreviewRequest(request)) : null;
 
-    if (previewUser && userId === previewUser.id) {
+    if (previewUser) {
       return NextResponse.json({
         success: true,
         data: {
@@ -89,7 +91,9 @@ export async function GET(request: NextRequest) {
           email: previewUser.email,
           avatar: '/images/avatar.png',
           points: previewUser.points,
+          ...(await previewWallet(userId!)).balance,
           isAdmin: previewUser.isAdmin,
+          isDesigner: previewUser.isDesigner,
           createTime: previewUser.createdAt,
         },
         preview: true,

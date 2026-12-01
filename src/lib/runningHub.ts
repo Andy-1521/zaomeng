@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const BASE_URL = 'https://www.runninghub.cn';
+const BASE_URL = 'https://www.runninghub.ai';
 const API_KEY = process.env.RUNNINGHUB_API_KEY || '';
 const WEBAPP_ID = '2002961339758833665'; // 彩绘提取1
 const UPSAMPLING_APP_ID = '1990958565772963841'; // 高清放大
@@ -86,7 +86,6 @@ export async function getAccountStatus(): Promise<number> {
       {
         headers: {
           'Content-Type': 'application/json',
-          'Host': 'www.runninghub.cn',
         },
         timeout: 30000, // 30秒超时
       }
@@ -174,7 +173,6 @@ export async function createTask(imageUrl: string): Promise<string> {
       {
         headers: {
           'Content-Type': 'application/json',
-          'Host': 'www.runninghub.cn',
         },
         timeout: 600000, // 10分钟超时（创建任务可能需要较长时间）
       }
@@ -204,7 +202,6 @@ export async function getTaskStatus(taskId: string): Promise<string> {
       {
         headers: {
           'Content-Type': 'application/json',
-          'Host': 'www.runninghub.cn',
         },
         timeout: 30000, // 30秒超时
       }
@@ -267,7 +264,6 @@ export async function getTaskOutputs(taskId: string): Promise<TaskOutput[]> {
       {
         headers: {
           'Content-Type': 'application/json',
-          'Host': 'www.runninghub.cn',
         },
         timeout: 60000, // 60秒超时（获取输出可能需要较长时间）
       }

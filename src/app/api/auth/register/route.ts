@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { userManager } from '@/storage/database';
 import { verifyCodeStore } from '@/utils/verifyCodeStore';
 import { AUTH_COOKIE_NAME, buildAuthCookieUser, createAuthCookieValue, getAuthCookieOptions } from '@/lib/serverAuth';
+import { createDevPreviewUser, isLocalDevPreviewHost, readDevPreviewUserByEmail } from '@/lib/devPreviewUser';
 
 /**
  * 用户注册接口（使用本地 MySQL 数据库存储）
@@ -11,6 +12,27 @@ import { AUTH_COOKIE_NAME, buildAuthCookieUser, createAuthCookieValue, getAuthCo
  * - 检查邮箱是否已注册
  * - 在数据库中创建新用户记录
  */
+function isDatabaseUnavailable(error: unknown) {
+  const message = [
+    error instanceof Error ? error.message : '',
+    error instanceof Error && error.cause instanceof Error ? error.cause.message : '',
+  ].join(' ');
+  return message.includes('ECONNREFUSED') || message.includes('ETIMEDOUT') || message.includes('connect ') || message.includes('Failed query');
+}
+
+function buildRegisterResponse(user: Parameters<typeof buildAuthCookieUser>[0], request: NextRequest, message = '注册成功', preview = false) {
+  const authUser = buildAuthCookieUser(user);
+  const userData = createAuthCookieValue(authUser);
+  const response = NextResponse.json({
+    success: true,
+    message,
+    data: authUser,
+    ...(preview ? { preview: true } : {}),
+  });
+  response.cookies.set(AUTH_COOKIE_NAME, userData, getAuthCookieOptions(request));
+  return response;
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -49,41 +71,50 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 检查邮箱是否已注册
-    const existingUser = await userManager.getUserByEmail(email);
-    if (existingUser) {
-      return NextResponse.json(
-        { success: false, message: '该邮箱已注册' },
-        { status: 400 }
-      );
+    try {
+      // 检查邮箱是否已注册
+      const existingUser = await userManager.getUserByEmail(email);
+      if (existingUser) {
+        return NextResponse.json(
+          { success: false, message: '该邮箱已注册' },
+          { status: 400 }
+        );
+      }
+
+      // 在数据库中创建用户
+      const user = await userManager.createUser({
+        username,
+        email,
+        password,
+        points: 100,
+      });
+
+      // 所有操作成功后，删除验证码
+      await verifyCodeStore.remove(email);
+      return buildRegisterResponse(user, request);
+    } catch (databaseError) {
+      if (!isDatabaseUnavailable(databaseError) || !isLocalDevPreviewHost(request.nextUrl.hostname)) {
+        throw databaseError;
+      }
+
+      const existingPreviewUser = await readDevPreviewUserByEmail(email, true);
+      if (existingPreviewUser) {
+        return NextResponse.json(
+          { success: false, message: '该邮箱已注册' },
+          { status: 400 }
+        );
+      }
+
+      const previewUser = await createDevPreviewUser({
+        username,
+        email,
+        password,
+        points: 100,
+        isAdmin: false,
+      }, true);
+      await verifyCodeStore.remove(email);
+      return buildRegisterResponse(previewUser, request, '本地预览注册成功', true);
     }
-
-    // 在数据库中创建用户
-    const user = await userManager.createUser({
-      username,
-      email,
-      password,
-      points: 100,
-    });
-
-    // 所有操作成功后，删除验证码
-    await verifyCodeStore.remove(email);
-
-    // 准备带签名的用户 cookie 数据，避免伪造 user.id / isAdmin 盗刷积分或兑换码
-    const authUser = buildAuthCookieUser(user);
-    const userData = createAuthCookieValue(authUser);
-
-    // 创建响应并设置cookie
-    const response = NextResponse.json({
-      success: true,
-      message: '注册成功',
-      data: authUser,
-    });
-
-    // 使用Next.js标准方法设置cookie（自动登录）
-    response.cookies.set(AUTH_COOKIE_NAME, userData, getAuthCookieOptions(request));
-
-    return response;
   } catch (error: unknown) {
     console.error('注册失败:', error);
     // 不暴露数据库内部错误信息，只返回友好的错误提示

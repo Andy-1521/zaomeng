@@ -55,31 +55,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 检查环境变量配置
-    const smtpHost = process.env.SMTP_HOST;
-    const smtpPort = process.env.SMTP_PORT;
-    const smtpUser = process.env.SMTP_USER;
-    const smtpPass = process.env.SMTP_PASS;
-    const smtpFromName = process.env.SMTP_FROM_NAME;
-
-    if (!smtpHost || !smtpPort || !smtpUser || !smtpPass) {
-      console.error('SMTP配置不完整，请检查 .env.local 文件');
-      return NextResponse.json(
-        {
-          success: false,
-          message: '邮件服务配置不完整，请联系管理员',
-        },
-        { status: 500 }
-      );
-    }
-
     // 生成6位验证码
     const verifyCode = Math.floor(100000 + Math.random() * 900000).toString();
 
     // 判断是否使用模拟模式（默认true，设置为false时发送真实邮件）
-    const useEmailMock = process.env.USE_EMAIL_MOCK !== 'false';
+    const isLocalTestEmail = process.env.NODE_ENV !== 'production' && (String(email).toLowerCase().endsWith('@local.test') || String(email).toLowerCase().endsWith('.local.test'));
+    const useEmailMock = process.env.USE_EMAIL_MOCK !== 'false' || isLocalTestEmail;
 
-    // 模拟模式：在控制台输出验证码（方便测试）
+    // 模拟模式：在控制台输出验证码（方便测试），不要求 SMTP 配置
     if (useEmailMock) {
       console.log('========================================');
       console.log('模拟模式：邮箱验证码');
@@ -100,6 +83,24 @@ export async function POST(request: NextRequest) {
           verifyCode, // 仅模拟模式返回
         },
       });
+    }
+
+    // 检查环境变量配置
+    const smtpHost = process.env.SMTP_HOST;
+    const smtpPort = process.env.SMTP_PORT;
+    const smtpUser = process.env.SMTP_USER;
+    const smtpPass = process.env.SMTP_PASS;
+    const smtpFromName = process.env.SMTP_FROM_NAME;
+
+    if (!smtpHost || !smtpPort || !smtpUser || !smtpPass) {
+      console.error('SMTP配置不完整，请检查 .env.local 文件');
+      return NextResponse.json(
+        {
+          success: false,
+          message: '邮件服务配置不完整，请联系管理员',
+        },
+        { status: 500 }
+      );
     }
 
     // 真实模式：调用邮件发送服务

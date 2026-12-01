@@ -3,7 +3,7 @@ import sharp from 'sharp';
 import { transactionManager, userManager } from '@/storage/database';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
 import { tryCreateAndUploadResultThumbnail } from '@/lib/resultThumbnail';
-import { runPsydoImageEditWithMetaFromUrl, isImageEditTimeoutError } from '@/lib/psydoImageEdits';
+import { runRunningHubImageEditWithMetaFromUrl, isImageEditTimeoutError } from '@/lib/psydoImageEdits';
 import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
 import { getOutpaintUpsamplingPoints } from '@/lib/pricing';
 import { getCookieUserId, isBodyUserMismatch } from '@/lib/serverAuth';
@@ -347,8 +347,8 @@ export async function runOutpaintUpsamplingRoute(request: NextRequest, options: 
           targetName: string;
           baseUrl: string;
         } | null = null;
-        console.log(`[${options.logPrefix}] 步骤2: 调用 RunningHub rhart-image-n-g31-flash 扩图`);
-        const imageEditResult = await runPsydoImageEditWithMetaFromUrl({
+        console.log(`[${options.logPrefix}] 步骤2: 调用 RunningHub 扩图`);
+        const imageEditResult = await runRunningHubImageEditWithMetaFromUrl({
           imageUrl: sourceCanvasUrl,
           prompt: promptResolution.prompt,
           size: canvas.size,

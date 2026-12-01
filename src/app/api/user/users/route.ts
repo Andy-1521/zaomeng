@@ -1,71 +1,41 @@
 import { NextRequest, NextResponse } from 'next/server';
+import type { RowDataPacket } from 'mysql2/promise';
+import { getMysqlPool } from '@/storage/database/client';
 import { userManager } from '@/storage/database';
 import { getCookieUserId } from '@/lib/serverAuth';
+import { isLocalDevPreviewHost, readDevPreviewUserById, readDevPreviewUsers } from '@/lib/devPreviewUser';
 
-function getErrorMessage(error: unknown) {
-  return error instanceof Error ? error.message : '未知错误';
-}
+const pageSize = 25;
+const denied = () => NextResponse.json({success: false, message: '无权限访问'}, {status: 403});
 
-/**
- * 获取所有用户列表接口
- *
- * 功能说明：
- * - 返回所有用户的列表
- * - 用于管理员后台的用户管理功能
- */
 export async function GET(request: NextRequest) {
+  const actor = getCookieUserId(request);
+  if (!actor) return NextResponse.json({success: false, message: '请先登录'}, {status: 401});
+  const keyword = (request.nextUrl.searchParams.get('keyword') || '').trim();
+  const page = Number(request.nextUrl.searchParams.get('page') ?? 1);
+  if (keyword.length > 255 || !Number.isSafeInteger(page) || page < 1 || page > 100000000)
+    return NextResponse.json({success: false, message: '查询条件无效'}, {status: 400});
+  const start = (page - 1) * pageSize;
+  const headers = {'Cache-Control': 'private, no-store'};
   try {
-    const currentUserId = getCookieUserId(request);
-
-    if (!currentUserId) {
-      return NextResponse.json(
-        { success: false, message: '未登录' },
-        { status: 401 }
-      );
+    if (!(await userManager.getUserById(actor))?.isAdmin) return denied();
+    const db = await getMysqlPool();
+    const where = keyword ? 'WHERE LOCATE(?,id)>0 OR LOCATE(?,email)>0 OR LOCATE(?,username)>0' : '';
+    const args = keyword ? [keyword, keyword, keyword] : [];
+    const [counts] = await db.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM users ' + where, args);
+    const [rows] = await db.query<RowDataPacket[]>(`SELECT id,username,email,avatar,points,is_admin AS isAdmin,is_designer AS isDesigner,created_at AS createdAt
+      FROM users ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...args,pageSize,start]);
+    return NextResponse.json({success: true, data: rows.map(u => ({...u, isAdmin: Boolean(u.isAdmin), isDesigner: Boolean(u.isDesigner)})), total: Number(counts[0].total), page, pageSize}, {headers});
+  } catch (error) {
+    const message = [error instanceof Error ? error.message : '', error instanceof Error && error.cause instanceof Error ? error.cause.message : ''].join(' ');
+    if (/ECONNREFUSED|ETIMEDOUT|connect |缺少 MYSQL_URL/i.test(message) && isLocalDevPreviewHost(request.nextUrl.hostname)) {
+      if (!(await readDevPreviewUserById(actor, true))?.isAdmin) return denied();
+      const term = keyword.toLowerCase();
+      const matches = (await readDevPreviewUsers(true)).filter(u => [u.id,u.email,u.username].some(value => value?.toLowerCase().includes(term)))
+        .sort((a,b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.id.localeCompare(a.id));
+      const data = matches.slice(start,start+pageSize).map(({id,username,email,avatar,points,isAdmin,isDesigner,createdAt}) => ({id,username,email,avatar,points,isAdmin,isDesigner,createdAt}));
+      return NextResponse.json({success:true,data,total:matches.length,page,pageSize,preview:true},{headers});
     }
-
-    const adminUser = await userManager.getUserById(currentUserId);
-
-    if (!adminUser) {
-      return NextResponse.json(
-        { success: false, message: '用户不存在' },
-        { status: 404 }
-      );
-    }
-
-    if (!adminUser.isAdmin) {
-      return NextResponse.json(
-        { success: false, message: '无权限访问' },
-        { status: 403 }
-      );
-    }
-
-    // 获取搜索关键词
-    const { searchParams } = new URL(request.url);
-    const keyword = searchParams.get('keyword')?.trim() || '';
-
-    // 获取所有用户
-    const allUsers = await userManager.getUsers(0, 1000);
-
-    // 如果有搜索关键词，进行过滤
-    let filteredUsers = allUsers;
-    if (keyword) {
-      const lowerKeyword = keyword.toLowerCase();
-      filteredUsers = allUsers.filter(user =>
-        user.username.toLowerCase().includes(lowerKeyword) ||
-        user.email?.toLowerCase().includes(lowerKeyword)
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      data: filteredUsers,
-    });
-  } catch (error: unknown) {
-    console.error('获取用户列表失败:', error);
-    return NextResponse.json(
-      { success: false, message: `获取失败，请稍后重试: ${getErrorMessage(error)}` },
-      { status: 500 }
-    );
+    return NextResponse.json({success:false,message:'用户列表暂时无法读取，请重试'},{status:503});
   }
 }

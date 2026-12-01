@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const BASE_URL = 'https://www.runninghub.cn';
+const BASE_URL = 'https://www.runninghub.ai';
 // 优先使用共享可调用 key；旧的 watermark key 可通过环境变量显式配置。
 const API_KEY = process.env.RUNNINGHUB_API_KEY || process.env.RUNNINGHUB_WATERMARK_API_KEY || '';
 const UPSAMPLING_APP_ID = '1990958565772963841';

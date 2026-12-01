@@ -1,0 +1,423 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { marketManager, userManager } from '@/storage/database';
+import { getCookieUser } from '@/lib/serverAuth';
+import { readDevPreviewUserById } from '@/lib/devPreviewUser';
+import { isLocalSupportPreviewRequest, listDevPreviewSupportTickets } from '@/lib/devPreviewSupportTickets';
+import { readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
+import { listPreviewDispatchOrders, previewDeliverySummaries } from '@/lib/localPreviewDispatchOrders';
+import { getOrdersWithAfterSale, listDispatchChatNotifications } from '@/lib/dispatchAfterSale';
+import { supportTicketManager } from '@/storage/database/supportTicketManager';
+import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
+import type { SupportTicket } from '@/storage/database/shared/schema';
+
+import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
+import { formatDiamonds } from "@/lib/diamondWallet";
+import { renderedChatKeys, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { getMysqlPool } from '@/storage/database/client';
+import type { RowDataPacket } from 'mysql2/promise';
+
+type NotificationTone = NotificationItem['tone'];
+
+type MarketNotificationSource = {
+  id?: string;
+  title?: string | null;
+  status?: string | null;
+  rejectionReason?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  approvedAt?: string | null;
+};
+
+type DispatchNotificationSource = {
+  id: string; orderNumber: string; userId: string; title: string; status: string;
+  designerName: string | null; createdAt: string; updatedAt: string | null;
+};
+
+function isDatabaseUnavailable(error: unknown) {
+  const message = [
+    error instanceof Error ? error.message : '',
+    error instanceof Error && error.cause instanceof Error ? error.cause.message : '',
+  ].join(' ');
+  return /ECONNREFUSED|ETIMEDOUT|connect |缺少 MYSQL_URL/i.test(message);
+}
+
+function ticketStatusLabel(status: string) {
+  return ({ pending: '待处理', processing: '处理中', resolved: '已解决', closed: '已关闭' } as Record<string, string>)[status] || status;
+}
+
+function marketStatusLabel(status: string) {
+  return ({ pending: '待审核', approved: '已通过', rejected: '未通过', delisted: '已下架' } as Record<string, string>)[status] || status;
+}
+
+function supportTone(status: string): NotificationTone {
+  if (status === 'resolved') return 'success';
+  if (status === 'closed') return 'info';
+  if (status === 'processing') return 'warning';
+  return 'info';
+}
+
+function marketTone(status: string): NotificationTone {
+  if (status === 'approved') return 'success';
+  if (status === 'rejected') return 'danger';
+  if (status === 'pending') return 'warning';
+  return 'info';
+}
+
+function dispatchStatusLabel(status: string) {
+  return ({ pending_assignment: '待接单', in_progress: '制作中', delivered: '待确认', completed: '已完成' } as Record<string, string>)[status] || status;
+}
+
+function dispatchTone(status: string): NotificationTone {
+  if (status === 'completed') return 'success';
+  if (status === 'delivered') return 'warning';
+  if (status === 'in_progress') return 'info';
+  return 'info';
+}
+
+function toDispatchNotification(order: DispatchNotificationSource, designer: boolean, afterSale: boolean, history?: { revisionAwaitingReview: boolean; revisionCount: number }): NotificationItem | null {
+  const { id, status } = order;
+  if (!id || !status || status === 'pending_assignment') return null;
+  const group = getDispatchGroup(status, afterSale, history?.revisionAwaitingReview);
+  if (designer && group === 'review') return null;
+  const title = order.title?.trim() || '手机壳彩绘派单';
+  const label = group === 'aftersale' ? '售后中' : dispatchStatusLabel(status);
+  const artist = order.designerName ? `画师：${order.designerName}` : '';
+  const actionLabel = designer
+    ? (group === 'aftersale' ? '处理修改需求' : status === 'in_progress' ? '交付作品' : undefined)
+    : (group === 'review' ? (history?.revisionAwaitingReview ? '确认修改稿' : '确认交付') : undefined);
+  const description = group === 'review'
+    ? `${title} 已提交交付，请确认收货${artist ? `，${artist}` : ''}`
+    : `${title} 当前${label}${artist ? `，${artist}` : ''}`;
+  const href = `/dispatch?view=${designer ? 'accepted' : 'mine'}&order=${encodeURIComponent(id)}`;
+  return {
+    id: `dispatch-${id}`, kind: 'dispatch', orderId: id, orderTitle: title,
+    title: designer ? (group === 'aftersale' ? '客户已提交修改需求' : status === 'completed' ? '客户已确认收货' : '接单待交付') : `派单${label}`,
+    description: designer ? title : description,
+    href: designer && group === 'aftersale' ? href + '&chat=1' : href,
+    status: label, tone: dispatchTone(status), createdAt: order.updatedAt || order.createdAt || null,
+    actionable: Boolean(actionLabel), actionLabel, deliveryVersion: history?.revisionCount,
+  };
+}
+
+function toSupportNotification(ticket: SupportTicket | Awaited<ReturnType<typeof listDevPreviewSupportTickets>>[number]): NotificationItem {
+  const status = String(ticket.status || 'pending');
+  const label = ticketStatusLabel(status);
+  const note = 'adminNote' in ticket && ticket.adminNote ? `管理员回复：${ticket.adminNote}` : '';
+  return {
+    id: `support-${ticket.id}`,
+    kind: 'support',
+    title: `反馈${label}`,
+    description: note || ticket.title || '你的反馈有新状态',
+    href: '/support?ticket=' + encodeURIComponent(ticket.id),
+    status: label,
+    tone: supportTone(status),
+    createdAt: ticket.updatedAt || ticket.createdAt || null,
+    actionable: false,
+  };
+}
+
+function toMarketNotification(item: MarketNotificationSource): NotificationItem | null {
+  const id = String(item.id || '');
+  const status = String(item.status || '');
+  if (!id || !status || status === 'pending') return null;
+  const label = marketStatusLabel(status);
+  const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '上架素材';
+  const description = status === 'rejected' && item.rejectionReason
+    ? `原因：${item.rejectionReason}`
+    : `${title} ${label}`;
+  return {
+    id: `market-${id}`,
+    kind: 'market',
+    title: `素材${label}`,
+    description,
+    href: '/market?tab=mine&item=' + encodeURIComponent(id),
+    status: label,
+    tone: marketTone(status),
+    createdAt: item.updatedAt || item.approvedAt || item.createdAt || null,
+    actionable: false,
+  };
+}
+
+async function getCurrentUser(request: NextRequest) {
+  const cookieUser = getCookieUser(request);
+  if (!cookieUser?.id) return null;
+
+  try {
+    const dbUser = await userManager.getUserById(cookieUser.id);
+    return dbUser;
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) {
+      throw error;
+    }
+    const previewUser = await readDevPreviewUserById(cookieUser.id, true);
+    return previewUser;
+  }
+}
+
+async function listUserSupportNotifications(request: NextRequest, userId: string) {
+  try {
+    return (await supportTicketManager.listTickets({ userId, limit: 24, recentUpdates: true })).filter(t => t.status !== 'pending' || t.adminNote).map(toSupportNotification);
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    return (await listDevPreviewSupportTickets({ userId, limit: 100 })).filter(t => t.status !== 'pending' || t.adminNote).map(toSupportNotification);
+  }
+}
+
+async function listUserMarketNotifications(request: NextRequest, userId: string) {
+  try {
+    return (await marketManager.listRecentReviews(userId))
+      .map(toMarketNotification)
+      .filter((item): item is NotificationItem => Boolean(item));
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    const items = await readLocalPreviewMarketItems(true);
+    return (items || [])
+      .filter((item) => item.sellerId === userId)
+      .map(toMarketNotification)
+      .filter((item): item is NotificationItem => Boolean(item));
+  }
+}
+
+async function listUserDispatchNotifications(request: NextRequest, userId: string, designerName?: string) {
+  const designer = designerName !== undefined;
+  async function notifications<T extends DispatchNotificationSource>(rows: T[], preview: boolean,
+    summaries: (orders: T[]) => Promise<Map<string, { revisionAwaitingReview: boolean; revisionCount: number }>>) {
+    const orders = designer ? rows.filter(order => order.userId !== userId) : rows;
+    const delivered = orders.filter(order => order.status === 'delivered');
+    const [afterSale, histories] = await Promise.all([getOrdersWithAfterSale(delivered, preview), summaries(delivered)]);
+    return orders.map(order => toDispatchNotification(order, designer, afterSale.has(order.id), histories.get(order.id)))
+      .filter((item): item is NotificationItem => !!item);
+  }
+  try {
+    const role = designer ? { designerUserId: userId, designerName } : { userId };
+    const orders = await dispatchOrderManager.list({ ...role, limit: 24, recentUpdates: true });
+    return await notifications(orders, false, rows => dispatchOrderManager.deliverySummaries(rows));
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    const orders = designer ? await listPreviewDispatchOrders(undefined, true, { userId, username: designerName! })
+      : await listPreviewDispatchOrders(userId, true);
+    return notifications(orders || [], true, previewDeliverySummaries);
+  }
+}
+
+async function listDeliveryRevisionNotifications(request: NextRequest, userId: string): Promise<NotificationItem[]> {
+  type RevisionEvent = { orderId: string; title: string; version: number; deliveredAt: string };
+  let events: RevisionEvent[];
+  try {
+    [events] = await (await getMysqlPool()).query<(RowDataPacket & RevisionEvent)[]>(
+      `SELECT d.id AS orderId, d.title, v.version, v.delivered_at AS deliveredAt
+       FROM dispatch_orders d JOIN dispatch_delivery_versions v ON d.id = v.order_id
+       WHERE d.user_id = ? AND v.version > 0 ORDER BY v.delivered_at DESC, v.version DESC LIMIT 24`, [userId]);
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    const orders = await listPreviewDispatchOrders(userId, true) || [];
+    const summaries = await previewDeliverySummaries(orders);
+    events = orders.flatMap(order => (summaries.get(order.id)?.deliveryVersions ?? []).flatMap((row, version) =>
+      version && row.deliveredAt ? [{ orderId: order.id, title: order.title, version, deliveredAt: row.deliveredAt }] : []));
+  }
+  return events.map(row => ({
+    orderId: row.orderId, orderTitle: row.title, deliveryVersion: row.version, id: `dispatch-delivery-${row.orderId}-${row.version}`, kind: 'dispatch', title: '画师已交付修改稿',
+    description: `${row.title} · 第 ${row.version} 次修改交付`, href: '/dispatch?view=mine&order=' + encodeURIComponent(row.orderId),
+    createdAt: new Date(row.deliveredAt).toISOString(), tone: 'info',
+  }));
+}
+
+async function getAdminMarketPendingNotification(request: NextRequest): Promise<NotificationItem | null> {
+  let pendingCount: number;
+  let revision: string;
+  try {
+    const [[row]] = await (await getMysqlPool()).query<RowDataPacket[]>(
+      "SELECT COUNT(*) AS total, BIT_XOR(CRC32(id)) AS revision FROM market_items WHERE status='pending'");
+    pendingCount = Number(row.total);
+    revision = String(row.revision);
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    const pending = (await readLocalPreviewMarketItems(true) || []).filter(item => item.status === 'pending');
+    pendingCount = pending.length;
+    revision = pending.map(item => item.id).sort().join(',');
+  }
+  if (pendingCount <= 0) return null;
+  return {
+    id: 'admin-market-pending-' + createHash('sha256').update(revision).digest('hex').slice(0, 16),
+    kind: 'admin-market',
+    title: '图市待审核',
+    description: `${pendingCount} 个素材等待审核`,
+    href: '/market?tab=pending',
+    status: '待审核',
+    tone: 'warning', actionLabel: '审核素材',
+    createdAt: null,
+    actionable: true,
+  };
+}
+
+async function getAdminSupportPendingNotification(request: NextRequest): Promise<NotificationItem | null> {
+  let tickets: Array<{ id: string; status: string }> = [];
+  try {
+    tickets = await supportTicketManager.listTickets({ status: 'pending', limit: 50 });
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    tickets = await listDevPreviewSupportTickets({ status: 'pending', limit: 50 });
+  }
+
+  if (tickets.length <= 0) return null;
+  return {
+    id: 'admin-support-pending-' + createHash('sha256').update(tickets.map(t => t.id).sort().join(',')).digest('hex').slice(0, 16),
+    kind: 'admin-support',
+    title: '用户反馈待处理',
+    description: `${tickets.length >= 50 ? '50+' : tickets.length} 条反馈等待处理`,
+    href: '/admin/generations?tab=support-tickets',
+    status: '待处理',
+    tone: 'warning', actionLabel: '处理反馈',
+    createdAt: null,
+    actionable: true,
+  };
+}
+
+async function listSales(request: NextRequest, userId: string): Promise<NotificationItem[]> {
+  try {
+    const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(
+      `SELECT e.reference_id,e.ordinary_delta,e.created_at,i.title
+       FROM diamond_entries e
+       LEFT JOIN market_purchases p ON p.order_number=e.reference_id COLLATE utf8mb4_unicode_ci AND p.seller_id=e.user_id COLLATE utf8mb4_unicode_ci
+       LEFT JOIN market_items i ON i.id=p.item_id
+       WHERE e.user_id=? AND e.kind='market-sale' ORDER BY e.created_at DESC LIMIT 24`, [userId]);
+    return rows.map(row => ({ id: 'sale-' + row.reference_id, kind: 'wallet', title: '图市收益到账',
+      description: (row.title || '素材售出') + ' · +' + formatDiamonds(Number(row.ordinary_delta)) + ' 钻',
+      href: '/profile/transactions', tone: 'success', createdAt: row.created_at, actionable: false }));
+  } catch (error) {
+    if (isDatabaseUnavailable(error) && isLocalSupportPreviewRequest(request.nextUrl)) return [];
+    throw error;
+  }
+}
+
+async function collectFeed(request: NextRequest, userId: string, orderId?: string) {
+  const actor = getCurrentUser(request);
+  const chatOnly = request.nextUrl.searchParams.get('scope') === 'dispatch-chat';
+  async function chatItems() {
+    const user = await actor;
+    if (!user) return [];
+    try {
+      return await listDispatchChatNotifications(user, false, { unreadOnly: chatOnly, orderId });
+    } catch (error) {
+      if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+      return listDispatchChatNotifications(user, true, { unreadOnly: chatOnly, orderId });
+    }
+  }
+  if (chatOnly) return { partial: false, items: (await chatItems()).map(withReceiptKey) };
+  const sources = await Promise.allSettled([
+    listSales(request, userId),
+    listUserSupportNotifications(request, userId),
+    listUserMarketNotifications(request, userId),
+    listUserDispatchNotifications(request, userId),
+    listDeliveryRevisionNotifications(request, userId),
+    chatItems(),
+    (async () => {
+      const user = await actor;
+      if (!user?.isDesigner && !user?.isAdmin) return [];
+      return listUserDispatchNotifications(request, userId, user.username);
+    })(),
+    (async () => {
+      if (!(await actor)?.isAdmin) return [];
+      return [await getAdminMarketPendingNotification(request)].filter((n): n is NotificationItem => !!n);
+    })(),
+    (async () => {
+      if (!(await actor)?.isAdmin) return [];
+      return [await getAdminSupportPendingNotification(request)].filter((n): n is NotificationItem => !!n);
+    })(),
+  ]);
+  for (const [index, source] of sources.entries()) {
+    if (source.status === 'rejected') console.warn('[Notifications] source unavailable', index, source.reason?.code || source.reason?.cause?.code || source.reason?.name);
+  }
+  const partial = sources.some(source => source.status === 'rejected');
+  if (sources.every(source => source.status === 'rejected')) throw new Error('通知来源不可用');
+  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).slice(0, 24) : []));
+  const eventsById = new Map(sorted.map(item => [item.id, item]));
+  const items = sorted.filter(item => {
+    if (item.kind !== 'dispatch' || item.status !== '待确认' || !item.deliveryVersion) return true;
+    const currentDelivery = eventsById.get(`dispatch-delivery-${item.orderId}-${item.deliveryVersion}`);
+    if (!currentDelivery) return true;
+    currentDelivery.actionable = item.actionable;
+    currentDelivery.actionLabel = item.actionLabel;
+    return false;
+  });
+  return { partial, items: items.map(withReceiptKey) };
+}
+
+function withReceiptKey(item: NotificationItem) {
+  const versionKey = createHash('sha256').update(JSON.stringify([item.id, item.status, item.createdAt, item.description])).digest('hex');
+  // An immutable chat message stays read even if its order title changes. Honor previously stored version keys.
+  const key = item.chat ? createHash('sha256').update(item.id).digest('hex') : versionKey;
+  return { ...item, key, versionKey };
+}
+
+// Receipt keys identify an observed version. A later status change remains unread.
+async function receipts(request: NextRequest, userId: string, keys: string[], mark: boolean) {
+  if (!keys.length) return new Set<string>();
+  try {
+    const pool = await getMysqlPool();
+    if (mark) {
+      await pool.query('INSERT IGNORE INTO notification_reads (user_id,event_key) VALUES ?', [keys.map(key => [userId,key])]);
+      return new Set(keys);
+    }
+    const [rows] = await pool.query<RowDataPacket[]>('SELECT event_key FROM notification_reads WHERE user_id=? AND event_key IN (?)', [userId,keys]);
+    return new Set(rows.map(row => String(row.event_key)));
+  } catch (error) {
+    if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
+    const dir = join(process.cwd(), '.cache', 'notification-reads', createHash('sha256').update(userId).digest('hex'));
+    if (mark) await mkdir(dir, { recursive: true });
+    const found = await Promise.all(keys.map(async key => {
+      if (mark) { await writeFile(join(dir,key), '1'); return key; }
+      try { await readFile(join(dir,key)); return key; } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return '';
+        throw e;
+      }
+    }));
+    return new Set(found);
+  }
+}
+
+export async function GET(request: NextRequest) {
+  const userId = getCookieUser(request)?.id;
+  if (!userId) return NextResponse.json({ message: '请先登录' }, { status: 401 });
+  try {
+    const { items, partial } = await collectFeed(request, userId);
+    const read = await receipts(request, userId, items.flatMap(n => n.chat ? [n.versionKey, n.key] : [n.key]), false);
+    const chatOnly = request.nextUrl.searchParams.get('scope') === 'dispatch-chat';
+    const messages = items.map(({ versionKey, ...item }) => ({ ...item, read: read.has(item.key) || read.has(versionKey) }))
+      .filter(item => !chatOnly || !item.read);
+    return NextResponse.json({ success: true, data: { userId, items: messages, partial, totalCount: messages.length,
+      actionableCount: messages.filter(n => n.actionable).length, unreadCount: messages.filter(n => !n.read).length } },
+      { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    return NextResponse.json({ message: '通知暂时无法加载' }, { status: 503 });
+  }
+}
+
+export async function PATCH(request: NextRequest) {
+  const userId = getCookieUser(request)?.id;
+  if (!userId) return NextResponse.json({ message: '请先登录' }, { status: 401 });
+  const body = await request.json().catch(() => null);
+  const rendered = request.nextUrl.searchParams.get('scope') === 'dispatch-chat'
+    && typeof body?.orderId === 'string' && body.orderId.length > 0 && body.orderId.length <= 100
+    && Array.isArray(body.messageIds) && body.messageIds.length <= 200
+    && body.messageIds.every((id: unknown) => typeof id === 'string' && id.length > 0 && id.length <= 100);
+  const byKey = Array.isArray(body?.keys) && body.keys.length <= 200
+    && body.keys.every((key: unknown) => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key));
+  if (!rendered && !byKey) {
+    return NextResponse.json({ message: '无效的通知' }, { status: 400 });
+  }
+  try {
+    const { items, partial } = await collectFeed(request, userId, rendered ? body.orderId : undefined);
+    const requested = new Set<string>(body.keys);
+    const keys = rendered ? renderedChatKeys(items, body.orderId, body.messageIds)
+      : items.filter(n => requested.has(n.key) || requested.has(n.versionKey)).map(n => n.key);
+    if (partial && keys.length < requested.size) return NextResponse.json({ message: '请稍后重试' }, { status: 503 });
+    await receipts(request, userId, keys, true);
+    return NextResponse.json({ success: true, keys });
+  } catch {
+    return NextResponse.json({ message: '已读状态保存失败' }, { status: 503 });
+  }
+}

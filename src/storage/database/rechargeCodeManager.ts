@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "crypto";
 import { postDiamonds } from "./diamondWallet";
 import { diamondPackages } from "@/lib/diamondWallet";
-import type { RowDataPacket } from "mysql2/promise";
+import type { Connection, RowDataPacket } from "mysql2/promise";
 import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS, RECHARGE_TOOL_PAGE } from "@/lib/recharge";
 import { getMysqlPool } from "./client";
 
@@ -47,6 +47,13 @@ function storedCode(code: string) {
   return "H:" + digest + code.slice(-4);
 }
 
+function maskedAccount(value: string | null) {
+  if (!value) return null;
+  if (value.includes("@")) return value.slice(0, 1) + "***@" + value.split("@").pop();
+  if (/^\+?\d{7,}$/.test(value)) return value.slice(0, 3) + "****" + value.slice(-2);
+  return value.slice(0, 1) + "***" + (value.length > 2 ? value.slice(-1) : "");
+}
+
 function mapRechargeCode(row: RechargeCodeRow): RechargeCodeRecord {
   return {
     id: row.id,
@@ -56,14 +63,58 @@ function mapRechargeCode(row: RechargeCodeRow): RechargeCodeRecord {
     points: Number(row.points),
     status: row.status,
     createdBy: row.created_by,
-    createdByName: row.created_by_name,
+    createdByName: maskedAccount(row.created_by_name),
     redeemedBy: row.redeemed_by,
-    redeemedByName: row.redeemed_by_name,
-    redeemedByEmail: row.redeemed_by_email,
+    redeemedByName: maskedAccount(row.redeemed_by_name),
+    redeemedByEmail: maskedAccount(row.redeemed_by_email),
     transactionId: row.transaction_id,
     createdAt: row.created_at,
     redeemedAt: row.redeemed_at,
   };
+}
+
+export type CodeReportQuery = {
+  status: "all" | RechargeCodeStatus; group: string; keyword: string; page: number; pageSize: number;
+};
+export type CodeCounts = { all: number; unused: number; redeemed: number; voided: number };
+export type CodeGroup = CodeCounts & { currency: string; amount: number };
+
+export async function queryRechargeCodeReport(db: Connection, query: CodeReportQuery) {
+  const [summary] = await db.query<RowDataPacket[]>(`
+    SELECT currency, amount_yuan, COUNT(*) AS total, SUM(status='unused') AS unused,
+           SUM(status='redeemed') AS redeemed, SUM(status='voided') AS voided
+    FROM recharge_codes GROUP BY currency, amount_yuan ORDER BY currency, amount_yuan`);
+  const counts: CodeCounts = { all: 0, unused: 0, redeemed: 0, voided: 0 };
+  const groups: CodeGroup[] = summary.map(row => {
+    const group = { currency: String(row.currency), amount: Number(row.amount_yuan), all: Number(row.total),
+      unused: Number(row.unused), redeemed: Number(row.redeemed), voided: Number(row.voided) };
+    for (const key of Object.keys(counts) as (keyof CodeCounts)[]) counts[key] += group[key];
+    return group;
+  });
+
+  const conditions: string[] = [];
+  const values: (string | number)[] = [];
+  if (query.status !== "all") { conditions.push("rc.status=?"); values.push(query.status); }
+  if (query.group) {
+    const [currency, amount] = query.group.split(":");
+    conditions.push("rc.currency=? AND rc.amount_yuan=?");
+    values.push(currency, Number(amount));
+  }
+  if (query.keyword) {
+    // The searchable code field is the same four characters available in the list.
+    conditions.push(`(UPPER(RIGHT(rc.code,4))=UPPER(?) OR CAST(rc.amount_yuan AS CHAR)=?
+      OR CAST(rc.points AS CHAR)=? OR redeemer.username=? OR redeemer.email=? OR redeemer.phone=? OR rc.redeemed_by=?)`);
+    values.push(...Array<string>(7).fill(query.keyword));
+  }
+  const from = `FROM recharge_codes rc LEFT JOIN users redeemer ON redeemer.id=rc.redeemed_by
+    ${conditions.length ? "WHERE " + conditions.join(" AND ") : ""}`;
+  const [matched] = await db.query<RowDataPacket[]>("SELECT COUNT(*) AS total " + from, values);
+  const total = Number(matched[0].total);
+  const page = Math.min(query.page, Math.max(1, Math.ceil(total / query.pageSize)));
+  const [rows] = await db.query<RechargeCodeRow[]>(`SELECT rc.*, NULL AS created_by_name,
+      redeemer.username AS redeemed_by_name, redeemer.email AS redeemed_by_email
+    ${from} ORDER BY rc.created_at DESC, rc.id DESC LIMIT ? OFFSET ?`, [...values,query.pageSize,(page-1)*query.pageSize]);
+  return { counts, groups, total, page, pageSize: query.pageSize, data: rows.map(mapRechargeCode) };
 }
 
 export class RechargeCodeManager {
@@ -93,23 +144,17 @@ export class RechargeCodeManager {
     return records;
   }
 
-  async listCodes(limit = 100): Promise<RechargeCodeRecord[]> {
-    const pool = await getMysqlPool();
-    const [rows] = await pool.query<RechargeCodeRow[]>(
-      `SELECT
-         rc.*,
-         creator.username AS created_by_name,
-         redeemer.username AS redeemed_by_name,
-         redeemer.email AS redeemed_by_email
-       FROM recharge_codes rc
-       LEFT JOIN users creator ON creator.id = rc.created_by
-       LEFT JOIN users redeemer ON redeemer.id = rc.redeemed_by
-       ORDER BY rc.created_at DESC
-       LIMIT ?`,
-      [limit]
-    );
-
-    return rows.map(mapRechargeCode);
+  async listCodes(query: CodeReportQuery) {
+    const connection = await (await getMysqlPool()).getConnection();
+    try {
+      await connection.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+      const report = await queryRechargeCodeReport(connection, query);
+      await connection.commit();
+      return report;
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally { connection.release(); }
   }
 
   async getCodeById(id: string): Promise<RechargeCodeRecord | null> {
