@@ -9,7 +9,7 @@ type LocalLayers = { layers: MarketPsdLayerPreview[]; layerCount: number };
 const running = new Map<string, Promise<LocalLayers>>();
 
 function directory(item: LocalPreviewMarketItem) {
-  const version = createHash('sha256').update(JSON.stringify([item.id, item.psdUrl, item.updatedAt])).digest('hex');
+  const version = createHash('sha256').update(JSON.stringify(["clean-layer-v1", item.id, item.psdUrl, item.updatedAt])).digest('hex');
   return path.join(process.cwd(), '.cache', 'market-psd', version);
 }
 

@@ -10,6 +10,8 @@ import {
 } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
+import DiamondPaymentButton from "@/components/DiamondPaymentButton";
+import { VipShield } from "@/components/VipAvatarBadge";
 import DiamondIcon from "@/components/DiamondIcon";
 import MarketIcon from "@/components/MarketIcon";
 import form from "@/components/FormDialog.module.css";
@@ -104,15 +106,42 @@ const DEFAULT_DIRECT_LISTING_DRAFT: DirectMarketListingDraft = {
   priceDiamonds: 1.25,
 };
 
+const minThumbnailSize = 110;
+const maxThumbnailSize = 360;
+
 const heroColumns = Array.from({ length: 9 }, (_, column) =>
   [column + 1, column + 10].map(index => `/assets/market-hero/thumbs/dev-market-${String(index).padStart(2, "0")}.webp`),
 );
 
-function MarketPrice({ cents }: { cents: number }) {
+function MarketPrice({ cents, original }: { cents: number; original?: number }) {
   return <span className={styles.amount}>
+    {original !== undefined && original > cents && <span className={styles.cardVip} title="VIP 九折" aria-label="VIP 九折" role="img"><VipShield /></span>}
     <DiamondIcon className="h-4 w-4" />
-    {formatDiamonds(cents)}<span className="sr-only">钻石</span>
+    <span>{formatDiamonds(cents)}<span className="sr-only">钻石</span></span>
+    {original !== undefined && original > cents && <del className={styles.oldPrice}><span className="sr-only">原价</span>{formatDiamonds(original)}<span className="sr-only">钻石</span></del>}
   </span>;
+}
+
+function MarketFileInfo({ id }: { id: string }) {
+  type Info = { width: number; height: number; ppi: number | null; color: string };
+  const [info, setInfo] = useState<Info | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`/api/market/preview?id=${encodeURIComponent(id)}&kind=info`, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error();
+        setInfo(await response.json());
+      })
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [id]);
+  if (!info) return <p className={styles.terms} role="status">{failed ? "暂时无法读取原图规格" : "正在读取原图规格…"}</p>;
+  return <dl className={styles.fileInfo} aria-label="原图规格">
+    <div><dt>像素尺寸</dt><dd>{info.width} × {info.height} px</dd></div>
+    <div><dt>像素密度</dt><dd>{info.ppi ? `${info.ppi} PPI` : "未标注"}</dd></div>
+    <div><dt>颜色模式</dt><dd>{info.color}</dd></div>
+  </dl>;
 }
 
 function listPrice(item: MarketItem) {
@@ -652,7 +681,7 @@ function MarketPageContent() {
     const parsed = Number(stored);
     if (Number.isFinite(parsed)) {
       queueMicrotask(() => {
-        setMarketThumbnailSize(clampNumber(parsed, 180, 360));
+        setMarketThumbnailSize(clampNumber(parsed, minThumbnailSize, maxThumbnailSize));
       });
     }
   }, []);
@@ -672,7 +701,7 @@ function MarketPageContent() {
       const nextCount = clampNumber(
         Math.floor(usableWidth / (marketThumbnailSize + marketThumbnailGap)),
         2,
-        10,
+        14,
       );
       setMarketColumnCount(nextCount);
     };
@@ -911,7 +940,8 @@ function MarketPageContent() {
   );
 
   const selectedLayer = selectedItem?.psdLayers?.find(layer => layer.id === selectedLayerPreviewId);
-  const previewUrl = selectedLayer ? selectedLayer.previewUrl : selectedItem?.previewImageUrl;
+  const previewUrl = selectedLayer ? selectedLayer.previewUrl : selectedItem?.previewImageUrl
+    && selectedItem.previewImageUrl + (canDownloadSelected ? "&owned=1" : "");
   const previewTitle = selectedLayer?.name ?? "整图预览";
   const wholeThumbnail = selectedItem?.thumbnailUrl || selectedItem?.previewImageUrl;
   const layerCount = selectedItem?.psdLayerCount || selectedItem?.psdLayers?.length || 0;
@@ -960,6 +990,14 @@ function MarketPageContent() {
                     {Boolean(tab.count) && <span className="rounded bg-amber-300/15 px-1.5 text-xs text-amber-200">{tab.count}</span>}
                   </button>)}
                 </div>
+                <div className={styles.quickActions} role="group" aria-label="图市快捷操作">
+                  <button type="button" onClick={openMarketListingEntry} aria-label="上架卖图" title="上架卖图">
+                    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5" /></svg>
+                  </button>
+                  {showMarketBackToTop && <button type="button" onClick={scrollToMarketTop} aria-label="回到图市顶部" title="回到顶部">
+                    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V7m-5 5 5-5 5 5M5 3h14" /></svg>
+                  </button>}
+                </div>
                 <div className={styles.tools}>
                   <form className={styles.search} role="search" onSubmit={event => { event.preventDefault(); runKeywordSearch(); }}>
                     <input aria-label="搜索素材" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="搜索标题、分类、描述" />
@@ -969,9 +1007,15 @@ function MarketPageContent() {
                   </form>
                   <input ref={imageSearchInputRef} type="file" accept="image/*" hidden
                     onChange={event => { const file = event.target.files?.[0]; if (file) void runImageSearch(file); }} />
-                  <button type="button" className={styles.button} disabled={imageSearchLoading} onClick={() => imageSearchInputRef.current?.click()}>以图搜图</button>
+                  <button type="button" className={styles.button} disabled={imageSearchLoading} onClick={() => imageSearchInputRef.current?.click()}>
+                    <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M10 19H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v5M3 15l5-5 4 4" />
+                      <circle cx="14" cy="7" r="1" /><circle cx="16" cy="16" r="4" /><path d="m19 19 3 3" />
+                    </svg>
+                    以图搜图
+                  </button>
                   <label className={styles.density}>缩略图
-                    <input aria-label="缩略图大小" className="zaomeng-subtle-range w-16" type="range" min="180" max="360" step="10" value={marketThumbnailSize}
+                    <input aria-label="缩略图大小" className={styles.sizeRange} type="range" min={minThumbnailSize} max={maxThumbnailSize} step="10" value={marketThumbnailSize}
                       onChange={event => setMarketThumbnailSize(Number(event.target.value))} />
                   </label>
                 </div>
@@ -1073,6 +1117,9 @@ function MarketPageContent() {
                           showListingStatus &&
                           item.sellerId === user?.id &&
                           item.status !== "delisted";
+                        const original = listPrice(item);
+                        const cardPrice = item.status === "approved" && !item.purchased && item.sellerId !== user?.id
+                          ? quoteItem(item).payable : original;
                         const openItemDetail = () => {
                           if (!user?.id) {
                             requireLogin(`/market?item=${item.id}`);
@@ -1085,7 +1132,7 @@ function MarketPageContent() {
                         return (
                           <article key={item.id} className={styles.card}>
                             <button type="button" onClick={openItemDetail} className={styles.cardOpen}
-                              aria-label={`查看${item.title}，${formatDiamonds(listPrice(item))} 钻石`}>
+                              aria-label={`查看${item.title}，${cardPrice < original ? "VIP 九折，" : ""}${formatDiamonds(cardPrice)} 钻石`}>
                               <div className={styles.cardImage} style={{ aspectRatio: `${1 / imageRatio}` }}>
                                 {imageUrl && <img src={imageUrl} alt="" loading="lazy" decoding="async"
                                   onLoad={event => rememberMarketImageRatio(item.id, event.currentTarget)} />}
@@ -1099,7 +1146,7 @@ function MarketPageContent() {
                                 <h3>{item.title}</h3>
                                 <div className={styles.cardMeta}>
                                   <span className={styles.byline}>{item.sellerName || "创作者"}</span>
-                                  <span className="inline-flex text-xs"><MarketPrice cents={listPrice(item)} /></span>
+                                  <span className="inline-flex text-xs"><MarketPrice cents={cardPrice} original={original} /></span>
                                 </div>
                               </div>
                             </button>
@@ -1130,60 +1177,6 @@ function MarketPageContent() {
             </div>
           </section>
         </main>
-      </div>
-
-      <div className="fixed bottom-24 right-4 z-[80] flex flex-col items-center gap-3 sm:bottom-6 sm:right-6">
-        <button
-          type="button"
-          onClick={openMarketListingEntry}
-          aria-label="上架卖图"
-          title="上架卖图"
-          className="group grid h-11 w-11 place-items-center rounded-full bg-transparent p-0 text-emerald-50 transition-all duration-300 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200/50"
-        >
-          <span className="grid h-10 w-10 place-items-center rounded-full border border-emerald-200/18 bg-emerald-300/[0.12] shadow-[0_18px_48px_rgba(0,0,0,0.28)] backdrop-blur-2xl transition group-hover:border-emerald-100/42 group-hover:bg-emerald-300/[0.18]">
-            <svg
-              className="h-5 w-5"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={1.8}
-                d="M12 16V4m0 0 4.5 4.5M12 4 7.5 8.5M5 20h14"
-              />
-            </svg>
-          </span>
-          <span className="sr-only">上架卖图</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={scrollToMarketTop}
-          aria-label="回到图市顶部"
-          title="回到顶部"
-          className={`group grid h-9 w-9 place-items-center rounded-full bg-transparent p-0 text-white/62 transition-all duration-300 hover:translate-y-2 hover:text-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#31a8ff]/45 ${showMarketBackToTop ? "translate-y-2 opacity-100" : "pointer-events-none translate-y-5 opacity-0"}`}
-        >
-          <span className="grid h-8 w-8 place-items-center rounded-full border border-white/10 bg-black/56 shadow-[0_12px_32px_rgba(0,0,0,0.24)] backdrop-blur-2xl transition group-hover:border-[#31a8ff]/34 group-hover:bg-white/[0.1]">
-            <svg
-              className="h-3.5 w-3.5"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-              aria-hidden="true"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={1.8}
-                d="M12 19V5m0 0 6 6M12 5l-6 6"
-              />
-            </svg>
-          </span>
-          <span className="sr-only">回到顶部</span>
-        </button>
       </div>
 
       {directListingDraft ? (
@@ -1545,11 +1538,11 @@ function MarketPageContent() {
                 {(selectedItem.status !== "approved" || activeTab === "mine") &&
                   <span className={`rounded-md border px-2 py-0.5 text-[11px] ${getMarketItemStatusBadgeClass(selectedItem.status)}`}>{MARKET_ITEM_STATUS_LABEL[selectedItem.status]}</span>}
               </div>
+              <MarketFileInfo key={selectedItem.id} id={selectedItem.id} />
               {selectedItem.description && <p className={`${styles.description} mt-2 whitespace-pre-wrap`}>{selectedItem.description}</p>}
               {!!selectedItem.tags?.length && <div className={styles.tags}>
                 {selectedItem.tags.map((tag, index) => <span key={`${tag}-${index}`}>{tag}</span>)}
               </div>}
-              <p className={styles.terms}>可用于手机壳铺货、印刷打样和店铺展示。非独家授权，禁止转售素材文件。</p>
               {selectedItem.rejectionReason && selectedItem.status === "rejected" && <p className="mt-2 text-xs text-rose-200">驳回原因：{selectedItem.rejectionReason}</p>}
               <div className={styles.layerTitle}>
                 <h3>{selectedItem.hasPsd ? "PSD 图层" : "文件内容"}</h3>
@@ -1580,7 +1573,8 @@ function MarketPageContent() {
           </div>
         </div>
         <footer className={`${form.footer} ${styles.footer}`}>
-          {(!canPurchaseSelected || payable !== listPrice(selectedItem)) &&
+          <small className={styles.license}>非独家授权，禁止转售素材文件。</small>
+          {!canPurchaseSelected &&
             <span className={styles.price}>标价 <MarketPrice cents={listPrice(selectedItem)} /></span>}
           {purchaseCompletedItemId === selectedItem.id && <button type="button" className={styles.button}
             onClick={() => { setSelectedItem(null); setActiveTab("purchased"); }}>查看已购</button>}
@@ -1590,9 +1584,10 @@ function MarketPageContent() {
           </> : canDownloadSelected ? <>
             {selectedItem.hasPsd && <button type="button" className={styles.button} disabled={busyItemId === selectedItem.id + "-psd"} onClick={() => void downloadItem(selectedItem, "psd")}>下载 PSD</button>}
             <button type="button" className={styles.upload} disabled={busyItemId === selectedItem.id + "-image"} onClick={() => void downloadItem(selectedItem, "image")}>下载原图</button>
-          </> : canPurchaseSelected ? <button type="button" className={styles.upload} disabled={busyItemId === selectedItem.id} onClick={() => void purchaseItem(selectedItem)}>
-            {busyItemId === selectedItem.id ? "购买中…" : <>{payable !== listPrice(selectedItem) ? "九折购买" : "购买素材"}<MarketPrice cents={payable} /></>}
-          </button> : <p className="text-xs text-slate-400">当前状态暂不可购买</p>}
+          </> : canPurchaseSelected ? <DiamondPaymentButton payable={payable} listPrice={listPrice(selectedItem)} showOriginal
+            label={`购买素材，支付 ${formatDiamonds(payable)} 钻石`}
+            pendingLabel={busyItemId === selectedItem.id ? "购买中…" : undefined}
+            onClick={() => void purchaseItem(selectedItem)} /> : <p className="text-xs text-slate-400">当前状态暂不可购买</p>}
           {canDelistSelected && <button type="button" className={styles.button} disabled={busyItemId === selectedItem.id}
             onClick={() => delistItem(selectedItem)}>下架素材</button>}
         </footer>

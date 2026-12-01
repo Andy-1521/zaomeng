@@ -1,7 +1,7 @@
 import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import { getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
+import { getAliyunOSSKeyFromUrl, getAliyunOSSUrl, getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
 import { localUploadRoots } from '@/lib/localUploadStorage';
 import type { MarketPreviewKind } from '@/lib/marketPreviewImageUrl';
 import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
@@ -10,7 +10,7 @@ const historicalBuckets = new Set([
   'zaomengai-hk-20260527.oss-cn-hongkong.aliyuncs.com',
   'oss-pai-ka782xl0c1sqwpwipw-cn-shanghai.oss-cn-shanghai.aliyuncs.com',
 ]);
-const MAX_EDGE = { image: 960, thumb: 360, layer: 360 };
+const MAX_EDGE = { image: 960, thumb: 240, layer: 360 };
 const MAX_SOURCE_BYTES = 24 * 1024 * 1024;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const CACHE_TTL = 10 * 60_000;
@@ -55,7 +55,7 @@ async function readLocalPreviewImage(pathname: string) {
   }
 }
 
-export async function readMarketPreviewSource(source: string, edge: number, localPreview: boolean) {
+export async function readMarketPreviewSource(source: string, edge: number | null, localPreview: boolean) {
   if (source.startsWith('/') && !source.startsWith('//')) {
     return readLocalPreviewImage(source.split(/[?#]/, 1)[0]);
   }
@@ -69,7 +69,10 @@ export async function readMarketPreviewSource(source: string, edge: number, loca
   if (url.protocol !== 'https:' || url.port) throw new Error('预览来源无效');
 
   // Existing orders span the project's Shanghai and Hong Kong buckets.
-  const signed = await getAliyunOSSThumbnailUrlFromUrl(source, edge, 90);
+  const key = getAliyunOSSKeyFromUrl(source);
+  const signed = edge !== null
+    ? await getAliyunOSSThumbnailUrlFromUrl(source, edge, 90)
+    : key && await getAliyunOSSUrl(key, 90);
   if (!signed && !historicalBuckets.has(url.hostname)) throw new Error('预览来源无效');
 
   const image = await downloadSafeRemoteImage(signed || source, {
@@ -78,6 +81,24 @@ export async function readMarketPreviewSource(source: string, edge: number, loca
     timeoutMs: 12_000,
   });
   return image.buffer;
+}
+
+const fileInfoCache = new Map<string, { width: number; height: number; ppi: number | null; color: string }>();
+
+export async function getMarketFileInfo(source: string, version: string, local: boolean) {
+  const key = JSON.stringify([source, version, local]);
+  const cachedInfo = fileInfoCache.get(key);
+  if (cachedInfo) return cachedInfo;
+  const buffer = await readMarketPreviewSource(source, null, local);
+  const info = await sharp(buffer).metadata();
+  const space = info.space.toLowerCase();
+  const color = ['srgb', 'rgb', 'rgb16', 'scrgb'].includes(space) ? 'RGB'
+    : ['b-w', 'grey16'].includes(space) ? '灰度' : space.toUpperCase();
+  const { width, height } = info.autoOrient;
+  const result = { width, height, ppi: info.density || null, color };
+  if (fileInfoCache.size >= 256) fileInfoCache.delete(fileInfoCache.keys().next().value!);
+  fileInfoCache.set(key, result);
+  return result;
 }
 
 function watermark(width: number, height: number) {
@@ -97,21 +118,23 @@ function watermark(width: number, height: number) {
   </svg>`);
 }
 
-export async function renderMarketPreviewImage(source: Buffer, kind: MarketPreviewKind) {
+export async function renderMarketPreviewImage(source: Buffer, kind: MarketPreviewKind, mark = kind === 'image') {
   const pipeline = sharp(source, { limitInputPixels: 64 * 1024 * 1024 });
   const { format } = await pipeline.metadata();
   if (!format || !['jpeg', 'png', 'webp', 'gif', 'heif', 'tiff'].includes(format)) throw new Error('预览文件无效');
   const edge = MAX_EDGE[kind];
-  const { data, info } = await pipeline.rotate()
+  const resized = pipeline.rotate()
     .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true })
-    .toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    .toColourspace('srgb');
+  if (!mark) return resized.webp({ quality: 78, effort: 3 }).toBuffer();
+  const { data, info } = await resized.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   return sharp(data, { raw: { width: info.width, height: info.height, channels: info.channels } })
     .composite([{ input: watermark(info.width, info.height) }])
     .webp({ quality: 80, effort: 3 }).toBuffer();
 }
 
-export function getMarketPreviewImage(source: string, kind: MarketPreviewKind, version: string, localPreview: boolean, original?: string) {
-  const key = JSON.stringify([source, kind, version, localPreview, original]);
+export function getMarketPreviewImage(source: string, kind: MarketPreviewKind, version: string, localPreview: boolean, original?: string, mark = kind === 'image') {
+  const key = JSON.stringify([source, kind, version, localPreview, original, mark]);
   const entry = cached.get(key);
   if (entry) {
     cached.delete(key);
@@ -127,7 +150,7 @@ export function getMarketPreviewImage(source: string, kind: MarketPreviewKind, v
 
   const result = withRenderSlot(async () => {
     async function render(url: string) {
-      return renderMarketPreviewImage(await readMarketPreviewSource(url, MAX_EDGE[kind], localPreview), kind);
+      return renderMarketPreviewImage(await readMarketPreviewSource(url, MAX_EDGE[kind], localPreview), kind, mark);
     }
     const bytes = await render(source).catch((error) => {
       if (!original || original === source || kind === 'layer') throw error;

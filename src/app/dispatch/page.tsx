@@ -9,9 +9,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { quoteDiamonds, dispatchPrice, formatDiamonds } from "@/lib/diamondWallet";
 import DispatchImageField, { DispatchThumbnails } from "@/components/DispatchImageField";
 import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_SOURCE_BYTES, MAX_DISPATCH_ATTACHMENT_BYTES, DISPATCH_SOURCE_FOLDER, DISPATCH_ATTACHMENT_FOLDER } from "@/lib/dispatchPublishImages";
-import { VipShield } from "@/components/VipAvatarBadge";
+import DiamondPaymentButton from "@/components/DiamondPaymentButton";
 import OrderNumber from "@/components/OrderNumber";
-import DiamondIcon from "@/components/DiamondIcon";
 import DispatchAfterSaleDialog from "@/components/DispatchAfterSaleDialog";
 import Navbar from "@/components/Navbar";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -250,9 +249,7 @@ function DispatchPageContent() {
   });
   const listPrice = dispatchPrice(form.deliveryHours);
   const quote = quoteDiamonds(listPrice, user?.ordinaryCents || 0, user?.vipCents || 0, true);
-  const savings = listPrice - quote.payable;
   const paymentLabel = `确认发布，实付 ${formatDiamonds(quote.payable)} 钻`;
-  const discountHint = "VIP 九折";
 
   const requestId = useRef("");
   const [mainImages, setMainImages] = useState<DispatchAttachment[]>([]);
@@ -993,17 +990,8 @@ function DispatchPageContent() {
 
             <div className={modal.footer + " justify-end"}>
               <button type="button" onClick={() => setPublishOpen(false)} disabled={submitting || uploading} className="zaomeng-ghost-button rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</button>
-              <span className="relative inline-flex">
-                <button type="button" onClick={() => void submitOrder()} disabled={submitting || uploading}
-                  title={savings ? discountHint : paymentLabel} aria-label={savings ? `${paymentLabel}，${discountHint}` : paymentLabel}
-                  className={modal.primary + " zaomeng-primary-button min-w-24 gap-1.5 tabular-nums disabled:opacity-45"}>
-                  {submitting ? "提交中…" : <>
-                    <DiamondIcon className="size-[19px]" />
-                    <span className="text-[15px] leading-none">{formatDiamonds(quote.payable)}</span>
-                  </>}
-                </button>
-                {savings > 0 && <span aria-hidden="true" className="pointer-events-none absolute -right-1.5 -top-2.5 scale-[1.3] drop-shadow-sm"><VipShield /></span>}
-              </span>
+              <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel}
+                pendingLabel={submitting ? "提交中…" : undefined} disabled={uploading} onClick={() => void submitOrder()} />
             </div>
           </section>
         </div> : null}

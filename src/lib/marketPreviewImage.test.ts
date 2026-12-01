@@ -8,13 +8,13 @@ import { marketPreviewImageUrl } from '@/lib/marketPreviewImageUrl';
 import { createAuthCookieValue } from '@/lib/serverAuth';
 import { marketManager, userManager } from '@/storage/database';
 
-test('each preview has visible repeated marks baked into its bounded bitmap', async () => {
+test('only whole-image previews carry visible marks; thumbnails and layer previews are bounded and clean', async () => {
   const source = await sharp({ create: { width: 1600, height: 1200, channels: 3, background: '#353535' } }).png().toBuffer();
   for (const kind of ['thumb', 'image', 'layer'] as const) {
     const out = await renderMarketPreviewImage(source, kind);
     assert.equal((await sharp(out).metadata()).format, 'webp');
     const { data, info } = await sharp(out).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-    assert.equal(info.width, kind === 'image' ? 960 : 360);
+    assert.equal(info.width, kind === 'image' ? 960 : kind === 'thumb' ? 240 : 360);
     assert.equal(info.height, info.width * .75);
     const markedPixels = [0, 0, 0, 0];
     for (let y = 0; y < info.height; y++) {
@@ -24,7 +24,7 @@ test('each preview has visible repeated marks baked into its bounded bitmap', as
         }
       }
     }
-    assert.ok(markedPixels.every((count) => count > 100));
+    assert.ok(markedPixels.every((count) => kind === 'image' ? count > 100 : count === 0));
   }
 });
 
@@ -52,7 +52,7 @@ test('the preview route rechecks listing and PSD access even when a derivative i
   assert.ok(output.height! <= 960);
   const thumbnail = await request('thumb');
   assert.equal(thumbnail.status, 200);
-  assert.equal((await sharp(Buffer.from(await thumbnail.arrayBuffer())).metadata()).height, 360);
+  assert.equal((await sharp(Buffer.from(await thumbnail.arrayBuffer())).metadata()).height, 240);
   assert.equal((await request('layer')).status, 401);
   assert.equal((await request('layer', 'member')).status, 200);
   assert.equal((await request('layer', 'member', 1)).status, 404);
