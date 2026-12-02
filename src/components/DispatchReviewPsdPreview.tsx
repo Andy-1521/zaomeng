@@ -62,14 +62,14 @@ function LayerInspector({ endpoint }: { endpoint: string }) {
   </div>;
 }
 
-export default function DispatchReviewPsdPreview({ jobId, version }: { jobId: string; version: number }) {
+export default function DispatchReviewPsdPreview({ jobId, version, compact = false }: { jobId: string; version: number; compact?: boolean }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const endpoint = `/api/dispatch/reviews/psd-preview?jobId=${encodeURIComponent(jobId)}&version=${version}`;
-  return <div className="my-3">
-    <button type="button" className={market.button} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id}>
-      {open ? "收起 PSD 图层" : "查看 PSD 图层"}
+  return <div className={compact ? "contents" : "my-3"}>
+    <button type="button" className={compact ? undefined : market.button} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id}>
+      {open ? "收起 PSD 图层" : compact ? "PSD 图层" : "查看 PSD 图层"}
     </button>
-    {open && <div id={id}><LayerInspector key={endpoint} endpoint={endpoint} /></div>}
+    {open && <div id={id} className="w-full min-w-0"><LayerInspector key={endpoint} endpoint={endpoint} /></div>}
   </div>;
 }

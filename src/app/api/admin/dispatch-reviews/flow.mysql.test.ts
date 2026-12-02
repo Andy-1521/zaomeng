@@ -158,6 +158,11 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await effect(req(artist,undefined,"?version=0"),context)).status,404);
     assert.equal((await source(req(buyer),context)).status,403);
     assert.equal((await confirm(req(buyer,{}),context)).status,200);
+    const received = await detail();
+    assert.equal(received.orderStatus,"completed");
+    assert.deepEqual(received.drafts.map((row: {version:number})=>row.version), archived.drafts.map((row: {version:number})=>row.version));
+    assert.equal((await layers(req(reviewer,undefined,historicalQuery))).status,200);
+    assert.equal((await layers(req(buyer,undefined,historicalQuery))).status,403);
     assert.equal((await source(req(buyer),context)).status,307);
     const [history] = await pool.query<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM dispatch_delivery_versions WHERE order_id=?", [order]);
     assert.equal(history[0].n,1);

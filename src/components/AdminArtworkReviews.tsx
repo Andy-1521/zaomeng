@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import OrderImageActions from './OrderImageActions';
 import { useNotificationInbox } from '@/lib/useDispatchChatUnread';
+import DispatchAfterSaleDialog from './DispatchAfterSaleDialog';
 import FeedbackImagePreview from './FeedbackImagePreview';
 import DispatchReviewPsdPreview from './DispatchReviewPsdPreview';
 import { ArtworkRevisionComposer, type ArtworkRevisionEntry } from './ArtworkRevisionTicket';
@@ -24,6 +25,7 @@ type Draft = ReviewFiles & {
 const draftStatuses = { review: '待审', returned: '已退回', approved: '已交付', superseded: '已替换' };
 
 type ArtworkReview = ReviewFiles & {
+  orderStatus: string; customMaterial: string | null; deliveryHours: number;
   sourceDownloads?: (ImageDownload | null)[];
   jobId: string; orderId: string; orderNumber: string; title: string; version: number;
   sourceImageUrl: string; sourceImageUrls?: string[]; material: string;
@@ -101,8 +103,8 @@ const reviewDate = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
 });
 
-function ReviewTimeline({ item, selected, select, busy, onPreview }: {
-  item: ArtworkReview; selected: number | null; select: (version: number) => void;
+function ReviewTimeline({ item, busy, onPreview }: {
+  item: ArtworkReview;
   busy: boolean; onPreview: (url: string, name: string) => void;
 }) {
   const drafts = item.drafts ?? [];
@@ -128,15 +130,19 @@ function ReviewTimeline({ item, selected, select, busy, onPreview }: {
     <summary><span>稿件记录</span><small>{events.length} 条记录</small><i aria-hidden="true" /></summary>
     <ol aria-label="审稿时间线">{events.map(event => {
       const {draft, ticket} = event;
-      const viewing = !!draft && selected === draft.version;
-      return <li key={event.kind + event.version} data-viewing={viewing}>
+      const current = !!draft && draft.version === item.currentDraftVersion;
+      return <li key={event.kind + event.version} data-current={current}>
         <div className={styles.eventHead}>
           {event.time ? <time dateTime={event.time}>{reviewDate.format(new Date(event.time))}</time> : <small>时间未记录</small>}
           {draft && <small>{draft.version === item.currentDraftVersion && draft.status === 'review' ? '当前待审' : draftStatuses[draft.status]}</small>}
         </div>
-        {draft ? <button type="button" disabled={busy} aria-pressed={viewing} onClick={() => select(draft.version)}>
-          {event.title}<span>{viewing ? '查看中' : '查看稿件'}</span>
-        </button> : <strong>{event.title}</strong>}
+        {draft ? <>
+          <strong>{event.title}</strong>
+          <div className={styles.draftLinks}>
+            {draft.effectUrl && <button type="button" disabled={busy} onClick={() => onPreview(draft.effectUrl!, draft.label + '效果图')}>查看大图</button>}
+            {draft.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft.version} compact />}
+          </div>
+        </> : <strong>{event.title}</strong>}
         {event.detail && <p>{event.detail}</p>}
         {ticket?.note && <p className={styles.eventNote}>{ticket.note}</p>}
         {!!ticket?.attachments.length && <DispatchThumbnails files={ticket.attachments} onPreview={onPreview}/>}
@@ -151,19 +157,12 @@ function ReviewDetail({item, locked, busy, submit}: {
 }) {
   const [mode, setMode] = useState<'revise' | 'replace' | null>(null);
 
-  const [selectedVersion, setSelectedVersion] = useState<number | null>(item.currentDraftVersion);
+  const [ticketOpen, setTicketOpen] = useState(false);
   const drafts = item.drafts ?? [];
-  const draft = drafts.find(row => row.version === selectedVersion);
-  const historical = !!draft && (draft.version !== item.currentDraftVersion || draft.status === 'returned' || draft.status === 'superseded');
-  const files: ReviewFiles = draft ?? {};
-  const canAct = isActionable(item) && !historical;
+  const draft = drafts.find(row => row.version === item.currentDraftVersion) ?? drafts.at(-1);
+  const files: ReviewFiles = draft ?? item;
+  const canAct = isActionable(item);
   const round = item.round == null ? null : item.round === 0 ? '初稿' : `第 ${item.round} 次修改`;
-  function selectDraft(version: number | null) {
-    setMode(null);
-    setEffect(null);
-    setPsd(null);
-    setSelectedVersion(version);
-  }
   const [effect, setEffect] = useState<File | null>(null);
   const [psd, setPsd] = useState<File | null>(null);
   const [sourceIndex, setSourceIndex] = useState(0);
@@ -183,13 +182,11 @@ function ReviewDetail({item, locked, busy, submit}: {
   return <article className={styles.detail} aria-label="审稿详情">
     <header className={styles.detailHeader}>
       <div className={styles.meta}><span>{item.orderNumber}</span><span>{item.material}</span><span>{status}</span>{round && <span>{round}</span>}</div>
-      <h2>{item.title}</h2>
+      <div className={styles.reviewTitle}><h2>{item.title}</h2>
+        <button type="button" aria-haspopup="dialog" onClick={() => setTicketOpen(true)}>查看买家工单</button>
+      </div>
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
     </header>
-    <ReviewTimeline item={item} selected={selectedVersion} select={selectDraft} busy={busy}
-      onPreview={(url,name) => setPreview({url,name})}/>
-    {historical && <p className={styles.readOnly}>{draft.label} · 历史稿件，只读
-      <button type="button" disabled={busy} onClick={() => selectDraft(item.currentDraftVersion)}>{item.currentDraftVersion == null ? "返回当前任务" : "返回当前稿件"}</button></p>}
     {(files.checks?.visualPassed === false || files.checks?.requiresVisualAttention === true) && <details className={styles.attention}>
       <summary>自动核对发现疑点 · 查看待核对项</summary>
       <p>{typeof files.checks.visualReview === 'string' && files.checks.visualReview || '请核对原照、效果图和 PSD 图层。'}</p>
@@ -206,7 +203,7 @@ function ReviewDetail({item, locked, busy, submit}: {
         </div> : <p>暂无原照</p>}
       </figure>
       <figure>
-        <figcaption>独立效果图</figcaption>
+        <figcaption>{item.status === 'delivered' ? '最终交付效果图' : '最新效果图'}</figcaption>
         {files.effectUrl ? <div className={`group relative ${styles.imageFrame}`}>
           <img src={files.effectUrl} alt="独立效果图" />
           <OrderImageActions label="独立效果图" download={files.effectDownload ?? null} onView={() => setPreview({ url: files.effectUrl!, name: '独立效果图' })} />
@@ -222,6 +219,11 @@ function ReviewDetail({item, locked, busy, submit}: {
       {files.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft?.version ?? item.version}/>}
       <details className={styles.checkDetails}><summary>文件核验详情</summary><FileChecks value={files.checks}/></details>
     </section>
+    <ReviewTimeline item={item} busy={busy} onPreview={(url,name) => setPreview({url,name})}/>
+    {ticketOpen && <DispatchAfterSaleDialog readOnly order={{
+      id:item.orderId, title:item.title, orderNumber:item.orderNumber, status:item.orderStatus, material:item.material,
+      customMaterial:item.customMaterial, deliveryHours:item.deliveryHours, sourceImageUrl:item.sourceImageUrl,
+    }} close={() => setTicketOpen(false)}/>}
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
     {canAct && <div className={styles.actions}>
       {item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <button className={styles.primary} type="button" disabled={disabled || !files.effectUrl || !files.psdUrl || mode !== null} onClick={()=>void submit(item,'approve')}>通过并交付</button>}

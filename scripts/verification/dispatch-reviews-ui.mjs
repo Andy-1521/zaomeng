@@ -26,7 +26,7 @@ async function createFixtures(context, page, account = reviewer) {
   ].map(row => ({
     drafts: [], currentDraftVersion:null, round:0, version: 1, sourceImageUrl: '/fixture/source.jpg', comparisonUrl: '/fixture/comparison.jpg',
     sourceDownloads:[{url:'/assets/phone-case-demo.jpg',name:'原照.jpg'}], effectDownload:{url:'/assets/phone-case-demo.jpg',name:'效果图.jpg'}, material: '透明壳', reviewHistory: [],
-    notes: '保留漫画分格和底部英文字样。', deadline: new Date(Date.now() + 3600000).toISOString(),
+    orderStatus:'delivered', deliveryHours:24, customMaterial:null, notes: '保留漫画分格和底部英文字样。', deadline: new Date(Date.now() + 3600000).toISOString(),
     effectUrl: row.status === 'review' ? '/fixture/effect.jpg' : null,
     psdUrl: row.status === 'review' ? '/fixture/design.psd' : null,
     checks: { width: 1200, height: 2400, ppi: 300, layers: ['彩绘','底色'], visualReview: { summary: '边缘清晰' } },
@@ -74,6 +74,12 @@ async function createFixtures(context, page, account = reviewer) {
         settings = request.postDataJSON();
       }
       return route.fulfill({ json: { settings } });
+    }
+    if (path === '/api/dispatch/orders/order-a/revision') {
+      assert.equal(request.method(),'GET');
+      return route.fulfill({json:{success:true,data:{canSend:true,canHandle:true,
+        messages:[{id:'m',role:'buyer',isOwn:false,sender:{name:'买家'},text:'边框颜色需要调整',attachments:[],createdAt:new Date().toISOString()}],
+        timeline:[{kind:'message',id:'m',version:0}]}}});
     }
     if (path === '/api/dispatch/reviews/psd-preview') {
       assert.equal(params.get('jobId'), 'a');
@@ -257,31 +263,42 @@ try {
     await expect(approve).toBeEnabled();
     await disclosure.click();
     await expect(versions.getByRole('listitem')).toHaveCount(3);
-    await versions.getByRole('button',{name:/初稿/}).click();
-    await expect(approve).toHaveCount(0);
-    await expect(panel.getByRole('button',{name:'退回修改',exact:true})).toHaveCount(0);
-    await expect(panel.getByRole('img',{name:'独立效果图',exact:true})).toHaveAttribute('src','/fixture/effect.jpg');
-    await panel.getByRole('button',{name:'查看 PSD 图层'}).click();
-    await layers.getByRole('button',{name:/底色/}).click();
-    await expect(panel.getByRole('img',{name:'底色预览图'})).toHaveAttribute('src', /version=1&layer=2/);
+    const first = versions.getByRole('listitem').filter({has:page.getByText('初稿',{exact:true})});
+    await first.getByRole('button',{name:'查看大图'}).click();
+    const initialPreview = page.getByRole('dialog',{name:'初稿效果图预览'});
+    await expect(initialPreview.getByRole('img')).toHaveAttribute('src','/fixture/effect.jpg');
+    await initialPreview.getByRole('button',{name:'放大'}).click();
+    await page.keyboard.press('Escape');
+    await expect(approve).toBeEnabled();
+    await expect(panel.getByRole('img',{name:'独立效果图',exact:true})).toHaveAttribute('src','/fixture/revised.jpg');
+    await first.getByRole('button',{name:'PSD 图层'}).click();
+    await first.getByRole('button',{name:/底色/}).click();
+    await expect(first.getByRole('img',{name:'底色预览图'})).toHaveAttribute('src', /version=1&layer=2/);
     await expect(history.getByText(new RegExp(reviewer.username))).toBeVisible();
     await expect(history.locator('time')).toHaveAttribute('datetime', /T/);
     await history.getByRole('img',{name:/标注.webp/}).locator('..').click();
     await page.getByRole('button',{name:'关闭截图预览'}).click();
     await page.screenshot({path:output + '/previous-draft-' + width + '.png'});
-    await versions.getByRole('button',{name:/第 1 次修改/}).click();
+    await panel.getByRole('button',{name:'查看买家工单'}).click();
+    const customerTicket=page.getByRole('dialog',{name:'买家工单记录'});
+    await expect(customerTicket.getByText('边框颜色需要调整')).toBeVisible();
+    await expect(customerTicket.getByRole('textbox')).toHaveCount(0);
+    await page.keyboard.press('Escape');
     await expect(approve).toBeEnabled();
     await expect(panel.getByRole('img',{name:'独立效果图',exact:true})).toHaveAttribute('src','/fixture/revised.jpg');
     Object.assign(item, { version: 9, effectUrl:'/fixture/replaced.jpg', psdUrl:'/fixture/replaced.psd' });
     addDraft(item,'replacement',2);
     await page.reload();
     await disclosure.click();
-    await expect(versions.getByRole('button',{name:/第 1 次修改 · 文件版 2/})).toHaveAttribute('aria-pressed','true');
-    await versions.getByRole('button',{name:/第 1 次修改\s*查看稿件/}).click();
-    await expect(approve).toHaveCount(0);
-    await panel.getByRole('button',{name:'查看 PSD 图层'}).click();
-    await layers.getByRole('button',{name:/彩绘/}).click();
-    await expect(panel.getByRole('img',{name:'彩绘预览图'})).toHaveAttribute('src',/version=5&layer=1/);
+    const revised = versions.getByRole('listitem').filter({has:page.getByText('第 1 次修改',{exact:true})});
+    await revised.getByRole('button',{name:'查看大图'}).click();
+    const revisedPreview = page.getByRole('dialog',{name:'第 1 次修改效果图预览'});
+    await expect(revisedPreview.getByRole('img')).toHaveAttribute('src','/fixture/revised.jpg');
+    await revisedPreview.getByRole('button',{name:'关闭截图预览'}).click();
+    await expect(panel.getByRole('img',{name:'独立效果图',exact:true})).toHaveAttribute('src','/fixture/replaced.jpg');
+    await revised.getByRole('button',{name:'PSD 图层'}).click();
+    await revised.getByRole('button',{name:/彩绘/}).click();
+    await expect(revised.getByRole('img',{name:'彩绘预览图'})).toHaveAttribute('src',/version=5&layer=1/);
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
 

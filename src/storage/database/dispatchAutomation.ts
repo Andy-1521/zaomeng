@@ -215,7 +215,7 @@ class DispatchAutomation {
       .where(jobId ? eq(jobs.id, jobId) : undefined)
       .orderBy(asc(sql`${jobs.status} = 'approved'`), desc(jobs.updatedAt), desc(jobs.id)).limit(jobId ? 1 : 500);
     return rows.map(({ job, order, createdEpoch }) => ({
-      jobId: job.id, orderId: order.id, orderNumber: order.orderNumber, title: order.title, material: order.material,
+      jobId: job.id, orderId: order.id, orderStatus: order.status, orderNumber: order.orderNumber, title: order.title, material: order.material,
       customMaterial: order.customMaterial, materialTemplate: order.materialTemplate, sourceImageUrl: order.sourceImageUrl,
       sourceImageUrls: order.sourceImageUrls ?? [order.sourceImageUrl], note: order.note, hollow: order.hollow,
       hollowDetails: order.hollowDetails, hollowAttachments: order.hollowAttachments, noteAttachments: order.noteAttachments,

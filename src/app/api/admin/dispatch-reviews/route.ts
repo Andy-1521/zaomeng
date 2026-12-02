@@ -79,7 +79,7 @@ export async function GET(request: NextRequest) {
         note: entry.note, createdAt: deliveryIsoTime(entry.createdAt),
         attachments: await Promise.all(entry.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
-      return { workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:(row.status === "review" || row.status === "approved") && row.psdKey ? row.version : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
+      return { workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:(row.status === "review" || row.status === "approved") && row.psdKey ? row.version : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
         sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, revisionNote: row.revisionNote, updatedAt: row.updatedAt };

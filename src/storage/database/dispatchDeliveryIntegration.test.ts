@@ -11,7 +11,7 @@ import { dispatchAutomation } from "./dispatchAutomation";
 import { initializeDatabase } from "./init-db";
 import { GET as orders } from "@/app/api/dispatch/orders/route";
 import { GET as notifications, PATCH as markRead } from "@/app/api/notifications/route";
-import { POST as message } from "@/app/api/dispatch/orders/[id]/revision/route";
+import { GET as conversation, POST as message } from "@/app/api/dispatch/orders/[id]/revision/route";
 import { POST as deliver } from "@/app/api/dispatch/orders/[id]/deliver/route";
 import { GET as source } from "@/app/api/dispatch/orders/[id]/source/route";
 
@@ -112,6 +112,15 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     assert.equal(seen.find((n: {key:string}) => n.key === revisionNotices[1].key).read, false);
     await dispatchOrderManager.confirm("order", "buyer");
     assert.equal((await group("completed"))[0].revisionAwaitingReview, false);
+    for (const role of ["buyer","reviewer"]) {
+      const record = await conversation(request(role,"/api/dispatch/orders/order/revision"),context);
+      assert.equal(record.status,200);
+      const {data} = await record.json();
+      assert.equal(data.canSend,false);
+      assert.ok(data.messages.length >= 2);
+      assert.deepEqual(data.timeline.filter((event:{kind:string})=>event.kind==="delivery").map((event:{version:number})=>event.version),[0,1,2]);
+      assert.equal(data.timeline.at(-1).kind,"receipt");
+    }
     await assert.rejects(write(revision),/审核/);
   } finally {
     await (await getMysqlPool()).end();

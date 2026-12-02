@@ -16,12 +16,13 @@ import {
 
 type Thread = { canHandle: boolean; messages: RevisionMessage[]; canSend: boolean; timeline: AfterSaleEvent[] };
 type Props = {
-  order: { id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; designerName: string | null; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean };
+  order: { id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean };
   onMessagesRendered?: (orderId: string, renderedMessageIds: string[]) => void;
   close: () => void;
-  onSent: () => void;
+} & ({ readOnly: true; onSent?: never; upload?: never } | {
+  readOnly?: false; onSent: () => void;
   upload: (file: File, folder: string) => Promise<Attachment>;
-};
+});
 const roleNames = { buyer: "买家", designer: "画师", admin: "客服" };
 
 function EventTime({ value }: { value: string }) {
@@ -36,7 +37,7 @@ async function readThread(response: Response) {
   return result.data as Thread;
 }
 
-export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, upload }: Props) {
+export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, upload, readOnly }: Props) {
   const endpoint = `/api/dispatch/orders/${encodeURIComponent(order.id)}/revision`;
   const dialog = useRef<HTMLDialogElement>(null);
   const history = useRef<HTMLDivElement>(null);
@@ -89,6 +90,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
     };
   }, [refresh]);
 
+  const canSend = !readOnly && thread?.canSend;
   const inChat = Boolean(thread?.messages.length || order.hasAfterSale);
   const headerStatus = order.revisionInProgress ? "修稿处理中" : order.status === "delivered" && order.revisionAwaitingReview ? "修改稿待验收"
     : inChat && order.status === "delivered" ? "售后中" : getDispatchStatusLabel(order.status);
@@ -113,7 +115,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   }, [thread, order.id, onMessagesRendered]);
 
   async function addFiles(selection: File[]) {
-    if (busy.current || !selection.length) return;
+    if (readOnly || busy.current || !selection.length) return;
     if (files.length + selection.length > MAX_DISPATCH_REVISION_ATTACHMENTS) {
       setActionError("每条消息最多添加 3 张图片"); return;
     }
@@ -133,7 +135,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   }
 
   async function send() {
-    if (busy.current || !thread?.canSend || (!text.trim() && !files.length)) return;
+    if (readOnly || busy.current || !thread?.canSend || (!text.trim() && !files.length)) return;
     busy.current = true;
     ++loadSequence.current;
     setAction("send");
@@ -172,22 +174,22 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
     onDragOver={event => {
       if (!event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
-      event.dataTransfer.dropEffect = thread?.canSend && !busy.current ? "copy" : "none";
+      event.dataTransfer.dropEffect = canSend && !busy.current ? "copy" : "none";
     }}
     onDrop={event => {
       dragDepth.current = 0;
       setDraggingFiles(false);
       if (event.defaultPrevented || !event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
-      if (thread?.canSend) void addFiles(Array.from(event.dataTransfer.files));
+      if (canSend) void addFiles(Array.from(event.dataTransfer.files));
     }}
-    onCancel={event => { event.preventDefault(); if (!busy.current) close(); }}
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); if (!busy.current) close(); }}
     onClick={event => { if (event.target === dialog.current && !busy.current) {
       const rect = dialog.current.getBoundingClientRect();
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) close();
     } }}
     className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_1.5rem)] max-w-[34rem] overflow-hidden rounded-2xl border border-white/15 bg-[#101522] p-0 text-white shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm">
-    {draggingFiles && thread?.canSend && !action &&
+    {draggingFiles && canSend && !action &&
       <div className="pointer-events-none absolute inset-1 z-10 grid place-items-center rounded-xl border-2 border-dashed border-indigo-300 bg-[#101522]/90 text-sm font-medium text-indigo-100">
         松开即可添加图片
       </div>}
@@ -195,14 +197,14 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-5 py-4">
         <Image src={order.sourceImageUrl} alt="" width={44} height={44} unoptimized className="h-11 w-11 rounded-lg border border-white/10 object-cover" />
         <div className="min-w-0 grow">
-          <h2 id="dispatch-after-sale-title" className="text-base font-semibold">{order.status === "completed" ? "交付与售后记录" : inChat ? "订单售后" : "申请售后工单"}</h2>
+          <h2 id="dispatch-after-sale-title" className="text-base font-semibold">{readOnly ? "买家工单记录" : order.status === "completed" ? "交付与售后记录" : inChat ? "订单售后" : "申请售后工单"}</h2>
           <p className="mt-0.5 truncate text-sm text-white/85">{order.title}</p>
           <details className="mt-1 text-xs text-white/55">
             <summary className="cursor-pointer">{headerStatus} · {order.material === "自定义" ? order.customMaterial : order.material} · {order.deliveryHours} 小时内交付</summary>
             <p className="mt-1.5 select-all break-all">订单号 {order.orderNumber}</p>
           </details>
         </div>
-        {thread?.canHandle && <button type="button" onClick={() => setWorkOpen(true)} className="shrink-0 rounded-lg border border-violet-200/25 px-2.5 py-1.5 text-xs text-violet-200">发起修稿</button>}
+        {!readOnly && thread?.canHandle && <button type="button" onClick={() => setWorkOpen(true)} className="shrink-0 rounded-lg border border-violet-200/25 px-2.5 py-1.5 text-xs text-violet-200">发起修稿</button>}
         <button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" className="grid size-9 shrink-0 place-items-center rounded-full border border-white/10 text-white/65 hover:bg-white/10 focus-visible:outline-indigo-300"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m4 4 8 8m0-8-8 8" /></svg></button>
       </header>
       {!!thread?.timeline.length && <div ref={history} role="log" tabIndex={0} aria-label="交付与售后时间线" aria-live="polite"
@@ -257,7 +259,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       </div>}
       {!thread && !loadError && <p role="status" className="p-5 text-sm text-white/60">正在加载工单…</p>}
       {loadError && <div role="status" className="flex items-center justify-between gap-3 px-5 py-2 text-xs text-amber-200">{loadError}<button type="button" onClick={() => void refresh()} className="underline">重试</button></div>}
-      {thread?.canSend && <form onSubmit={e => { e.preventDefault(); void send(); }} className="shrink-0 space-y-2 overflow-y-auto border-t border-white/[.07] px-4 py-3 sm:px-5">
+      {canSend && <form onSubmit={e => { e.preventDefault(); void send(); }} className="shrink-0 space-y-2 overflow-y-auto border-t border-white/[.07] px-4 py-3 sm:px-5">
         <label htmlFor="dispatch-message-text" className={inChat ? "sr-only" : "text-xs text-white/70"}>{inChat ? "消息" : "问题描述"}</label>
         <DispatchImageField label="附件" files={files} limit={MAX_DISPATCH_REVISION_ATTACHMENTS}
           busy={!!action} onUpload={selection => void addFiles(selection)}
@@ -278,9 +280,10 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
         </DispatchImageField>
         {actionError && <p role="alert" className="text-xs text-rose-200">{actionError}</p>}
       </form>}
-      {thread && !thread.canSend && <p className="border-t border-white/10 px-5 py-3 text-center text-xs text-white/55">当前会话仅供查看</p>}
+      {readOnly && thread && !thread.messages.length && <p className="px-5 py-5 text-center text-sm text-white/65">这张订单还没有买家工单消息</p>}
+      {thread && !readOnly && !thread.canSend && <p className="border-t border-white/10 px-5 py-3 text-center text-xs text-white/55">当前会话仅供查看</p>}
     </div>
-    {workOpen && <DispatchAfterSaleWork orderId={order.id} onClose={() => setWorkOpen(false)} onSent={() => {
+    {!readOnly && workOpen && <DispatchAfterSaleWork orderId={order.id} onClose={() => setWorkOpen(false)} onSent={() => {
       window.dispatchEvent(new Event("dispatchOrdersChanged")); void refresh();
     }} />}
     {preview && <FeedbackImagePreview zoomable image={preview} close={() => setPreview(null)} />}
