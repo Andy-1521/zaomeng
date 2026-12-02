@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
   const preset = caseTemplates.find(item => item.id === params.get("id"));
   if (preset) {
     key = "dispatch-templates/catalog/" + preset.object;
-    name = preset.file;
+    name = preset.filename;
   } else {
     const id = params.get("order");
     if (!id) return new Response(null, { status: 404 });

@@ -1,6 +1,11 @@
 import catalog from "./dispatchTemplateCatalog.json";
 
-export const caseTemplates = catalog;
+export const caseTemplates = catalog.map(template => {
+  const extension = template.file.slice(template.file.lastIndexOf("."));
+  const multiple = catalog.some(other => other.material === template.material && other.id !== template.id);
+  const suffix = multiple && template.variant !== "机型待核对" ? "-" + template.variant : "";
+  return { ...template, filename: template.material + "模板" + suffix + extension };
+});
 export const dispatchMaterials = [...new Set(catalog.map(item => item.material)), "自定义"];
 export type MaterialTemplate = { id: string } | { key: string; name: string };
 export const maxTemplateBytes = 120 * 1024 * 1024;
