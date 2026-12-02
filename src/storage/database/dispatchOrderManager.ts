@@ -11,15 +11,8 @@ import type { DispatchOrder } from "./shared/schema";
 import { deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "@/lib/dispatchDeliveryHistory";
 import { getDispatchClaimError } from "@/lib/dispatchClaim";
 
-export const DISPATCH_MATERIALS = [
-  "菲林壳",
-  "液态硅胶硅胶壳",
-  "透明壳",
-  "天生眼手机壳",
-  "肤感镜面全屏的",
-  "金属漆仿原水凝壳",
-  "自定义",
-] as const;
+import { dispatchMaterials, normalizeMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
+export const DISPATCH_MATERIALS = dispatchMaterials;
 export const DISPATCH_DELIVERY_HOURS = [24, 9, 3] as const;
 export type DispatchStatus = "pending_assignment" | "in_progress" | "delivered" | "completed";
 
@@ -30,6 +23,7 @@ export type NormalizedDispatchOrderInput = {
   sourceImageUrls: string[];
   material: typeof DISPATCH_MATERIALS[number];
   customMaterial: string | null;
+  materialTemplate?: MaterialTemplate | null;
   hollow: boolean;
   hollowDetails: string | null;
   hollowAttachments: DispatchAttachment[];
@@ -71,7 +65,7 @@ function normalizeAttachments(value: unknown): DispatchAttachment[] {
   });
 }
 
-export function normalizeDispatchOrderInput(value: unknown): NormalizedDispatchOrderInput {
+export function normalizeDispatchOrderInput(value: unknown, userId?: string): NormalizedDispatchOrderInput {
   const record = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const title = cleanText(record.title, 100);
   if (title.length < 2) throw new Error("请填写彩绘图案名称");
@@ -98,6 +92,7 @@ export function normalizeDispatchOrderInput(value: unknown): NormalizedDispatchO
     sourceImageUrls,
     material,
     customMaterial: customMaterial || null,
+    materialTemplate: normalizeMaterialTemplate(material, record.materialTemplate, userId),
     hollow,
     hollowDetails: hollow ? hollowDetails : null,
     hollowAttachments: hollow ? normalizeAttachments(record.hollowAttachments) : [],
@@ -129,10 +124,10 @@ export class DispatchOrderManager {
       } else {
         await payDiamonds(connection, userId, orderNumber, 'dispatch', dispatchPrice(input.deliveryHours), expectedCents);
         await connection.execute(
-          `INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,source_image_urls,material,custom_material,hollow,
+          `INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,source_image_urls,material,custom_material,material_template,hollow,
           hollow_details,hollow_attachments,note,note_attachments,delivery_hours,status)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_assignment')`,
-          [id,orderNumber,userId,input.title,input.sourceImageUrl,JSON.stringify(input.sourceImageUrls),input.material,input.customMaterial,input.hollow,
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_assignment')`,
+          [id,orderNumber,userId,input.title,input.sourceImageUrl,JSON.stringify(input.sourceImageUrls),input.material,input.customMaterial,JSON.stringify(input.materialTemplate ?? null),input.hollow,
            input.hollowDetails,JSON.stringify(input.hollowAttachments),input.note,JSON.stringify(input.noteAttachments),input.deliveryHours]);
       }
       await connection.commit();

@@ -1,3 +1,4 @@
+import { assertAliyunOSSObjectExists } from "@/lib/aliyunOSS";
 import { getDispatchGroup, parseDispatchGroup } from "@/lib/dispatchOrderGroup";
 import { NextRequest, NextResponse } from "next/server";
 import { getOrdersWithAfterSale } from "@/lib/dispatchAfterSale";
@@ -111,7 +112,8 @@ export async function POST(request: NextRequest) {
     if (!Number.isSafeInteger(body.expectedCents) || typeof body.requestId !== "string" || !/^[a-f0-9-]{36}$/i.test(body.requestId)) {
       return NextResponse.json({ message: "请刷新并确认派单实付金额" }, { status: 400 });
     }
-    const input = normalizeDispatchOrderInput(body);
+    const input = normalizeDispatchOrderInput(body, actor.id);
+    if (input.materialTemplate && "key" in input.materialTemplate) await assertAliyunOSSObjectExists(input.materialTemplate.key);
     const attachmentUrls = [...input.sourceImageUrls, ...input.hollowAttachments.map((item) => item.url), ...input.noteAttachments.map((item) => item.url)];
     const allowPreviewAssets = isLocalDispatchPreviewRequest(request.nextUrl);
     if (attachmentUrls.some((url) => !isAllowedDispatchAssetUrl(url, allowPreviewAssets))) {

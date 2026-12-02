@@ -87,7 +87,8 @@ async function withOssRetry<T>(label: string, operation: () => Promise<T>): Prom
 export async function uploadToAliyunOSS(
   buffer: Buffer,
   fileName: string,
-  contentType: string
+  contentType: string,
+  privateObject = false
 ): Promise<string> {
   if (!HAS_ALIYUN_OSS_CONFIG || !ossClient) {
     throw new Error('[阿里云OSS] 未配置或已禁用');
@@ -99,6 +100,7 @@ export async function uploadToAliyunOSS(
       (ossClient as OSS).put(fileName, buffer, {
         headers: {
           'Content-Type': contentType,
+          ...(privateObject ? { 'x-oss-object-acl': 'private' } : {}),
         },
       })
     ));

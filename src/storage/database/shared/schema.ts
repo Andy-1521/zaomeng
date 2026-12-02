@@ -245,6 +245,7 @@ export const dispatchOrders = mysqlTable(
     sourceImageUrl: text("source_image_url").notNull(),
     sourceImageUrls: json("source_image_urls").$type<string[]>(),
     material: varchar("material", { length: 40 }).notNull(),
+    materialTemplate: json("material_template").$type<import("@/lib/dispatchTemplates").MaterialTemplate>(),
     customMaterial: varchar("custom_material", { length: 60 }),
     hollow: boolean("hollow").default(false).notNull(),
     hollowDetails: text("hollow_details"),

@@ -285,6 +285,7 @@ export async function initializeDatabase() {
       source_image_url TEXT NOT NULL,
       source_image_urls JSON NULL,
       material VARCHAR(40) NOT NULL,
+      material_template JSON NULL,
       custom_material VARCHAR(60) NULL,
       hollow BOOLEAN NOT NULL DEFAULT FALSE,
       hollow_details TEXT NULL,
@@ -307,6 +308,7 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await ensureColumn('dispatch_orders', 'material_template', 'ALTER TABLE dispatch_orders ADD COLUMN material_template JSON NULL');
   await ensureColumn('dispatch_orders', 'source_image_urls', 'ALTER TABLE dispatch_orders ADD COLUMN source_image_urls JSON NULL');
   await ensureColumn('dispatch_orders', 'designer_user_id', 'ALTER TABLE dispatch_orders ADD COLUMN designer_user_id VARCHAR(36) NULL');
 

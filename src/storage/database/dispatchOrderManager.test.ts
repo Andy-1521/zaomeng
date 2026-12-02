@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { caseTemplates } from "@/lib/dispatchTemplates";
 import test from "node:test";
 import { normalizeDispatchOrderInput } from "./dispatchOrderManager";
 
@@ -20,6 +21,7 @@ test("normalizes a valid phone-case dispatch request", () => {
     sourceImageUrls: ["https://oss.example/source.jpg"],
     sourceImageUrl: "https://oss.example/source.jpg",
     material: "菲林壳",
+    materialTemplate: { id: caseTemplates.find(item => item.material === "菲林壳")!.id },
     customMaterial: null,
     hollow: true,
     hollowDetails: "摄像头周围留空",
@@ -55,13 +57,13 @@ test("rejects unsupported material, delivery time, and hollow details without ho
 
 test("preserves the order of all source images and derives the cover from the first", () => {
   const urls = ["https://oss.example/one.jpg", "https://oss.example/two.jpg"];
-  const result = normalizeDispatchOrderInput({ title: "图案", material: "透明壳", sourceImageUrls: urls, deliveryHours: 24 });
+  const result = normalizeDispatchOrderInput({ title: "图案", material: "透明 PC 硬壳", sourceImageUrls: urls, deliveryHours: 24 });
   assert.deepEqual(result.sourceImageUrls, urls);
   assert.equal(result.sourceImageUrl, urls[0]);
 });
 
 test("requires a valid bounded list when a multi-image field is provided", () => {
-  const base = { title: "图案", material: "透明壳", sourceImageUrl: "https://oss.example/one.jpg", deliveryHours: 24 };
+  const base = { title: "图案", material: "透明 PC 硬壳", sourceImageUrl: "https://oss.example/one.jpg", deliveryHours: 24 };
   assert.throws(() => normalizeDispatchOrderInput({ ...base, sourceImageUrls: [] }), /主图/);
   assert.throws(() => normalizeDispatchOrderInput({ ...base, sourceImageUrls: "image" }), /主图/);
   assert.throws(() => normalizeDispatchOrderInput({ ...base, sourceImageUrls: Array(7).fill(base.sourceImageUrl) }), /主图/);
