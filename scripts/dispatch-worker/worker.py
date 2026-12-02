@@ -200,19 +200,33 @@ def run_job(site, job, root):
         brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","customTemplate","hollow","hollowDetails","note")}
         brief["revision"] = job.get("revisionNote") or ""
         progress("prepare")
+        brief_version = job.get("version")
+        def updates():
+            nonlocal brief_version
+            result = site.action("brief", **ownership, version=brief_version)
+            if result["version"] == brief_version:
+                return None
+            new_images = []
+            for i, image in enumerate(result["attachments"][len(revision_images):], start=len(revision_images)):
+                new_images.append(site.fetch(image["url"],work/f"revision-{i}",35*MIB))
+            revision_images.extend(new_images)
+            brief_version = result["version"]
+            return result["note"], new_images
+
         options = {}
         make_art = produce
         if os.environ.get("DISPATCH_CODEX_PROJECT"):
             from project_artist import produce as make_art
-            options["progress"] = progress
+            options.update(progress=progress, updates=updates)
         checks = make_art(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images, **options)
         progress("upload")
         keys = {}
         for kind, name in (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg")):
             check_lease()
             keys[kind+"Key"] = site.upload(kind, work / name, ownership)
-        site.action("submit", **ownership, **keys, checks=checks)
-        print(f"{label} 已提交审稿", flush=True)
+        result = site.action("submit", **ownership, **keys, checks=checks, **({"briefVersion":brief_version} if brief_version is not None else {}))
+        message = "有新要求，已转入续作" if result.get("status") == "queued" else "已提交审稿"
+        print(f"{label} {message}", flush=True)
     except Exception as exc:
         reason = failure_reason(exc, stage)
         (work / "status.txt").write_text(reason)

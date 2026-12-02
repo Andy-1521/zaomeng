@@ -6,10 +6,10 @@ import ReviewScreenshotEditor from './ReviewScreenshotEditor';
 import { MAX_DISPATCH_REVISION_ATTACHMENTS as maxFiles, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE as maxBytes } from '@/lib/dispatchRevision';
 
 export type ArtworkRevisionEntry = {
-  version: number; ticketNo?: number | null; deliveryVersion?: number; draftVersion?: number | null; round?: number | null; reviewerName: string; note: string; attachments: {name: string; size: number; url: string}[]; createdAt: string;
+  version: number; kind?:string; ticketNo?: number | null; deliveryVersion?: number; draftVersion?: number | null; round?: number | null; reviewerName: string; note: string; attachments: {name: string; size: number; url: string}[]; createdAt: string;
 };
 
-export function ArtworkRevisionComposer({ disabled, submit, submitLabel = '提交工单并重新制作' }: { disabled: boolean; submitLabel?: string; submit: (data: FormData) => Promise<void> }) {
+export function ArtworkRevisionComposer({ disabled, submit, submitLabel = '提交工单并重新制作', chat = false }: { disabled: boolean; submitLabel?: string; chat?: boolean; submit: (data: FormData) => Promise<void | boolean> }) {
   const [note,setNote] = useState('');
   const [files,setFiles] = useState<{ file: File; url: string; name: string }[]>([]);
   const [editing,setEditing] = useState<string | null>(null);
@@ -39,15 +39,18 @@ export function ArtworkRevisionComposer({ disabled, submit, submitLabel = '提�
     const data = new FormData();
     data.set('note',note.trim());
     files.forEach(({file})=>data.append('files',file));
-    await submit(data);
+    if (await submit(data) === true) {
+      files.forEach(f=>release(f.url)); setFiles([]); setNote(''); setError('');
+    }
   }
-  return <form aria-label="退回修改工单" onSubmit={send} className="mt-3 space-y-2">
-    <label htmlFor="artwork-revision-note" className="text-sm font-medium">修改要求</label>
+  return <form aria-label={chat ? "画师对话" : "退回修改工单"} onSubmit={send} className="mt-3 space-y-2">
+    <label htmlFor="artwork-revision-note" className={chat ? "sr-only" : "text-sm font-medium"}>修改要求</label>
     <DispatchImageField label="截图" files={files} busy={disabled} limit={maxFiles} onUpload={add}
       onRemove={i=>{release(files[i].url);setFiles(files.filter((_,index)=>i!==index));}}
       onPreview={url=>setEditing(url)}
       footerAction={<button type="submit" disabled={disabled || (!note.trim() && !files.length)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-40">{submitLabel}</button>}>
-      <textarea id="artwork-revision-note" value={note} onChange={e=>setNote(e.target.value)} maxLength={2000} rows={3}
+      <textarea id="artwork-revision-note" value={note} onChange={e=>setNote(e.target.value)} maxLength={2000} rows={chat ? 2 : 3}
+        onKeyDown={e=>{if(chat && !e.nativeEvent.isComposing && e.key==='Enter' && !e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}
         onPaste={e=>{const pasted=Array.from(e.clipboardData.files);if(pasted.length){e.preventDefault();add(pasted);}}}
         placeholder="写下要改的地方，或粘贴、拖入截图…" disabled={disabled}
         className="block w-full resize-y bg-transparent text-sm leading-6 outline-none" />

@@ -11,9 +11,10 @@ export const runtime = "nodejs";
 const identity = z.object({ jobId: z.uuid(), lease: z.string().min(16).max(256) });
 const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("claim") }),
+  identity.extend({ action: z.literal("brief"), version:z.number().int() }),
   identity.extend({ action: z.literal("renew"), stage: z.enum(workerStages).optional() }),
   identity.extend({ action: z.literal("fail"), reason: z.string().trim().min(1).max(2000) }),
-  identity.extend({ action: z.literal("submit"), effectKey: z.string(), psdKey: z.string(),
+  identity.extend({ action: z.literal("submit"), briefVersion:z.number().int().optional(), effectKey: z.string(), psdKey: z.string(),
     comparisonKey: z.string().nullish(), checks: z.record(z.string(), z.unknown()).optional() }),
 ]);
 
@@ -50,6 +51,13 @@ export async function POST(request: NextRequest) {
         revisionNote: job.revisionNote, revisionAttachments: attachments,
         templateUrl, previousEffectUrl, previousPsdUrl } });
     }
+    if (input.action === "brief") {
+      const brief = await dispatchAutomation.workerBrief(input.jobId,input.lease);
+      if (brief.version===input.version) return reviewJson({version:brief.version});
+      const attachments=await Promise.all((brief.attachments ?? []).map(image=>"key" in image
+        ? signReviewScreenshot(input.jobId,image) : refreshAliyunOSSUrlsInValue(image)));
+      return reviewJson({version:brief.version,note:brief.note,attachments});
+    }
     if (input.action === "renew") await dispatchAutomation.renew(input.jobId, input.lease, input.stage);
     if (input.action === "fail") await dispatchAutomation.fail(input.jobId, input.lease, input.reason);
     if (input.action === "submit") {
@@ -61,8 +69,9 @@ export async function POST(request: NextRequest) {
         if (!key || !validReviewKey(input.jobId, kind, key)) throw new ReviewInputError("文件与本次制作任务不匹配");
         await assertAliyunOSSObjectExists(key);
       }
-      await dispatchAutomation.submit(input.jobId, input.lease, { effectKey: input.effectKey, psdKey: input.psdKey,
-        comparisonKey: input.comparisonKey ?? undefined, checks: input.checks });
+      const result = await dispatchAutomation.submit(input.jobId, input.lease, { effectKey: input.effectKey, psdKey: input.psdKey,
+        comparisonKey: input.comparisonKey ?? undefined, checks: input.checks }, input.briefVersion);
+      return reviewJson({success:true,...result});
     }
     return reviewJson({ success: true });
   } catch (error) { return reviewError(error); }

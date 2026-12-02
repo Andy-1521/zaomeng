@@ -197,21 +197,38 @@ class DispatchAutomation {
     return { status: "processing" as const };
   }
 
-  async submit(jobId: string, lease: string, input: DraftAssets) {
+  async workerBrief(jobId:string, lease:string) {
+    const db = await getDb();
+    const [brief] = await db.select({version:jobs.version, note:jobs.revisionNote, attachments:jobs.revisionAttachments})
+      .from(jobs).where(activeLease(jobId,lease));
+    if (!brief) throw conflict();
+    return brief;
+  }
+
+  async submit(jobId: string, lease: string, input: DraftAssets, briefVersion?:number) {
     const assets = verifyAssets(jobId, input);
     const db = await getDb();
-    await db.transaction(async tx => {
+    return db.transaction(async tx => {
       const [job] = await tx.select().from(jobs).where(eq(jobs.id, jobId)).for("update");
       if (!job) throw conflict();
       if (job.status === "review" && job.lease === lease && job.effectKey === assets.effectKey &&
-        job.psdKey === assets.psdKey && job.comparisonKey === assets.comparisonKey) return;
+        job.psdKey === assets.psdKey && job.comparisonKey === assets.comparisonKey) return {status:"review" as const};
+      // A message can arrive during export or upload. Keep the new files as inputs for the same round.
+      const [unread] = briefVersion === undefined ? await tx.select({version:messages.version}).from(messages)
+        .where(and(eq(messages.jobId,jobId),eq(messages.version,job.version-1),eq(messages.kind,"supplement"))) : [];
+      if (unread || (briefVersion !== undefined && briefVersion !== job.version)) {
+        const [saved] = await tx.update(jobs).set({...assets,status:"queued",version:job.version+1,
+          lease:null,leaseExpiresAt:null,updatedAt:now}).where(activeLease(jobId,lease));
+        if (!saved.affectedRows) throw conflict();
+        return {status:"queued" as const};
+      }
       const version = job.version + 1;
       const [result] = await tx.update(jobs).set({ ...assets, status: "review", version,
         error: null, leaseExpiresAt: null, updatedAt: now }).where(activeLease(jobId, lease));
       if (!result.affectedRows) throw conflict();
       await archiveDraft(tx, job, version, "worker", assets);
+      return {status:"review" as const};
     });
-    return { status: "review" as const };
   }
 
   async fail(jobId: string, lease: string, reason: string) {
@@ -247,14 +264,14 @@ class DispatchAutomation {
   async list() { return this.rows(); }
 
   async reviewHistory(jobIds: string[]) {
-    const byJob = new Map<string, { version: number; note: string; attachments: ReviewScreenshot[]; reviewerName: string; createdAt: string }[]>();
+    const byJob = new Map<string, { kind:string; version: number; note: string; attachments: ReviewScreenshot[]; reviewerName: string; createdAt: string }[]>();
     if (!jobIds.length) return byJob;
     const db = await getDb();
     const history = await db.select({ message: messages, username: users.username }).from(messages)
       .leftJoin(users, eq(users.id, messages.reviewerId)).where(inArray(messages.jobId, jobIds)).orderBy(asc(messages.version));
     for (const { message, username } of history) {
       const entries = byJob.get(message.jobId) ?? [];
-      entries.push({ version: message.version, note: message.note, attachments: message.attachments,
+      entries.push({ kind:message.kind, version: message.version, note: message.note, attachments: message.attachments,
         reviewerName: username || "审稿人", createdAt: deliveryIsoTime(message.createdAt)! });
       byJob.set(message.jobId, entries);
     }
@@ -264,10 +281,8 @@ class DispatchAutomation {
   async draftHistory(jobIds: string[]) {
     const db = await getDb();
     if (!jobIds.length) return [];
-    return db.select({ draft: drafts, approvedBy: users.username, approvedAt: approvals.approvedAt, returnedAt: messages.createdAt, returnNote: messages.note })
+    return db.select({ draft: drafts, returnedAt: messages.createdAt, returnNote: messages.note })
       .from(drafts).innerJoin(jobs, eq(jobs.id,drafts.jobId))
-      .leftJoin(approvals, and(eq(approvals.orderId,jobs.orderId), eq(approvals.version,drafts.version)))
-      .leftJoin(users, eq(users.id, approvals.reviewerId))
       .leftJoin(messages, and(eq(messages.jobId,drafts.jobId),eq(messages.version,drafts.version)))
       .where(inArray(drafts.jobId, jobIds)).orderBy(asc(drafts.version));
   }
@@ -281,7 +296,7 @@ class DispatchAutomation {
     return row ?? null;
   }
 
-  async decide(jobId: string, version: number, action: "approve" | "revise" | "retry" | "replace", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string, screenshots: ReviewScreenshot[] = []) {
+  async decide(jobId: string, version: number, action: "approve" | "revise" | "retry" | "replace" | "supplement", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string, screenshots: ReviewScreenshot[] = [], selectedVersion = version) {
     const db = await getDb();
     return db.transaction(async tx => {
       const [ref] = await tx.select({ orderId: jobs.orderId }).from(jobs).where(eq(jobs.id, jobId));
@@ -291,10 +306,19 @@ class DispatchAutomation {
       if (!order || !job) throw new DispatchAutomationError(404, "审核任务不存在");
       if (action === "approve") {
         const [prior] = await tx.select().from(approvals).where(and(eq(approvals.orderId, order.id), eq(approvals.version, version)));
+        if (prior && (prior.selectedVersion ?? prior.version) !== selectedVersion) throw conflict();
         if (prior) return { status: "approved" as const, version, deliveryVersion: prior.deliveryVersion };
       }
       if (job.version !== version || !["in_progress", "delivered"].includes(order.status)) throw conflict();
 
+      if (action === "supplement") {
+        if (!["processing","queued"].includes(job.status) || !reviewerId) throw conflict();
+        if (!note?.trim() && !screenshots.length) throw new DispatchAutomationError(400,"请填写补充要求或上传附件");
+        await tx.insert(messages).values({kind:"supplement",jobId,version,reviewerId,note:note?.trim() || "",attachments:screenshots,createdAt:now});
+        await tx.update(jobs).set({version:version+1,revisionNote:joinNotes(job.revisionNote,note || "请查看补充标注图"),
+          revisionAttachments:[...(job.revisionAttachments ?? []),...screenshots]}).where(eq(jobs.id,jobId));
+        return {status:job.status,version:version+1,deliveryVersion:null};
+      }
       // Keep the failure and its disposition in the same transaction that clears the live error.
       if (job.status === "failed" && action !== "approve") {
         await tx.insert(artworkFailures).values({jobId, version, round:job.round,
@@ -332,12 +356,15 @@ class DispatchAutomation {
       }
       if (action !== "approve" || job.status !== "review" || !job.effectKey || !job.psdKey || !order.designerUserId) throw conflict();
       if (!reviewerId) throw new DispatchAutomationError(403, "缺少审核人身份");
+      const [chosen] = await tx.select().from(drafts).where(and(eq(drafts.jobId, jobId),eq(drafts.version,selectedVersion)));
+      if (!chosen || chosen.version > version) throw conflict();
+      const {effectKey,psdKey,comparisonKey,checks} = chosen;
       const history = await tx.select().from(deliveries).where(eq(deliveries.orderId, order.id)).orderBy(asc(deliveries.version));
       const [counts] = await tx.select({ count: buyerMessages }).from(orders).where(eq(orders.id, order.id));
       const deliveryVersion = !history.length && order.status === "delivered" ? 1 : history.length;
       const effectUrl = `/api/dispatch/orders/${encodeURIComponent(order.id)}/approved-effect?version=${deliveryVersion}`;
       const added = nextDeliveryVersions(order, history, { id: order.designerUserId, username: order.designerName ?? "" },
-        { comparisonImageUrl: effectUrl, sourceFileKey: job.psdKey, clientId: `${job.id}-${version}` }, Number(counts.count));
+        { comparisonImageUrl: effectUrl, sourceFileKey: psdKey, clientId: `${job.id}-${version}` }, Number(counts.count));
       if (!added.length || added.at(-1)?.version !== deliveryVersion) throw conflict();
       await tx.insert(deliveries).values(added.map(entry => ({ ...entry, orderId:order.id,
         deliveredAt: entry.version === deliveryVersion ? now : entry.deliveredAt?.replace("T"," ").replace("Z","") ?? null })));
@@ -347,10 +374,10 @@ class DispatchAutomation {
         await tx.update(chat).set({ticketState:"resolved",ticketDelivery:deliveryVersion})
           .where(and(eq(chat.orderId,order.id),eq(chat.ticketNo,brief.ticketNo),eq(chat.ticketState,"working")));
       }
-      await tx.insert(approvals).values({ orderId: order.id, version, deliveryVersion, effectKey: job.effectKey, reviewerId, approvedAt: now });
-      await tx.update(orders).set({ status: "delivered", sourceFileKey: job.psdKey, comparisonImageUrl: effectUrl,
+      await tx.insert(approvals).values({ orderId: order.id, version, selectedVersion, deliveryVersion, effectKey, reviewerId, approvedAt: now });
+      await tx.update(orders).set({ status: "delivered", sourceFileKey: psdKey, comparisonImageUrl: effectUrl,
         deliveredAt: now, updatedAt: now }).where(eq(orders.id, order.id));
-      await tx.update(jobs).set({ status: "approved", lease: null, leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
+      await tx.update(jobs).set({ status: "approved", effectKey,psdKey,comparisonKey,checks, lease: null, leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
       return { status: "approved" as const, version, deliveryVersion };
     }, { isolationLevel: "read committed" });
   }

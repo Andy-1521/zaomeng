@@ -188,7 +188,7 @@ def publish_to_design(source, directory, name):
     os.replace(tmp.name,directory/name)
 
 
-def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None):
+def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None):
     project, cli = configuration()
     directory = work / "design"
     directory.mkdir()
@@ -223,6 +223,18 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     for step in range(1,13):
         lease()
         (directory/"action.json").unlink(missing_ok=True)
+        update = updates()
+        if update:
+            brief["revision"], images = update
+            for path in images:
+                name=f"annotation-{len(files['annotation'])}.png"
+                raster(path).save(work/name)
+                publish_to_design(work/name,directory,name)
+                files["annotation"].append(name)
+            refreshed = work/"updated-order.json"
+            refreshed.write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
+            publish_to_design(refreshed,directory,"order.json")
+            state += " 审核员有补充要求，请重新读取 order.json 及新增标注并落实修改，再核对返稿。"
         progress(stage)
         invoke(cli,project,directory,instructions+"\n本轮进展："+state,work,step,lease,progress,stage)
         action=json.loads(local_file(directory,"action.json",65536).read_text())

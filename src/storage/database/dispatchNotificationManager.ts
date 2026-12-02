@@ -22,11 +22,12 @@ export async function listArtworkNotifications(reviewerId: string) {
       FROM dispatch_automation_review_messages m JOIN dispatch_automation_jobs j ON j.id=m.job_id
       JOIN dispatch_orders d ON d.id=j.order_id
       LEFT JOIN dispatch_automation_drafts snapshot ON snapshot.job_id=j.id AND snapshot.review_version=m.review_version
+      WHERE m.message_kind='revise'
       UNION ALL
       SELECT j.id,d.id,d.title,a.review_version,snapshot.revision_round,snapshot.file_version,a.approved_at,a.reviewer_id,'approved'
       FROM dispatch_automation_approvals a JOIN dispatch_orders d ON d.id=a.order_id
       JOIN dispatch_automation_jobs j ON j.order_id=d.id
-      LEFT JOIN dispatch_automation_drafts snapshot ON snapshot.job_id=j.id AND snapshot.review_version=a.review_version
+      LEFT JOIN dispatch_automation_drafts snapshot ON snapshot.job_id=j.id AND snapshot.review_version=COALESCE(a.selected_version,a.review_version)
       ORDER BY occurredAt DESC, version DESC, jobId LIMIT 100`),
   ]);
   const notices = active[0].flatMap(row => {

@@ -61,7 +61,7 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     await pool.query("UPDATE dispatch_automation_jobs SET version=3,lease=NULL WHERE id='job'");
     const replaced = (await inbox('admin')).find(item=>item.kind==='admin-artwork')!;
     assert.equal(replaced.alertType,'revision-ready'); assert.notEqual(replaced.key,first.key); assert.equal(replaced.read,false);
-    await pool.query("INSERT INTO dispatch_automation_review_messages VALUES ('job',3,'admin','内部意见','[]',UTC_TIMESTAMP(3))");
+    await pool.query("INSERT INTO dispatch_automation_review_messages (job_id,review_version,reviewer_id,note,attachments,created_at) VALUES ('job',3,'admin','内部意见','[]',UTC_TIMESTAMP(3))");
     await pool.query("UPDATE dispatch_automation_jobs SET status='queued',version=4 WHERE id='job'");
     const returned = (await inbox('admin')).filter(item=>item.kind==='admin-artwork');
     assert.equal(returned.length,1); assert.equal(returned[0].read,true); assert.equal(returned[0].actionable,false); assert.equal(returned[0].handled,true);
@@ -78,7 +78,7 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.ok(!buyer.some(item=>item.kind==='admin-artwork' || item.pendingClaim));
     assert.ok(buyer.some(item=>item.orderId==='work' && item.title==='画师已接单' && !item.actionable));
     assert.ok(buyer.filter(item=>item.alertType==='chat' && !item.read).length===31);
-    await pool.query("INSERT INTO dispatch_automation_approvals VALUES ('work',9,0,'admin',UTC_TIMESTAMP(3),'private-key')");
+    await pool.query("INSERT INTO dispatch_automation_approvals (order_id,review_version,delivery_version,reviewer_id,approved_at,effect_key) VALUES ('work',9,0,'admin',UTC_TIMESTAMP(3),'private-key')");
     await pool.query("UPDATE dispatch_automation_jobs SET status='approved',version=9 WHERE id='job'");
     await pool.query("UPDATE dispatch_orders SET status='delivered',delivered_at=UTC_TIMESTAMP(),updated_at=UTC_TIMESTAMP() WHERE id='work'");
     const approved = (await inbox('admin')).filter(item=>item.kind==='admin-artwork');

@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { eq, asc } from "drizzle-orm";
 import { getDb } from "@/storage/database/client";
 import { users } from "@/storage/database/shared/schema";
-import { artworkFailures, afterSaleWork } from "@/storage/database/shared/dispatchAutomationSchema";
+import { automationApprovals, artworkFailures, afterSaleWork } from "@/storage/database/shared/dispatchAutomationSchema";
 import { z } from "zod";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
@@ -14,7 +14,7 @@ import { MAX_DISPATCH_REVISION_ATTACHMENTS } from "@/lib/dispatchRevision";
 import { signReviewScreenshot, uploadReviewFile, validReviewKey, ReviewInputError } from "@/lib/dispatchReviewFiles";
 
 const pin = z.object({ jobId: z.uuid(), version: z.number().int().min(0) });
-const decision = pin.extend({ action: z.enum(["approve", "revise", "retry"]), note: z.string().trim().max(2000).optional() });
+const decision = pin.extend({ action: z.enum(["approve", "revise", "retry"]), note: z.string().trim().max(2000).optional(), selectedVersion:z.number().int().positive().optional() });
 function imageFileName(label: string, key: string) {
   const suffix = /\.(png|jpe?g|webp|avif)$/i.exec(key)?.[1]?.toLowerCase();
   return suffix ? label + "." + suffix : label;
@@ -42,14 +42,16 @@ export async function GET(request: NextRequest) {
     const targeted = id === null ? null : await dispatchAutomation.get(z.uuid().parse(id));
     const rows = id === null ? await dispatchAutomation.list() : targeted ? [targeted] : [];
     const jobIds = rows.map(row => row.jobId);
-    const [history, snapshots, failures, work] = await Promise.all([dispatchAutomation.reviewHistory(jobIds),
+    const [history, snapshots, failures, work, decisions] = await Promise.all([dispatchAutomation.reviewHistory(jobIds),
       id === null ? [] : dispatchAutomation.draftHistory(jobIds),
       targeted ? (await getDb()).select().from(artworkFailures)
         .where(eq(artworkFailures.jobId,targeted.jobId)).orderBy(asc(artworkFailures.version)) : [],
       targeted ? (await getDb()).select({ version: afterSaleWork.jobVersion, ticketNo: afterSaleWork.ticketNo, deliveryVersion: afterSaleWork.deliveryVersion,
         reviewerName: users.username, note: afterSaleWork.note, attachments: afterSaleWork.attachments, createdAt: afterSaleWork.createdAt })
         .from(afterSaleWork).leftJoin(users, eq(users.id, afterSaleWork.actorId))
-        .where(eq(afterSaleWork.jobId, targeted.jobId)).orderBy(asc(afterSaleWork.jobVersion)) : []]);
+        .where(eq(afterSaleWork.jobId, targeted.jobId)).orderBy(asc(afterSaleWork.jobVersion)) : [],
+      targeted ? (await getDb()).select({version:automationApprovals.version,selected:automationApprovals.selectedVersion,by:users.username,at:automationApprovals.approvedAt})
+        .from(automationApprovals).leftJoin(users,eq(users.id,automationApprovals.reviewerId)).where(eq(automationApprovals.orderId,targeted.orderId)).orderBy(asc(automationApprovals.version)) : []]);
     const queue = targeted?.mode === "automation" && targeted.status === "queued" ? await dispatchAutomation.queueContact() : null;
     const items = await Promise.all(rows.map(async row => {
       const sources = [...new Set([row.sourceImageUrl, ...row.sourceImageUrls].filter(Boolean))];
@@ -64,13 +66,14 @@ export async function GET(request: NextRequest) {
         })),
         signedDraft(row.jobId,row.title,row),
       ]);
-      const drafts = await Promise.all(snapshots.filter(({draft}) => draft.jobId === row.jobId && draft.version <= row.version).map(async ({draft,approvedBy,approvedAt,returnedAt,returnNote}) => {
+      const drafts = await Promise.all(snapshots.filter(({draft}) => draft.jobId === row.jobId && draft.version <= row.version).map(async ({draft,returnedAt,returnNote}) => {
+        const approved=decisions.filter(d=>(d.selected ?? d.version)===draft.version && d.version<=row.version).at(-1);
         const files = draft.version === row.version && row.effectKey === draft.effectKey && row.psdKey === draft.psdKey &&
           row.comparisonKey === draft.comparisonKey ? currentFiles : await signedDraft(row.jobId,row.title,draft);
         return { version:draft.version, round:draft.round, fileVersion:draft.fileVersion, source:draft.source, label:dispatchDraftLabel(draft.round,draft.fileVersion),
           createdAt:deliveryIsoTime(draft.createdAt), checks:draft.checks, ...files,
-          status:approvedAt ? "approved" : returnedAt ? "returned" : draft.version === row.version && row.status === "review" ? "review" : "superseded",
-          approvedBy, decidedAt:deliveryIsoTime(approvedAt || returnedAt), returnNote };
+          status:approved ? "approved" : returnedAt ? "returned" : draft.version === row.version && row.status === "review" ? "review" : "superseded",
+          approvedBy:approved?.by, decidedAt:deliveryIsoTime(approved?.at || returnedAt), returnNote };
       }));
       const sourceImageUrls = sourceImages.map(image => image.url);
       const reviewHistory = await Promise.all((history.get(row.jobId) || []).map(async message => ({
@@ -91,7 +94,9 @@ export async function GET(request: NextRequest) {
         quiet: row.workerProgressAt !== null && Date.now() - Date.parse(row.workerProgressAt) >= 120000,
         stale: Date.now() - Date.parse(row.updatedAt) >= 90000,
       } : null;
-      return { artist: {name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:(row.status === "review" || row.status === "approved") && row.psdKey ? row.version : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
+      const approved=decisions.find(d=>d.version===row.version);
+      const currentDraftVersion = row.status === "approved" ? approved?.selected ?? row.version : row.status === "review" ? row.version : null;
+      return { decisions:decisions.filter(d=>d.version<=row.version).map(d=>({version:d.version,selected:d.selected??d.version,by:d.by,at:deliveryIsoTime(d.at)})), artist: {name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:row.psdKey ? currentDraftVersion : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
         sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, revisionNote: row.revisionNote, updatedAt: row.updatedAt };
@@ -108,11 +113,11 @@ export async function POST(request: NextRequest) {
     if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {
       const data = await request.formData();
       const { jobId, version } = pin.parse({ jobId: data.get("jobId"), version: data.has("version") ? Number(data.get("version")) : null });
-      const action = z.enum(["revise", "replace"]).parse(data.get("action"));
+      const action = z.enum(["revise", "replace", "supplement"]).parse(data.get("action"));
       const existing = await dispatchAutomation.get(jobId);
-      if (!existing || existing.version !== version || !["review", "failed"].includes(existing.status))
+      if (!existing || existing.version !== version || !(action === "supplement" ? ["queued","processing"] : ["review","failed"]).includes(existing.status))
         throw new ReviewInputError("稿件已更新，请刷新后重试", 409);
-      if (action === "revise") {
+      if (action === "revise" || action === "supplement") {
         const note = z.string().trim().max(2000).parse(data.get("note") ?? "");
         const files = data.getAll("files");
         if (files.length > MAX_DISPATCH_REVISION_ATTACHMENTS) throw new ReviewInputError(`最多可添加 ${MAX_DISPATCH_REVISION_ATTACHMENTS} 张截图`);
@@ -120,7 +125,7 @@ export async function POST(request: NextRequest) {
           if (!(file instanceof File)) throw new ReviewInputError("截图文件无效");
           return { key: await uploadReviewFile(jobId, "annotation", file), name: file.name.trim().slice(0,255) || "修改截图", size: file.size };
         }));
-        return reviewJson({ success: true, ...await dispatchAutomation.decide(jobId, version, "revise", note, undefined, actor.id, screenshots) });
+        return reviewJson({ success: true, ...await dispatchAutomation.decide(jobId, version, action, note, undefined, actor.id, screenshots) });
       }
       const effect = data.get("effect"), psd = data.get("psd");
       if (!effect && !psd) throw new ReviewInputError("请选择要替换的文件");
@@ -130,7 +135,7 @@ export async function POST(request: NextRequest) {
       return reviewJson({ success: true, ...await dispatchAutomation.decide(jobId, version, "replace", undefined, assets) });
     }
     if (!request.headers.get("content-type")?.includes("application/json")) throw new ReviewInputError("请求格式无效", 415);
-    const { jobId, version, action, note } = decision.parse(await request.json());
-    return reviewJson({ success: true, ...await dispatchAutomation.decide(jobId, version, action, note, undefined, actor.id) });
+    const { jobId, version, action, note, selectedVersion } = decision.parse(await request.json());
+    return reviewJson({ success: true, ...await dispatchAutomation.decide(jobId, version, action, note, undefined, actor.id, [], selectedVersion) });
   } catch (error) { return reviewError(error); }
 }

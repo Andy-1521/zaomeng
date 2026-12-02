@@ -96,7 +96,11 @@ async function createFixtures(context, page, account = reviewer) {
         const row = items.find(item => item.jobId === data.get('jobId'));
         assert.equal(Number(data.get('version')), row.version);
         const action = data.get('action');
-        if (action === 'revise') {
+        if (action==='supplement') {
+          const note=data.get('note');
+          row.reviewHistory.push({kind:'supplement',version:row.version,note,reviewerName:reviewer.username,createdAt:new Date().toISOString(),attachments:[]});
+          sent.push({action,note});
+        } else if (action === 'revise') {
           const files = data.getAll('files');
           const note = data.get('note');
           sent.push({ action, jobId: row.jobId, version: row.version, note, files: files.map(file => file.name) });
@@ -220,12 +224,12 @@ try {
     await expect(panel.getByRole("region",{name:"文件核验"}).getByText(/边缘清晰/)).toBeVisible();
     const approve = panel.getByRole('button', { name: '通过并交付', exact:true });
     await approve.click();
+    await panel.getByRole('button',{name:/^确认交付/}).click();
     await expect(panel.getByRole('alert')).toContainText('版本');
     await expect(approve).toBeDisabled();
     await panel.getByRole('button', { name: '重新加载' }).click();
     await expect(panel.getByRole('button', { name: '通过并交付', exact:true })).toBeEnabled();
-    await panel.getByRole('button', { name: '退回修改' }).click();
-    const ticket = panel.getByRole('form', { name: '退回修改工单' });
+    const ticket = panel.getByRole('form', { name: '画师对话' });
     await ticket.getByLabel('修改要求').fill('恢复足球轮廓');
     await ticket.getByLabel('选择截图文件').setInputFiles(photo);
     await ticket.getByRole('img', { name: 'phone-case-demo.jpg' }).locator('..').click();
@@ -235,7 +239,7 @@ try {
     await canvas.click();
     await editor.getByRole('button', { name: '使用标注图' }).click();
     await expect(editor).toHaveCount(0);
-    await ticket.getByRole('button', { name: '提交工单并重新制作' }).click();
+    await ticket.getByRole('button', { name: '发送并重新制作' }).click();
     const versions = panel.getByRole('list', {name:'审稿时间线'});
     const history = versions.getByRole('listitem').filter({hasText:'退回修改'});
     const disclosure = panel.locator('summary').filter({hasText:'审核记录'});
@@ -252,6 +256,11 @@ try {
     await page.reload();
     await page.getByRole('button',{name:'第 1 次修改 · 正在返修',exact:true}).click();
     await expect(panel.getByText('正在等待 2K 生图服务返回')).toBeVisible();
+    await ticket.getByLabel('修改要求').fill('补齐边框');
+    await ticket.getByRole('button',{name:'发送补充要求'}).click();
+    await expect(versions.getByText('补齐边框')).toBeVisible();
+    await expect(ticket.getByLabel('修改要求')).toHaveValue('');
+    assert.deepEqual(sent.at(-1),{action:'supplement',note:'补齐边框'});
     await page.route('**/api/admin/dispatch-reviews?job=a', route => route.abort('internetdisconnected'), {times:1});
     await expect(panel.getByRole('alert')).toContainText('暂时无法连接网站', {timeout:10000});
     item.worker.stage = 'reconnecting';
@@ -279,7 +288,7 @@ try {
     await page.getByRole('button',{name:'第 1 次修改 · 去审稿',exact:true}).click();
     await expect(approve).toBeEnabled();
     await disclosure.click();
-    await expect(versions.getByRole('listitem')).toHaveCount(3);
+    await expect(versions.getByRole('listitem')).toHaveCount(4);
     const first = versions.getByRole('listitem').filter({has:page.getByText('初稿',{exact:true})});
     await expect(first.getByText('山雀 · 返稿')).toBeVisible();
     await first.getByRole('button',{name:'查看大图'}).click();
@@ -317,25 +326,31 @@ try {
     await revised.getByRole('button',{name:'PSD 图层'}).click();
     await revised.getByRole('button',{name:/彩绘/}).click();
     await expect(revised.getByRole('img',{name:'彩绘预览图'})).toHaveAttribute('src',/version=5&layer=1/);
+    await approve.click();
+    await panel.getByLabel('交付版本').selectOption(String(item.drafts[0].version));
+    await expect(panel.getByRole('img',{name:'初稿交付预览'})).toHaveAttribute('src','/fixture/effect.jpg');
+    await panel.getByRole('button',{name:'确认交付 · 初稿'}).click();
+    await expect(panel.getByRole('status')).toContainText('稿件已交付');
+    assert.equal(sent.at(-1).selectedVersion,item.drafts[0].version);
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
 
     const intervene = page.getByRole('button', { name:'处理制作异常', exact:true });
     await intervene.click();
     await expect(panel.locator('[aria-label=画师状态]').getByText('图层文件读取失败')).toBeVisible();
-    await panel.getByRole('region',{name:'审稿与返修'}).getByRole('button',{name:'回复并补充要求'}).click();
-    await expect(panel.getByRole('form', { name: '退回修改工单' })).toBeVisible();
+    await expect(panel.getByRole('form', { name: '画师对话' })).toBeVisible();
     const inline = panel.getByRole('region',{name:'审稿与返修'});
-    await expect(inline.getByRole('button',{name:'按原要求重试'})).toBeDisabled();
+    await expect(inline.getByRole('button',{name:'按原要求重试'})).toBeEnabled();
     await expect(inline.getByRole('button',{name:'发送并重新制作'})).toBeDisabled();
     await inline.getByLabel('修改要求').fill('请按 2K 重新输出。');
     await expect(inline.getByRole('button',{name:'发送并重新制作'})).toBeEnabled();
-    await inline.getByRole('button',{name:'收起回复'}).click();
+    await inline.getByLabel('修改要求').fill('');
     await panel.getByRole('button', { name:'手工替换文件' }).click();
     await panel.getByLabel('效果图文件').setInputFiles({ name:'effect.jpg', mimeType:'image/jpeg', buffer:await readFile(photo) });
     await panel.getByLabel('PSD 文件').setInputFiles({ name:'source.psd', mimeType:'application/octet-stream', buffer:Buffer.from('8BPS') });
     await panel.getByRole('button', { name:'保存为新版本' }).click();
     await panel.getByRole('button', { name:'通过并交付', exact:true }).click();
+    await panel.getByRole('button',{name:/^确认交付/}).click();
     await expect(panel.getByRole('status')).toContainText('稿件已交付');
     assert.equal(sent.at(-1).action, 'approve');
     await expect(approve).toHaveCount(0);
@@ -355,7 +370,6 @@ try {
     assert.equal(sent.at(-1).action, 'retry');
     Object.assign(failed, {status:'intervention', reason:'本轮尺寸不足'});
     await page.reload();
-    await inline.getByRole('button',{name:'回复并补充要求'}).click();
     await inline.getByLabel('修改要求').fill('保持分层，重新输出 2K。');
     await inline.getByRole('button',{name:'发送并重新制作'}).click();
     await expect(inline.getByText('等待画师接手')).toBeVisible();

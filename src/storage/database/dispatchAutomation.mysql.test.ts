@@ -140,7 +140,15 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     const afterSale = (await jobs.claim())!;
     assert.equal(afterSale.revisionNote, internal);
     await databaseRevisionConversation("order", buyer, message);
-    await jobs.submit(jobId, afterSale.lease, draft);
+    const extra = await jobs.decide(jobId,afterSale.version,"supplement","画布下沿补齐",undefined,"admin");
+    const brief = await jobs.workerBrief(jobId,afterSale.lease);
+    assert.match(brief.note,/画布下沿补齐/);
+    assert.equal(brief.version,extra.version);
+    assert.equal((await jobs.submit(jobId,afterSale.lease,draft,afterSale.version)).status,"queued");
+    const continuation = (await jobs.claim())!;
+    assert.equal(continuation.previousPsdKey,draft.psdKey);
+    await assert.rejects(jobs.workerBrief(jobId,afterSale.lease));
+    await jobs.submit(jobId,continuation.lease,draft,continuation.version);
     assert.equal(await orders.confirm("order", "buyer"), null);
     assert.equal(await jobs.approvedEffect("order", 1), null);
     const prior = await thread();

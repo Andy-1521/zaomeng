@@ -119,15 +119,25 @@
 .artistStatus { display:flex; align-items:flex-start; gap:10px; margin:14px 0 8px; }
 .artistAvatar { width:32px; height:32px; border-radius:50%; object-fit:cover; flex:none; }
 .artistStatus > div { min-width:0; }
-.statusLine { display:flex; flex-wrap:wrap; align-items:center; gap:5px 12px; font-size:13px; }
-.statusLine span { display:inline-flex; align-items:center; gap:6px; color:#cbc4d8; }
+.statusLine { min-height:32px; display:flex; flex-wrap:wrap; align-items:center; gap:5px 12px; font-size:13px; }
+.statusLine span { padding:3px 9px; border-radius:999px; border:1px solid currentColor; background:rgb(180 175 200 / .10); font-weight:600; display:inline-flex; align-items:center; gap:6px; color:#cbc4d8; }
 .statusLine span::before { content:''; width:7px; height:7px; border-radius:50%; background:currentColor; flex:none; }
-.statusLine [data-tone=active] { color:#a7e5d0; }
-.statusLine [data-tone=waiting] { color:#f0c693; }
+.statusLine [data-tone=active] { color:#a5dcff; background:#18394a; }
+.statusLine [data-tone=review] { color:#ffda99; background:#3c3022; }
+.statusLine [data-tone=done] { color:#a7e5d0; background:#193c32; }
+.statusLine [data-tone=waiting] { color:#ffbf92; background:#422d24; }
+.statusLine [data-tone=error] { background:#472731; }
 .statusLine [data-tone=error], .problem { color:#ffacb6; }
 .artistStatus small { display:block; margin-top:3px; font-size:11px; color:#b9b2c5; }
 .problem { margin:4px 0; font-size:13px; overflow-wrap:anywhere; }
-.versions > ol { max-height:min(38dvh,360px); overflow-y:auto; overscroll-behavior:contain; scrollbar-color:#686177 transparent; scrollbar-gutter:stable; }
+.versions > ol { max-height:min(52dvh,500px); overflow-y:auto; overscroll-behavior:contain; scrollbar-color:#686177 transparent; scrollbar-gutter:stable; }
 .versions .byline { display:flex; align-items:center; gap:6px; margin:4px 0; }
 .byline .artistAvatar { width:20px; height:20px; }
 .role { margin-right:6px; color:#d6c9f2; }
+
+.deliveryChoice { display:grid; gap:10px; margin:12px 0; padding:12px; border:1px solid var(--line); border-radius:10px; }
+.deliveryChoice label { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.deliveryChoice select { max-width:100%; border:1px solid var(--line); background:#22212d; border-radius:6px; padding:5px; }
+.deliveryChoice > button { display:grid; place-items:center; background:#222128; border-radius:8px; overflow:hidden; cursor:zoom-in; }
+.deliveryChoice > button img { height:clamp(150px,24dvh,230px); width:100%; object-fit:contain; }
+.deliveryChoice > div > button[aria-controls] { justify-self:start; padding:5px 10px; border:1px solid var(--line); border-radius:6px; color:#d6c9f2; }

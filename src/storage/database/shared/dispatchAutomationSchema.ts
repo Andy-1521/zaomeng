@@ -55,6 +55,7 @@ export const automationApprovals = mysqlTable("dispatch_automation_approvals", {
   orderId: varchar("order_id", { length: 36 }).notNull(),
   version: int("review_version").notNull(),
   reviewerId: varchar("reviewer_id", { length: 36 }).notNull(),
+  selectedVersion: int("selected_version"),
   approvedAt: datetime("approved_at", { mode: "string", fsp: 3 }).notNull(),
   deliveryVersion: int("delivery_version").notNull(),
   effectKey: varchar("effect_key", { length: 500 }).notNull(),
@@ -62,6 +63,7 @@ export const automationApprovals = mysqlTable("dispatch_automation_approvals", {
   uniqueIndex("dispatch_approved_delivery").on(table.orderId, table.deliveryVersion)]);
 
 export const automationReviewMessages = mysqlTable("dispatch_automation_review_messages", {
+  kind: varchar("message_kind",{length:16}).$type<"revise"|"supplement">().default("revise").notNull(),
   jobId: varchar("job_id", { length: 36 }).notNull(),
   version: int("review_version").notNull(),
   reviewerId: varchar("reviewer_id", { length: 36 }).notNull(),

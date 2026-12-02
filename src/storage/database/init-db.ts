@@ -55,6 +55,11 @@ export async function initializeDispatchTicketRecords() {
   await ensureIndex(table, 'dispatch_ticket_number', 'CREATE UNIQUE INDEX dispatch_ticket_number ON dispatch_revision_messages(order_id,ticket_no)');
 }
 
+export async function initializeReviewConversation() {
+  await ensureColumn('dispatch_automation_approvals','selected_version','ALTER TABLE dispatch_automation_approvals ADD COLUMN selected_version INT NULL');
+  await ensureColumn('dispatch_automation_review_messages','message_kind',"ALTER TABLE dispatch_automation_review_messages ADD COLUMN message_kind VARCHAR(16) NOT NULL DEFAULT 'revise'");
+}
+
 export async function initializeWorkerProgress() {
   await ensureColumn('dispatch_automation_settings', 'worker_poll_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN worker_poll_at DATETIME(3) NULL');
   await ensureColumn('dispatch_automation_jobs', 'worker_stage', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN worker_stage VARCHAR(20) NULL');
@@ -104,17 +109,18 @@ export async function initializeArtworkDraftArchive() {
       IF(j.status='review',j.updated_at,NULL)
     FROM dispatch_automation_jobs j
     WHERE j.status IN ('review','approved') AND j.effect_key IS NOT NULL AND j.psd_key IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM dispatch_automation_approvals a WHERE a.order_id=j.order_id AND a.review_version=j.version AND a.selected_version<>j.version)
       AND NOT EXISTS (SELECT 1 FROM dispatch_automation_drafts s WHERE s.job_id=j.id AND s.review_version=j.version)
     ON DUPLICATE KEY UPDATE job_id=dispatch_automation_drafts.job_id
   `);
   // Approved deliveries retain an exact effect/PSD pair even after the worker starts another revision.
   await db.execute(sql`
     INSERT INTO dispatch_automation_drafts (job_id,review_version,source,effect_key,psd_key)
-    SELECT j.id,a.review_version,'legacy',a.effect_key,d.source_file_key
+    SELECT j.id,COALESCE(a.selected_version,a.review_version),'legacy',a.effect_key,d.source_file_key
     FROM dispatch_automation_approvals a JOIN dispatch_automation_jobs j ON j.order_id=a.order_id
     JOIN dispatch_delivery_versions d ON d.order_id=a.order_id AND d.version=a.delivery_version
     WHERE d.source_file_key IS NOT NULL AND NOT EXISTS
-      (SELECT 1 FROM dispatch_automation_drafts s WHERE s.job_id=j.id AND s.review_version=a.review_version)
+      (SELECT 1 FROM dispatch_automation_drafts s WHERE s.job_id=j.id AND s.review_version=COALESCE(a.selected_version,a.review_version))
     ON DUPLICATE KEY UPDATE job_id=dispatch_automation_drafts.job_id
   `);
 }
@@ -440,6 +446,7 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await initializeReviewConversation();
   await initializeWorkerProgress();
   await initializeArtworkDraftArchive();
   await initializeArtworkFailureHistory();
