@@ -35,8 +35,6 @@ async function createFixtures(context, page, account = reviewer) {
   addDraft(items[0], 'worker');
   const sent = [];
   const errors = [];
-  let settings = { enabled: false, startHour: 0, endHour: 0, capacity: 1, urgent9: false, urgent3: false };
-  let failSave = true;
   page.on('pageerror', error => errors.push(error.message));
   await context.addInitScript(user => localStorage.setItem('user', JSON.stringify(user)), account);
   await context.route('**/fixture/*.jpg', route => route.fulfill({ path: photo }));
@@ -67,13 +65,6 @@ async function createFixtures(context, page, account = reviewer) {
       items[0].manualRevision='review';
       sent.push({action:'manualDraft'});
       return route.fulfill({json:{success:true,status:'review'}});
-    }
-    if (path === '/api/admin/dispatch-reviews/settings') {
-      if (request.method() === 'POST') {
-        if (failSave) { failSave = false; return route.fulfill({ status: 503, json: { message: '接单设置暂时无法保存' } }); }
-        settings = request.postDataJSON();
-      }
-      return route.fulfill({ json: { settings } });
     }
     if (path === '/api/dispatch/orders/order-a/revision') {
       assert.equal(request.method(),'GET');
@@ -202,21 +193,7 @@ try {
     await expect(page).toHaveURL(new URL(orderQuery, origin).href);
     await expect(open).toBeFocused();
 
-    const toggle = page.getByRole('button', { name: '接单设置' });
-    await toggle.click();
-    const form = page.getByRole('form', { name: '接单设置' });
-    await expect(form.getByLabel('接 9 小时单')).not.toBeChecked();
-    await form.getByLabel('启用自动接单').check();
-    await form.getByLabel('接 9 小时单').check();
-    await form.getByLabel('开始时间').selectOption('21');
-    await form.getByLabel('结束时间').selectOption('8');
-    await form.getByLabel('未完成订单上限').selectOption('4');
-    await form.getByRole('button', { name: '保存设置' }).click();
-    await expect(form.getByRole('alert')).toHaveText('接单设置暂时无法保存');
-    await form.getByRole('button', { name: '保存设置' }).click();
-    await expect(form.getByRole('status')).toContainText('已保存');
-    await page.screenshot({ path: output + '/settings-' + width + '.png' });
-    await toggle.click();
+    await expect(page.getByRole('button', { name: '接单设置' })).toHaveCount(0);
 
     await page.goto(new URL('/admin/generations?tab=dispatch-reviews&job=a', origin).href);
     await expect(page).toHaveURL(new URL('/dispatch?view=hall&panel=reviews&job=a', origin).href);
@@ -418,5 +395,5 @@ try {
     assert.deepEqual(errors,[]);
     await context.close();
   }
-  console.log('PASS desktop and mobile hall review dialog, settings, deep links, layer selection, annotated ticket, re-review, replacement and retry (mock APIs)');
+  console.log('PASS desktop and mobile hall review dialog, deep links, layer selection, annotated ticket, re-review, replacement and retry (mock APIs)');
 } finally { await browser.close(); }

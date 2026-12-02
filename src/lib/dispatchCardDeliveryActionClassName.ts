@@ -3,7 +3,7 @@ export function getDispatchCardDeliveryActionClassName() {
 }
 
 export function getDispatchCardHallClaimActionClassName() {
-  return "absolute bottom-3 right-3 z-10 inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold";
+  return "inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold";
 }
 
 export function getDispatchOrderListClassName() {

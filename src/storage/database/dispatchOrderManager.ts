@@ -10,6 +10,7 @@ import { dispatchDeliveryVersions, dispatchOrders } from "./shared/schema";
 import type { DispatchOrder } from "./shared/schema";
 import { automationJobs } from "./shared/dispatchAutomationSchema";
 import { DeliveryConflict, deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "@/lib/dispatchDeliveryHistory";
+import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { getDispatchClaimError } from "@/lib/dispatchClaim";
 
 import { dispatchMaterials, normalizeMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
@@ -127,12 +128,23 @@ export class DispatchOrderManager {
         id = existing[0].id;
       } else {
         await payDiamonds(connection, userId, orderNumber, 'dispatch', dispatchPrice(input.deliveryHours), expectedCents);
+        const designerId = process.env.DISPATCH_AUTOMATION_DESIGNER_ID?.trim();
+        const [artists] = designerId && designerId !== userId
+          ? await connection.execute<RowDataPacket[]>('SELECT id, username FROM users WHERE id=? AND is_active=1 AND is_designer=1', [designerId])
+          : [[]];
+        const artist = artists[0];
         await connection.execute(
           `INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,source_image_urls,material,custom_material,material_template,hollow,
-          hollow_details,hollow_attachments,note,note_attachments,delivery_hours,status)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_assignment')`,
+          hollow_details,hollow_attachments,note,note_attachments,delivery_hours,status,designer_user_id,designer_name)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           [id,orderNumber,userId,input.title,input.sourceImageUrl,JSON.stringify(input.sourceImageUrls),input.material,input.customMaterial,JSON.stringify(input.materialTemplate ?? null),input.hollow,
-           input.hollowDetails,JSON.stringify(input.hollowAttachments),input.note,JSON.stringify(input.noteAttachments),input.deliveryHours]);
+           input.hollowDetails,JSON.stringify(input.hollowAttachments),input.note,JSON.stringify(input.noteAttachments),input.deliveryHours,
+           artist ? "in_progress" : "pending_assignment", artist?.id ?? null, artist ? getDispatchDesignerName(artist.username) : null]);
+        if (artist) {
+          await connection.execute(
+            `INSERT INTO dispatch_automation_jobs (id,order_id,status,version,revision_round,attempt,lease_round,revision_note,updated_at)
+             VALUES (?,?,'queued',0,0,0,0,'',UTC_TIMESTAMP(3))`, [randomUUID(),id]);
+        }
       }
       await connection.commit();
     } catch (error) {

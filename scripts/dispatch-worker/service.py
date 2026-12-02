@@ -16,7 +16,6 @@ def main():
     parser.add_argument("operation", choices=["install", "uninstall", "status"])
     parser.add_argument("--site", help="接单站点完整来源，如 https://zaomengai.icu")
     parser.add_argument("--asset-host", action="append", default=[], help="允许下载附件的精确 OSS 域名，可重复")
-    parser.add_argument("--hours", default="00:00-00:00", help="上海时间 HH:MM-HH:MM")
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--codex-project", type=Path, help="通过此本机 Codex 项目制作")
     parser.add_argument("--codex-bin", type=Path, help="Codex 可执行文件的绝对路径")
@@ -34,15 +33,14 @@ def main():
         parser.error("安装需要 --site 和至少一个 --asset-host")
     if not 1 <= args.concurrency <= 8:
         parser.error("并发数须为 1 到 8")
-    from worker import Site, working_now
-    working_now(args.hours)
+    from worker import Site
     Site(args.site, "local-config-check", args.asset_host).client.close()
     os.umask(0o077)
     SUPPORT.mkdir(parents=True, exist_ok=True)
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     program = [sys.executable, "-Bu", str(Path(__file__).with_name("worker.py").resolve())]
     config = {"Label":LABEL, "ProgramArguments":program,
-              "EnvironmentVariables":{"DISPATCH_SITE_URL":args.site,"DISPATCH_ASSET_HOSTS":",".join(args.asset_host),"DISPATCH_WORK_HOURS":args.hours,"DISPATCH_CONCURRENCY":str(args.concurrency)},
+              "EnvironmentVariables":{"DISPATCH_SITE_URL":args.site,"DISPATCH_ASSET_HOSTS":",".join(args.asset_host),"DISPATCH_CONCURRENCY":str(args.concurrency)},
               "RunAtLoad":True,"KeepAlive":True,"ThrottleInterval":30,
               "StandardOutPath":str(SUPPORT/"worker.log"),"StandardErrorPath":str(SUPPORT/"worker-errors.log")}
     if args.codex_project:

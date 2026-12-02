@@ -1,6 +1,6 @@
 # Mac 彩绘派单制作
 
-Mac 登录会话负责制作，网站负责筛选订单、持有租约和记录审稿状态。默认领取标准材质的 24 小时单，后台可分别开放 9 小时和 3 小时单，设置接单时段和未完成单数。工作时段限制新领取，已领取的任务继续制作。并发默认一单，Photoshop 操作串行。管理员在网站通过后才向买家交付。
+配置有效的自动画师后，买家发布成功时网站会分配画师并建立制作任务。Mac 在线时按 3、9、24 小时的优先级领取，同档按下单时间排序。Photoshop 串行制作，待审核的订单可以和下一单制作并行。审核通过后才向买家交付。
 
 ## 本机准备
 
@@ -17,12 +17,11 @@ PYTHON="$HOME/Documents/ChatGPT/彩绘提取/.local-tools/psd-inspect/bin/python
 
 ## 启动和停止
 
-设置站点来源与站点对应的**精确** OSS 下载域名。后者可从该环境的订单素材 HTTPS 地址或 OSS Bucket 配置取得，只写主机名。工作时段为上海时间，支持跨午夜；两个时间相同表示全天。运行前先在网站配置自动画师、服务令牌及允许接单的范围。开发调试使用本地预览及隔离数据库。
+设置站点来源与站点对应的**精确** OSS 下载域名。后者可从该环境的订单素材 HTTPS 地址或 OSS Bucket 配置取得，只写主机名。运行前先在网站配置自动画师及服务令牌。开发调试使用本地预览及隔离数据库。
 
 ```sh
 export DISPATCH_SITE_URL=http://localhost:5001
 export DISPATCH_ASSET_HOSTS='替换为订单素材的实际OSS主机名'
-export DISPATCH_WORK_HOURS=09:00-21:00
 export DISPATCH_CONCURRENCY=1
 "$PYTHON" -Bu worker.py --doctor
 "$PYTHON" -Bu worker.py
@@ -30,15 +29,15 @@ export DISPATCH_CONCURRENCY=1
 
 `--doctor` 仅检查本机依赖、钥匙串和 Photoshop 连接。前台进程按 Ctrl-C 后停止领取、完成当前任务。需要单次处理时用 `--once`，这会实际领取当前站点的一单。
 
-需要开机登录后常驻时，在计划使用的 Mac 用户会话执行安装。安装会立刻启动并按网站开关接单。
+需要开机登录后常驻时，在计划使用的 Mac 用户会话执行安装。安装会立刻启动并开始领取已排队的任务。
 
 ```sh
-"$PYTHON" -B service.py install --site "$DISPATCH_SITE_URL" --asset-host "$DISPATCH_ASSET_HOSTS" --hours 09:00-21:00 --concurrency 1
+"$PYTHON" -B service.py install --site "$DISPATCH_SITE_URL" --asset-host "$DISPATCH_ASSET_HOSTS" --concurrency 1
 "$PYTHON" -B service.py status
 "$PYTHON" -B service.py uninstall
 ```
 
-安装时多个 OSS 主机分别传 `--asset-host`。停用前可先在网站停接新单，再等已领取单完成。日志及工作稿在 `~/Library/Application Support/ZaomengDispatch/`。工作稿保存原照、校正图、提示词、实际生成尺寸与用量、分区图层、PSD、重开效果、内部对照以及视觉审稿回执。卸载保留工作稿。只向指定的站点回传审稿文件。
+安装时多个 OSS 主机分别传 `--asset-host`。日志及工作稿在 `~/Library/Application Support/ZaomengDispatch/`。工作稿保存原照、校正图、提示词、实际生成尺寸与用量、分区图层、PSD、重开效果、内部对照以及视觉审稿回执。卸载保留工作稿。只向指定的站点回传审稿文件。
 
 ## 制作与人工处理
 

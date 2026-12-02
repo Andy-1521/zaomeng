@@ -35,7 +35,7 @@ type ArtworkReview = ReviewFiles & {
   notes?: string | null; deadline?: string | null; revisionNote?: string | null;
   decisions?: {version:number; selected:number; at:string; by:string|null}[];
   artist?: {name:string; avatar:string|null};
-  queue?: {contactAt:string|null; paused:boolean; onShift:boolean; stale:boolean}|null;
+  queue?: {contactAt:string|null; stale:boolean}|null;
   worker?: {stage:WorkerStage|null; progressAt:string|null; contactAt:string; stale:boolean; quiet:boolean}|null;
   mode?: 'automation' | 'manual'; updatedAt?: string;
   failureHistory?: {version:number; round:number|null; reason:string; failedAt:string|null; action:'retry'|'revise'|'replace'; handledAt:string|null}[];
@@ -122,9 +122,9 @@ function ArtistStatus({item, disconnected}: {item:ArtworkReview; disconnected:bo
   let label = {intervention:'制作中断 · 待审核员处理',queued:'等待画师接手',processing:'正在制作',review:'已返稿 · 待审核',delivered:'已交付'}[item.status];
   let tone = {intervention:'error', review:'review', processing:'active', queued:'neutral', delivered:'done'}[item.status];
   if (queue) {
-    label = queue.paused ? '自动接单已暂停' : !queue.onShift ? '等待接单时段' : !queue.contactAt ? '等待画师首次连接'
+    label = !queue.contactAt ? '等待画师首次连接'
       : queue.stale ? '近期未收到画师联系' : '画师在线，正在排队';
-    tone = queue.paused || queue.stale ? 'waiting' : 'neutral';
+    tone = queue.stale ? 'waiting' : 'neutral';
   }
   if (worker) {
     label = worker.stale ? '画师联系中断 · 等待重新连接' : worker.stage ? workerStageLabel[worker.stage] : '已接单，等待画师上报制作阶段';

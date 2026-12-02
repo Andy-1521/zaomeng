@@ -4,19 +4,10 @@ import { randomUUID } from "node:crypto";
 import mysql from "mysql2/promise";
 import { getMysqlPool } from "./client";
 import { initializeArtworkDraftArchive, initializeDatabase } from "./init-db";
-import { dispatchAutomation as jobs, inDispatchClaimHours } from "./dispatchAutomation";
-import { dispatchOrderManager as orders } from "./dispatchOrderManager";
+import { dispatchAutomation as jobs } from "./dispatchAutomation";
+import { dispatchOrderManager as orders, normalizeDispatchOrderInput } from "./dispatchOrderManager";
 import { requestAfterSaleWork } from "./dispatchAfterSaleWork";
 import { databaseRevisionConversation } from "./dispatchRevisionManager";
-
-test("Shanghai claim hours support daytime, overnight and all-day windows", () => {
-  for (const [hour, expected] of [[22,true],[23,true],[0,true],[5,true],[6,false],[12,false]] as const) {
-    assert.equal(inDispatchClaimHours(22, 6, hour), expected);
-    assert.equal(inDispatchClaimHours(0, 0, hour), true);
-  }
-  assert.equal(inDispatchClaimHours(9, 18, 9), true);
-  assert.equal(inDispatchClaimHours(9, 18, 18), false);
-});
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
 test("MySQL isolates drafts, leases and retries, and publishes exactly the reviewed version", { skip: !socketPath }, async () => {
@@ -30,8 +21,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     const pool = await getMysqlPool();
     await pool.query("INSERT INTO users(id,username,password,is_designer) VALUES ('artist','测试画师','x',1),('buyer','买家','x',0)");
     await pool.query(`INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,created_at)
-      VALUES ('urgent','1','buyer','急单','src','磁吸翻盖皮套',3,'pending_assignment',NULL,NOW()),
-             ('human','2','buyer','人工','src','磁吸翻盖皮套',24,'in_progress','human',NOW()),
+      VALUES ('human','2','buyer','人工','src','磁吸翻盖皮套',24,'in_progress','human',NOW()),
              ('old','3','buyer','过期','src','磁吸翻盖皮套',24,'pending_assignment',NULL,NOW() - INTERVAL 25 HOUR),
              ('self','4','artist','自己','src','磁吸翻盖皮套',24,'pending_assignment',NULL,NOW()),
              ('order','5','buyer','标准','src','磁吸翻盖皮套',24,'pending_assignment',NULL,NOW())`);
@@ -42,30 +32,21 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     delete process.env.DISPATCH_AUTOMATION_DESIGNER_ID;
     await assert.rejects(jobs.claim());
     process.env.DISPATCH_AUTOMATION_DESIGNER_ID = "artist";
-    const defaults = { enabled: true, startHour: 0, endHour: 0, capacity: 1, urgent9: false, urgent3: false };
-    assert.deepEqual(await jobs.settings(), defaults);
-    await pool.query(`INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,material,delivery_hours)
-      VALUES ('second','s','buyer','标准2','s','磁吸翻盖皮套',24)`);
-    await jobs.saveSettings({ ...defaults, enabled: false }, "admin");
-    assert.equal(await jobs.claim(), null);
-    const queue = await jobs.queueContact();
-    assert.ok(queue.contactAt);
-    assert.equal(queue.paused, true);
-    assert.equal(queue.stale, false);
-    await jobs.saveSettings(defaults, "admin");
+    await pool.query("UPDATE dispatch_automation_settings SET enabled=0,start_hour=1,end_hour=2,capacity=1,urgent_9h=0,urgent_3h=0");
     const claims = await Promise.all([jobs.claim(), jobs.claim(), jobs.claim()]);
     const claim = claims.find(Boolean)!;
     assert.equal(claim.order.id, "order");
     assert.equal(claims.filter(Boolean).length, 1);
     const { jobId } = claim;
-    await jobs.saveSettings({ ...defaults, enabled: false }, "admin");
+    const queue = await jobs.queueContact();
+    assert.ok(queue.contactAt);
+    assert.equal(queue.stale, false);
     await jobs.renew(jobId, claim.lease, "model");
     const model = await jobs.get(jobId);
     assert.equal(model?.workerStage, "model");
     assert.ok(model.workerProgressAt);
     await jobs.renew(jobId, claim.lease);
     assert.equal((await jobs.get(jobId))?.workerProgressAt, model.workerProgressAt);
-    await jobs.saveSettings(defaults, "admin");
     await pool.query("UPDATE dispatch_automation_jobs SET lease_expires_at=UTC_TIMESTAMP() - INTERVAL 1 SECOND WHERE id=?", [jobId]);
     const newer = (await jobs.claim())!;
     assert.ok(newer.lease !== claim.lease);
@@ -100,9 +81,6 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     await assert.rejects(orders.deliver("order", "artist", "测试画师", { comparisonImageUrl: "bypass", sourceFileKey: null }));
     const first = (await jobs.get(jobId))!;
     await jobs.decide(jobId, first.version, "revise", "保留镂空", undefined, "admin");
-    await jobs.saveSettings({ ...defaults, enabled: false }, "admin");
-    assert.equal(await jobs.claim(), null);
-    await jobs.saveSettings(defaults, "admin");
     const revision = (await jobs.claim())!;
     assert.equal(revision.previousEffectKey, draft.effectKey);
     assert.match(revision.revisionNote, /保留镂空/);
@@ -190,17 +168,31 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(recoveredArchive[0].draft.psdKey, draft.psdKey);
     assert.equal(recoveredArchive[0].draft.effectKey, effectKey);
     assert.equal(recoveredArchive[1].draft.effectKey, draft.effectKey);
-    const second = (await jobs.claim())!;
-    assert.equal(second.order.id, "second");
-    await pool.query(`INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,material,delivery_hours,created_at)
-      VALUES ('nine','nine','buyer','9小时','s','磁吸翻盖皮套',9,NOW()),
-             ('old-three','old-three','buyer','超时急单','s','磁吸翻盖皮套',3,NOW() - INTERVAL 2 HOUR)`);
-    await jobs.saveSettings({ ...defaults, urgent9: true, capacity: 2 }, "admin");
-    assert.equal((await jobs.claim())!.order.id, "nine");
-    assert.equal(await jobs.claim(), null);
-    await jobs.saveSettings({ ...defaults, urgent3: true, capacity: 4 }, "admin");
-    assert.equal((await jobs.claim())!.order.id, "urgent");
-    assert.equal(await jobs.claim(), null);
+    await pool.query("UPDATE users SET ordinary_cents=5000 WHERE id='buyer'");
+    const publish = (hours: number, price: number, key=randomUUID()) => orders.create("buyer",
+      normalizeDispatchOrderInput({title:"测试订单",material:"磁吸翻盖皮套",deliveryHours:hours,
+        sourceImageUrl:"https://example.test/source.png"}, "buyer"),price,key);
+    const stableKey = randomUUID();
+    const [standard, repeated] = await Promise.all([publish(24,490,stableKey),publish(24,490,stableKey)]);
+    assert.equal(standard?.id,repeated?.id);
+    assert.equal(standard?.status,"in_progress");
+    assert.equal(standard?.designerUserId,"artist");
+    const [queued] = await pool.query<mysql.RowDataPacket[]>("SELECT status FROM dispatch_automation_jobs WHERE order_id=?",[standard!.id]);
+    assert.deepEqual(queued.map(row=>row.status),["queued"]);
+    const [charges] = await pool.query<mysql.RowDataPacket[]>("SELECT ordinary_cents FROM users WHERE id='buyer'");
+    assert.equal(Number(charges[0].ordinary_cents),4510);
+    const nine = await publish(9,590);
+    const firstThree = await publish(3,690);
+    await pool.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 2 HOUR WHERE id=?",[firstThree!.id]);
+    const secondThree = await publish(3,690);
+    for (const expected of [firstThree,secondThree,nine,standard]) {
+      const picked = (await jobs.claim())!;
+      assert.equal(picked.order.id,expected!.id);
+      assert.equal(await jobs.claim(),null);
+      await jobs.submit(picked.jobId,picked.lease,{effectKey:`dispatch-review/${picked.jobId}/effect-${randomUUID()}.png`,
+        psdKey:`dispatch-review/${picked.jobId}/psd-${randomUUID()}.psd`});
+    }
+    assert.equal(await jobs.claim(),null);
   } finally {
     await (await getMysqlPool()).end();
     process.env = original;

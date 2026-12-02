@@ -73,52 +73,14 @@ function joinNotes(previous: string, note?: string) {
   return [previous, note?.trim()].filter(Boolean).join("\n").slice(-16000);
 }
 
-export type DispatchClaimSettings = Pick<typeof automationSettings.$inferSelect,
-  "enabled" | "startHour" | "endHour" | "capacity" | "urgent9" | "urgent3">;
-
-const settingFields = { enabled: automationSettings.enabled, startHour: automationSettings.startHour,
-  endHour: automationSettings.endHour, capacity: automationSettings.capacity,
-  urgent9: automationSettings.urgent9, urgent3: automationSettings.urgent3 };
-
-export function inDispatchClaimHours(startHour: number, endHour: number, currentHour: number) {
-  if (startHour === endHour) return true;
-  if (startHour < endHour) return currentHour >= startHour && currentHour < endHour;
-  return currentHour >= startHour || currentHour < endHour;
-}
-
 class DispatchAutomation {
-  async settings() {
-    const db = await getDb();
-    const [settings] = await db.select(settingFields).from(automationSettings).where(eq(automationSettings.id, 1));
-    if (!settings) throw new DispatchAutomationError(503, "接单设置尚未初始化");
-    return settings;
-  }
-
   async queueContact() {
     const db = await getDb();
-    const [policy] = await db.select({lastPoll:automationSettings.lastPollAt, ...settingFields,
-      hour:sql<number>`HOUR(UTC_TIMESTAMP() + INTERVAL 8 HOUR)`}).from(automationSettings).where(eq(automationSettings.id,1));
+    const [policy] = await db.select({lastPoll:automationSettings.lastPollAt}).from(automationSettings).where(eq(automationSettings.id,1));
     const [active] = await db.select({contact:jobs.updatedAt})
       .from(jobs).where(and(eq(jobs.status,"processing"),eq(jobs.mode,"automation"))).orderBy(desc(jobs.updatedAt)).limit(1);
     const contactAt = [deliveryIsoTime(policy?.lastPoll ?? null), deliveryIsoTime(active?.contact ?? null)].filter(Boolean).sort().at(-1) ?? null;
-    return {contactAt, paused: !policy?.enabled, onShift: !!policy && inDispatchClaimHours(policy.startHour, policy.endHour, Number(policy.hour)),
-      stale: !!contactAt && Date.now() - Date.parse(contactAt) >= 90000};
-  }
-
-  async saveSettings(settings: DispatchClaimSettings, reviewerId: string) {
-    const { enabled, startHour, endHour, capacity, urgent9, urgent3 } = settings;
-    if (!reviewerId) throw new DispatchAutomationError(403, "缺少管理员身份");
-    if (![startHour, endHour].every(hour => Number.isInteger(hour) && hour >= 0 && hour < 24)
-      || !Number.isInteger(capacity) || capacity < 1 || capacity > 8
-      || ![enabled, urgent9, urgent3].every(value => typeof value === "boolean")) {
-      throw new DispatchAutomationError(400, "接单设置无效");
-    }
-    const db = await getDb();
-    const values = { enabled, startHour, endHour, capacity, urgent9, urgent3 };
-    const [result] = await db.update(automationSettings).set({ ...values, updatedBy: reviewerId, updatedAt: now })
-      .where(eq(automationSettings.id, 1));
-    if (!result.affectedRows) throw new DispatchAutomationError(503, "接单设置尚未初始化");
-    return values;
+    return {contactAt, stale: !!contactAt && Date.now() - Date.parse(contactAt) >= 90000};
   }
 
   private async expireUnresponsiveJobs() {
@@ -130,45 +92,32 @@ class DispatchAutomation {
 
   async claim() {
     const designerId = process.env.DISPATCH_AUTOMATION_DESIGNER_ID?.trim();
-    const minRemaining = Number(process.env.DISPATCH_AUTOMATION_MIN_REMAINING_MINUTES ?? "120");
-    if (!designerId || !Number.isSafeInteger(minRemaining) || minRemaining < 0 || minRemaining >= 1440) {
-      throw new DispatchAutomationError(503, "自动接单画师或预留审核时间尚未配置");
-    }
+    if (!designerId) throw new DispatchAutomationError(503, "自动接单画师尚未配置");
     const db = await getDb();
     await this.expireUnresponsiveJobs();
     return db.transaction(async tx => {
-      // Serialize every worker's capacity check and claim with admin setting changes.
-      const [policy] = await tx.select({ ...settingFields, hour: sql<number>`HOUR(UTC_TIMESTAMP() + INTERVAL 8 HOUR)` })
-        .from(automationSettings).where(eq(automationSettings.id, 1)).for("update");
-      if (!policy) throw new DispatchAutomationError(503, "接单设置尚未初始化");
-      await tx.update(automationSettings).set({lastPollAt:now}).where(eq(automationSettings.id,1));
-      if (!policy.enabled || !inDispatchClaimHours(policy.startHour, policy.endHour, Number(policy.hour))) return null;
+      // The heartbeat row serializes claims across concurrent worker polls.
+      const [heartbeat] = await tx.update(automationSettings).set({lastPollAt:now}).where(eq(automationSettings.id,1));
+      if (!heartbeat.affectedRows) throw new DispatchAutomationError(503, "制作队列尚未初始化");
       const [artist] = await tx.select({ name: users.username }).from(users)
         .where(and(eq(users.id, designerId), eq(users.isActive, true), eq(users.isDesigner, true))).limit(1);
       if (!artist) throw new DispatchAutomationError(503, "自动接单画师账号不可用");
-      // Lock orders before their job in the same order as buyer messages, confirmation, and approval.
-      const [existing] = await tx.select().from(orders).where(and(
-        eq(orders.designerUserId, designerId), inArray(orders.status, ["in_progress", "delivered"]),
-        inArray(orders.id, tx.select({ orderId: jobs.orderId }).from(jobs)
-          .where(and(eq(jobs.mode,"automation"),reclaimable))),
-      )).orderBy(asc(orders.createdAt), asc(orders.id)).limit(1).for("update", { skipLocked: true });
-      if (!existing) {
-        const [open] = await tx.select({ count: sql<number>`COUNT(*)` }).from(jobs)
-          .where(and(eq(jobs.mode,"automation"),inArray(jobs.status, ["queued", "processing", "review", "failed"])));
-        if (Number(open.count) >= policy.capacity) return null;
-      }
-      const hours = [24];
-      if (policy.urgent9) hours.push(9);
-      if (policy.urgent3) hours.push(3);
-      const [order] = existing ? [existing] : await tx.select().from(orders).where(and(
-        eq(orders.status, "pending_assignment"), inArray(orders.deliveryHours, hours), ne(orders.userId, designerId),
-        isNull(orders.designerUserId), isNull(orders.designerName), supportedTemplate,
-        sql`UNIX_TIMESTAMP(${orders.createdAt}) + ${orders.deliveryHours} * 3600 >= UNIX_TIMESTAMP() + ${minRemaining} * 60`,
-      )).orderBy(asc(orders.createdAt), asc(orders.id)).limit(1).for("update", { skipLocked: true });
+      const [busy] = await tx.select({id:jobs.id}).from(jobs).innerJoin(orders, eq(orders.id,jobs.orderId))
+        .where(and(eq(orders.designerUserId,designerId), eq(jobs.mode,"automation"), eq(jobs.status,"processing"),
+          sql`${jobs.leaseExpiresAt} > UTC_TIMESTAMP(3)`)).limit(1);
+      if (busy) return null;
+
+      const assigned = and(eq(orders.designerUserId, designerId), inArray(orders.status, ["in_progress", "delivered"]),
+        inArray(orders.id, tx.select({orderId:jobs.orderId}).from(jobs).where(and(eq(jobs.mode,"automation"),reclaimable))));
+      const unassigned = and(eq(orders.status,"pending_assignment"), inArray(orders.deliveryHours,[3,9,24]),
+        ne(orders.userId,designerId), isNull(orders.designerUserId), isNull(orders.designerName), supportedTemplate,
+        sql`UNIX_TIMESTAMP(${orders.createdAt}) + ${orders.deliveryHours} * 3600 >= UNIX_TIMESTAMP()`);
+      const [order] = await tx.select().from(orders).where(or(assigned,unassigned))
+        .orderBy(asc(orders.deliveryHours),asc(orders.createdAt),asc(orders.id)).limit(1).for("update",{skipLocked:true});
       if (!order) return null;
       const lease = randomUUID();
       let job: Job;
-      if (existing) {
+      if (order.status !== "pending_assignment") {
         const [eligible] = await tx.select().from(jobs).where(and(eq(jobs.orderId, order.id), reclaimable)).for("update");
         if (!eligible) return null;
         job = { ...eligible, leaseRound: eligible.status === "processing" ? eligible.leaseRound + 1 : 1, status: "processing", attempt: eligible.attempt + 1, version: eligible.version + 1 };

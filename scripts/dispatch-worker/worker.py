@@ -13,10 +13,8 @@ import ssl
 import tempfile
 import time
 import threading
-from datetime import datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
-from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -248,25 +246,12 @@ def run_job(site, job, root):
         done.set()
 
 
-def working_now(hours, now=None):
-    start, end = hours.split("-")
-    current = (now or datetime.now(ZoneInfo("Asia/Shanghai"))).strftime("%H:%M")
-    for value in (start,end):
-        if datetime.strptime(value, "%H:%M").strftime("%H:%M") != value:
-            raise ValueError("工作时间须为 HH:MM-HH:MM")
-    if start == end:
-        return True
-    return start <= current < end if start < end else current >= start or current < end
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="最多领取一个任务并在完成后退出")
     parser.add_argument("--doctor", action="store_true", help="核对本机凭据及 Photoshop，不领取订单")
     args = parser.parse_args()
     os.umask(0o077)
-    hours = os.environ.get("DISPATCH_WORK_HOURS", "00:00-00:00")
-    working_now(hours)
     capacity = int(os.environ.get("DISPATCH_CONCURRENCY", "1"))
     if capacity not in range(1, 9):
         raise ValueError("并发数须为 1 到 8")
@@ -294,7 +279,7 @@ def main():
         active = set()
         while not STOP.is_set():
             active = {f for f in active if not f.done()}
-            if working_now(hours) and len(active) < capacity:
+            if len(active) < capacity:
                 try:
                     job = site.action("claim").get("job")
                     if job:

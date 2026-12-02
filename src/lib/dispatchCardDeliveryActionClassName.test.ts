@@ -14,11 +14,8 @@ test("anchors delivery in the lower-right without taking up card flow space", ()
   assert.match(className, /right-3/);
 });
 
-test("anchors hall claim in the lower-right without taking up card flow space", () => {
-  const className = getDispatchCardHallClaimActionClassName();
-  assert.match(className, /absolute/);
-  assert.match(className, /bottom-3/);
-  assert.match(className, /right-3/);
+test("keeps hall claim in the same action column as status", () => {
+  assert.doesNotMatch(getDispatchCardHallClaimActionClassName(), /absolute/);
 });
 
 test("keeps dispatch order lists centered at a focused readable width", () => {

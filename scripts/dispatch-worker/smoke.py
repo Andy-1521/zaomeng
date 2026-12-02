@@ -3,7 +3,6 @@ import functools
 import json
 import tempfile
 import threading
-from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -12,7 +11,7 @@ from PIL import Image, ImageDraw
 from psd_tools import PSDImage
 
 from artwork import PLAN, Manual, produce, raster
-from worker import Site, download, run_job, working_now
+from worker import Site, download, run_job
 
 ARCHIVE = Path.home()/"Documents/ChatGPT/彩绘提取/视觉设计/outputs/造梦接单_20261202/K2185发财暴富"
 
@@ -71,7 +70,6 @@ def main():
         raise AssertionError("redirect escaped origin")
     except Manual:
         pass
-    assert working_now("22:00-05:00",datetime(2026,1,1,1,30)) and not working_now("22:00-05:00",datetime(2026,1,1,8,30))
     job={"order":{"deliveryHours":24,"sourceImageUrl":addr+"/photo","title":"历史回放","hollow":True},"jobId":"offline","lease":"offline-lease","attempt":1}
     with patch("worker.produce",functools.partial(produce,models=ArchivedModels())):
         annotation = root/"annotation.png"
