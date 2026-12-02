@@ -78,6 +78,10 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     const failed = (await jobs.get(jobId))!;
     assert.equal(failed.status, "failed");
     await jobs.decide(jobId, failed.version, "retry");
+    const [failures] = await pool.query<mysql.RowDataPacket[]>("SELECT reason,action, review_version FROM dispatch_artwork_failures WHERE job_id=? ORDER BY review_version",[jobId]);
+    assert.deepEqual(failures.map(f=>[f.reason,f.action,f.review_version]),[
+      ["制作端连续三次失联，请检查连接后重试","retry",interrupted.version],["测试错误","retry",failed.version],
+    ]);
     const retried = (await jobs.claim())!;
     const draft = { effectKey: `dispatch-review/${jobId}/effect-${randomUUID()}.png`, psdKey: `dispatch-review/${jobId}/psd-${randomUUID()}.psd`, comparisonKey: `dispatch-review/${jobId}/comparison-${randomUUID()}.png` };
     await jobs.submit(jobId, retried.lease, draft);

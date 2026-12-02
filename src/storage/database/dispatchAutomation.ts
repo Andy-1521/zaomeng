@@ -5,7 +5,7 @@ import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHistory";
 import { getDb } from "./client";
 import { dispatchRevisionMessages as chat, dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
-import { afterSaleWork, automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
+import { artworkFailures, afterSaleWork, automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
 import { buyerMessages } from "./dispatchOrderManager";
 
 type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
@@ -219,7 +219,7 @@ class DispatchAutomation {
       customMaterial: order.customMaterial, materialTemplate: order.materialTemplate, sourceImageUrl: order.sourceImageUrl,
       sourceImageUrls: order.sourceImageUrls ?? [order.sourceImageUrl], note: order.note, hollow: order.hollow,
       hollowDetails: order.hollowDetails, hollowAttachments: order.hollowAttachments, noteAttachments: order.noteAttachments,
-      status: job.status, round: job.round, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote, revisionAttachments: job.revisionAttachments ?? [],
+      status: job.status, mode: job.mode, round: job.round, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote, revisionAttachments: job.revisionAttachments ?? [],
       error: job.error, checks: job.checks, effectKey: job.effectKey, psdKey: job.psdKey, comparisonKey: job.comparisonKey,
       deadline: new Date((Number(createdEpoch) + order.deliveryHours * 3600) * 1000).toISOString(),
       updatedAt: deliveryIsoTime(job.updatedAt)!, createdAt: new Date(Number(createdEpoch) * 1000).toISOString(), deliveryHours: order.deliveryHours,
@@ -278,6 +278,11 @@ class DispatchAutomation {
       }
       if (job.version !== version || !["in_progress", "delivered"].includes(order.status)) throw conflict();
 
+      // Keep the failure and its disposition in the same transaction that clears the live error.
+      if (job.status === "failed" && action !== "approve") {
+        await tx.insert(artworkFailures).values({jobId, version, round:job.round,
+          reason:job.error || "制作失败", failedAt:job.updatedAt, action, handledAt:now});
+      }
       await preserveLiveDraft(tx, job);
 
       if (action === "revise" || action === "retry") {

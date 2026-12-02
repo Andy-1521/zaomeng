@@ -217,7 +217,7 @@ try {
     await page.goto(new URL('/admin/generations?tab=dispatch-reviews&job=a', origin).href);
     await expect(page).toHaveURL(new URL('/dispatch?view=hall&panel=reviews&job=a', origin).href);
     await panel.getByText('文件核验详情', { exact: true }).click();
-    await expect(panel.getByText(/边缘清晰/)).toBeVisible();
+    await expect(panel.getByRole("region",{name:"文件核验"}).getByText(/边缘清晰/)).toBeVisible();
     const approve = panel.getByRole('button', { name: '通过并交付', exact:true });
     await approve.click();
     await expect(panel.getByRole('alert')).toContainText('版本');
@@ -255,6 +255,11 @@ try {
     await page.reload();
     await page.getByRole('button',{name:'第 1 次修改 · 返修异常',exact:true}).click();
     await expect(panel.getByText('返修异常',{exact:true})).toBeVisible();
+    const feedback = panel.getByRole('region',{name:'内部制作反馈'});
+    await expect(feedback.getByText('制作中断 · 待审核员处理')).toBeVisible();
+    await expect(feedback.getByText('恢复足球轮廓')).toBeVisible();
+    await expect(feedback.getByText('返修生成出错')).toBeVisible();
+    await expect(panel.getByText('上次留存效果图 · 初稿')).toBeVisible();
     Object.assign(item, { status: 'review', version: 5, effectUrl: '/fixture/revised.jpg', psdUrl: '/fixture/revised.psd' });
     addDraft(item,'worker');
     await page.keyboard.press('Escape');
@@ -304,7 +309,7 @@ try {
 
     const intervene = page.getByRole('button', { name:'处理制作异常', exact:true });
     await intervene.click();
-    await expect(panel.getByText(/图层文件读取失败/)).toBeVisible();
+    await expect(panel.getByRole('region',{name:'内部制作反馈'}).getByText('图层文件读取失败')).toBeVisible();
     await panel.getByRole('button', { name:'退回修改' }).click();
     await expect(panel.getByRole('form', { name: '退回修改工单' })).toBeVisible();
     await panel.getByRole('button', { name:'收起工单' }).click();

@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { eq, asc } from "drizzle-orm";
 import { getDb } from "@/storage/database/client";
 import { users } from "@/storage/database/shared/schema";
-import { afterSaleWork } from "@/storage/database/shared/dispatchAutomationSchema";
+import { artworkFailures, afterSaleWork } from "@/storage/database/shared/dispatchAutomationSchema";
 import { z } from "zod";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
@@ -42,8 +42,10 @@ export async function GET(request: NextRequest) {
     const targeted = id === null ? null : await dispatchAutomation.get(z.uuid().parse(id));
     const rows = id === null ? await dispatchAutomation.list() : targeted ? [targeted] : [];
     const jobIds = rows.map(row => row.jobId);
-    const [history, snapshots, work] = await Promise.all([dispatchAutomation.reviewHistory(jobIds),
+    const [history, snapshots, failures, work] = await Promise.all([dispatchAutomation.reviewHistory(jobIds),
       id === null ? [] : dispatchAutomation.draftHistory(jobIds),
+      targeted ? (await getDb()).select().from(artworkFailures)
+        .where(eq(artworkFailures.jobId,targeted.jobId)).orderBy(asc(artworkFailures.version)) : [],
       targeted ? (await getDb()).select({ version: afterSaleWork.jobVersion, ticketNo: afterSaleWork.ticketNo, deliveryVersion: afterSaleWork.deliveryVersion,
         reviewerName: users.username, note: afterSaleWork.note, attachments: afterSaleWork.attachments, createdAt: afterSaleWork.createdAt })
         .from(afterSaleWork).leftJoin(users, eq(users.id, afterSaleWork.actorId))
@@ -79,7 +81,11 @@ export async function GET(request: NextRequest) {
         note: entry.note, createdAt: deliveryIsoTime(entry.createdAt),
         attachments: await Promise.all(entry.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
-      return { workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:(row.status === "review" || row.status === "approved") && row.psdKey ? row.version : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
+      const failureHistory = failures.filter(f => f.version < row.version).map(f => ({
+        version:f.version, round:f.round, reason:f.reason, failedAt:deliveryIsoTime(f.failedAt),
+        action:f.action, handledAt:deliveryIsoTime(f.handledAt),
+      }));
+      return { mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:(row.status === "review" || row.status === "approved") && row.psdKey ? row.version : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
         sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, revisionNote: row.revisionNote, updatedAt: row.updatedAt };

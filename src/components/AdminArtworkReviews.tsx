@@ -8,6 +8,7 @@ import FeedbackImagePreview from './FeedbackImagePreview';
 import DispatchReviewPsdPreview from './DispatchReviewPsdPreview';
 import { ArtworkRevisionComposer, type ArtworkRevisionEntry } from './ArtworkRevisionTicket';
 import { DispatchThumbnails } from './DispatchImageField';
+import { dispatchDraftLabel } from '@/lib/dispatchDraftLabel';
 import styles from './AdminArtworkReviews.module.css';
 
 const endpoint = '/api/admin/dispatch-reviews';
@@ -31,6 +32,8 @@ type ArtworkReview = ReviewFiles & {
   sourceImageUrl: string; sourceImageUrls?: string[]; material: string;
   round: number | null; currentDraftVersion: number | null; drafts: Draft[];
   notes?: string | null; deadline?: string | null; revisionNote?: string | null;
+  mode?: 'automation' | 'manual'; updatedAt?: string;
+  failureHistory?: {version:number; round:number|null; reason:string; failedAt:string|null; action:'retry'|'revise'|'replace'; handledAt:string|null}[];
   workHistory?: ArtworkRevisionEntry[]; reviewHistory?: ArtworkRevisionEntry[]; reason?: string | null; status: keyof typeof statusLabel;
 };
 type Action = 'approve' | 'retry' | 'revise' | 'replace';
@@ -96,12 +99,48 @@ function FileChecks({value}: {value?: ArtworkReview['checks']}) {
 }
 
 type TimelineEvent = {
-  kind: 'draft' | 'return' | 'request' | 'approval';
+  kind: 'draft' | 'return' | 'request' | 'approval' | 'failure' | 'handling';
   version: number; time: string | null; title: string; detail?: string; draft?: Draft; ticket?: ArtworkRevisionEntry;
 };
 const reviewDate = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
 });
+
+const sourcesByType = {worker:'AI 画师返稿', artist:'画师返稿', replacement:'人工替换文件', legacy:'历史存档'};
+
+function ProductionFeedback({item, draft, onPreview}: {
+  item:ArtworkReview; draft?:Draft; onPreview:(url:string,name:string)=>void;
+}) {
+  const request = [...(item.reviewHistory ?? []), ...(item.workHistory ?? [])].sort((a,b)=>b.version-a.version)[0];
+  const who = item.mode === 'manual' ? '画师' : 'AI 画师';
+  const stopped = item.status === 'intervention';
+  const current = item.status === 'review' || item.status === 'delivered';
+  const actor = stopped ? '制作端检测' : item.status === 'queued' ? '制作队列' :
+    current && draft ? sourcesByType[draft.source] : who;
+  const outcome = {
+    intervention:'制作中断 · 待审核员处理', queued:`等待${who}接手`,
+    processing:`${who}制作中`, review:'已返稿 · 待审核员核对', delivered:'审核通过 · 已交付',
+  }[item.status];
+  const check = current && draft?.checks?.visualReview;
+  const flagged = current && (draft?.checks?.visualPassed === false || draft?.checks?.requiresVisualAttention === true);
+  const summary = typeof check === 'string' ? check : check && typeof check === 'object' && 'summary' in check && typeof check.summary === 'string' ? check.summary : '';
+  return <section className={styles.feedback} aria-label="内部制作反馈">
+    <div className={styles.feedbackHead}><h3>内部制作反馈</h3><strong data-state={item.status}>{outcome}</strong></div>
+    {(request || item.revisionNote) && <div className={styles.feedbackRow}><span>审核员要求</span><div>
+      {request && <small>{request.reviewerName} · {reviewDate.format(new Date(request.createdAt))}</small>}
+      <p>{request ? request.note || '见标注图' : item.revisionNote}</p>
+      {!!request?.attachments.length && <DispatchThumbnails files={request.attachments} onPreview={onPreview}/>}
+    </div></div>}
+    <div className={styles.feedbackRow}><span>{actor}</span><div>
+      {item.updatedAt && <small><time dateTime={item.updatedAt}>{reviewDate.format(new Date(item.updatedAt))}</time></small>}
+      <p>{stopped ? item.reason || '制作端报告异常' : item.status === 'queued' ? '任务已进入制作队列。' :
+        item.status === 'processing' ? '已接手，等待提交效果图和 PSD。' : item.status === 'delivered' ? '该版本已通过人工审核。' :
+        draft?.source === 'replacement' ? '替换文件已就绪，请核对本轮修改要求。' : '文件已提交，请核对效果图和 PSD 图层。'}</p>
+      {stopped && <small>本轮未生成新稿。可按原要求重试、补充修改要求，或上传替换文件。</small>}
+      {(summary || flagged) && <details className={flagged ? styles.attention : styles.checkDetails}><summary>{flagged ? '自动核对发现疑点 · 查看待核对项' : '查看本稿自动核对意见'}</summary><p>{summary || '请核对原照、效果图和 PSD 图层。'}</p></details>}
+    </div></div>
+  </section>;
+}
 
 function ReviewTimeline({ item, busy, onPreview }: {
   item: ArtworkReview;
@@ -110,10 +149,16 @@ function ReviewTimeline({ item, busy, onPreview }: {
   const drafts = item.drafts ?? [];
   const events: TimelineEvent[] = [];
   for (const draft of drafts) {
-    events.push({kind:'draft', version:draft.version, time:draft.createdAt, title:draft.label, draft});
+    events.push({kind:'draft', version:draft.version, time:draft.createdAt, title:draft.label, detail:sourcesByType[draft.source], draft});
     if (draft.status === 'approved') events.push({kind:'approval', version:draft.version, time:draft.decidedAt,
       title:'审核通过并交付', detail:[draft.approvedBy,draft.label].filter(Boolean).join(' · ')});
   }
+  for (const f of item.failureHistory ?? []) {
+    events.push({kind:'failure', version:f.version, time:f.failedAt, title:`${dispatchDraftLabel(f.round)} · 制作中断`, detail:f.reason});
+    if (f.action === 'retry') events.push({kind:'handling',version:f.version,time:f.handledAt,title:'审核员发起重试'});
+  }
+  if (item.status === 'intervention') events.push({kind:'failure',version:item.version,time:item.updatedAt ?? null,
+    title:`${dispatchDraftLabel(item.round)} · 制作中断`, detail:item.reason || undefined});
   for (const ticket of item.reviewHistory ?? []) {
     const target = drafts.find(d => d.version === ticket.draftVersion);
     events.push({kind:'return', version:ticket.version, time:ticket.createdAt, title:'退回修改',
@@ -187,13 +232,8 @@ function ReviewDetail({item, locked, busy, submit}: {
       </div>
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
     </header>
-    {(files.checks?.visualPassed === false || files.checks?.requiresVisualAttention === true) && <details className={styles.attention}>
-      <summary>自动核对发现疑点 · 查看待核对项</summary>
-      <p>{typeof files.checks.visualReview === 'string' && files.checks.visualReview || '请核对原照、效果图和 PSD 图层。'}</p>
-    </details>}
-    {item.reason && item.status === 'intervention' && <p className={styles.warning}><strong>介入原因</strong> {item.reason}</p>}
+    <ProductionFeedback item={item} draft={draft} onPreview={(url,name)=>setPreview({url,name})}/>
     {item.notes && <p className={styles.note}><strong>订单备注</strong><span>{item.notes}</span></p>}
-    {item.revisionNote && item.revisionNote !== item.reviewHistory?.at(-1)?.note && <p className={styles.note}><strong>修改要求</strong><span>{item.revisionNote}</span></p>}
     <div className={styles.pair}>
       <figure>
         <figcaption>订单原照 {sources.length > 1 && <span>{sourceIndex + 1} / {sources.length}</span>}</figcaption>
@@ -203,7 +243,7 @@ function ReviewDetail({item, locked, busy, submit}: {
         </div> : <p>暂无原照</p>}
       </figure>
       <figure>
-        <figcaption>{item.status === 'delivered' ? '最终交付效果图' : '最新效果图'}</figcaption>
+        <figcaption>{item.status === 'delivered' ? '最终交付效果图' : item.currentDraftVersion != null ? '本轮效果图' : files.effectUrl ? `上次留存效果图${draft ? ' · ' + draft.label : ''}` : '本轮效果图'}</figcaption>
         {files.effectUrl ? <div className={`group relative ${styles.imageFrame}`}>
           <img src={files.effectUrl} alt="独立效果图" />
           <OrderImageActions label="独立效果图" download={files.effectDownload ?? null} onView={() => setPreview({ url: files.effectUrl!, name: '独立效果图' })} />
@@ -212,7 +252,7 @@ function ReviewDetail({item, locked, busy, submit}: {
     </div>
     {sources.length > 1 && <div className={styles.sourceTabs} aria-label="切换原照">{sources.map((url,i) => <button type="button" key={url} aria-pressed={sourceIndex === i} onClick={()=>setSourceIndex(i)}>原照 {i+1}</button>)}</div>}
     <section className={styles.files} aria-label="文件核验">
-      <div className={styles.filesHead}><h3>文件核验</h3><div>
+      <div className={styles.filesHead}><h3>文件核验{!item.currentDraftVersion && draft && ` · ${draft.label}`}</h3><div>
         {files.comparisonUrl && <button type="button" className={styles.comparisonLink} onClick={() => setPreview({ url: files.comparisonUrl!, name: '内部对比图' })}>内部对比图</button>}
         {files.psdUrl && <a href={files.psdUrl} download>下载完整 PSD</a>}
       </div></div>
@@ -269,6 +309,7 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
         const label = current.drafts?.find(draft => draft.version === current.currentDraftVersion)?.label || '稿件';
         setMessage(`${label}已就绪，请复审。`);
       }
+      if (current?.status === 'intervention' && previousStatus.current !== current.status) setMessage('');
       previousStatus.current = current?.status ?? null;
       setItem(current);
       setLoaded(true); setError(''); setLocked(false);

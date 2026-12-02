@@ -55,6 +55,17 @@ export async function initializeDispatchTicketRecords() {
   await ensureIndex(table, 'dispatch_ticket_number', 'CREATE UNIQUE INDEX dispatch_ticket_number ON dispatch_revision_messages(order_id,ticket_no)');
 }
 
+export async function initializeArtworkFailureHistory() {
+  const db = await getDb();
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_artwork_failures (
+      job_id VARCHAR(36) NOT NULL, review_version INT NOT NULL, revision_round INT NULL,
+      reason TEXT NOT NULL, failed_at DATETIME(3) NOT NULL, action VARCHAR(16) NOT NULL,
+      handled_at DATETIME(3) NOT NULL, PRIMARY KEY(job_id,review_version)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+}
+
 export async function initializeArtworkDraftArchive() {
   const db = await getDb();
   await ensureColumn('dispatch_automation_jobs', 'production_mode', "ALTER TABLE dispatch_automation_jobs ADD COLUMN production_mode VARCHAR(16) NOT NULL DEFAULT 'automation'");
@@ -424,6 +435,7 @@ export async function initializeDatabase() {
   `);
 
   await initializeArtworkDraftArchive();
+  await initializeArtworkFailureHistory();
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_revision_messages (
       id VARCHAR(36) PRIMARY KEY NOT NULL,

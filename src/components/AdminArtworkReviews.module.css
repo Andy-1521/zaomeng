@@ -115,3 +115,14 @@
 .reviewTitle { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .reviewTitle button { flex: none; font-size: 12px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; color: #d7cbe9; }
 .reviewTitle button:hover { background: var(--surface); }
+
+.feedback { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.feedbackHead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.feedbackHead h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.feedbackHead strong { color: #d5c7f4; font-size: 12px; font-weight: 500; }
+.feedbackHead strong[data-state=intervention] { color: #f6bf88; }
+.feedbackHead strong[data-state=delivered] { color: #a9d9b9; }
+.feedbackRow { display: grid; grid-template-columns: 6.8em minmax(0,1fr); gap: 10px; align-items: baseline; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line); }
+.feedbackRow > span, .feedbackRow small { font-size: 12px; color: #b9b2c5; }
+.feedbackRow p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 3px 0; line-height: 1.55; font-size: 13px; }
+@media (max-width: 480px) { .feedbackRow { grid-template-columns: 1fr; gap: 2px; } }
