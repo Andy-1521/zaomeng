@@ -876,13 +876,16 @@ function DispatchPageContent() {
                 <summary className="cursor-pointer py-2 text-xs font-medium text-white/65">需求与订单信息</summary>
                 <div className="space-y-2">
                   <OrderNumber orderNumber={selectedOrder.orderNumber} onCopy={(value) => void copyOrderNumber(value)} />
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3">
-                  {isAdmin && <div><p className="text-[10px] text-white/38">下单用户</p><p className="mt-1 break-all text-sm text-white/82">{selectedOrder.buyerName || selectedOrder.userId}</p></div>}
-                  <div><p className="text-[10px] text-white/38">手机壳材质</p><p className="mt-1 truncate text-sm font-medium text-white/82">{selectedOrder.material === "自定义" ? selectedOrder.customMaterial : selectedOrder.material}</p></div>
-                  <div><p className="text-[10px] text-white/38">期望交付</p><div className="mt-1"><DeliveryTimeBadge hours={selectedOrder.deliveryHours} /></div></div>
-                  {selectedOrder.status === "pending_assignment" ? <div><p className="text-[10px] text-white/38">已等待</p><p className="mt-1 text-sm font-medium text-amber-100">{formatDispatchWaitTime(selectedOrder.createdAt, clockNow)}</p></div> : null}
-                  <div><p className="text-[10px] text-white/38">接单设计师</p><div className="mt-1 inline-flex max-w-full items-center gap-2 rounded-lg border border-white/[0.09] bg-black/20 px-2.5 py-1.5">{selectedOrder.designerName && <span className="shrink-0 rounded-md border border-purple-300/20 bg-purple-400/[0.12] px-1.5 py-0.5 text-[10px] font-medium text-purple-100/85">账号</span>}<p className="truncate text-sm font-medium text-white/82">{getDispatchDesignerName(selectedOrder.designerName)}</p></div></div>
-                  <DispatchMaterialTemplate material={selectedOrder.material} value={selectedOrder.materialTemplate} orderId={selectedOrder.id}
+                <dl className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3.5 divide-y divide-white/[0.06] [&>div]:grid [&>div]:grid-cols-[5rem_minmax(0,1fr)] [&>div]:items-center [&>div]:gap-3 [&>div]:py-2 [&_dt]:text-xs [&_dt]:text-white/50 [&_dd]:text-sm [&_dd]:text-white/85 [&_dd]:break-words">
+                  {isAdmin && <div><dt>下单用户</dt><dd>{selectedOrder.buyerName || selectedOrder.userId}</dd></div>}
+                  <div><dt>接单设计师</dt><dd>{getDispatchDesignerName(selectedOrder.designerName)}</dd></div>
+                  <div><dt>手机壳材质</dt><dd>{selectedOrder.material === "自定义" ? selectedOrder.customMaterial : selectedOrder.material}</dd></div>
+                  <div><dt>期望交付</dt><dd><DeliveryTimeBadge hours={selectedOrder.deliveryHours} /></dd></div>
+                  {selectedOrder.status === "pending_assignment" && <div><dt>接单进度</dt><dd><span className="text-amber-100">{formatDispatchWaitTime(selectedOrder.createdAt, clockNow)}</span></dd></div>}
+                  {selectedOrder.hollow && <div><dt>工艺</dt><dd>需要镂空</dd></div>}
+                </dl>
+
+                <DispatchMaterialTemplate material={selectedOrder.material} value={selectedOrder.materialTemplate} orderId={selectedOrder.id}
                   allowDownload={view !== "hall" || isAdmin} onPreview={openImagePreview} />
                 {selectedOrder.hollow ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">镂空位置</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.hollowDetails || "已勾选镂空"}</p>{selectedOrder.hollowAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.hollowAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}
 
