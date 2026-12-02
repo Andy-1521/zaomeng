@@ -1,13 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import OrderImageActions from './OrderImageActions';
+import FeedbackImagePreview from './FeedbackImagePreview';
 import DispatchReviewPsdPreview from './DispatchReviewPsdPreview';
 import { ArtworkRevisionComposer, ArtworkRevisionHistory, type ArtworkRevisionEntry } from './ArtworkRevisionTicket';
 import styles from './AdminArtworkReviews.module.css';
 
 const endpoint = '/api/admin/dispatch-reviews';
 const statusLabel = { review: '待审稿', intervention: '需人工介入', processing: '制作中', queued: '待制作', delivered: '已交付' };
+type ImageDownload = { url: string; name: string };
 type ArtworkReview = {
+  sourceDownloads?: (ImageDownload | null)[]; effectDownload?: ImageDownload | null;
   jobId: string; orderId: string; orderNumber: string; title: string; version: number;
   sourceImageUrl: string; sourceImageUrls?: string[]; effectUrl?: string | null;
   psdUrl?: string | null; comparisonUrl?: string | null; material: string;
@@ -85,8 +89,12 @@ function ReviewDetail({item, locked, busy, submit}: {
   const [effect, setEffect] = useState<File | null>(null);
   const [psd, setPsd] = useState<File | null>(null);
   const [sourceIndex, setSourceIndex] = useState(0);
+  const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
   const sources = Array.from(new Set([item.sourceImageUrl, ...(item.sourceImageUrls ?? [])].filter(Boolean)));
   const disabled = busy || locked;
+  const revision = !!(item.revisionNote || item.reviewHistory?.length);
+  const repairLabels = { queued: '等待返修', processing: '正在返修', intervention: '返修异常' } as const;
+  const status = revision && item.status in repairLabels ? repairLabels[item.status as keyof typeof repairLabels] : statusLabel[item.status];
   function saveReplacement(event: FormEvent) {
     event.preventDefault();
     const form = new FormData();
@@ -96,7 +104,7 @@ function ReviewDetail({item, locked, busy, submit}: {
   }
   return <article className={styles.detail} aria-label="审稿详情">
     <header className={styles.detailHeader}>
-      <div className={styles.meta}><span>{item.orderNumber}</span><span>{item.material}</span><span>{statusLabel[item.status]}</span><span>{item.version ? 'V' + item.version : '尚无稿件'}</span></div>
+      <div className={styles.meta}><span>{item.orderNumber}</span><span>{item.material}</span><span>{status}</span><span>{item.version ? 'V' + item.version : '尚无稿件'}</span></div>
       <h2>{item.title}</h2>
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
     </header>
@@ -110,25 +118,32 @@ function ReviewDetail({item, locked, busy, submit}: {
     <div className={styles.pair}>
       <figure>
         <figcaption>订单原照 {sources.length > 1 && <span>{sourceIndex + 1} / {sources.length}</span>}</figcaption>
-        {sources[sourceIndex] ? <a href={sources[sourceIndex]} target="_blank" rel="noreferrer" aria-label="查看完整原照"><img src={sources[sourceIndex]} alt="订单原照" /></a> : <p>暂无原照</p>}
+        {sources[sourceIndex] ? <div className={`group relative ${styles.imageFrame}`}>
+          <img src={sources[sourceIndex]} alt="订单原照" />
+          <OrderImageActions label="订单原照" download={item.sourceDownloads?.[sourceIndex] ?? null} onView={() => setPreview({ url: sources[sourceIndex], name: '订单原照' })} />
+        </div> : <p>暂无原照</p>}
       </figure>
       <figure>
         <figcaption>独立效果图</figcaption>
-        {item.effectUrl ? <a href={item.effectUrl} target="_blank" rel="noreferrer" aria-label="查看完整效果图"><img src={item.effectUrl} alt="独立效果图" /></a> : <p>尚无效果图</p>}
+        {item.effectUrl ? <div className={`group relative ${styles.imageFrame}`}>
+          <img src={item.effectUrl} alt="独立效果图" />
+          <OrderImageActions label="独立效果图" download={item.effectDownload ?? null} onView={() => setPreview({ url: item.effectUrl!, name: '独立效果图' })} />
+        </div> : <p>尚无效果图</p>}
       </figure>
     </div>
     {sources.length > 1 && <div className={styles.sourceTabs} aria-label="切换原照">{sources.map((url,i) => <button type="button" key={url} aria-pressed={sourceIndex === i} onClick={()=>setSourceIndex(i)}>原照 {i+1}</button>)}</div>}
     <section className={styles.files} aria-label="文件核验">
       <div className={styles.filesHead}><h3>文件核验</h3><div>
-        {item.comparisonUrl && <a href={item.comparisonUrl} target="_blank" rel="noreferrer">内部对比图 ↗</a>}
+        {item.comparisonUrl && <button type="button" className={styles.comparisonLink} onClick={() => setPreview({ url: item.comparisonUrl!, name: '内部对比图' })}>内部对比图</button>}
         {item.psdUrl && <a href={item.psdUrl} download>下载完整 PSD</a>}
       </div></div>
       {item.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={item.version}/>}
       <details className={styles.checkDetails}><summary>文件核验详情</summary><FileChecks value={item.checks}/></details>
     </section>
+    {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
     <ArtworkRevisionHistory entries={item.reviewHistory ?? []}/>
     {isActionable(item) && <div className={styles.actions}>
-      {item.status === 'review' && <button className={styles.primary} type="button" disabled={disabled || !item.effectUrl || !item.psdUrl || mode !== null} onClick={()=>void submit(item,'approve')}>通过并交付 V{item.version}</button>}
+      {item.status === 'review' && <button className={styles.primary} type="button" disabled={disabled || !item.effectUrl || !item.psdUrl || mode !== null} onClick={()=>void submit(item,'approve')}>通过并交付</button>}
       <button type="button" disabled={disabled} aria-expanded={mode === 'revise'} onClick={()=>setMode(mode === 'revise' ? null : 'revise')}>{mode === 'revise' ? '收起工单' : '退回修改'}</button>
       {item.status === 'intervention' && <button type="button" disabled={disabled || mode !== null} onClick={()=>void submit(item,'retry')}>直接重试</button>}
       <button type="button" disabled={disabled} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>手工替换文件</button>

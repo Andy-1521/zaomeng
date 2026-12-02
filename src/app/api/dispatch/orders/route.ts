@@ -23,14 +23,21 @@ async function buyerNames(orders: {userId: string}[], admin: boolean, preview = 
 }
 
 async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
-  const links = new Map<string, { id: string; status: string }>();
+  const links = new Map<string, { id: string; status: string; isRevision: boolean }>();
   if (adminHall && orders.length) {
     const pool = await getMysqlPool();
     const [jobs] = await pool.query<RowDataPacket[]>(
-      "SELECT order_id, id, status FROM dispatch_automation_jobs WHERE order_id IN (?) AND status IN ('review','failed')",
+      `SELECT order_id, id, status,
+        (revision_note <> '' OR COALESCE(JSON_LENGTH(revision_attachments),0) > 0 OR EXISTS
+         (SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id = j.id)) AS is_revision
+       FROM dispatch_automation_jobs j WHERE order_id IN (?) AND status IN ('review','failed','queued','processing')`,
       [orders.map(order => order.id)],
     );
-    for (const job of jobs) links.set(job.order_id, { id: job.id, status: job.status });
+    for (const job of jobs) {
+      const isRevision = Number(job.is_revision) === 1;
+      if (isRevision || job.status === "review" || job.status === "failed")
+        links.set(job.order_id, { id: job.id, status: job.status, isRevision });
+    }
   }
   return links;
 }

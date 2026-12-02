@@ -7,3 +7,6 @@
 
 .preview :is(button, a):focus-visible { outline: 2px solid #c8b4ec; outline-offset: 2px; }
 .preview button { cursor: pointer; }
+.zoomViewport { width: min(1120px, calc(100vw - 32px)); height: min(78dvh, 800px); overflow: auto; overscroll-behavior: contain; align-content: safe center; background: #111118; }
+.zoomImage { display: block; margin: 0 auto; max-width: none; object-fit: contain; }
+.previewHeader button:disabled { opacity: .4; }

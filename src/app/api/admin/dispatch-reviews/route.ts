@@ -2,13 +2,23 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
-import { getAliyunOSSDownloadUrl, getAliyunOSSUrl, refreshAliyunOSSUrlFromUrl } from "@/lib/aliyunOSS";
+import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, refreshAliyunOSSUrlFromUrl } from "@/lib/aliyunOSS";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
 import { MAX_DISPATCH_REVISION_ATTACHMENTS } from "@/lib/dispatchRevision";
-import { signReviewScreenshot, uploadReviewFile, ReviewInputError } from "@/lib/dispatchReviewFiles";
+import { signReviewScreenshot, uploadReviewFile, validReviewKey, ReviewInputError } from "@/lib/dispatchReviewFiles";
 
 const pin = z.object({ jobId: z.uuid(), version: z.number().int().min(0) });
 const decision = pin.extend({ action: z.enum(["approve", "revise", "retry"]), note: z.string().trim().max(2000).optional() });
+function imageFileName(label: string, key: string) {
+  const suffix = /\.(png|jpe?g|webp|avif)$/i.exec(key)?.[1]?.toLowerCase();
+  return suffix ? label + "." + suffix : label;
+}
+
+async function reviewImageDownload(key: string, label: string) {
+  const name = imageFileName(label, key);
+  return { url: await getAliyunOSSDownloadUrl(key, name, 1800), name };
+}
+
 export async function GET(request: NextRequest) {
   try {
     const actor = await getDispatchActor(request);
@@ -18,17 +28,28 @@ export async function GET(request: NextRequest) {
     const rows = id === null ? await dispatchAutomation.list() : targeted ? [targeted] : [];
     const history = await dispatchAutomation.reviewHistory(rows.map(row => row.jobId));
     const items = await Promise.all(rows.map(async row => {
-      const [sourceImageUrl, sourceImageUrls, effectUrl, psdUrl, comparisonUrl] = await Promise.all([
-        refreshAliyunOSSUrlFromUrl(row.sourceImageUrl, 1800),
-        Promise.all((row.sourceImageUrls || []).map(url => refreshAliyunOSSUrlFromUrl(url, 1800))),
-        row.effectKey && getAliyunOSSUrl(row.effectKey, 1800),
+      const sources = [...new Set([row.sourceImageUrl, ...row.sourceImageUrls].filter(Boolean))];
+      const effectKey = row.effectKey && validReviewKey(row.jobId, "effect", row.effectKey) ? row.effectKey : null;
+      const [sourceImages, effectUrl, effectDownload, psdUrl, comparisonUrl] = await Promise.all([
+        Promise.all(sources.map(async (source, index) => {
+          const key = getAliyunOSSKeyFromUrl(source);
+          const label = row.title + "-原照" + (index + 1);
+          const localAsset = /^\/assets\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp)$/i.test(source);
+          const download = key ? await reviewImageDownload(key, label)
+            : localAsset ? { url: source, name: imageFileName(label, source) } : null;
+          return { url: await refreshAliyunOSSUrlFromUrl(source, 1800), download };
+        })),
+        effectKey && getAliyunOSSUrl(effectKey, 1800),
+        effectKey && reviewImageDownload(effectKey, row.title + "-效果图"),
         row.psdKey && getAliyunOSSDownloadUrl(row.psdKey, row.title + ".psd", 1800),
         row.comparisonKey && getAliyunOSSUrl(row.comparisonKey, 1800),
       ]);
+      const sourceImageUrls = sourceImages.map(image => image.url);
       const reviewHistory = await Promise.all((history.get(row.jobId) || []).map(async message => ({
         ...message, attachments: await Promise.all(message.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
-      return { reviewHistory, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, title: row.title, sourceImageUrl, sourceImageUrls,
+      return { reviewHistory, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
+        sourceDownloads: sourceImages.map(image => image.download), effectDownload,
         effectUrl, psdUrl, comparisonUrl, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, revisionNote: row.revisionNote, updatedAt: row.updatedAt };

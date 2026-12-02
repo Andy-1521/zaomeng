@@ -16,7 +16,8 @@ async function createFixtures(context, page) {
     { jobId: 'a', orderId: 'order-a', orderNumber: 'K2801', title: '足球小新手机壳', status: 'review' },
     { jobId: 'b', orderId: 'order-b', orderNumber: 'K2802', title: '银色彩绘', status: 'intervention', reason: '图层文件读取失败' },
   ].map(row => ({
-    version: 1, sourceImageUrl: '/fixture/source.jpg', material: '透明壳', reviewHistory: [],
+    version: 1, sourceImageUrl: '/fixture/source.jpg', comparisonUrl: '/fixture/comparison.jpg',
+    sourceDownloads:[{url:'/assets/phone-case-demo.jpg',name:'原照.jpg'}], effectDownload:{url:'/assets/phone-case-demo.jpg',name:'效果图.jpg'}, material: '透明壳', reviewHistory: [],
     notes: '保留漫画分格和底部英文字样。', deadline: new Date(Date.now() + 3600000).toISOString(),
     effectUrl: row.status === 'review' ? '/fixture/effect.jpg' : null,
     psdUrl: row.status === 'review' ? '/fixture/design.psd' : null,
@@ -38,8 +39,9 @@ async function createFixtures(context, page) {
         id: item.orderId, title: item.title, orderNumber: item.orderNumber, buyerName: '测试用户',
         userId: 'buyer', designerName: '彩绘制作端', material: item.material, deliveryHours: 24,
         createdAt: new Date().toISOString(), status: item.status === 'delivered' ? 'delivered' : 'in_progress',
-        sourceImageUrl: item.sourceImageUrl, artworkReview: ['review','intervention'].includes(item.status)
-          ? { id: item.jobId, status: item.status === 'review' ? 'review' : 'failed' } : undefined,
+        sourceImageUrl: item.sourceImageUrl, artworkReview: item.status === 'delivered' ? undefined : {
+          id: item.jobId, status: item.status === 'intervention' ? 'failed' : item.status, isRevision: !!item.reviewHistory.length,
+        },
       }));
       return route.fulfill({ json: { success: true, data, hasMore: false, serverTime: new Date().toISOString() } });
     }
@@ -118,13 +120,46 @@ try {
     await expect.poll(() => panel.locator('figure img').evaluateAll(images => images.length === 2 && images.every(image => image.complete && image.naturalWidth > 0))).toBeTruthy();
     assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await page.screenshot({ path: output + '/review-' + width + '.png' });
+    const labels = [['订单原照','原照.jpg'], ['独立效果图','效果图.jpg']];
+    for (const [label,name] of labels) {
+      const preview = panel.getByRole('button',{name:'查看'+label,exact:true});
+      const download = panel.getByRole('link',{name:'下载'+label,exact:true});
+      await preview.focus();
+      await expect(preview).toBeFocused();
+      const group = panel.getByRole('group',{name:label+'操作'});
+      await expect(group).toHaveCSS('opacity','1');
+      const box = await group.boundingBox();
+      const picture = await panel.getByRole('img',{name:label,exact:true}).boundingBox();
+      assert.ok(Math.abs(box.x + box.width / 2 - picture.x - picture.width / 2) < 2);
+      assert.ok(Math.abs(box.y + box.height / 2 - picture.y - picture.height / 2) < 2);
+      await page.keyboard.press('Enter');
+      const viewer = page.getByRole('dialog',{name:label+'预览',exact:true});
+      await expect(viewer).toBeVisible();
+      await viewer.getByRole('button',{name:'关闭截图预览'}).click();
+      const [file] = await Promise.all([page.waitForEvent('download'),download.click()]);
+      assert.equal(file.suggestedFilename(),name);
+      assert.deepEqual(await readFile(await file.path()),await readFile(photo));
+    }
+    await panel.getByRole('button',{name:'内部对比图',exact:true}).click();
+    const comparison = page.getByRole('dialog',{name:'内部对比图预览'});
+    const comparisonImage = comparison.getByRole('img',{name:'内部对比图'});
+    await expect.poll(() => comparisonImage.evaluate(image => image.complete && image.naturalWidth>0)).toBeTruthy();
+    const fitted = await comparisonImage.boundingBox();
+    await comparison.getByRole('button',{name:'放大', exact:true}).click();
+    await expect.poll(async () => (await comparisonImage.boundingBox()).width).toBeGreaterThan(fitted.width * 1.4);
+    await comparison.getByRole('button',{name:'适应窗口'}).click();
+    await expect(comparison.getByRole('button',{name:'缩小',exact:true})).toBeDisabled();
+    assert.equal(context.pages().length,1);
+    await page.keyboard.press('Escape');
+    await expect(comparison).toHaveCount(0);
+    await expect(panel).toBeVisible();
 
     await panel.getByRole('button', { name: '查看 PSD 图层' }).click();
     const layers = panel.getByRole('group', { name: '选择 PSD 图层' });
     const layer = layers.getByRole('button', { name: /底色/ });
     await layer.click();
     await expect(layer).toHaveAttribute('aria-pressed','true');
-    await expect(panel.getByRole('img', { name: '底色预览图' })).toHaveAttribute('src', /[?&]layer=2&/);
+    await expect(panel.getByRole('img', { name: '底色预览图' })).toHaveAttribute('src', /[?&]layer=2(?:&|$)/);
     await panel.getByRole('button', { name: '关闭审稿' }).click();
     await expect(panel).toHaveCount(0);
     await expect(page).toHaveURL(new URL(orderQuery, origin).href);
@@ -150,12 +185,12 @@ try {
     await expect(page).toHaveURL(new URL('/dispatch?view=hall&panel=reviews&job=a', origin).href);
     await panel.getByText('文件核验详情', { exact: true }).click();
     await expect(panel.getByText(/边缘清晰/)).toBeVisible();
-    const approve = panel.getByRole('button', { name: '通过并交付 V1' });
+    const approve = panel.getByRole('button', { name: '通过并交付', exact:true });
     await approve.click();
     await expect(panel.getByRole('alert')).toContainText('版本');
     await expect(approve).toBeDisabled();
     await panel.getByRole('button', { name: '重新加载' }).click();
-    await expect(panel.getByRole('button', { name: '通过并交付 V2' })).toBeEnabled();
+    await expect(panel.getByRole('button', { name: '通过并交付', exact:true })).toBeEnabled();
     await panel.getByRole('button', { name: '退回修改' }).click();
     const ticket = panel.getByRole('form', { name: '退回修改工单' });
     await ticket.getByLabel('修改要求').fill('恢复足球轮廓');
@@ -172,8 +207,22 @@ try {
     await expect(history.getByText('恢复足球轮廓')).toBeVisible();
     await expect(history.getByRole('img', { name: /标注.webp/ })).toHaveCount(1);
     assert.deepEqual(sent.at(-1), { action:'revise', jobId:'a', version:2, note:'恢复足球轮廓', files:['phone-case-demo-标注.webp'] });
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'等待返修',exact:true})).toBeVisible();
+    item.status = 'processing';
+    await page.reload();
+    await page.getByRole('button',{name:'正在返修',exact:true}).click();
+    Object.assign(item, { status: 'intervention', reason: '返修生成出错' });
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await page.getByRole('button',{name:'返修异常',exact:true}).click();
+    await expect(panel.getByText('返修异常',{exact:true})).toBeVisible();
     Object.assign(item, { status: 'review', version: 4 });
-    await expect(panel.getByRole('button', { name: '通过并交付 V4' })).toBeVisible({ timeout: 12000 });
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await open.click();
+    await expect(panel.getByRole('button', { name: '通过并交付', exact:true })).toBeEnabled();
     await expect(history.getByText('退回 V2')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
@@ -188,7 +237,7 @@ try {
     await panel.getByLabel('效果图文件').setInputFiles({ name:'effect.jpg', mimeType:'image/jpeg', buffer:await readFile(photo) });
     await panel.getByLabel('PSD 文件').setInputFiles({ name:'source.psd', mimeType:'application/octet-stream', buffer:Buffer.from('8BPS') });
     await panel.getByRole('button', { name:'保存为新版本' }).click();
-    await panel.getByRole('button', { name:'通过并交付 V2' }).click();
+    await panel.getByRole('button', { name:'通过并交付', exact:true }).click();
     await expect(panel.getByRole('status')).toContainText('稿件已交付');
     assert.equal(sent.at(-1).action, 'approve');
     Object.assign(failed, { status: 'intervention', reason: '图片加载失败' });

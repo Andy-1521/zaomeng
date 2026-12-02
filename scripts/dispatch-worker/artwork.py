@@ -99,7 +99,7 @@ class Models:
             raise Manual("图像服务未返回可读取的生成结果，请重新出稿") from exc
 
 
-PLAN = """你是印前设计师。识别该款所有印刷区域和模板位置。参考图带编号，订单实拍是图案的唯一来源。标准材质模板是供画师参考画布规格和分层的示例；示例花色与实拍不同是预期的。实拍只显示一只常规满版壳背且工艺未要求镂空时，可取壳背四角做一个满版印刷区，box 为 [0,0,1000,1000]。首稿无上一版属于正常情况。模板原有示例图案绝不印入新稿。结合材质、备注、标注及上一版，判断能否拆成互不重叠的矩形印刷分区。适合近纯色可分离底色或有明确全镂空底的绘图。半透墨、复杂异形刀模、需人工核白墨、文字不清、目标不确定或无法匹配模板时返回 {"manual":"具体需要人员处理的内容"}。模板为空时允许做同比例审稿，指出机型待核。每个分区包含 source(原图编号从0开始)、quad(必须是8个整数的扁平列表 [左上x,左上y,左下x,左下y,右下x,右下y,右上x,右上y]，逐点定位倾斜的壳背，不得填写四值矩形)、box(模板内的左上右下四个0至1000整数)、background(该区实色印刷底色RGB；镂空时只可用饱和品红、纯绿、亮蓝中与主体不冲突的色键，不能以黑白灰作分色底)、name(简短中文印刷区名称)、detail(此区必须保留的具体要素、文字、位置及要改动的局部)。返回 {"panels":[...],"notes":"套版或遮挡说明","ratio":0.5}。ratio为完整校正后印刷画面宽/高。最多四区。每区一次建稿。另为每区给出 elements 数组：列出文字、挂件、烟花等周围有空隙且可独立编辑的图案，每一项 name 和 box。box 是本区校正后局部画面的千分比坐标，保留完整边缘及抗锯齿。与主体相连的部分由主体层保留。"""
+PLAN = """你是印前设计师。识别该款所有印刷区域和模板位置。参考图带编号，订单实拍是图案的唯一来源。标准材质模板是供画师参考画布规格和分层的示例；示例花色与实拍不同是预期的。实拍只显示一只常规满版壳背且工艺未要求镂空时，可取壳背四角做一个满版印刷区，box 为 [0,0,1000,1000]。首稿无上一版属于正常情况。模板原有示例图案绝不印入新稿。结合材质、备注、标注及上一版，判断能否拆成互不重叠的矩形印刷分区。适合近纯色可分离底色或有明确全镂空底的绘图。半透墨、复杂异形刀模、需人工核白墨、文字不清、目标不确定或无法匹配模板时返回 {"manual":"具体需要人员处理的内容"}。模板为空时允许做同比例审稿，指出机型待核。每个分区包含 source(原图编号从0开始)、quad(必须是8个整数的扁平列表 [左上x,左上y,左下x,左下y,右下x,右下y,右上x,右上y]，逐点定位倾斜的壳背，不得填写四值矩形)、box(模板内的左上右下四个0至1000整数)、background(该区实色印刷底色RGB；镂空时只可用饱和品红、纯绿、亮蓝中与主体不冲突的色键，不能以黑白灰作分色底)、name(简短中文印刷区名称)、detail(此区必须保留的具体要素、文字、位置及要改动的局部)。返回 {"panels":[...],"notes":"套版或遮挡说明","ratio":0.5}。ratio为完整校正后印刷画面宽/高。最多四区。panels 仅表示实物上互不重叠的印刷版面；同一壳背的边框、英文、人物等可编辑图层均属于同一 panel，切勿为不同图层重复创建满画布的 box。每区一次建稿。另为每区给出 elements 数组：列出文字、挂件、烟花等周围有空隙且可独立编辑的图案，每一项 name 和 box。box 是本区校正后局部画面的千分比坐标，保留完整边缘及抗锯齿。与主体相连的部分由主体层保留。"""
 REVIEW = """进行独立彩绘审稿。逐项比对原照、用户标注、模板、反馈、上一版、校正分区参考及新版 Photoshop 重开效果图。确认数量、方向、图形、字形、边沿、孔位、镂空和可见色；检查模板示例、手机硬件、相机、手指和反光残留，检查返修范围与保持项。对照中明显有错、无法判别或没有覆盖所有可见区域即返回 {"pass":false,"summary":"具体应修项"}，通过机器初审才返回 {"pass":true,"summary":"按本款描述核对结果和仍需管理员确认的细节"}。"""
 
 
@@ -122,6 +122,7 @@ def panels_from(data, sources, canvas):
     if not isinstance(panels,list) or not 1 <= len(panels) <= 4:
         raise Manual("请人工检查分区数量与模板对应关系")
     used = []
+    validated = []
     for p in panels:
         index = p.get("source")
         if type(index) is not int or not 0 <= index < len(sources):
@@ -142,7 +143,6 @@ def panels_from(data, sources, canvas):
             raise Manual("模板分区过小或重叠，请人工检查孔位与版面")
         used.append(box)
         coords = tuple(v*photo.size[i%2]/1000 for i,v in enumerate(quad))
-        crop = photo.transform((c-a,d-b),Image.Transform.QUAD,coords,Image.Resampling.BICUBIC)
         regions = []
         for r in p.get("elements",[]):
             if len(regions)>=10:
@@ -151,7 +151,11 @@ def panels_from(data, sources, canvas):
             if l>=h or t>=v:
                 raise Manual("独立图案图层坐标错误，请核对分区")
             regions.append((bounded_text(r.get("name"),32),(l,t,h,v)))
-        yield crop,box,numbers(p["background"],3,255),bounded_text(p.get("name"),32),bounded_text(p.get("detail"),1100),regions
+        validated.append((photo,coords,box,numbers(p["background"],3,255),bounded_text(p.get("name"),32),bounded_text(p.get("detail"),1100),regions))
+    # Validate every panel before the first paid edit, even when a later panel overlaps.
+    for photo,coords,box,color,name,detail,regions in validated:
+        crop = photo.transform((box[2]-box[0],box[3]-box[1]),Image.Transform.QUAD,coords,Image.Resampling.BICUBIC)
+        yield crop,box,color,name,detail,regions
 
 
 def generation_size(w,h):
@@ -338,6 +342,16 @@ def produce(work, sources, attachments, template, previous, brief, lease, models
         if not isinstance(ratio,(int,float)) or not math.isfinite(ratio) or not .15<=ratio<=6:
             raise Manual("缺少模板且无法确认印刷版面比例，请补充机型或模板")
         size = (round(2048*min(ratio,1)),round(2048*min(1/ratio,1)))
+    def overlaps(layout):
+        boxes = [p.get("box") for p in layout.get("panels", []) if isinstance(p, dict)]
+        if not all(isinstance(box, list) and len(box)==4 and all(type(x) is int for x in box) for box in boxes):
+            return False
+        return any(max(a,x)<min(c,r) and max(b,y)<min(d,s)
+                   for i,(a,b,c,d) in enumerate(boxes) for x,y,r,s in boxes[:i])
+    if overlaps(plan):
+        lease()
+        plan = models.vision(PLAN + " 上次的版面坐标相互重叠。请重新辨别实物版面与 PSD 图层，同一壳背只建一个满版 panel，其边框和英文拆分为该 panel 内的 elements。", brief, labeled)
+        (work/"plan.json").write_text(json.dumps(plan,ensure_ascii=False,indent=2))
     if previous_effect and previous_effect.size!=size:
         raise Manual("返修模板尺寸与上一版不同，请先人工核对刀模")
     hollow = brief.get("hollow") is True

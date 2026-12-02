@@ -12,6 +12,7 @@ import { quoteDiamonds, dispatchPrice, formatDiamonds } from "@/lib/diamondWalle
 import DispatchImageField, { DispatchThumbnails } from "@/components/DispatchImageField";
 import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_SOURCE_BYTES, MAX_DISPATCH_ATTACHMENT_BYTES, DISPATCH_SOURCE_FOLDER, DISPATCH_ATTACHMENT_FOLDER } from "@/lib/dispatchPublishImages";
 import DiamondPaymentButton from "@/components/DiamondPaymentButton";
+import OrderImageActions from "@/components/OrderImageActions";
 import OrderNumber from "@/components/OrderNumber";
 import DispatchAfterSaleDialog from "@/components/DispatchAfterSaleDialog";
 import Navbar from "@/components/Navbar";
@@ -93,7 +94,7 @@ type DeliveryFile = { name: string; status: "uploading" | "ready" | "error"; val
 type DeliveryDraft = Partial<Record<DeliveryKind, DeliveryFile>>;
 
 type DispatchOrder = {
-  artworkReview?: { id: string; status: "review" | "failed" };
+  artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed"; isRevision?: boolean };
   hasAfterSale?: boolean;
   revisionCount?: number;
   revisionAwaitingReview?: boolean;
@@ -161,22 +162,19 @@ function DeliveryTimeBadge({ hours }: { hours: number }) {
   return <span className={`inline-flex items-center whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-semibold ${tier.color}`} title={`${hours} 小时内交付`}>{tier.name} · {hours} 小时</span>;
 }
 
+function reviewActionLabel(job: NonNullable<DispatchOrder["artworkReview"]>) {
+  if (job.status === "review") return "去审稿";
+  if (job.status === "failed") return job.isRevision ? "返修异常" : "处理制作异常";
+  return job.status === "queued" ? "等待返修" : "正在返修";
+}
+
 function OrderImage({ url, label, onView, onDownload }: {
   url: string; label: string; onView: (url: string, label: string) => void; onDownload: () => Promise<void>;
 }) {
-  const [busy, setBusy] = useState(false);
-  const buttonClass = "inline-flex min-h-10 min-w-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-2 text-xs font-medium text-white hover:bg-white/15 focus-visible:outline-cyan-300 sm:px-3";
   return <figure aria-label={label} className="min-w-0">
     <div className="group relative grid aspect-square max-h-[36vh] w-full place-items-center overflow-hidden rounded-xl border border-white/10 bg-black/25 sm:aspect-[4/3]">
       <Image src={url} alt={label} fill unoptimized sizes="(max-width: 640px) 75vw, 480px" className="object-contain" />
-      <div role="group" aria-label={label + "操作"} className="relative flex items-center rounded-full border border-white/20 bg-black/75 p-0.5 backdrop-blur-md transition-opacity [@media(hover:hover)]:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
-        <button type="button" title={"查看" + label} aria-label={"查看" + label} className={buttonClass} onClick={() => onView(url, label)}><Icon name="image" /><span className="hidden sm:inline">查看</span></button>
-        <span aria-hidden="true" className="h-4 w-px bg-white/25" />
-        <button type="button" disabled={busy} title={"下载" + label} aria-label={"下载" + label} className={buttonClass + " disabled:opacity-50"} onClick={async () => {
-          setBusy(true);
-          try { await onDownload(); } finally { setBusy(false); }
-        }}><Icon name="download" /><span className="hidden sm:inline">{busy ? "准备中" : "下载"}</span></button>
-      </div>
+      <OrderImageActions label={label} onView={() => onView(url, label)} onDownload={onDownload} />
     </div>
     <figcaption className="mt-1 px-1 text-[11px] text-white/65">{label}</figcaption>
   </figure>;
@@ -895,7 +893,7 @@ function DispatchPageContent() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<DeliveryTimeBadge hours={order.deliveryHours} /></div></div>
-                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} afterSale={order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />{isAdmin && order.artworkReview && <button type="button" aria-haspopup="dialog" onClick={() => setReviewJob(order.artworkReview!.id)} className="rounded-full border border-amber-300/25 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-400/20">{order.artworkReview.status === "review" ? "去审稿" : "处理制作异常"}</button>}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
+                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} afterSale={order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />{isAdmin && order.artworkReview && <button type="button" aria-haspopup="dialog" onClick={() => setReviewJob(order.artworkReview!.id)} className="rounded-full border border-amber-300/25 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-400/20">{reviewActionLabel(order.artworkReview)}</button>}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
                   <div className={`mt-1.5 flex min-w-0 flex-col items-start gap-0.5 text-[11px] ${order.status === "pending_assignment" && order.userId !== user.id ? "pr-[5.25rem]" : ""}`}><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">{isAdmin && <span className="mr-2">下单用户 · {order.buyerName || order.userId}</span>}发布于 {formatDate(order.createdAt)}</span></div>
                   {order.designerName ? <p className="mt-2 text-xs text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : null}

@@ -101,6 +101,13 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.deepEqual(first.reviewHistory.map((row: {version:number})=>row.version),[failed.version,initial.version]);
     assert.equal((await effect(req(buyer,undefined,"?version=0"),context)).status,404);
     assert.equal(first.status, "review");
+    const signedEffect = new URL(first.effectDownload.url);
+    assert.equal(signedEffect.pathname, "/" + effectKey);
+    assert.match(signedEffect.searchParams.get("response-content-disposition") || "", /^attachment;/);
+    assert.match(first.effectDownload.name, /效果图\.png$/);
+    assert.equal(first.sourceDownloads.length, 1);
+    assert.equal(new URL(first.sourceDownloads[0].url).pathname, "/test.png");
+    assert.match(new URL(first.sourceDownloads[0].url).searchParams.get("response-content-disposition") || "", /^attachment;/);
     assert.equal((await download(req(buyer, undefined, "?url=" + encodeURIComponent(first.effectUrl)))).status,400);
     const replace = new FormData();
     for (const [k,v] of Object.entries({action:"replace",version:String(first.version),jobId:job.jobId})) replace.set(k,v as string);
