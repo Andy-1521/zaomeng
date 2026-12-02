@@ -221,6 +221,7 @@ function MarketPageContent() {
   const imageSearchUrlRef = useRef("");
   const { user, isLoading, refreshUser } = useUser();
   const [activeTab, setActiveTab] = useState<MarketTab>("market");
+  const [mineStatus, setMineStatus] = useState<"all" | MarketItem["status"]>("all");
   const [keyword, setKeyword] = useState("");
   const [items, setItems] = useState<MarketItem[]>([]);
   const [selectedItem, setSelectedItem] = useState<MarketItem | null>(null);
@@ -276,11 +277,16 @@ function MarketPageContent() {
   }, [pendingCount, user?.id, user?.isAdmin]);
 
   const publicMarketLocked = !user?.id && activeTab === "market";
-  const visibleItems = useMemo(
-    () =>
-      publicMarketLocked ? items.slice(0, PUBLIC_MARKET_PREVIEW_LIMIT) : items,
-    [items, publicMarketLocked],
-  );
+  const mineMatches = useMemo(() => {
+    if (activeTab !== "mine") return [];
+    const query = keyword.trim().toLowerCase();
+    return query ? items.filter(item => [item.title, item.category, item.description, ...(item.tags ?? [])]
+      .some(text => text?.toLowerCase().includes(query))) : items;
+  }, [activeTab, items, keyword]);
+  const visibleItems = useMemo(() => {
+    if (activeTab === "mine") return mineStatus === "all" ? mineMatches : mineMatches.filter(item => item.status === mineStatus);
+    return publicMarketLocked ? items.slice(0, PUBLIC_MARKET_PREVIEW_LIMIT) : items;
+  }, [activeTab, mineStatus, mineMatches, publicMarketLocked, items]);
   const hasMorePublicItems =
     publicMarketLocked && items.length > visibleItems.length;
 
@@ -356,12 +362,15 @@ function MarketPageContent() {
     }
   }, [user?.isAdmin]);
 
+  const listingRequest = useRef(0);
+  const serverKeyword = activeTab === "mine" ? "" : keyword.trim();
   const loadItems = useCallback(async () => {
+    const request = ++listingRequest.current;
     setLoading(true);
     try {
       const mode = activeTab === "market" ? "approved" : activeTab;
       const params = new URLSearchParams({ mode });
-      if (keyword.trim()) params.set("keyword", keyword.trim());
+      if (serverKeyword) params.set("keyword", serverKeyword);
       const response = await fetch(
         `/api/market/listings?${params.toString()}`,
         { credentials: "include" },
@@ -373,17 +382,19 @@ function MarketPageContent() {
       if (!response.ok || !data.success || !Array.isArray(data.data)) {
         throw new Error(toUserFacingErrorMessage(data.message, "加载图市失败"));
       }
+      if (request !== listingRequest.current) return;
       setItems(data.data);
       if (activeTab === "pending") {
         setPendingCount(data.data.length);
       }
     } catch (error) {
+      if (request !== listingRequest.current) return;
       showToast(toUserFacingErrorFromUnknown(error, "加载图市失败"), "error");
       setItems([]);
     } finally {
-      setLoading(false);
+      if (request === listingRequest.current) setLoading(false);
     }
-  }, [activeTab, keyword]);
+  }, [activeTab, serverKeyword]);
 
   const resetImageSearchState = useCallback(() => {
     setImageSearchPreviewUrl((current) => {
@@ -1021,6 +1032,14 @@ function MarketPageContent() {
                   </label>
                 </div>
               </div>
+              {activeTab === "mine" && <div role="group" aria-label="上架状态筛选" className={styles.statusFilters}>
+                {(["all", "pending", "approved", "rejected", "delisted"] as const).map(status => {
+                  const count = status === "all" ? mineMatches.length : mineMatches.filter(item => item.status === status).length;
+                  return <button key={status} type="button" aria-pressed={mineStatus === status} onClick={() => setMineStatus(status)}>
+                    {status === "all" ? "全部" : MARKET_ITEM_STATUS_LABEL[status]}<span>{loading ? "…" : count}</span>
+                  </button>;
+                })}
+              </div>}
               {imageSearchActive ? (
                 <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[1.3rem] border border-cyan-300/14 bg-cyan-300/[0.055] px-3 py-3">
                   <div className="flex min-w-0 items-center gap-3">
@@ -1090,11 +1109,11 @@ function MarketPageContent() {
                     ),
                   )}
                 </div>
-              ) : items.length === 0 ? (
+              ) : visibleItems.length === 0 ? (
                 <div className="rounded-[2rem] border border-white/10 bg-white/[0.035] px-8 py-16 text-center">
-                  <p className="text-lg font-medium text-white/70">暂无素材</p>
+                  <p className="text-lg font-medium text-white/70">{activeTab === "mine" && (mineStatus !== "all" || keyword.trim()) ? "没有符合筛选条件的素材" : "暂无素材"}</p>
                   <p className="mt-2 text-sm text-white/40">
-                    可以从订单结果图点击“上架”提交到图市。
+                    {activeTab === "mine" && (mineStatus !== "all" || keyword.trim()) ? <button type="button" className="text-violet-200" onClick={() => { setMineStatus("all"); setKeyword(""); }}>清除筛选</button> : "可以从订单结果图点击“上架”提交到图市。"}
                   </p>
                 </div>
               ) : (

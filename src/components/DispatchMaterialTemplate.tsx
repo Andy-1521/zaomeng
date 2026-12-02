@@ -20,13 +20,12 @@ export default function DispatchMaterialTemplate({ material, value, orderId, all
   const button = "inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-medium transition-colors focus-visible:outline-violet-300";
   return <section aria-label="材质模板" className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-white/[.035] p-3">
     <div className="flex min-w-0 flex-[1_1_12rem] items-center gap-3">
-    {preview && <button type="button" aria-label="放大材质模板" onClick={() => onPreview(preview, material + " · " + preset.variant)}
+    {preview && <button type="button" aria-label="放大材质模板" onClick={() => onPreview(preview, preset.filename)}
       className="grid h-20 w-16 shrink-0 place-items-center overflow-hidden rounded-lg bg-white/90 focus-visible:outline-violet-300">
       <Image unoptimized src={preview} alt={material + "模板预览"} width={64} height={80} className="h-full w-full object-contain" /></button>}
     <div className="min-w-0 space-y-1.5">
       <h3 className="text-xs font-medium text-white/55">材质模板{uploaded ? " · 自行上传" : ""}</h3>
       {title && <p className="break-words text-sm font-semibold text-white/90 [overflow-wrap:anywhere]">{title}</p>}
-      {preset && <p className="text-xs text-white/55">{preset.variant.startsWith("分层参考") && !preset.archived ? "供画师参考图层结构" : preset.variant}</p>}
     </div>
     </div>
     <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">

@@ -17,6 +17,11 @@
 .browse { scroll-margin-top: 70px; }
 .toolbar { position: sticky; top: 56px; z-index: 30; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px 0; margin: 7px 0 8px; background: #0b111af7; border-bottom: 1px solid #272e39; }
 .tabs, .tools { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.statusFilters { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 12px; }
+.statusFilters button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; border: 1px solid transparent; border-radius: 7px; color: #abb4c4; font-size: 12px; cursor: pointer; }
+.statusFilters button:hover { background: #1a212c; color: #f3f3fa; }
+.statusFilters button[aria-pressed=true] { background: #252532; border-color: #494353; color: #e2d7ff; }
+.statusFilters span { font-variant-numeric: tabular-nums; opacity: .8; }
 .tools { margin-left: auto; gap: 8px; }
 .tab { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 8px; font-size: 14px; color: #9da7b7; cursor: pointer; white-space: nowrap; }
 .tab:hover { background: #1a212c; color: #f3f3fa; }
