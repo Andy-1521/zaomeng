@@ -20,6 +20,7 @@ import httpx
 
 from PIL import Image, ImageOps
 
+from project_files import sync_archives, write_json
 from artwork import Manual, Models, keychain, produce
 
 MIB = 1024 * 1024
@@ -234,6 +235,14 @@ def run_job(site, job, root):
         for kind, name in (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg")):
             check_lease()
             keys[kind+"Key"] = site.upload(kind, work / name, ownership)
+        if os.environ.get("DISPATCH_CODEX_PROJECT"):
+            project_path = str(Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve())
+            origin = site.origin.geturl()
+            record = dict(job=job["jobId"], owner=origin+"/"+str(order["id"]), site=origin,
+                          project=project_path, title=order["title"], material=order.get("customMaterial") or order["material"],
+                          hollow=order.get("hollow"), date=str(order["createdAt"])[:10],
+                          effectKey=keys["effectKey"], psdKey=keys["psdKey"])
+            write_json(work/"project-archive.json",record)
         result = site.action("submit", **ownership, **keys, checks=checks, **({"briefVersion":brief_version} if brief_version is not None else {}))
         message = "有新要求，已转入续作" if result.get("status") == "queued" else "已提交审稿"
         print(f"{label} {message}", flush=True)
@@ -289,7 +298,14 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: STOP.set())
     with concurrent.futures.ThreadPoolExecutor(max_workers=capacity) as pool:
         active = set()
+        next_archive = 0
         while not STOP.is_set():
+            if os.environ.get("DISPATCH_CODEX_PROJECT") and time.monotonic() >= next_archive:
+                try:
+                    sync_archives(site,root,project)
+                except Exception as exc:
+                    print(f"项目文件归档待重试：{type(exc).__name__} {getattr(exc,'errno','')}",flush=True)
+                next_archive = time.monotonic() + 45
             active = {f for f in active if not f.done()}
             if len(active) < capacity:
                 try:

@@ -1,0 +1,128 @@
+"""Keep working versions and approved print files in the artwork project's own layout."""
+import ctypes
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+
+from PIL import Image
+
+
+def write_json(path, value):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+        json.dump(value, handle, ensure_ascii=False)
+    os.replace(handle.name, path)
+
+
+def style_name(value):
+    name = re.sub(r'[\x00-\x1f/:\\\\]', "_", value).strip(" .")[:65]
+    return name or "派单款式"
+
+
+def owned_folder(parent, name, owner):
+    parent.mkdir(parents=True, exist_ok=True)
+    suffix = hashlib.sha256(owner.encode()).hexdigest()[:10]
+    for candidate in (parent/name, parent/(name+"_"+suffix)):
+        if candidate.is_symlink():
+            continue
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            marker = candidate / ".造梦订单"
+            if not marker.is_symlink() and marker.is_file() and marker.read_text() == owner:
+                return candidate
+        else:
+            (candidate / ".造梦订单").write_text(owner)
+            return candidate
+    raise ValueError("款式目录已被其他工程占用")
+
+
+def archive_version(project, work, record):
+    visuals = project / "视觉设计"
+    name = style_name(record["title"])
+    style = style_name(name + "_" + record["material"])
+    owner = record["owner"]
+    date = datetime.date.fromisoformat(record["date"]).strftime("%Y%m%d")
+    folder = owned_folder(visuals/"outputs"/("造梦接单_"+date), name, owner)
+    version = folder / ("审稿_"+work.name)
+    if version.exists():
+        return version
+    temp = Path(tempfile.mkdtemp(dir=folder, prefix=".归档-"))
+    try:
+        for source, target in (("draft.psd",style+"_审稿分层.psd"),("effect.png","效果预览.png"),
+                               ("ink.png","透明印刷图.png"),("comparison.jpg","原照与审稿对比.jpg"),
+                               ("checks.json","文件核验.json")):
+            shutil.copyfile(work/source, temp/target)
+        if record.get("hollow"):
+            if (work/"white.png").is_file():
+                shutil.copyfile(work/"white.png",temp/"白墨参考_白印黑空.png")
+            with Image.open(work/"ink.png") as image:
+                image.convert("RGBA").getchannel("A").point(lambda a:255-a).save(temp/"镂空蒙版_白色露壳.png")
+        # Keep original inputs and the generation choices alongside this revision.
+        for path in (work/"design").iterdir():
+            if (re.fullmatch(r"(photo-\d+|attachment-\d+|annotation-\d+|generated-\d+)\.png|template\.(psd|tif)|order\.json", path.name)
+                    and path.is_file() and not path.is_symlink()):
+                shutil.copyfile(path,temp/path.name)
+        os.rename(temp,version)
+    finally:
+        if temp.exists():
+            shutil.rmtree(temp)
+    return version
+
+
+def publish_approved(project, work, record, delivery):
+    version = archive_version(project,work,record)
+    style = style_name(style_name(record["title"])+"_"+record["material"])
+    folder = owned_folder(project/"视觉设计"/"手机壳交付",style,record["owner"])
+    marker = folder/".交付版本"
+    if marker.exists() and int(marker.read_text()) >= delivery:
+        return
+    # Publish the entire selected set atomically, preserving the other files in this style.
+    temp = Path(tempfile.mkdtemp(dir=folder.parent,prefix=".交付-"))
+    try:
+        shutil.copytree(folder,temp,dirs_exist_ok=True,symlinks=True)
+        for name in (style+"_审稿分层.psd","效果预览.png","透明印刷图.png","白墨参考_白印黑空.png","镂空蒙版_白色露壳.png"):
+            (temp/name).unlink(missing_ok=True)
+            if (version/name).is_file():
+                shutil.copyfile(version/name,temp/name)
+        (temp/".交付版本").unlink(missing_ok=True)
+        (temp/".交付版本").write_text(str(delivery))
+        # macOS atomic directory exchange. A failed exchange leaves the previous set intact.
+        swap = ctypes.CDLL(None,use_errno=True).renamex_np
+        if swap(os.fsencode(temp),os.fsencode(folder),2) != 0:
+            number = ctypes.get_errno()
+            raise OSError(number,os.strerror(number))
+    finally:
+        shutil.rmtree(temp)
+
+
+def sync_archives(site, root, project):
+    pending = {}
+    for path in root.glob("*/project-archive.json"):
+        record = json.loads(path.read_text())
+        if record["site"] != site.origin.geturl() or record["project"] != str(project):
+            continue
+        if not record.get("archived"):
+            try:
+                archive_version(project,path.parent,record)
+            except (OSError, ValueError) as exc:
+                print(f"工程归档待重试 {path.parent.name} {type(exc).__name__}",flush=True)
+                continue
+            record["archived"] = True
+            write_json(path,record)
+        pending.setdefault(record["job"],[]).append((path,record))
+    ids = list(pending)
+    for offset in range(0,len(ids),100):
+        rows = site.action("archivedDeliveries", jobIds=ids[offset:offset+100])["deliveries"]
+        for row in rows:
+            for path,record in pending[row["jobId"]]:
+                if record["psdKey"] == row["psdKey"] and record["effectKey"] == row["effectKey"]:
+                    if record.get("published",-1) < row["deliveryVersion"]:
+                        publish_approved(project,path.parent,record,row["deliveryVersion"])
+                        record["published"] = row["deliveryVersion"]
+                        write_json(path,record)
+                    break

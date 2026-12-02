@@ -236,6 +236,14 @@ class DispatchAutomation {
       .where(inArray(drafts.jobId, jobIds)).orderBy(asc(drafts.version));
   }
 
+  async archivedDeliveries(jobIds: string[]) {
+    const db = await getDb();
+    return db.select({ jobId: jobs.id, deliveryVersion: approvals.deliveryVersion, psdKey: deliveries.sourceFileKey, effectKey: approvals.effectKey })
+      .from(approvals).innerJoin(jobs, eq(jobs.orderId, approvals.orderId))
+      .innerJoin(deliveries, and(eq(deliveries.orderId, approvals.orderId), eq(deliveries.version, approvals.deliveryVersion)))
+      .where(inArray(jobs.id, jobIds)).orderBy(desc(approvals.deliveryVersion));
+  }
+
   async approvedEffect(orderId: string, deliveryVersion: number) {
     const db = await getDb();
     const [row] = await db.select({ userId: orders.userId, effectKey: approvals.effectKey }).from(approvals)

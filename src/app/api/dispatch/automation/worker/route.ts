@@ -11,6 +11,7 @@ export const runtime = "nodejs";
 const identity = z.object({ jobId: z.uuid(), lease: z.string().min(16).max(256) });
 const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("claim"), slots: z.union([z.literal(1),z.literal(2)]).optional() }),
+  z.object({ action: z.literal("archivedDeliveries"), jobIds: z.array(z.uuid()).min(1).max(100) }),
   identity.extend({ action: z.literal("brief"), version:z.number().int() }),
   identity.extend({ action: z.literal("renew"), stage: z.enum(workerStages).optional() }),
   identity.extend({ action: z.literal("fail"), reason: z.string().trim().min(1).max(2000) }),
@@ -29,6 +30,9 @@ export async function POST(request: NextRequest) {
       return reviewJson({ key: await uploadReviewFile(jobId, kind, data.get("file")) });
     }
     const input = schema.parse(await request.json());
+    if (input.action === "archivedDeliveries") {
+      return reviewJson({ deliveries: await dispatchAutomation.archivedDeliveries(input.jobIds) });
+    }
     if (input.action === "claim") {
       const job = await dispatchAutomation.claim(input.slots);
       if (!job) return reviewJson({ job: null });

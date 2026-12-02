@@ -52,6 +52,27 @@
     }
     try {
         var doc, initial = null, originals = {}, hideForInk = [];
+        if (spec.existing) {
+            doc = opened(spec.work + "/draft.psd");
+            png(doc, "effect.png");
+            indexLayers(doc, originals);
+            for (var j = 0; j < spec.hideForInk.length; j++) originals[spec.hideForInk[j]].visible = false;
+            png(doc, "ink.png");
+            if (spec.hollow) {
+                var whiteSource = doc.channels.getByName(spec.whiteChannel);
+                doc.activeChannels = [whiteSource];
+                doc.selection.selectAll();
+                doc.selection.copy();
+                var plate = app.documents.add(doc.width, doc.height, doc.resolution, "White ink", NewDocumentMode.GRAYSCALE);
+                owned.push(plate);
+                plate.paste();
+                plate.saveAs(File(spec.work + "/white.png"), new PNGSaveOptions(), true, Extension.LOWERCASE);
+                plate.close(SaveOptions.DONOTSAVECHANGES);
+                app.activeDocument = doc;
+            }
+            log("ps-ok", String(doc.resolution));
+            return;
+        }
         if (spec.template) {
             // This path is a task-local input copy. Save the artwork to a separate PSD.
             doc = opened(spec.template);
