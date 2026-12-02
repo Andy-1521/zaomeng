@@ -23,11 +23,11 @@ async function buyerNames(orders: {userId: string}[], admin: boolean, preview = 
 }
 
 async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
-  const links = new Map<string, { id: string; status: string; isRevision: boolean; round: number | null; connectionWarning: string | null }>();
+  const links = new Map<string, { id: string; status: string; isRevision: boolean; round: number | null; stage: string | null; connectionWarning: string | null }>();
   if (adminHall && orders.length) {
     const pool = await getMysqlPool();
     const [jobs] = await pool.query<RowDataPacket[]>(
-      `SELECT order_id, id, status, revision_round, production_mode,
+      `SELECT order_id, id, status, revision_round, production_mode, worker_stage,
         CASE WHEN status='processing' AND production_mode='automation' THEN
           CASE WHEN updated_at <= UTC_TIMESTAMP(3) - INTERVAL 90 SECOND THEN '画师联系中断'
                WHEN worker_stage='reconnecting' THEN 'Codex 正在重连' END END AS connection_warning,
@@ -39,7 +39,7 @@ async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
     for (const job of jobs) {
       const isRevision = Number(job.is_revision) === 1;
       if (job.production_mode === "automation" || isRevision || job.status === "review" || job.status === "failed" || job.status === "approved")
-        links.set(job.order_id, { id: job.id, status: job.status, isRevision, round: job.revision_round ?? null, connectionWarning: job.connection_warning ?? null });
+        links.set(job.order_id, { id: job.id, status: job.status, isRevision, stage: job.status === "processing" && job.production_mode === "automation" ? job.worker_stage : null, round: job.revision_round ?? null, connectionWarning: job.connection_warning ?? null });
     }
   }
   return links;

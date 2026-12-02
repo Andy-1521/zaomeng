@@ -88,11 +88,12 @@ function FileChecks({value}: {value?: ArtworkReview['checks']}) {
   if (typeof value.bitDepth === 'number') records.push(['位深', value.bitDepth + ' 位']);
   if (typeof value.photoshopReopened === 'boolean') records.push(['Photoshop 复检', value.photoshopReopened ? '已重新打开' : '待核对']);
   if (typeof value.hollow === 'boolean') records.push(['镂空要求', value.hollow ? '镂空' : '实底']);
+  if (value.resumedRender === true) records.push(['返修续作', '沿用上次分层文件，从 Photoshop 制版恢复']);
   if (typeof value.templateApplied === 'boolean') records.push(['套版', value.templateApplied ? (value.templateSha256 ? '基于订单模板制版' : '已匹配模板规格') : '未套版']);
   const layers = Array.isArray(value.layers) ? value.layers.filter((item): item is string => typeof item === 'string') : [];
   const layerCount = layers.length || (typeof value.layerCount === 'number' ? value.layerCount : 0);
   if (layerCount) records.push(['图层', layerCount + ' 层' + (layers.length ? ' · ' + layers.join(' / ') : '')]);
-  const formatted = new Set(['generation','requiresVisualAttention','visualPassed','width','height','ppi','colorMode','bitDepth','photoshopReopened','hollow','templateApplied']);
+  const formatted = new Set(['resumedRender','generation','requiresVisualAttention','visualPassed','width','height','ppi','colorMode','bitDepth','photoshopReopened','hollow','templateApplied']);
   if (layerCount && Array.isArray(value.layers) && layers.length === value.layers.length) formatted.add('layers');
   if (layerCount) formatted.add('layerCount');
   for (const [key, detail] of Object.entries(value)) {

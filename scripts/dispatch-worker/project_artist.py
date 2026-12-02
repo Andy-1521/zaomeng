@@ -1,4 +1,5 @@
 """Have Codex design an order with the live artwork project's guidance and a bounded Photoshop interface."""
+import filecmp
 import hashlib
 import json
 import os
@@ -240,6 +241,43 @@ def publish_to_design(source, directory, name):
     os.replace(tmp.name,directory/name)
 
 
+def recover_render(work, directory, files, brief):
+    # The worker names attempts with a job-specific prefix. Only reuse the latest
+    # failed Photoshop plan, after matching the order and every input byte.
+    prefix, sep, _ = work.name.partition("-")
+    if not sep or not re.fullmatch(r"[0-9a-f]{16}", prefix):
+        return None
+    others = [d for d in work.parent.glob(prefix + "-*") if d != work and d.is_dir() and not d.is_symlink()]
+    if not others:
+        return None
+    last = max(others, key=lambda d: d.stat().st_ctime_ns)
+    if not (last / "status.txt").is_file() or not any(last.glob("photoshop-*/ps-error.txt")):
+        return None
+    old = last / "design"
+    try:
+        if old.is_symlink() or (old / "order.json").is_symlink():
+            return None
+        if json.loads((old / "order.json").read_text()) != {"brief": brief, "inputs": files}:
+            return None
+        inputs = {name for values in files.values() for name in (values if isinstance(values,list) else [values])}
+        if any((old / name).is_symlink() or not filecmp.cmp(old/name, directory/name, shallow=False) for name in inputs):
+            return None
+        plan = json.loads(local_file(old, "action.json", 65536).read_text())
+        if plan["action"] != "render":
+            return None
+        names = [layer["file"] for group in plan["groups"] for layer in group["layers"]]
+        names += [g["base"] for g in plan["groups"] if g.get("base")]
+        names += [plan[k] for k in ("substrate","white") if plan.get(k)]
+        for name in set(names) - inputs:
+            source = local_file(old, name, 120*1024*1024)
+            if source.suffix != ".png":
+                return None
+            shutil.copyfile(source, directory/name)
+        return plan
+    except (OSError, ValueError, TypeError, KeyError, Manual):
+        return None
+
+
 def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None):
     project, cli = configuration()
     session_file = session_file or work / "thread-id"
@@ -273,11 +311,15 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     generations=[]
     stage="codex"
     state="请以当前目录的 order.json 和输入文件为准，重新核对项目当前流程、模板和本轮要求。此前会话里的文件路径属于历史轮次。"
+    recovered = recover_render(work, directory, files, brief)
+    first_turn = True
+    used_checkpoint = False
     for step in range(1,13):
         lease()
         (directory/"action.json").unlink(missing_ok=True)
         update = updates()
         if update:
+            recovered = None
             brief["revision"], images = update
             for path in images:
                 name=f"annotation-{len(files['annotation'])}.png"
@@ -289,9 +331,15 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             publish_to_design(refreshed,directory,"order.json")
             state += " 审核员有补充要求，请重新读取 order.json 及新增标注并落实修改，再核对返稿。"
         progress(stage)
-        prompt = instructions if step == 1 else f"继续本单，当前制作目录 {directory}。沿用本轮流程，写出下一步 action.json。"
-        invoke(cli,project,directory,prompt+"\n本轮进展："+state,work,step,lease,progress,stage,session_file)
-        action=json.loads(local_file(directory,"action.json",65536).read_text())
+        if recovered:
+            action = recovered
+            recovered = None
+            used_checkpoint = True
+        else:
+            prompt = instructions if first_turn else f"继续本单，当前制作目录 {directory}。沿用本轮流程，写出下一步 action.json。"
+            invoke(cli,project,directory,prompt+"\n本轮进展："+state,work,step,lease,progress,stage,session_file)
+            first_turn = False
+            action=json.loads(local_file(directory,"action.json",65536).read_text())
         kind=action["action"]
         if kind=="blocked":
             raise Manual(str(action["reason"])[:350])
@@ -317,7 +365,14 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             # Each attempt has a fresh directory so old success markers cannot hide a failed render.
             attempt=work/f"photoshop-{step}"
             attempt.mkdir()
-            ink,effect,checks=render(directory,attempt,action,template,bool(brief.get("hollow")),progress)
+            try:
+                ink,effect,checks=render(directory,attempt,action,template,bool(brief.get("hollow")),progress)
+            except Manual as error:
+                if not (used_checkpoint and first_turn):
+                    raise
+                stage = "layers"
+                state = f"已恢复上次分层文件，重试 Photoshop 时遇到：{error}。请核对现有文件，修正方案后重新制版。"
+                continue
             compare(attempt,raster(sources[0]),effect,ink,bool(brief.get("hollow")))
             for source,dest in (("effect.png","proof.png"),("ink.png","ink-proof.png"),("draft.psd","proof.psd")):
                 publish_to_design(attempt/source,directory,dest)
@@ -326,6 +381,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         elif kind=="finish" and checks and type(action.get("passed")) is bool and str(action.get("summary") or "").strip():
             for name in ("draft.psd","effect.png","comparison.jpg"):
                 shutil.copyfile(attempt/name,work/name)
+            if used_checkpoint:
+                checks["resumedRender"] = True
             checks.update(generation=generations,visualReview=str(action["summary"])[:650],visualPassed=action["passed"],
                           requiresVisualAttention=not action["passed"],hollow=bool(brief.get("hollow")),templateApplied=bool(template),
                           notes="Codex 彩绘提取项目制作 · Photoshop 重开核验")
