@@ -47,7 +47,7 @@ function readDismissed(storageKey: string): Set<string> {
 
 export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
   const { user } = useUser();
-  const { items, loaded, now, warning, refresh, markRead: persist } = useNotificationInbox();
+  const { items, loaded, now, warning, refresh, ignore, markRead: persist } = useNotificationInbox();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
   const [saving, setSaving] = useState(false);
@@ -154,7 +154,7 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
               const orderTitle = item.orderTitle;
               const title = orderTitle || item.title;
               const label = item.actionLabel || (item.chat ? '查看售后消息' : item.title);
-              return <article key={group.key} className="min-w-0 border-b border-white/[.07] py-1 last:border-b-0">
+              return <article key={group.key} className="flow-root min-w-0 border-b border-white/[.07] py-1 last:border-b-0">
                 <Link href={item.href} prefetch={false} onClick={() => openEvent(item)} className="block rounded-lg px-2 py-2 hover:bg-white/[.06] focus-visible:outline-cyan-300">
                   <span className="flex items-start justify-between gap-3 text-[11px] text-white/55">
                     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span>{item.pendingClaim ? '派单 · 待接单' : sourceLabel[item.kind]}</span><EventTime item={group.items[0]} />{group.section === 'action' && item.deadline && <span className={deadlineStage(item, now) ? 'text-rose-200' : 'text-white/60'}>{deadlineLabel(item, now)}</span>}{item.handled && <span className="text-white/50">已处理</span>}</span>
@@ -164,6 +164,14 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
                   {orderTitle || item.actionLabel ? <span className={'mt-0.5 block text-xs leading-5 ' + (item.actionable && !item.handled ? 'text-amber-200' : 'text-white/65')}>{label} ›</span> : null}
                   {(!orderTitle || item.chat || item.pendingClaim || item.kind === 'admin-artwork') && <span className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-white/55">{item.description}</span>}
                 </Link>
+                <button type="button" disabled={saving} aria-label={'忽略当前通知：' + title}
+                  className="float-right mx-2 rounded px-2 py-1 text-xs text-white/55 hover:bg-white/10 hover:text-white disabled:opacity-40"
+                  onClick={async () => {
+                    setSaving(true);
+                    try { await ignore(group.items.map(event => event.key)); }
+                    catch { showToast('忽略通知失败，请重试', 'error'); }
+                    finally { setSaving(false); }
+                  }}>忽略</button>
                 {unreadMessage && !item.chat && <Link href={unreadMessage.href} prefetch={false} onClick={() => openEvent(unreadMessage)} className="mx-2 mb-1 inline-flex items-center gap-1.5 rounded-md py-1 text-xs text-rose-200">
                   <span aria-hidden="true" className="size-1.5 rounded-full bg-rose-400" />工单新消息 · 打开对话 ›
                 </Link>}

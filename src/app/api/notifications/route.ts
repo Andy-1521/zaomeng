@@ -407,6 +407,10 @@ function withReceiptKey(item: NotificationItem) {
   return { ...item, key, versionKey };
 }
 
+function ignoredKey(key: string) {
+  return createHash("sha256").update("ignored:" + key).digest("hex");
+}
+
 // Receipt keys identify an observed version. A later status change remains unread.
 async function receipts(request: NextRequest, userId: string, keys: string[], mark: boolean) {
   if (!keys.length) return new Set<string>();
@@ -474,9 +478,9 @@ export async function GET(request: NextRequest) {
         ? actor.then(user => user ? deliverySignal(request, user) : undefined).catch(() => undefined) : undefined,
     ]);
     const { items, partial } = feed;
-    const read = await receipts(request, userId, items.flatMap(n => n.chat ? [n.versionKey, n.key] : [n.key]), false);
+    const read = await receipts(request, userId, items.flatMap(n => [n.key, n.versionKey, ignoredKey(n.key)]), false);
     const chatOnly = request.nextUrl.searchParams.get('scope') === 'dispatch-chat';
-    const messages = items.map(({ versionKey, ...item }) => ({ ...item, read: !!item.handled || read.has(item.key) || read.has(versionKey) }))
+    const messages = items.filter(item => !read.has(ignoredKey(item.key))).map(({ versionKey, ...item }) => ({ ...item, read: !!item.handled || read.has(item.key) || read.has(versionKey) }))
       .filter(item => !chatOnly || !item.read);
     return NextResponse.json({ success: true, data: { userId, deliverySignal: signal, items: messages, partial, totalCount: messages.length,
       actionableCount: messages.filter(n => n.actionable).length, unreadCount: messages.filter(n => !n.read).length } },
@@ -505,7 +509,7 @@ export async function PATCH(request: NextRequest) {
     const keys = rendered ? renderedChatKeys(items, body.orderId, body.messageIds)
       : items.filter(n => requested.has(n.key) || requested.has(n.versionKey)).map(n => n.key);
     if (partial && keys.length < requested.size) return NextResponse.json({ message: '请稍后重试' }, { status: 503 });
-    await receipts(request, userId, keys, true);
+    await receipts(request, userId, body.action === "ignore" && byKey && !rendered ? keys.map(ignoredKey) : keys, true);
     return NextResponse.json({ success: true, keys });
   } catch {
     return NextResponse.json({ message: '已读状态保存失败' }, { status: 503 });

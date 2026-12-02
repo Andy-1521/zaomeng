@@ -11,10 +11,11 @@ const changeEvents = ['marketPendingChanged', 'supportTicketsChanged', 'dispatch
 type Feed = {
   items: InboxItem[]; loaded: boolean; warning: string; now: number;
   refresh: () => void;
+  ignore: (keys: string[]) => Promise<void>;
   markRead: (ids: string[], orderId?: string) => Promise<void>;
 };
 const FeedContext = createContext<Feed>({ items: emptyItems, loaded: false, warning: '', now: 0,
-  refresh: () => {}, markRead: async () => {} });
+  refresh: () => {}, ignore: async () => {}, markRead: async () => {} });
 
 function NotificationProvider({ userId, children }: { userId?: string; children: ReactNode }) {
   const [items, setItems] = useState<InboxItem[]>(emptyItems);
@@ -23,6 +24,7 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
   const [now, setNow] = useState(Date.now);
   const refreshRef = useRef<() => void>(() => {});
   const refresh = useCallback(() => refreshRef.current(), []);
+  const ignored = useRef(new Set<string>());
   const receipts = useRef(new Set<string>());
   const notifier = useRef<BroadcastChannel | null>(null);
   const { refreshUser } = useUser();
@@ -51,7 +53,7 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
         if (disposed) return;
         if (data.userId !== userId) { setItems(emptyItems); void refreshUser(); return; }
         if (!Array.isArray(data.items)) throw new Error();
-        const incoming = (data.items as InboxItem[]).map(item => receipts.current.has(item.key) ? { ...item, read:true } : item);
+        const incoming = (data.items as InboxItem[]).filter(item => !ignored.current.has(item.key)).map(item => receipts.current.has(item.key) ? { ...item, read:true } : item);
         setItems(incoming);
         setWarning(data.partial ? '部分通知暂时无法加载' : '');
         if (!data.partial) {
@@ -119,7 +121,21 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
     }
   }, [userId]);
 
-  const feed = useMemo(() => ({ items, loaded, now, warning, refresh, markRead }), [items, loaded, now, warning, refresh, markRead]);
+  const ignore = useCallback(async (keys: string[]) => {
+    for (let offset = 0; offset < keys.length; offset += 200) {
+      const batch = keys.slice(offset, offset + 200);
+      const response = await fetch(endpoint, { method: 'PATCH', headers: { 'Content-Type':'application/json' },
+        body: JSON.stringify({ keys: batch, action: 'ignore' }) });
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (!Array.isArray(result.keys)) throw new Error();
+      for (const key of result.keys) ignored.current.add(key);
+      setItems(current => current.filter(item => !ignored.current.has(item.key)));
+      notifier.current?.postMessage('changed');
+      refresh();
+    }
+  }, [refresh]);
+  const feed = useMemo(() => ({ items, loaded, now, warning, refresh, markRead, ignore }), [items, loaded, now, warning, refresh, markRead, ignore]);
   return <FeedContext.Provider value={feed}>{children}</FeedContext.Provider>;
 }
 

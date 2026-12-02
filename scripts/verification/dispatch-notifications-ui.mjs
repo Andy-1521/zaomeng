@@ -33,6 +33,7 @@ try {
       if (pathname === '/api/notifications') {
         if (route.request().method() === 'PATCH') {
           const keys = route.request().postDataJSON().keys || [];
+          if (route.request().postDataJSON().action === 'ignore') active = active.filter(item => !keys.includes(item.key));
           for(const item of active) if(keys.includes(item.key)) item.read = true;
           return route.fulfill({json:{success:true,keys}});
         }
@@ -67,6 +68,9 @@ try {
     await expect(center.getByRole('button',{name:'需我处理 2'})).toBeVisible();
     await center.getByRole('button',{name:/^全部 3$/}).click();
     await expect(center.getByRole('region',{name:'最近动态'}).getByText(done.title)).toBeVisible();
+    await center.getByRole('button',{name:'忽略当前通知：' + done.title}).click();
+    await expect(center.getByRole('button',{name:'全部 2',exact:true})).toBeVisible();
+    await expect(center.getByText(done.title)).toHaveCount(0);
     await page.keyboard.press('Escape');
     const due = event('due','design-due','即将超时的制作单',{ read:true, deadline:new Date(Date.now()+10*60000).toISOString() });
     active = [due,...active];

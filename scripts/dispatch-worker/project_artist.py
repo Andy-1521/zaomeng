@@ -58,6 +58,8 @@ def codex_event(line):
     if not isinstance(detail, str):
         return None
     detail = detail.lower()
+    if "413" in detail and ("too large" in detail or "too big" in detail):
+        return "payload"
     if "reconnecting" in detail:
         return "reconnecting"
     if "timeout" in detail or "timed out" in detail:
@@ -65,6 +67,36 @@ def codex_event(line):
     if any(word in detail for word in ("connection reset", "connection refused", "stream disconnected", "error sending request", "failed to connect")):
         return "network"
     return None
+
+
+class ContextTooLarge(Manual):
+    pass
+
+
+def restore_artwork_inputs(work, directory, files):
+    prefix = work.name.partition("-")[0]
+    if not re.fullmatch(r"[0-9a-f]{16}", prefix):
+        return
+    sources = {n for entry in files.values() for n in (entry if isinstance(entry,list) else [entry])}
+    attempts = sorted(work.parent.glob(prefix+"-*"),key=lambda p:p.stat().st_mtime_ns,reverse=True)
+    for attempt in attempts:
+        old = attempt/"design"
+        if attempt == work or attempt.is_symlink() or old.is_symlink() or not (old/"order.json").is_file():
+            continue
+        if json.loads((old/"order.json").read_text()) != json.loads((directory/"order.json").read_text()):
+            continue
+        images = [f for f in old.glob("*.png") if f.name not in sources and not f.is_symlink() and f.is_file()]
+        if not images or any((old/n).is_symlink() or not (old/n).is_file() or not filecmp.cmp(old/n,directory/n,shallow=False) for n in sources):
+            continue
+        target = directory/"recovered"
+        if target.exists() or target.is_symlink():
+            return
+        target.mkdir(mode=0o700)
+        for f in images:
+            shutil.copyfile(f,target/f.name)
+        if (attempt/"status.txt").is_file():
+            (target/"last-review.txt").write_text((attempt/"status.txt").read_text()[:1200])
+        return
 
 
 def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, session_file):
@@ -150,6 +182,8 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, 
                     os.killpg(process.pid, signal.SIGKILL)
                     process.wait()
     if process.returncode:
+        if last_error == "payload":
+            raise ContextTooLarge("Codex 核稿请求过大（413），请从已保存的分层和回图续作")
         if last_error == "timeout":
             raise Manual("Codex 请求超时，制作已停止，请核对网络后重试")
         if last_error in ("network", "reconnecting"):
@@ -372,7 +406,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     (directory/"order.json").write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
     instructions = (f"使用本机彩绘提取项目的 .agents/skills/phone-case-print-extraction/references/订单制作入口.md。"
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。"
-                    "订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
+                    "优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请直接说明。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
     checks=None
     generations=[]
     stage="codex"
@@ -388,6 +422,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     recovered = recover_render(work, directory, files, brief, workflow, modified)
     first_turn = True
     used_checkpoint = False
+    restarted = False
     for step in itertools.count(1):
         lease()
         (directory/"action.json").unlink(missing_ok=True)
@@ -411,7 +446,18 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             used_checkpoint = True
         else:
             prompt = instructions if first_turn else f"继续本单，当前制作目录 {directory}。沿用本轮流程，写出下一步 action.json。"
-            invoke(cli,project,directory,prompt+"\n本轮进展："+state,work,step,lease,progress,stage,session_file)
+            try:
+                invoke(cli,project,directory,prompt+"\n本轮进展："+state,work,step,lease,progress,stage,session_file)
+            except ContextTooLarge:
+                if restarted or not session_file.exists():
+                    raise
+                lease()
+                restore_artwork_inputs(work,directory,files)
+                os.replace(session_file,work/"thread-before-413")
+                restarted = True
+                first_turn = True
+                state += " 上一会话因请求体过大中断。从本单现有工作文件、模板及最新要求接续，先检查已完成的图层，不要重复生图。"
+                continue
             first_turn = False
             action=json.loads(local_file(directory,"action.json",65536).read_text())
         kind=action["action"]
