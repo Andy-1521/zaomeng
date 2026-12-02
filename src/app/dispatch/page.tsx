@@ -28,7 +28,7 @@ import { getDispatchCardContentClassName, getDispatchCardDeliveryActionClassName
 type DispatchAttachment = { name: string; url: string; size: number };
 
 import DispatchMaterialTemplate from "@/components/DispatchMaterialTemplate";
-import { caseTemplates, dispatchMaterials, maxTemplateBytes, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import { standardMaterialTemplate, dispatchMaterials, maxTemplateBytes, type MaterialTemplate } from "@/lib/dispatchTemplates";
 
 function MaterialPicker({ value, customMaterial, onSelect, onCustomChange }: {
   value: string;
@@ -964,7 +964,7 @@ function DispatchPageContent() {
                     onCustomChange={(customMaterial) => setForm(current => ({ ...current, customMaterial }))}
                     onSelect={material => {
                       if (form.material === material) return;
-                      const preset = caseTemplates.find(item => item.material === material);
+                      const preset = standardMaterialTemplate(material);
                       setMaterialTemplate(preset ? { id: preset.id } : null);
                       setForm(current => ({ ...current, material, customMaterial: "" }));
                     }} /></fieldset>

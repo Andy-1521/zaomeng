@@ -1,5 +1,5 @@
 import Image from "next/image";
-import { caseTemplates, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import { caseTemplates, standardMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
 
 type Props = {
   material: string; value?: MaterialTemplate | null; orderId?: string; allowDownload?: boolean; busy?: boolean;
@@ -8,9 +8,9 @@ type Props = {
 };
 
 export default function DispatchMaterialTemplate({ material, value, orderId, allowDownload, busy, onSelect, onUpload, onPreview }: Props) {
-  const variants = caseTemplates.filter(item => item.material === material);
+  const standard = standardMaterialTemplate(material);
   const uploaded = value && "key" in value ? value : null;
-  const preset = value && "id" in value ? variants.find(item => item.id === value.id) : undefined;
+  const preset = value && "id" in value ? caseTemplates.find(item => item.material === material && item.id === value.id) : undefined;
   const title = uploaded?.name ?? preset?.filename;
   if (!material || (orderId && !title)) return null;
   const preview = preset && "/assets/case-templates/" + preset.id + ".jpg";
@@ -26,10 +26,7 @@ export default function DispatchMaterialTemplate({ material, value, orderId, all
     <div className="min-w-0 space-y-1.5">
       <h3 className="text-xs font-medium text-white/55">材质模板{uploaded ? " · 自行上传" : ""}</h3>
       {title && <p className="break-words text-sm font-semibold text-white/90 [overflow-wrap:anywhere]">{title}</p>}
-      {preset && (variants.length > 1 && onSelect ? <select aria-label="选择模板版本" disabled={busy} value={preset.id}
-        onChange={event => onSelect({ id: event.target.value })} className="max-w-full rounded border border-white/15 bg-[#171825] px-2 py-1 text-xs">
-        {variants.map(item => <option key={item.id} value={item.id}>{item.variant}</option>)}</select> :
-        <p className="text-xs text-white/55">{preset.variant}</p>)}
+      {preset && <p className="text-xs text-white/55">{preset.variant.startsWith("分层参考") && !preset.archived ? "供画师参考图层结构" : preset.variant}</p>}
     </div>
     </div>
     <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
@@ -42,8 +39,8 @@ export default function DispatchMaterialTemplate({ material, value, orderId, all
           <input aria-label="上传 PSD 模板" disabled={busy} type="file" accept=".psd" className="absolute inset-0 w-full cursor-pointer opacity-0"
             onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) onUpload(file); }} />
         </label>}
-        {uploaded && onSelect && <button type="button" className={button + " border-white/10 text-white/65 hover:bg-white/10"} disabled={busy} onClick={() => onSelect(variants[0] ? { id: variants[0].id } : null)}>
-          {variants.length ? "恢复默认模板" : "移除"}</button>}
+        {uploaded && onSelect && <button type="button" className={button + " border-white/10 text-white/65 hover:bg-white/10"} disabled={busy} onClick={() => onSelect(standard ? { id: standard.id } : null)}>
+          {standard ? "恢复默认模板" : "移除"}</button>}
     </div>
   </section>;
 }

@@ -2,21 +2,25 @@ import catalog from "./dispatchTemplateCatalog.json";
 
 export const caseTemplates = catalog.map(template => {
   const extension = template.file.slice(template.file.lastIndexOf("."));
-  const multiple = catalog.some(other => other.material === template.material && other.id !== template.id);
-  const suffix = multiple && template.variant !== "机型待核对" ? "-" + template.variant : "";
+  const suffix = template.archived ? "-" + template.variant : "";
   return { ...template, filename: template.material + "模板" + suffix + extension };
 });
-export const dispatchMaterials = [...new Set(catalog.map(item => item.material)), "自定义"];
+const standardTemplates = new Map(caseTemplates.filter(item => !item.archived).map(item => [item.material, item]));
+export const dispatchMaterials = [...standardTemplates.keys(), "自定义"];
+
+export function standardMaterialTemplate(material: string) {
+  return standardTemplates.get(material);
+}
 export type MaterialTemplate = { id: string } | { key: string; name: string };
 export const maxTemplateBytes = 120 * 1024 * 1024;
 
 export function normalizeMaterialTemplate(material: string, input: unknown, userId?: string): MaterialTemplate | null {
   if (input == null) {
-    const match = catalog.find(entry => entry.material === material);
+    const match = standardMaterialTemplate(material);
     return match ? { id: match.id } : null;
   }
   if (typeof input === "object") {
-    if ("id" in input && catalog.some(entry => entry.material === material && entry.id === input.id)) {
+    if ("id" in input && standardMaterialTemplate(material)?.id === input.id && typeof input.id === "string") {
       return { id: String(input.id) };
     }
     if ("key" in input && typeof input.key === "string" && userId && input.key.startsWith(`dispatch-templates/users/${userId}/`)

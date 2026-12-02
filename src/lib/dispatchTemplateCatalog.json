@@ -11,7 +11,8 @@
     "material": "磁吸翻盖皮套",
     "variant": "iPhone 16 Pro Max",
     "file": "磁吸翻盖皮套-IPHONE16PROMAX.tif",
-    "object": "df8e29e89a709fc91b78c9daaa5efab28dd412ceb622c6c59a00ecc7b4199288.tif"
+    "object": "df8e29e89a709fc91b78c9daaa5efab28dd412ceb622c6c59a00ecc7b4199288.tif",
+    "archived": true
   },
   {
     "id": "94ccb38f3c3e8e6f",
@@ -74,7 +75,8 @@
     "material": "大孔二合一镜面壳",
     "variant": "iPhone 16 Pro",
     "file": "大孔二合一镜面壳-苹果16PRO.tif",
-    "object": "654fbb7cd149ee1139a46c4dcdf4941a3efa708279045f42dc308b3ddcca234a.tif"
+    "object": "654fbb7cd149ee1139a46c4dcdf4941a3efa708279045f42dc308b3ddcca234a.tif",
+    "archived": true
   },
   {
     "id": "f8f801e89e0a5e42",
@@ -88,7 +90,8 @@
     "material": "电镀秒变壳",
     "variant": "iPhone 17 Pro Max",
     "file": "电镀秒变壳-苹果17PRO#MAX.tif",
-    "object": "0638afa4142f07c1d9881d82410e9fd72ca802929bc99a159a3563117ae0a965.tif"
+    "object": "0638afa4142f07c1d9881d82410e9fd72ca802929bc99a159a3563117ae0a965.tif",
+    "archived": true
   },
   {
     "id": "2d2f8c7ce845599c",
@@ -165,7 +168,8 @@
     "material": "菲林壳",
     "variant": "连续印刷参考",
     "file": "K1941涂鸦格纹(2).psd",
-    "object": "03e870ee147b9cd6e03291a59928313251e4c84e850d5d451815191d372e0491.psd"
+    "object": "03e870ee147b9cd6e03291a59928313251e4c84e850d5d451815191d372e0491.psd",
+    "archived": true
   },
   {
     "id": "a67e22dcde0e387f",
@@ -207,35 +211,40 @@
     "material": "液态硅胶壳",
     "variant": "分层参考 · 三只小猫_分层印花",
     "file": "三只小猫_分层印花.psd",
-    "object": "554cbc7031b050fea988a4847f22c3410ad4735c8d73398166dfecd123a5e536.psd"
+    "object": "554cbc7031b050fea988a4847f22c3410ad4735c8d73398166dfecd123a5e536.psd",
+    "archived": true
   },
   {
     "id": "b6403718340b4e36",
     "material": "液态硅胶壳",
     "variant": "分层参考 · 三只小猫_灰褐色元素与镂空生产版",
     "file": "三只小猫_灰褐色元素与镂空生产版.psd",
-    "object": "b6403718340b4e36c2d6195d54ad5a61486a6d7775c843632494cab859b0cb47.psd"
+    "object": "b6403718340b4e36c2d6195d54ad5a61486a6d7775c843632494cab859b0cb47.psd",
+    "archived": true
   },
   {
     "id": "90273c3e8ce28023",
     "material": "液态硅胶壳",
     "variant": "分层参考 · 浅紫绵羊",
     "file": "浅紫绵羊.psd",
-    "object": "90273c3e8ce280239da6a66f2d1cfeb2e153f35875c98a133cb845f9ef1f2c76.psd"
+    "object": "90273c3e8ce280239da6a66f2d1cfeb2e153f35875c98a133cb845f9ef1f2c76.psd",
+    "archived": true
   },
   {
     "id": "a81a60de75c4e614",
     "material": "液态硅胶壳",
     "variant": "分层参考 · 淡黄雪花羊",
     "file": "淡黄雪花羊.psd",
-    "object": "a81a60de75c4e614434dfe6ca195e4e5570643ce26e66f39ac5168a42ba92114.psd"
+    "object": "a81a60de75c4e614434dfe6ca195e4e5570643ce26e66f39ac5168a42ba92114.psd",
+    "archived": true
   },
   {
     "id": "29dcb8649fa7616f",
     "material": "液态硅胶壳",
     "variant": "分层参考 · 黑壳围巾猫",
     "file": "黑壳围巾猫.psd",
-    "object": "29dcb8649fa7616fdb8b59639df9879daadb8a4ceda0d51369ef9a09206aa4ef.psd"
+    "object": "29dcb8649fa7616fdb8b59639df9879daadb8a4ceda0d51369ef9a09206aa4ef.psd",
+    "archived": true
   },
   {
     "id": "554cbc7031b050fe-silver",
