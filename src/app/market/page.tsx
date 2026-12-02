@@ -1586,7 +1586,7 @@ function MarketPageContent() {
           </> : canDownloadSelected ? <>
             {selectedItem.hasPsd && <button type="button" className={styles.button} disabled={busyItemId === selectedItem.id + "-psd"} onClick={() => void downloadItem(selectedItem, "psd")}>下载 PSD</button>}
             <button type="button" className={styles.upload} disabled={busyItemId === selectedItem.id + "-image"} onClick={() => void downloadItem(selectedItem, "image")}>下载原图</button>
-          </> : canPurchaseSelected ? <DiamondPaymentButton payable={payable} listPrice={listPrice(selectedItem)} showOriginal
+          </> : canPurchaseSelected ? <DiamondPaymentButton payable={payable} listPrice={listPrice(selectedItem)}
             label={`购买素材，支付 ${formatDiamonds(payable)} 钻石`}
             pendingLabel={busyItemId === selectedItem.id ? "购买中…" : undefined}
             onClick={() => void purchaseItem(selectedItem)} /> : <p className="text-xs text-slate-400">当前状态暂不可购买</p>}
