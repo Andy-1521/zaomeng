@@ -262,9 +262,9 @@ def main():
     if os.environ.get("DISPATCH_CODEX_PROJECT"):
         from project_artist import configuration
         project, _ = configuration()
-        print(f"制作方式：Codex 项目 · {project.name}", flush=True)
-        if capacity != 1:
-            raise Manual("彩绘项目通过本机 Photoshop 串行制作，请将并发设置为 1")
+        print(f"制作方式：Codex 项目 · {project.name} · 同时制作 {capacity} 单", flush=True)
+        if capacity > 2:
+            raise Manual("彩绘项目支持同时制作 1 或 2 单")
     else:
         Models()
     ps = subprocess.run(["/usr/bin/osascript","-e",'tell application id "com.adobe.Photoshop" to get version'],capture_output=True,timeout=30)
@@ -281,7 +281,7 @@ def main():
             active = {f for f in active if not f.done()}
             if len(active) < capacity:
                 try:
-                    job = site.action("claim").get("job")
+                    job = site.action("claim", slots=min(capacity, 2)).get("job")
                     if job:
                         active.add(pool.submit(run_job, site, job, root))
                         if not args.once:

@@ -10,7 +10,7 @@ import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
 export const runtime = "nodejs";
 const identity = z.object({ jobId: z.uuid(), lease: z.string().min(16).max(256) });
 const schema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("claim") }),
+  z.object({ action: z.literal("claim"), slots: z.union([z.literal(1),z.literal(2)]).optional() }),
   identity.extend({ action: z.literal("brief"), version:z.number().int() }),
   identity.extend({ action: z.literal("renew"), stage: z.enum(workerStages).optional() }),
   identity.extend({ action: z.literal("fail"), reason: z.string().trim().min(1).max(2000) }),
@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
     }
     const input = schema.parse(await request.json());
     if (input.action === "claim") {
-      const job = await dispatchAutomation.claim();
+      const job = await dispatchAutomation.claim(input.slots);
       if (!job) return reviewJson({ job: null });
       const { order } = job;
       const template = order.materialTemplate;

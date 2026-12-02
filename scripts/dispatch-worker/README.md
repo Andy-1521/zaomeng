@@ -1,6 +1,6 @@
 # Mac 彩绘派单制作
 
-配置有效的自动画师后，买家发布成功时网站会分配画师并建立制作任务。Mac 在线时按 3、9、24 小时的优先级领取，同档按下单时间排序。Photoshop 串行制作，待审核的订单可以和下一单制作并行。审核通过后才向买家交付。
+配置有效的自动画师后，买家发布成功时网站会分配画师并建立制作任务。Mac 在线时按 3、9、24 小时的优先级领取，同档按下单时间排序。最多两单并行读图、生图和分层，共用 Photoshop 时按单排队。待审核的订单可以和下一单制作并行。审核通过后才向买家交付。
 
 ## 本机准备
 
@@ -22,7 +22,7 @@ PYTHON="$HOME/Documents/ChatGPT/彩绘提取/.local-tools/psd-inspect/bin/python
 ```sh
 export DISPATCH_SITE_URL=http://localhost:5001
 export DISPATCH_ASSET_HOSTS='替换为订单素材的实际OSS主机名'
-export DISPATCH_CONCURRENCY=1
+export DISPATCH_CONCURRENCY=2
 "$PYTHON" -Bu worker.py --doctor
 "$PYTHON" -Bu worker.py
 ```
@@ -32,7 +32,7 @@ export DISPATCH_CONCURRENCY=1
 需要开机登录后常驻时，在计划使用的 Mac 用户会话执行安装。安装会立刻启动并开始领取已排队的任务。
 
 ```sh
-"$PYTHON" -B service.py install --site "$DISPATCH_SITE_URL" --asset-host "$DISPATCH_ASSET_HOSTS" --concurrency 1
+"$PYTHON" -B service.py install --site "$DISPATCH_SITE_URL" --asset-host "$DISPATCH_ASSET_HOSTS" --concurrency 2
 "$PYTHON" -B service.py status
 "$PYTHON" -B service.py uninstall
 ```
@@ -47,6 +47,6 @@ export DISPATCH_CONCURRENCY=1
 
 ## 用 Codex 彩绘项目制作
 
-为制作服务配置 `DISPATCH_CODEX_PROJECT`（彩绘提取项目的绝对路径）和 `DISPATCH_CODEX_BIN`（已登录的本机 Codex 可执行文件），并设置并发为 1。使用安装脚本时可传入 `--codex-project`、`--codex-bin` 和可选的 `--codex-no-proxy`。配置仅在服务启动时读取。每个制作步骤都会从这个项目启动独立的 Codex 工作会话，按当前项目技能制作；订单文件、上一版 PSD、效果图和审核员标注放在该次任务的专属目录。全局经验在彩绘项目维护，单款原稿和反馈按订单传递。
+为制作服务配置 `DISPATCH_CODEX_PROJECT`（彩绘提取项目的绝对路径）和 `DISPATCH_CODEX_BIN`（已登录的本机 Codex 可执行文件），并发可设为 1 或 2。使用安装脚本时可传入 `--codex-project`、`--codex-bin` 和可选的 `--codex-no-proxy`。配置仅在服务启动时读取。每个制作步骤都会从这个项目启动独立的 Codex 工作会话，按当前项目技能制作；订单文件、上一版 PSD、效果图和审核员标注放在该次任务的专属目录。全局经验在彩绘项目维护，单款原稿和反馈按订单传递。
 
 Codex 用 PNG 图层、位置、底色与白墨通道描述制版方案。制作服务负责调用 Photoshop 保存并重开分层 PSD，将重开的图交回 Codex 检查。需要临摹时，Codex 可以提交本单参考图和提示词，由服务发起项目的 2K 图像编辑。审核通过后网站才对买家交付。

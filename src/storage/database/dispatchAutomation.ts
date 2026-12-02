@@ -90,7 +90,7 @@ class DispatchAutomation {
       .where(and(eq(jobs.status, "processing"), leaseExpired, sql`${jobs.leaseRound} >= 3`));
   }
 
-  async claim() {
+  async claim(slots: 1 | 2 = 1) {
     const designerId = process.env.DISPATCH_AUTOMATION_DESIGNER_ID?.trim();
     if (!designerId) throw new DispatchAutomationError(503, "自动接单画师尚未配置");
     const db = await getDb();
@@ -102,10 +102,10 @@ class DispatchAutomation {
       const [artist] = await tx.select({ name: users.username }).from(users)
         .where(and(eq(users.id, designerId), eq(users.isActive, true), eq(users.isDesigner, true))).limit(1);
       if (!artist) throw new DispatchAutomationError(503, "自动接单画师账号不可用");
-      const [busy] = await tx.select({id:jobs.id}).from(jobs).innerJoin(orders, eq(orders.id,jobs.orderId))
+      const busy = await tx.select({id:jobs.id}).from(jobs).innerJoin(orders, eq(orders.id,jobs.orderId))
         .where(and(eq(orders.designerUserId,designerId), eq(jobs.mode,"automation"), eq(jobs.status,"processing"),
-          sql`${jobs.leaseExpiresAt} > UTC_TIMESTAMP(3)`)).limit(1);
-      if (busy) return null;
+          sql`${jobs.leaseExpiresAt} > UTC_TIMESTAMP(3)`)).limit(slots);
+      if (busy.length >= slots) return null;
 
       const assigned = and(eq(orders.designerUserId, designerId), inArray(orders.status, ["in_progress", "delivered"]),
         inArray(orders.id, tx.select({orderId:jobs.orderId}).from(jobs).where(and(eq(jobs.mode,"automation"),reclaimable))));

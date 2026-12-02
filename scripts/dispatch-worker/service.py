@@ -46,8 +46,8 @@ def main():
     if args.codex_project:
         from shutil import which
         cli = args.codex_bin or which("codex")
-        if not cli or not os.access(cli,os.X_OK) or not (args.codex_project/"AGENTS.md").is_file() or args.concurrency != 1:
-            parser.error("请检查彩绘项目路径、Codex 可执行文件和并发数 1")
+        if not cli or not os.access(cli,os.X_OK) or not (args.codex_project/"AGENTS.md").is_file() or args.concurrency > 2:
+            parser.error("请检查彩绘项目路径、Codex 可执行文件和并发数（1 或 2）")
         config["EnvironmentVariables"].update(DISPATCH_CODEX_PROJECT=str(args.codex_project.resolve()),
                                               DISPATCH_CODEX_BIN=str(Path(cli).resolve()))
         if args.codex_no_proxy:

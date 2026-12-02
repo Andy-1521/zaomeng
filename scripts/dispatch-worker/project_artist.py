@@ -139,7 +139,7 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage):
     lease()
 
 
-def render(directory, work, plan, template, hollow):
+def render(directory, work, plan, template, hollow, progress=lambda stage: None):
     width,height = pair(plan["size"],1,16000)
     if width*height > MAX_PIXELS or (template and PSDImage.open(template).size != (width,height)):
         raise Manual("画布与订单模板或尺寸限制不符")
@@ -171,7 +171,7 @@ def render(directory, work, plan, template, hollow):
         raise Manual("请核对印刷分区数量")
     spec=dict(work=str(work),size=[width,height],template=str(template) if template else None,groups=groups,hollow=hollow,
               preview=png(plan["substrate"]) if hollow else None,white=png(plan["white"]) if hollow else None)
-    return photoshop(work,spec)
+    return photoshop(work,spec,progress)
 
 
 def pair(value,low,high):
@@ -259,8 +259,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             # Each attempt has a fresh directory so old success markers cannot hide a failed render.
             attempt=work/f"photoshop-{step}"
             attempt.mkdir()
-            progress("photoshop")
-            ink,effect,checks=render(directory,attempt,action,template,bool(brief.get("hollow")))
+            ink,effect,checks=render(directory,attempt,action,template,bool(brief.get("hollow")),progress)
             if brief.get("hollow") and ink.getchannel("A").getextrema() != (0,255):
                 raise Manual("PSD 关底后未检出镂空或实色区域，请核对分版")
             compare(attempt,raster(sources[0]),effect,ink,bool(brief.get("hollow")))

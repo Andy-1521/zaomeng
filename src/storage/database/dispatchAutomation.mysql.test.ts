@@ -185,7 +185,21 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     const firstThree = await publish(3,690);
     await pool.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 2 HOUR WHERE id=?",[firstThree!.id]);
     const secondThree = await publish(3,690);
-    for (const expected of [firstThree,secondThree,nine,standard]) {
+    const concurrent = (await Promise.all([jobs.claim(2),jobs.claim(2),jobs.claim(2)])).filter(job => job !== null);
+    assert.equal(concurrent.length,2);
+    assert.deepEqual(concurrent.map(job=>job.order.id).sort(),[firstThree!.id,secondThree!.id].sort());
+    assert.equal(await jobs.claim(2),null);
+    for (const job of concurrent) {
+      const assets = {effectKey:`dispatch-review/${job.jobId}/effect-${randomUUID()}.png`,
+        psdKey:`dispatch-review/${job.jobId}/psd-${randomUUID()}.psd`};
+      const other = concurrent.find(row => row.jobId !== job.jobId)!;
+      await assert.rejects(jobs.submit(other.jobId,other.lease,assets));
+      await jobs.submit(job.jobId,job.lease,assets);
+      const history = await jobs.draftHistory([job.jobId]);
+      assert.deepEqual(history.map(row=>[row.draft.jobId,row.draft.effectKey,row.draft.psdKey]),
+        [[job.jobId,assets.effectKey,assets.psdKey]]);
+    }
+    for (const expected of [nine,standard]) {
       const picked = (await jobs.claim())!;
       assert.equal(picked.order.id,expected!.id);
       assert.equal(await jobs.claim(),null);

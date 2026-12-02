@@ -260,13 +260,21 @@ def compare(work, original, effect, ink, hollow):
     return board
 
 
-def photoshop(work, spec):
+def photoshop(work, spec, progress=lambda stage: None):
     # All executable text comes from this checkout. The generated specification is a JSON literal.
     jsx = work/"assemble.jsx"
     jsx.write_text("var spec = "+json.dumps(spec,ensure_ascii=True)+";\n"+(HERE/"assemble.jsx").read_text())
     script = 'on run argv\n set sourceScript to read (POSIX file (item 1 of argv)) as «class utf8»\n with timeout of 600 seconds\n tell application id "com.adobe.Photoshop" to do javascript sourceScript\n end timeout\nend run'
-    with (work.parent/".photoshop.lock").open("a") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+    # All attempts and worker processes in this macOS login share one Photoshop instance.
+    lock_dir = Path.home() / "Library/Application Support/ZaomengDispatch"
+    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (lock_dir / ".photoshop.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            progress("photoshop_wait")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        progress("photoshop")
         result = subprocess.run(["/usr/bin/osascript","-e",script,str(jsx)],capture_output=True,timeout=620)
     if result.returncode or not (work/"ps-ok").exists():
         raise Manual("Photoshop 制版或重开失败，请检查自动化授权、文档模式及本地 ps-error.txt")
