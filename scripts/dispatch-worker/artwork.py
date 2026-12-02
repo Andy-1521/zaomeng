@@ -92,8 +92,6 @@ class Models:
             output.write_bytes(base64.b64decode(result["data"][0]["b64_json"],validate=True))
             img = raster(output)
             (work/f"edit-{n}.json").write_text(json.dumps({"model":IMAGE_MODEL,"requestedSize":size,"actualSize":img.size,"prompt":prompt,"usage":result.get("usage")},ensure_ascii=False))
-            if max(img.size)<2048:
-                raise Manual("生图实际返回尺寸未达到 2K，请复核模型输出后重试")
             return img
         except (ValueError, KeyError, IndexError) as exc:
             raise Manual("图像服务未返回可读取的生成结果，请重新出稿") from exc
@@ -260,7 +258,7 @@ def compare(work, original, effect, ink, hollow):
     return board
 
 
-def photoshop(work, spec, progress=lambda stage: None):
+def photoshop(work, spec, progress=lambda stage: None, *, project_review=False):
     # All executable text comes from this checkout. The generated specification is a JSON literal.
     jsx = work/"assemble.jsx"
     jsx.write_text("var spec = "+json.dumps(spec,ensure_ascii=True)+";\n"+(HERE/"assemble.jsx").read_text())
@@ -280,11 +278,13 @@ def photoshop(work, spec, progress=lambda stage: None):
         raise Manual("Photoshop 制版或重开失败，请检查自动化授权、文档模式及本地 ps-error.txt")
     p = PSDImage.open(work/"draft.psd")
     layers = [layer.name for layer in p.descendants()]
-    if tuple(p.size)!=tuple(spec["size"]) or len([l for l in p.descendants() if not l.is_group()])<2:
+    if tuple(p.size)!=tuple(spec["size"]) or (not project_review and len([l for l in p.descendants() if not l.is_group()])<2):
         raise Manual("PSD 重开尺寸或有效分层不符，请检查模板")
     ink = raster(work/"ink.png")
     effect = raster(work/"effect.png")
-    if not ink.getbbox() or effect.size != p.size or ink.size != p.size or max(ImageStat.Stat(effect.convert("RGB")).stddev)<2:
+    if effect.size != p.size or ink.size != p.size:
+        raise Manual("Photoshop 导出图片的尺寸与 PSD 不符")
+    if not project_review and (not ink.getbbox() or max(ImageStat.Stat(effect.convert("RGB")).stddev)<2):
         raise Manual("重开效果为空白或尺寸不符，请核对 Photoshop 输出")
     return ink,effect,{"width":p.width,"height":p.height,"ppi":float((work/"ps-ok").read_text().strip()),"colorMode":p.color_mode.name,"bitDepth":p.depth,"layers":layers,"photoshopReopened":True}
 

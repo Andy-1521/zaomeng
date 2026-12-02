@@ -108,7 +108,7 @@ class Site:
 
 
 def failure_reason(exc, stage):
-    service = {"download":"订单素材下载", "model":"2K 生图服务", "upload":"审稿文件上传"}.get(stage, "制作服务")
+    service = {"download":"订单素材下载", "model":"生图服务", "upload":"审稿文件上传"}.get(stage, "制作服务")
     if isinstance(exc, Manual):
         return str(exc)[:350]
     if isinstance(exc, httpx.RequestError) and getattr(exc, "_request", None) is not None and exc.request.url.path == ENDPOINT:

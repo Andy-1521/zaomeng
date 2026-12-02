@@ -87,7 +87,9 @@
         png(doc, "effect.png");
         if (spec.hollow) doc.artLayers.getByName("底材预览_不印刷").visible = false;
         else {
-            for (var j = 0; j < doc.layerSets.length; j++) doc.layerSets[j].artLayers.getByName("底色").visible = false;
+            for (var j = 0; j < spec.groups.length; j++) {
+                if (spec.groups[j].bg) doc.layerSets[spec.groups.length - 1 - j].artLayers.getByName("底色").visible = false;
+            }
         }
         png(doc, "ink.png");
         log("ps-ok", String(doc.resolution));
