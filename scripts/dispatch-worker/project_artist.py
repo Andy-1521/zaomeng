@@ -264,7 +264,10 @@ def recover_render(work, directory, files, brief, workflow, modified):
     others = [d for d in work.parent.glob(prefix + "-*") if d != work and d.is_dir() and not d.is_symlink()]
     if not others:
         return None
-    last = max(others, key=lambda d: d.stat().st_ctime_ns)
+    attempted = [d for d in others if any(d.glob("photoshop-*"))]
+    if not attempted:
+        return None
+    last = max(attempted, key=lambda d: d.stat().st_ctime_ns)
     failure = last / "status.txt"
     if not failure.is_file():
         return None
@@ -273,7 +276,7 @@ def recover_render(work, directory, files, brief, workflow, modified):
         return None
     # For pre-versioned attempts, only reuse a plan created after the last document edit.
     stamp = last / "workflow-version.txt"
-    if stamp.exists():
+    if workflow and stamp.exists():
         if stamp.read_text() != workflow:
             return None
     elif modified > (last / "status.txt").stat().st_mtime_ns:
@@ -336,8 +339,14 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     generations=[]
     stage="codex"
     state="请以当前目录的 order.json 和输入文件为准，重新核对项目当前流程、模板和本轮要求。此前会话里的文件路径属于历史轮次。"
-    workflow, modified = project_workflow(project)
-    (work/"workflow-version.txt").write_text(workflow)
+    try:
+        workflow, modified = project_workflow(project)
+    except PermissionError:
+        # macOS background services may read metadata only. The Codex project
+        # session reads its live workflow and verifies the recovered draft.
+        workflow, modified = None, 0
+    if workflow:
+        (work/"workflow-version.txt").write_text(workflow)
     recovered = recover_render(work, directory, files, brief, workflow, modified)
     first_turn = True
     used_checkpoint = False
@@ -408,7 +417,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         elif kind=="finish" and checks and type(action.get("passed")) is bool and str(action.get("summary") or "").strip():
             for name in ("draft.psd","effect.png","comparison.jpg"):
                 shutil.copyfile(attempt/name,work/name)
-            checks["workflowVersion"] = workflow[:16]
+            if workflow:
+                checks["workflowVersion"] = workflow[:16]
             if previous.get("previousPsdUrl"):
                 with previous["previousPsdUrl"].open("rb") as previous_file:
                     digest = hashlib.sha256()
