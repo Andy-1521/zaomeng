@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { isLocalPreviewRequestHost, readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
 import { readMarketPreviewSource } from '@/lib/marketPreviewImage';
 import { describeMarketArtwork, describeProductPhoto, scoreMarketArtwork } from '@/lib/marketImageSimilarity';
+import { describePrint, describePrintRegions, printMatchSupport, MIN_PRINT_SUPPORT } from '@/lib/marketPatternMatch';
 import { marketManager } from '@/storage/database';
 import { marketListingView } from '@/lib/marketListingView';
 import { getCookieUserId } from '@/lib/serverAuth';
@@ -11,7 +12,7 @@ const MAX_SEARCH_IMAGE_BYTES = 12 * 1024 * 1024;
 const FEATURE_CACHE_TTL_MS = 30 * 60 * 1000;
 
 type CachedFeature = {
-  feature: Awaited<ReturnType<typeof describeMarketArtwork>>;
+  feature: { appearance: Awaited<ReturnType<typeof describeMarketArtwork>>; print: Awaited<ReturnType<typeof describePrint>> };
   expiresAt: number;
 };
 
@@ -27,8 +28,9 @@ async function getFeatureForMarketImage(cacheKey: string, url: string, localPrev
   }
 
   const buffer = await readMarketPreviewSource(url, 360, localPreview);
-  const feature = await describeMarketArtwork(buffer);
-  if (marketImageFeatureCache.size >= 512) {
+  const [appearance, print] = await Promise.all([describeMarketArtwork(buffer), describePrint(buffer, 'artwork')]);
+  const feature = { appearance, print };
+  if (marketImageFeatureCache.size >= 256) {
     const oldest = marketImageFeatureCache.keys().next().value;
     if (oldest !== undefined) marketImageFeatureCache.delete(oldest);
   }
@@ -39,7 +41,7 @@ async function getFeatureForMarketImage(cacheKey: string, url: string, localPrev
   return feature;
 }
 
-async function mapWithConcurrency<T, R>(items: T[], concurrency: number, mapper: (item: T) => Promise<R>) {
+async function mapWithConcurrency<T, R>(items: T[], concurrency: number, mapper: (item: T, index: number) => Promise<R>) {
   const results: R[] = new Array(items.length);
   let nextIndex = 0;
 
@@ -47,7 +49,7 @@ async function mapWithConcurrency<T, R>(items: T[], concurrency: number, mapper:
     while (nextIndex < items.length) {
       const currentIndex = nextIndex;
       nextIndex += 1;
-      results[currentIndex] = await mapper(items[currentIndex]);
+      results[currentIndex] = await mapper(items[currentIndex], currentIndex);
     }
   }
 
@@ -93,7 +95,7 @@ export async function POST(request: NextRequest) {
     }
 
     const userId = getCookieUserId(request);
-    const queryFeature = await describeProductPhoto(queryBuffer);
+    const [queryFeature, queryPrint] = await Promise.all([describeProductPhoto(queryBuffer), describePrint(queryBuffer, 'photo')]);
     const localPreview = isLocalPreviewRequestHost(request.nextUrl.hostname);
     let candidates: MarketSearchCandidate[];
     try {
@@ -117,7 +119,7 @@ export async function POST(request: NextRequest) {
         if (!source) continue;
         try {
           const feature = await getFeatureForMarketImage(`${item.id}:${source}`, source, localPreview);
-          return { ...item, similarityScore: scoreMarketArtwork(queryFeature, feature) };
+          return { item, feature, similarityScore: scoreMarketArtwork(queryFeature, feature.appearance) };
         } catch {
           // Older listings may have a missing derivative but a readable original.
         }
@@ -125,12 +127,29 @@ export async function POST(request: NextRequest) {
       return null;
     });
 
-    const results = ranked
-      .filter((item): item is NonNullable<typeof item> => Boolean(item))
-      .sort((a, b) => b.similarityScore - a.similarityScore)
-      .slice(0, 60);
+    const byAppearance = ranked.filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+      .sort((a, b) => b.similarityScore - a.similarityScore);
+    const results = await mapWithConcurrency(byAppearance, 1, async ({ item, feature, similarityScore }, index) => {
+      const support = index < 32 ? await printMatchSupport(queryPrint, feature.print) : 0;
+      return { ...item, similarityScore, patternMatch: support >= MIN_PRINT_SUPPORT, support };
+    });
+    if (results.length && !results.some(item => item.patternMatch)) {
+      const regions = await describePrintRegions(queryBuffer);
+      for (const [index, item] of results.slice(0, 16).entries()) {
+        for (const region of regions) {
+          const support = await printMatchSupport(region, byAppearance[index].feature.print);
+          if (support >= MIN_PRINT_SUPPORT) {
+            item.support = support;
+            item.patternMatch = true;
+            break;
+          }
+        }
+      }
+    }
+    results.sort((a, b) => Number(b.patternMatch) - Number(a.patternMatch) ||
+      (a.patternMatch ? b.support - a.support : 0) || b.similarityScore - a.similarityScore);
 
-    return NextResponse.json({ success: true, data: results.map((item) => marketListingView(item, userId)) });
+    return NextResponse.json({ success: true, data: results.slice(0, 60).map((item) => marketListingView(item, userId)) });
   } catch (error) {
     console.error('[图市] 以图搜图失败:', error);
     return NextResponse.json({ success: false, message: '以图搜图失败，请稍后重试' }, { status: 500 });

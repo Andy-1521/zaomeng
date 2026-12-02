@@ -62,6 +62,7 @@ type MarketItem = {
   purchasedAt?: string | null;
   createdAt: string;
   similarityScore?: number;
+  patternMatch?: boolean;
 };
 
 type ApiResponse<T> = {
@@ -113,6 +114,11 @@ const maxThumbnailSize = 360;
 const heroColumns = Array.from({ length: 9 }, (_, column) =>
   [column + 1, column + 10].map(index => `/assets/market-hero/thumbs/dev-market-${String(index).padStart(2, "0")}.webp`),
 );
+
+function imageSearchSummary(results: MarketItem[]) {
+  if (!results.length) return "没有找到可推荐的素材";
+  return results.some(item => item.patternMatch) ? "找到图案吻合的素材" : "未找到可靠同款，以下为相似推荐";
+}
 
 function MarketPrice({ cents, original }: { cents: number; original?: number }) {
   return <span className={styles.amount}>
@@ -613,7 +619,7 @@ function MarketPageContent() {
         }
         setItems(data.data);
         showToast(
-          data.data.length > 0 ? "已按图案相似度排序" : "没有找到相似图案",
+          imageSearchSummary(data.data),
           data.data.length > 0 ? "success" : "info",
         );
         setTimeout(() => {
@@ -1057,7 +1063,7 @@ function MarketPageContent() {
                       <p className="text-sm font-medium text-cyan-50">
                         {imageSearchLoading
                           ? "正在识别主图里的手机壳图案"
-                          : "已按手机壳图案相似度排序"}
+                          : imageSearchSummary(items)}
                       </p>
                       <p className="mt-1 truncate text-xs text-cyan-100/42">
                         {imageSearchFileName || "电商主图"}
@@ -1160,7 +1166,7 @@ function MarketPageContent() {
                                   PSD{item.psdLayerCount ? ` · ${item.psdLayerCount} 层` : ""}
                                 </span>}
                                 {item.purchased && activeTab !== "purchased" && <span className={`${styles.imageBadge} right-2 top-2`}>已购</span>}
-                                {typeof item.similarityScore === "number" && <span className={`${styles.imageBadge} bottom-2 left-2`}>相似 {Math.round(item.similarityScore * 100)}%</span>}
+                                {typeof item.similarityScore === "number" && <span className={`${styles.imageBadge} bottom-2 left-2`}>{item.patternMatch ? "图案吻合" : "相似推荐"}</span>}
                               </div>
                               <div className={styles.cardInfo}>
                                 <h3>{item.title}</h3>

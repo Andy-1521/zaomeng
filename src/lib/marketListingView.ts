@@ -15,7 +15,7 @@ export function marketListingView(item: Record<string, unknown>, viewerId: strin
     purchased: Boolean(viewerId && item.purchased === true),
     rejectionReason: item.rejectionReason, createdAt: item.createdAt, approvedAt: item.approvedAt,
     licenseType: item.licenseType, allowCommercialUse: item.allowCommercialUse,
-    similarityScore: item.similarityScore,
+    similarityScore: item.similarityScore, patternMatch: item.patternMatch,
     previewImageUrl: hasImage ? marketPreviewImageUrl(id, 'image') : null,
     thumbnailUrl: hasImage || item.thumbnailUrl ? marketPreviewImageUrl(id, 'thumb') : null,
     hasPsd, psdLayerCount: item.psdLayerCount,
