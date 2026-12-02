@@ -236,7 +236,7 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
     spec=dict(work=str(work),size=[width,height],template=str(template) if template else None,templateVisible=visible,groups=groups,hollow=hollow,
               preview=png(plan["substrate"]) if hollow else None,white=png(plan["white"]) if hollow else None)
     # A transparent substrate is a valid hollow preview. Photoshop cannot copy
-    # an empty selection; preserve the named empty layer directly in the PSD.
+    # an empty selection; omit the optional substrate layer.
     if hollow and plan["substrate"] in empty_layers:
         spec["preview"] = None
     if spec.get("white"):

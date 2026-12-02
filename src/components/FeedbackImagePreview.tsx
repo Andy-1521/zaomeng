@@ -4,6 +4,8 @@ import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import styles from "./FeedbackImagePreview.module.css";
 
+import market from "@/app/market/Market.module.css";
+
 type PreviewImage = { name: string; url: string };
 
 export default function FeedbackImagePreview({ image, close, zoomable = false }: { image: PreviewImage; close: () => void; zoomable?: boolean }) {
@@ -37,9 +39,9 @@ export default function FeedbackImagePreview({ image, close, zoomable = false }:
         </div>
         {zoomable ? <div ref={viewport} className={styles.zoomViewport} tabIndex={0} aria-label="图片预览区域">
           <img src={image.url} alt={image.name} onLoad={event => setNatural({width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight})}
-            onDoubleClick={() => setZoom(zoom === 1 ? 2 : 1)} className={styles.zoomImage}
+            onDoubleClick={() => setZoom(zoom === 1 ? 2 : 1)} className={styles.zoomImage + " " + market.checker}
             style={fit ? { width: natural.width * fit * zoom, height: natural.height * fit * zoom } : undefined} />
-        </div> : <Image src={image.url} alt={image.name} width={1280} height={960} loading="eager" unoptimized />}
+        </div> : <Image className={market.checker} src={image.url} alt={image.name} width={1280} height={960} loading="eager" unoptimized />}
       </div>
     </dialog>
   );

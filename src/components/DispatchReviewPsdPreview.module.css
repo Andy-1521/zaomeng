@@ -1,0 +1,14 @@
+.stage {
+  display: grid;
+  place-items: center;
+  height: min(42dvh, 360px);
+  container-type: size;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #10151c;
+}
+.canvas { position: relative; overflow: hidden; max-width: 100%; }
+.canvas img { position: absolute; max-width: none; }
+.group { padding: 6px 4px; color: #d4d4de; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; }
+.group:focus-visible { outline: 2px solid #c8b4ec; }
+.children { margin-left: 6px; border-left: 1px solid #353a45; padding-left: 5px; }

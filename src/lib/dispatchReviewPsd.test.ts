@@ -12,11 +12,14 @@ test("review can inspect every PSD layer including hidden groups beyond the mark
     { name: "空白" },
   ] });
   const view = openReviewPsd(bytes);
-  assert.equal(view.info.layers.length, 99);
-  const [empty, hidden] = view.info.layers;
+  assert.equal(view.info.layers.length, 100);
+  const [empty, group, hidden] = view.info.layers;
   assert.equal(empty.name, "空白");
   assert.equal(empty.canPreview, false);
-  assert.equal(hidden.group, "参考");
+  assert.equal(group.name, "参考");
+  assert.equal(group.isGroup, true);
+  assert.equal(hidden.parentId, group.id);
+  assert.equal(group.parentId, null);
   assert.equal(hidden.visible, false);
   assert.equal(hidden.canPreview, true);
   await assert.rejects(view.image(empty.id), /没有独立像素/);

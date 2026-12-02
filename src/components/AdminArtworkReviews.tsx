@@ -11,6 +11,7 @@ import { DispatchThumbnails } from './DispatchImageField';
 import { dispatchDraftLabel } from '@/lib/dispatchDraftLabel';
 import { workerStageLabel, type WorkerStage } from "@/lib/dispatchWorkerStage";
 import styles from './AdminArtworkReviews.module.css';
+import market from '@/app/market/Market.module.css';
 
 const endpoint = '/api/admin/dispatch-reviews';
 const statusLabel = { review: '待审稿', intervention: '需人工介入', processing: '制作中', queued: '待制作', delivered: '已交付' };
@@ -279,14 +280,14 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
       <figure>
         <figcaption>订单原照 {sources.length > 1 && <span>{sourceIndex + 1} / {sources.length}</span>}</figcaption>
         {sources[sourceIndex] ? <div className={`group relative ${styles.imageFrame}`}>
-          <img src={sources[sourceIndex]} alt="订单原照" />
+          <img className={market.checker} src={sources[sourceIndex]} alt="订单原照" />
           <OrderImageActions label="订单原照" download={item.sourceDownloads?.[sourceIndex] ?? null} onView={() => setPreview({ url: sources[sourceIndex], name: '订单原照' })} />
         </div> : <p>暂无原照</p>}
       </figure>
       <figure>
         <figcaption>{item.status === 'delivered' ? '最终交付效果图' : item.currentDraftVersion != null ? '本轮效果图' : files.effectUrl ? `上次留存效果图${draft ? ' · ' + draft.label : ''}` : '本轮效果图'}</figcaption>
         {files.effectUrl ? <div className={`group relative ${styles.imageFrame}`}>
-          <img src={files.effectUrl} alt="独立效果图" />
+          <img className={market.checker} src={files.effectUrl} alt="独立效果图" />
           <OrderImageActions label="独立效果图" download={files.effectDownload ?? null} onView={() => setPreview({ url: files.effectUrl!, name: '独立效果图' })} />
         </div> : <p>尚无效果图</p>}
       </figure>
@@ -328,7 +329,7 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
         {[...drafts].reverse().filter(d=>d.effectUrl && d.psdUrl).map(d=><option key={d.version} value={d.version}>{d.label}{d.round==null ? ' · V'+d.version : ''}{d.version===item.currentDraftVersion ? ' · 最新稿' : ''}{d.status==='returned' ? ' · 曾退回' : ''}</option>)}
       </select></label>
       {selected.effectUrl && <button type="button" onClick={()=>setPreview({url:selected.effectUrl!,name:selected.label+'交付预览'})}>
-        <img alt={selected.label+'交付预览'} src={selected.effectUrl}/></button>}
+        <img className={market.checker} alt={selected.label+'交付预览'} src={selected.effectUrl}/></button>}
       <DispatchReviewPsdPreview jobId={item.jobId} version={selected.version} compact/>
       <div className={styles.actions}><button type="button" disabled={busy} onClick={()=>setChoice(null)}>取消</button>
         <button className={styles.primary} type="button" disabled={disabled} onClick={()=>void submit(item,'approve',selected.version)}>确认交付 · {selected.label}</button></div>

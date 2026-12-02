@@ -5,7 +5,7 @@ import { ReviewInputError } from "./dispatchReviewFiles";
 import { readLimitedResponseBuffer } from "./safeRemoteImage";
 
 export type ReviewLayer = {
-  id: number; name: string; group: string; width: number; height: number; visible: boolean; canPreview: boolean;
+  id: number; name: string; parentId: number | null; isGroup: boolean; left: number; top: number; width: number; height: number; visible: boolean; canPreview: boolean;
 };
 
 // Decode one image at a time so a many-layer PSD never requires a full-document bitmap per layer in memory.
@@ -13,26 +13,31 @@ export function openReviewPsd(bytes: Buffer) {
   const psd = readPsd(bytes, { useRawData: true, skipThumbnail: true, skipLinkedFilesData: true, imageResourcesWhitelist: [] });
   const nodes: Layer[] = [];
   const layers: ReviewLayer[] = [];
-  function visit(children: Layer[], group: string, parentVisible: boolean) {
+  const leaves: ReviewLayer[] = [];
+  let groupId = 0;
+  function visit(children: Layer[], parentId: number | null, parentVisible: boolean) {
+    // ag-psd stores siblings bottom first. Photoshop's Layers panel lists the top layer first.
     for (const node of [...children].reverse()) {
       const visible = parentVisible && !node.hidden;
-      if (node.children) {
-        visit(node.children, [group, node.name].filter(Boolean).join(" / "), visible);
-      } else {
-        nodes.push(node);
-        const width = Math.max(0, (node.right ?? 0) - (node.left ?? 0));
-        const height = Math.max(0, (node.bottom ?? 0) - (node.top ?? 0));
-        layers.push({ id: nodes.length, name: node.name || `图层 ${nodes.length}`, width, height, group, visible,
-          canPreview: width > 0 && height > 0 && !!node.rawData?.channels.some(channel => channel.id >= -1 && channel.data?.length) });
-      }
+      const isGroup = Array.isArray(node.children);
+      const id = isGroup ? --groupId : nodes.push(node);
+      const left = node.left ?? 0;
+      const top = node.top ?? 0;
+      const width = Math.max(0, (node.right ?? left) - left);
+      const height = Math.max(0, (node.bottom ?? top) - top);
+      const layer = { id, name: node.name ?? "", parentId, isGroup, left, top, width, height, visible,
+        canPreview: !isGroup && width > 0 && height > 0 && !!node.rawData?.channels.some(channel => channel.id >= -1 && channel.data?.length) };
+      layers.push(layer);
+      if (node.children) visit(node.children, id, visible);
+      else leaves.push(layer);
     }
   }
-  visit(psd.children ?? [], "", true);
+  visit(psd.children ?? [], null, true);
   return {
     info: { layers, width: psd.width, height: psd.height },
     async image(id: number) {
-      const selected = id === 0 ? psd : layers[id - 1];
-      if (!selected || (id !== 0 && !layers[id - 1].canPreview)) throw new ReviewInputError("此图层没有独立像素预览", 404);
+      const selected = id === 0 ? psd : leaves[id - 1];
+      if (!selected || (id !== 0 && !leaves[id - 1].canPreview)) throw new ReviewInputError("此图层没有独立像素预览", 404);
       const sampleBytes = Math.max(1, (psd.bitsPerChannel ?? 8) / 8);
       if (selected.width * selected.height * 5 * sampleBytes > 192 * 1024 * 1024)
         throw new ReviewInputError("该图层像素尺寸过大，请下载 PSD 查看", 422);
