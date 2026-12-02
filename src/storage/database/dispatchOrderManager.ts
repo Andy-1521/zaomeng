@@ -207,11 +207,12 @@ export class DispatchOrderManager {
       if (!order) return null;
       const [automation] = await tx.select({ id: automationJobs.id }).from(automationJobs)
         .where(eq(automationJobs.orderId, id)).limit(1);
-      if (automation) throw new DeliveryConflict("自动接单稿件须经管理员审核后交付");
+      if (automation) throw new DeliveryConflict("修稿文件须先提交审核，再由审核人交付");
       const history = await tx.select().from(dispatchDeliveryVersions).where(eq(dispatchDeliveryVersions.orderId, id)).orderBy(asc(dispatchDeliveryVersions.version));
       const [count] = await tx.select({ total: buyerMessages }).from(dispatchOrders).where(eq(dispatchOrders.id, id));
       const added = nextDeliveryVersions(order, history, { id: designerId, username: designerName }, submission, Number(count.total));
       if (!added.length) return order;
+      if (order.status !== "in_progress") throw new DeliveryConflict("售后修稿须由接待人提交内部工单，审核通过后交付");
       await tx.insert(dispatchDeliveryVersions).values(added.map(version => ({
         ...version, orderId: id, deliveredAt: version.deliveredAt?.replace("T", " ").replace("Z", "") ?? null,
       })));

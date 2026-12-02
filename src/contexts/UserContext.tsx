@@ -12,6 +12,7 @@ export interface User {
   ordinaryCents?: number;
   vipCents?: number;
   isAdmin?: boolean;
+  isReviewer?: boolean;
   isDesigner?: boolean;
   createTime?: number;
   createdAt?: string;
@@ -175,7 +176,9 @@ export function UserProvider({ children }: { children: ReactNode }) {
             updated.avatar !== prev.avatar ||
             updated.points !== prev.points ||
             updated.ordinaryCents !== prev.ordinaryCents || updated.vipCents !== prev.vipCents ||
-            updated.isAdmin !== prev.isAdmin;
+            updated.isAdmin !== prev.isAdmin ||
+            updated.isDesigner !== prev.isDesigner ||
+            updated.isReviewer !== prev.isReviewer;
 
           if (!hasChanged) return prev;
 

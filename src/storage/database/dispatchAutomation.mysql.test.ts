@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import mysql from "mysql2/promise";
 import { getMysqlPool } from "./client";
-import { initializeDatabase } from "./init-db";
+import { initializeArtworkDraftArchive, initializeDatabase } from "./init-db";
 import { dispatchAutomation as jobs, inDispatchClaimHours } from "./dispatchAutomation";
 import { dispatchOrderManager as orders } from "./dispatchOrderManager";
+import { requestAfterSaleWork } from "./dispatchAfterSaleWork";
 import { databaseRevisionConversation } from "./dispatchRevisionManager";
 
 test("Shanghai claim hours support daytime, overnight and all-day windows", () => {
@@ -92,7 +93,12 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(revision.previousEffectKey, draft.effectKey);
     assert.match(revision.revisionNote, /保留镂空/);
     await jobs.submit(jobId, revision.lease, draft);
+    await jobs.submit(jobId, revision.lease, draft);
     const review = (await jobs.get(jobId))!;
+    assert.equal(review.round, 1);
+    const archived = await jobs.draftHistory([jobId]);
+    assert.deepEqual(archived.map(row => [row.draft.round,row.draft.fileVersion]), [[0,1],[1,1]]);
+    assert.equal(archived[0].returnNote,"保留镂空");
     const effectKey = `dispatch-review/${jobId}/effect-${randomUUID()}.webp`;
     const replace = await jobs.decide(jobId, review.version, "replace", "", { effectKey });
     await assert.rejects(jobs.decide(jobId, review.version, "approve"));
@@ -104,19 +110,64 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.deepEqual(await jobs.approvedEffect("order", 0), { userId: "buyer", effectKey });
     assert.equal((await orders.getById("order"))!.comparisonImageUrl, "/api/dispatch/orders/order/approved-effect?version=0");
     const buyer = { id:"buyer", username:"买家", isDesigner:false, isAdmin:false };
+    const support = {id:"admin",username:"审核员",isAdmin:false,isReviewer:true,isDesigner:false};
+    const thread = () => databaseRevisionConversation("order", buyer);
+    const submitWork = (base:number, requestId:string, note:string) => requestAfterSaleWork("order",support,base,note,
+      {clientId:requestId,fingerprint:requestId},async()=>[]);
     const message = { description:"请调红色", attachments:[], clientId:"retry-safe" };
     await databaseRevisionConversation("order", buyer, message);
+    assert.equal((await jobs.get(jobId))!.status,"approved");
+    const attachment={name:"示意图",size:128,url:"https://example.test/red.webp"};
+    await databaseRevisionConversation("order",buyer,{description:"",attachments:[attachment]});
+    await databaseRevisionConversation("order",support,{description:"收到，两处一起核对",attachments:[]});
+    const internal="内部：对照 PANTONE 色板";
+    await submitWork(0,"support-one",internal);
+    await submitWork(0,"support-one",internal);
     const afterSale = (await jobs.claim())!;
-    assert.match(afterSale.revisionNote, /请调红色/);
+    assert.equal(afterSale.revisionNote, internal);
     await databaseRevisionConversation("order", buyer, message);
     await jobs.submit(jobId, afterSale.lease, draft);
     assert.equal(await orders.confirm("order", "buyer"), null);
     assert.equal(await jobs.approvedEffect("order", 1), null);
+    const prior = await thread();
+    assert.deepEqual(prior.timeline.map(e => e.kind),["delivery","message","message","message"]);
+    assert.deepEqual(prior.messages[1].attachments,[attachment]);
+    assert.ok(!JSON.stringify(prior).includes(internal));
     const final = (await jobs.get(jobId))!;
+    assert.equal(final.round,2);
+    assert.deepEqual((await jobs.draftHistory([jobId])).map(({draft})=>[draft.round,draft.fileVersion]),[[0,1],[1,1],[1,2],[2,1]]);
     await jobs.decide(jobId, final.version, "approve", undefined, undefined, "admin");
+    const nextMessage = {description:"位置再往上",attachments:[],clientId:"second-message"};
+    await databaseRevisionConversation("order",buyer,nextMessage);
+    assert.equal((await jobs.get(jobId))!.status,"approved");
+    await submitWork(1,"support-two","内部：位置上移");
+    const task = (await jobs.claim())!;
+    await jobs.submit(jobId,task.lease,draft);
+    assert.equal((await thread()).timeline.filter(event => event.kind === "delivery").length,2);
+    const nextReview = (await jobs.get(jobId))!;
+    await jobs.decide(jobId,nextReview.version,"approve",undefined,undefined,"admin");
+    await jobs.decide(jobId,nextReview.version,"approve",undefined,undefined,"admin");
     assert.equal((await orders.confirm("order", "buyer"))!.status, "completed");
+    const completed = await thread();
+    assert.equal(completed.canSend,false);
+    assert.deepEqual(completed.timeline.map(event=>event.kind),["delivery","message","message","message","delivery","message","delivery","receipt"]);
+    assert.deepEqual(completed.timeline.filter(event=>event.kind === "message").map(m=>m.version),[0,0,0,1]);
+    assert.deepEqual(completed.timeline.filter(event=>event.kind === "delivery").map(d=>d.image),
+      [0,1,2].map(n=>"/api/dispatch/orders/order/approved-effect?version="+n));
+    assert.ok(!JSON.stringify(completed).includes("dispatch-review/"));
+    await assert.rejects(databaseRevisionConversation("order",{id:"artist",username:"测试画师",isDesigner:true,isAdmin:false}),/没有权限/);
     assert.deepEqual(await jobs.approvedEffect("order", 1), {userId:"buyer", effectKey:draft.effectKey});
     assert.deepEqual(await jobs.approvedEffect("order", 0), {userId:"buyer", effectKey});
+    // Simulate an older completed job where only the delivered effect/PSD pairs and the live files survived.
+    await pool.execute("DELETE FROM dispatch_automation_drafts WHERE job_id=?", [jobId]);
+    await initializeArtworkDraftArchive();
+    await initializeArtworkDraftArchive();
+    const recoveredArchive = await jobs.draftHistory([jobId]);
+    assert.deepEqual(recoveredArchive.map(({draft})=>[draft.version,draft.source,draft.round,draft.fileVersion,draft.createdAt]),
+      [[replace.version,"legacy",null,null,null],[final.version,"legacy",null,null,null],[nextReview.version,"legacy",null,null,null]]);
+    assert.equal(recoveredArchive[0].draft.psdKey, draft.psdKey);
+    assert.equal(recoveredArchive[0].draft.effectKey, effectKey);
+    assert.equal(recoveredArchive[1].draft.effectKey, draft.effectKey);
     const second = (await jobs.claim())!;
     assert.equal(second.order.id, "second");
     await pool.query(`INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,material,delivery_hours,created_at)

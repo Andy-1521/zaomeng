@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { DispatchActor } from "./dispatchActor";
 import { getRevisionRole, RevisionAccessError, revisionConversation, revisionSenderIds, type RevisionSubmission, type StoredRevisionMessage } from "./dispatchRevisionConversation";
-import { listPreviewDispatchOrders, previewDispatchQueue, previewWallet } from "./localPreviewDispatchOrders";
+import { afterSaleTimeline } from "./dispatchAfterSaleTimeline";
+import { listPreviewDispatchOrders, previewPublishedVersions, previewDispatchQueue, previewWallet } from "./localPreviewDispatchOrders";
 import { readDevPreviewUsers } from "./devPreviewUser";
 import { listLegacyDispatchPreviewTickets } from "./devPreviewSupportTickets";
 
@@ -28,10 +29,11 @@ export function previewRevisionConversation(orderId: string, actor: DispatchActo
     const order = orders?.find(order => order.id === orderId);
     if (!order) throw new RevisionAccessError(404, "派单不存在");
     const role = getRevisionRole(order, actor);
-    const [messages, tickets] = await Promise.all([listPreviewRevisionMessages(), listLegacyDispatchPreviewTickets()]);
+    const [messages, tickets, versions] = await Promise.all([listPreviewRevisionMessages(), listLegacyDispatchPreviewTickets(), previewPublishedVersions(orderId)]);
     const stored = messages.filter(message => message.orderId === orderId);
     const legacy = tickets.filter(ticket => ticket.userId === order.userId && ticket.relatedOrderNumber === order.orderNumber && ticket.pageUrl === "/dispatch");
     const ids = new Set(revisionSenderIds(order, stored, legacy, submission && actor.id));
+    if (order.status === "completed") ids.add(order.userId);
     const participants = ids.size ? (await readDevPreviewUsers(true)).filter(user => ids.has(user.id)) : [];
     const senders = new Map(await Promise.all(participants.map(async user => {
       const { balance } = await previewWallet(user.id);
@@ -45,6 +47,6 @@ export function previewRevisionConversation(orderId: string, actor: DispatchActo
       await writeFile(temp, JSON.stringify({ messages: [...messages, added] }), "utf8");
       await rename(temp, path);
     }
-    return data;
+    return { ...data, timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
   });
 }

@@ -1,9 +1,9 @@
 import type { DispatchView } from "./dispatchView";
 
-export type DispatchRole = { isAdmin: boolean; isDesigner: boolean };
+export type DispatchRole = { isAdmin: boolean; isDesigner: boolean; isReviewer?: boolean };
 
 export function canAccessDispatchView(role: DispatchRole, view: DispatchView) {
-  if (role.isAdmin) return true;
+  if (role.isAdmin || (view === "hall" && role.isReviewer)) return true;
   if (view === "mine") return !role.isDesigner;
   return role.isDesigner;
 }

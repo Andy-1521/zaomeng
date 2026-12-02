@@ -6,6 +6,8 @@ import { NextRequest } from "next/server";
 import { createAuthCookieValue } from "@/lib/serverAuth";
 import { dispatchOrderManager } from "./dispatchOrderManager";
 import { getMysqlPool } from "./client";
+import { requestAfterSaleWork, submitManualAfterSaleDraft,readAfterSaleWork } from "./dispatchAfterSaleWork";
+import { dispatchAutomation } from "./dispatchAutomation";
 import { initializeDatabase } from "./init-db";
 import { GET as orders } from "@/app/api/dispatch/orders/route";
 import { GET as notifications, PATCH as markRead } from "@/app/api/notifications/route";
@@ -39,6 +41,7 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     await initializeDatabase();
     const pool = await getMysqlPool();
     await pool.query("INSERT INTO users(id,username,is_designer,password) VALUES ('buyer','买家',0,'fixture'),('artist','画师',1,'fixture'),('other','其他',1,'fixture')");
+    await pool.query("INSERT INTO users(id,username,is_reviewer,password) VALUES ('reviewer','接待员',1,'fixture')");
     await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,hollow,delivery_hours,
       designer_user_id,designer_name,status,comparison_image_url,source_file_key,delivered_at)
       VALUES ('order','DPTEST','buyer','测试','test','菲林壳',0,24,'artist','画师','delivered','old-image','private-old',UTC_TIMESTAMP())`);
@@ -52,23 +55,48 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     assert.equal(outsider.status, 403);
     const blocked = await source(request("buyer", "/api/dispatch/orders/order/source"), context);
     assert.equal(blocked.status, 403);
-    await Promise.all([write(revision), write(revision), write(revision)]);
-    await assert.rejects(write({ ...revision, comparisonImageUrl: "different" }), /更改/);
+    await assert.rejects(write(revision),/内部工单/);
+    const staff={id:"reviewer",username:"审核员",isAdmin:false,isDesigner:false,isReviewer:true};
+    const artist={id:"artist",username:"画师",isAdmin:false,isDesigner:true};
+    const identity=()=>({clientId:randomUUID(),fingerprint:randomUUID()});
+    async function reviewAndRelease(base:number) {
+      const issue=identity(), content=identity();
+      let uploaded=0;
+      const post=()=>requestAfterSaleWork("order",staff,base,"接待已确认要求",issue,async()=>[]);
+      const [one,two]=await Promise.all([post(),post()]);
+      assert.equal(one.jobId,two.jobId); assert.equal(one.route,"manual");
+      await assert.rejects(requestAfterSaleWork("order",staff,base,"其他提交",identity(),async()=>[]),/已有内部制作/);
+      assert.equal(await dispatchOrderManager.confirm("order","buyer"),null);
+      const detail=await readAfterSaleWork("order",artist);
+      assert.equal(detail.manualTask?.note,"接待已确认要求");
+      const old=(await dispatchOrderManager.getById("order"))!.comparisonImageUrl;
+      const upload=async(jobId:string)=>{
+        uploaded++;
+        return {effectKey:`dispatch-review/${jobId}/effect-${randomUUID()}.png`,psdKey:`dispatch-review/${jobId}/psd-${randomUUID()}.psd`};
+      };
+      const send=()=>submitManualAfterSaleDraft("order",artist,detail.manualTask!.version,content,upload);
+      const [draft,duplicate]=await Promise.all([send(),send()]);
+      assert.equal(draft.version,duplicate.version); assert.equal(uploaded,1);
+      assert.equal((await dispatchOrderManager.getById("order"))!.comparisonImageUrl,old);
+      await assert.rejects(submitManualAfterSaleDraft("order",{...artist,id:"other"},detail.manualTask!.version,content,upload),/没有权限|原接单/);
+      await dispatchAutomation.decide(one.jobId,draft.version,"approve",undefined,undefined,staff.id);
+    }
+    await reviewAndRelease(0);
     const [review] = await group("review");
     assert.equal(review.revisionCount, 1);
     assert.equal(review.revisionAwaitingReview, true);
-    assert.deepEqual(review.deliveryVersions.map((v: {comparisonImageUrl: string}) => v.comparisonImageUrl), ["old-image","new-image"]);
+    assert.deepEqual(review.deliveryVersions.map((v: {comparisonImageUrl: string}) => v.comparisonImageUrl), ["old-image","/api/dispatch/orders/order/approved-effect?version=1"]);
     assert.ok(!JSON.stringify(review).includes("private-old"));
     assert.equal((await group("aftersale")).length, 0);
-    await chat("artist", "修改完成");
+    await chat("reviewer", "修改完成");
     assert.equal((await group("review")).length, 1);
     await chat("buyer", "请提供新版源文件");
     assert.equal((await group("aftersale"))[0].revisionAwaitingReview, false);
     assert.equal((await group("review")).length, 0);
-    await write({ comparisonImageUrl: null, sourceFileKey: "private-new", clientId: "r2" });
+    await reviewAndRelease(1);
     const [psd] = await group("review");
     assert.equal(psd.revisionCount, 2);
-    assert.deepEqual(psd.deliveryVersions.slice(1).map((v: {comparisonImageUrl: string}) => v.comparisonImageUrl), ["new-image","new-image"]);
+    assert.deepEqual(psd.deliveryVersions.slice(1).map((v: {comparisonImageUrl: string}) => v.comparisonImageUrl), ["/api/dispatch/orders/order/approved-effect?version=1","/api/dispatch/orders/order/approved-effect?version=2"]);
     for (const [user, expected] of [["buyer", 2], ["artist", 0], ["other", 0]] as const) {
       const feed = await notifications(request(user, "/api/notifications"));
       assert.equal(feed.status, 200);
@@ -84,8 +112,7 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     assert.equal(seen.find((n: {key:string}) => n.key === revisionNotices[1].key).read, false);
     await dispatchOrderManager.confirm("order", "buyer");
     assert.equal((await group("completed"))[0].revisionAwaitingReview, false);
-    await write(revision);
-    await assert.rejects(write({ ...revision, clientId: "after-confirm" }), /状态/);
+    await assert.rejects(write(revision),/审核/);
   } finally {
     await (await getMysqlPool()).end();
     if (originalUrl === undefined) delete process.env.MYSQL_URL;

@@ -9,6 +9,7 @@ export type DispatchActor = {
   username: string;
   preview?: boolean;
   isAdmin: boolean;
+  isReviewer?: boolean;
   isDesigner: boolean;
 };
 
@@ -23,12 +24,12 @@ export async function getDispatchActor(request: NextRequest): Promise<DispatchAc
 
   try {
     const user = await userManager.getUserById(id);
-    if (!user) return null;
-    return { id: user.id, username: user.username, isAdmin: user.isAdmin, isDesigner: user.isDesigner };
+    if (!user?.isActive) return null;
+    return { id: user.id, username: user.username, isAdmin: user.isAdmin, isReviewer: user.isReviewer, isDesigner: user.isDesigner };
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalDispatchPreviewRequest(request.nextUrl)) throw error;
     const user = await readDevPreviewUserById(id, true);
     if (!user) return null;
-    return { preview: true, id: user.id, username: user.username, isAdmin: user.isAdmin, isDesigner: user.isDesigner };
+    return { preview: true, id: user.id, username: user.username, isAdmin: user.isAdmin, isReviewer: user.isReviewer, isDesigner: user.isDesigner };
   }
 }

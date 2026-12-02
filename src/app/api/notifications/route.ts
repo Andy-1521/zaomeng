@@ -7,7 +7,7 @@ import { readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
 import { listPreviewDispatchOrders, previewDeliverySummaries } from '@/lib/localPreviewDispatchOrders';
 import { getOrdersWithAfterSale, listDispatchChatNotifications } from '@/lib/dispatchAfterSale';
 import { supportTicketManager } from '@/storage/database/supportTicketManager';
-import { listArtworkNotifications } from "@/storage/database/dispatchNotificationManager";
+import { listAfterSaleIntake, listArtistRevisionTasks, listArtworkNotifications } from "@/storage/database/dispatchNotificationManager";
 import { dispatchTimestamp } from "@/lib/dispatchCardState";
 import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
 import type { SupportTicket } from '@/storage/database/shared/schema';
@@ -88,12 +88,12 @@ function toDispatchNotification(order: DispatchNotificationSource, designer: boo
   const { id, status } = order;
   if (!id || !status || status === 'pending_assignment') return null;
   const group = getDispatchGroup(status, afterSale, history?.revisionAwaitingReview);
-  if (designer && group === 'review') return null;
+  if (designer && (group === 'review' || group === 'aftersale')) return null;
   const title = order.title?.trim() || '手机壳彩绘派单';
   const label = group === 'aftersale' ? '售后中' : dispatchStatusLabel(status);
   const artist = order.designerName ? `画师：${order.designerName}` : '';
   const actionLabel = designer
-    ? (group === 'aftersale' ? '处理修改需求' : status === 'in_progress' ? '交付作品' : undefined)
+    ? (status === 'in_progress' ? '交付作品' : undefined)
     : (group === 'review' ? (history?.revisionAwaitingReview ? '确认修改稿' : '确认交付') : undefined);
   const description = group === 'review'
     ? `${title} 已提交交付，请确认收货${artist ? `，${artist}` : ''}`
@@ -101,9 +101,9 @@ function toDispatchNotification(order: DispatchNotificationSource, designer: boo
   const href = `/dispatch?view=${designer ? 'accepted' : 'mine'}&order=${encodeURIComponent(id)}`;
   return {
     id: `dispatch-${id}`, kind: 'dispatch', orderId: id, orderTitle: title,
-    title: designer ? (group === 'aftersale' ? '客户已提交修改需求' : status === 'completed' ? '客户已确认收货' : '接单待交付') : (status === 'in_progress' ? '画师已接单' : group === 'review' ? '画师已提交交付' : `派单${label}`),
+    title: designer ? (status === 'completed' ? '客户已确认收货' : '接单待交付') : (status === 'in_progress' ? '画师已接单' : group === 'review' ? '画师已提交交付' : `派单${label}`),
     description: designer ? title : description,
-    href: designer && group === 'aftersale' ? href + '&chat=1' : href,
+    href,
     status: label, tone: dispatchTone(status), createdAt: order.updatedAt || order.createdAt || null,
     alertType: designer && status === 'in_progress' ? 'design-due' : !designer && group === 'review' ? 'delivery-ready' : undefined,
     deadline: designer && status === 'in_progress' ? orderDeadline(order.createdAt, order.deliveryHours) : undefined,
@@ -156,7 +156,7 @@ async function getCurrentUser(request: NextRequest) {
 
   try {
     const dbUser = await userManager.getUserById(cookieUser.id);
-    return dbUser;
+    return dbUser?.isActive ? dbUser : null;
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) {
       throw error;
@@ -351,6 +351,10 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
       const user = await actor;
       return user?.isAdmin || user?.isDesigner ? listClaimableNotifications(request, userId) : [];
     })(),
+    (async () => {
+      const user = await actor;
+      return user?.isDesigner || user?.isAdmin ? listArtistRevisionTasks(userId) : [];
+    })(),
     listSales(request, userId),
     listUserSupportNotifications(request, userId),
     listUserMarketNotifications(request, userId),
@@ -371,8 +375,9 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
       return [await getAdminSupportPendingNotification(request)].filter((n): n is NotificationItem => !!n);
     })(),
     (async () => {
-      if (!(await actor)?.isAdmin) return [];
-      return listArtworkNotifications(userId);
+      const user = await actor;
+      if (!(user?.isAdmin || user?.isReviewer)) return [];
+      return (await Promise.all([listArtworkNotifications(userId), listAfterSaleIntake(userId)])).flat();
     })(),
   ]);
   for (const [index, source] of sources.entries()) {
@@ -440,9 +445,11 @@ async function deliverySignal(request: NextRequest, actor: NonNullable<Awaited<R
        FROM dispatch_orders d WHERE (d.user_id=? AND d.status IN ('in_progress','delivered'))
         ${claim ? `OR (d.status='pending_assignment' AND d.user_id<>?)
           OR (d.status IN ('in_progress','delivered') AND (d.designer_user_id=? OR (d.designer_user_id IS NULL AND BINARY d.designer_name=BINARY ?)))` : ''}
-       ${actor.isAdmin ? `UNION ALL SELECT 'artwork',j.id,j.status,j.version FROM dispatch_automation_jobs j
+       ${claim ? `UNION ALL SELECT 'manual',j.id,j.status,j.version FROM dispatch_automation_jobs j
+         JOIN dispatch_orders d ON d.id=j.order_id WHERE j.production_mode='manual' AND d.designer_user_id=? AND d.status='delivered' AND j.status IN ('queued','failed')` : ''}
+       ${actor.isAdmin || actor.isReviewer ? `UNION ALL SELECT 'artwork',j.id,j.status,j.version FROM dispatch_automation_jobs j
          WHERE j.status IN ('review','failed')` : ''}
-       ORDER BY source,id`, [actor.id,...(claim ? [actor.id,actor.id,actor.username] : [])]);
+       ORDER BY source,id`, [actor.id,...(claim ? [actor.id,actor.id,actor.username,actor.id] : [])]);
     versions = rows.map(row => [row.source, row.id, row.status, Number(row.version)]);
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;

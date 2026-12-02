@@ -42,6 +42,17 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     const chat = Array.from({length:30},(_,i)=>['msg'+i,'chat','designer','designer','消息'+i,'[]','2026-11-02 04:00:00']);
     await pool.query('INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES ?', [chat]);
     await pool.query("INSERT INTO dispatch_automation_jobs (id,order_id,status,lease,version,attempt,revision_note,updated_at) VALUES ('job','work','review','lease',2,1,'',UTC_TIMESTAMP(3))");
+    await pool.query("INSERT INTO users(id,username,password,is_reviewer) VALUES ('staff','接待员','x',1)");
+    await pool.query("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES ('question','chat','buyer','buyer','效果需要调整','[]',UTC_TIMESTAMP(3))");
+    const intake = await inbox('staff');
+    assert.ok(intake.some(n => n.alertType==='review-ready'));
+    assert.ok(intake.some(n => n.status==='待接待' && n.actionable && n.href.includes('view=hall')));
+    assert.ok(!intake.some(n => n.pendingClaim || n.kind==='admin-support' || n.kind==='admin-market'));
+    await pool.query("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES ('answer','chat','staff','admin','已收到','[]',DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 1 SECOND))");
+    assert.ok(!(await inbox('staff')).some(n => n.status==='待接待'));
+    await pool.query("INSERT INTO dispatch_automation_jobs(id,order_id,production_mode,status,version,attempt,revision_note,updated_at) VALUES ('manual','chat','manual','queued',1,0,'简报',UTC_TIMESTAMP(3))");
+    assert.ok((await inbox('designer')).some(n => n.alertType==='revision-assigned' && n.href.includes('view=accepted')));
+    assert.ok(!(await inbox('buyer')).some(n => n.alertType==='revision-assigned'));
     const first = (await inbox('admin')).find(item=>item.kind==='admin-artwork')!;
     assert.equal(first.actionable,true); assert.equal(first.alertType,'review-ready');
     assert.equal(first.deadline,'2026-11-01T13:00:00.000Z');
@@ -66,7 +77,7 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     const buyer = await inbox('buyer');
     assert.ok(!buyer.some(item=>item.kind==='admin-artwork' || item.pendingClaim));
     assert.ok(buyer.some(item=>item.orderId==='work' && item.title==='画师已接单' && !item.actionable));
-    assert.ok(buyer.filter(item=>item.alertType==='chat' && !item.read).length===30);
+    assert.ok(buyer.filter(item=>item.alertType==='chat' && !item.read).length===31);
     await pool.query("INSERT INTO dispatch_automation_approvals VALUES ('work',9,0,'admin',UTC_TIMESTAMP(3),'private-key')");
     await pool.query("UPDATE dispatch_automation_jobs SET status='approved',version=9 WHERE id='job'");
     await pool.query("UPDATE dispatch_orders SET status='delivered',delivered_at=UTC_TIMESTAMP(),updated_at=UTC_TIMESTAMP() WHERE id='work'");

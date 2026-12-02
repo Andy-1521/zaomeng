@@ -18,7 +18,7 @@ test("order revision API persists private conversations, atomically retries send
   const users = [
     { id: "buyer", username: "小雨", avatar: "/buyer.png", email: "buyer@example.test" },
     { id: "designer", username: "小林", avatar: "/artist.png", isDesigner: true },
-    { id: "admin", username: "管理员", isAdmin: true }, { id: "stranger", username: "其他", isDesigner: true },
+    { id: "admin", username: "管理员", isAdmin: true }, { id: "reviewer", username: "小林", avatar: "/staff.png", isReviewer: true }, { id: "stranger", username: "其他", isDesigner: true },
   ];
   const mysql = process.env.MYSQL_URL;
   const database = process.env.DATABASE_URL;
@@ -38,22 +38,28 @@ test("order revision API persists private conversations, atomically retries send
     process.chdir(root);
     await mkdir(cache);
     await save("dev-users-preview.json", { users });
-    const entries = [{ userId: "designer", vip_delta: 500, ordinary_delta: 100 }];
+    const entries = [{ userId: "reviewer", vip_delta: 500, ordinary_delta: 100 }];
     await save("dispatch-orders-preview.json", { orders: [order], entries });
     assert.equal((await call(null)).status, 401);
     assert.equal((await call("stranger")).status, 403);
-    assert.deepEqual((await call("buyer")).data, { messages: [], canSend: true });
-    assert.equal((await call("designer")).data.canSend, false);
-    assert.equal((await call("designer", { description: "你好" })).status, 409);
+    const initial = (await call("buyer")).data;
+    assert.deepEqual(initial.messages, []);
+    assert.equal(initial.canSend, true);
+    assert.deepEqual(initial.timeline, [{ kind: "delivery", version: 0, image: null, at: null, designer: "画师" }]);
+    assert.equal((await call("designer")).status, 403);
+    assert.equal((await call("reviewer")).data.canSend, false);
+    assert.equal((await call("designer", { description: "你好" })).status, 403);
     const payload = { description: "调色", clientId: "first" };
     const retries = await Promise.all(Array.from({ length: 4 }, () => call("buyer", payload)));
     assert.ok(retries.every(r => r.status === 200 && r.data.messages.length === 1));
     assert.equal((await call("buyer", { ...payload, description: "其他" })).status, 409);
-    await Promise.all([call("designer", { description: "收到", clientId: "reply" }), call("buyer", { description: "谢谢" })]);
-    const result = await call("designer");
+    await Promise.all([call("reviewer", { description: "收到", clientId: "reply" }), call("buyer", { description: "谢谢" })]);
+    const result = await call("reviewer");
+    assert.equal(result.data.canHandle, true);
+    assert.equal((await call("buyer")).data.canHandle, false);
     assert.equal(result.data.messages.length, 3);
     assert.equal(result.data.messages[0].text, "调色");
-    assert.ok(result.data.messages.some((m: { role: string }) => m.role === "designer"));
+    assert.ok(result.data.messages.some((m: { role: string }) => m.role === "admin"));
     const file = JSON.parse(await readFile(join(cache, "dispatch-revision-messages-preview.json"), "utf8"));
     assert.equal(file.messages.length, 3);
     const freshProcess = await promisify(execFile)(process.execPath, [
@@ -64,13 +70,13 @@ test("order revision API persists private conversations, atomically retries send
     assert.equal(freshProcess.stdout, "3");
     assert.deepEqual(Object.keys(result.data.messages[0]).sort(), ["attachments", "createdAt", "id", "isOwn", "role", "sender", "text"]);
     assert.equal(result.data.messages[0].isOwn, false);
-    assert.equal(result.data.messages.find((message: { role: string }) => message.role === "designer").isOwn, true);
+    assert.equal(result.data.messages.find((message: { role: string }) => message.role === "admin").isOwn, true);
     assert.deepEqual(result.data.messages[0].sender, { name: "小雨", avatar: "/buyer.png", isVip: false });
-    assert.deepEqual(result.data.messages.find((message: { role: string }) => message.role === "designer").sender,
-      { name: "小林", avatar: "/artist.png", isVip: true });
+    assert.deepEqual(result.data.messages.find((message: { role: string }) => message.role === "admin").sender,
+      { name: "小林", avatar: "/staff.png", isVip: true });
     assert.ok(file.messages.every((message: object) => !("sender" in message)));
     await assert.rejects(readFile(join(cache, "support-tickets-preview.json")), { code: "ENOENT" });
-    assert.equal((await call("admin")).data.canSend, false);
+    assert.equal((await call("admin")).data.canSend, true);
     const picture = { name: "旧图", url: "https://old.example.com/image.png", size: 20 };
     const legacy = { id: "old", userId: "buyer", title: "旧标题", description: "原申请", attachments: [picture], pageUrl: "/dispatch", relatedOrderNumber: "DP001", createdAt: "2020-01-01 00:00:00", handledAt: "2020-01-02 00:00:00", adminNote: "已回复" };
     await save("support-tickets-preview.json", { tickets: [
@@ -88,8 +94,9 @@ test("order revision API persists private conversations, atomically retries send
     assert.equal(history.messages[1].isOwn, false);
     assert.deepEqual(history.messages[0].sender, { name: "小雨", avatar: "/buyer.png", isVip: false });
     assert.deepEqual(history.messages[1].sender, { name: "客服", avatar: null, isVip: false });
-    assert.equal(history.messages.find((message: { role: string }) => message.role === "designer").sender.isVip, false);
-    assert.equal((await call("designer", { description: "新消息" })).status, 409);
+    assert.equal(history.messages.find((message: { role: string; text: string }) => message.text === "收到").sender.isVip, false);
+    assert.deepEqual(history.timeline.at(-1), { kind: "receipt", at: null, buyer: "小雨" });
+    assert.equal((await call("reviewer", { description: "新消息" })).status, 409);
     assert.equal((await call("buyer", payload)).status, 200);
   } finally {
     process.chdir(cwd);
@@ -99,12 +106,12 @@ test("order revision API persists private conversations, atomically retries send
   }
 });
 
-test("the first request requires a description and subsequent replies can contain only a picture", () => {
+test("the first request and subsequent replies can contain just a screenshot", () => {
   const actor = { id: "buyer", username: "买家", isAdmin: false, isDesigner: false };
   const order = { id: "order", orderNumber: "DP002", userId: actor.id, designerUserId: "artist", designerName: "画师", status: "delivered" };
   const image = { name: "图片", size: 100, url: "https://example.test/uploads/support-feedback/buyer/123_4.png" };
   const picture = normalizeDispatchRevisionSubmission({ description: "", attachments: [image] }, actor.id, () => true);
-  assert.throws(() => revisionConversation(order, actor, "buyer", [], [], picture), /请填写修改内容/);
+  assert.deepEqual(revisionConversation(order, actor, "buyer", [], [], picture).data.messages[0].attachments, [image]);
   const first = revisionConversation(order, actor, "buyer", [], [], { description: "改", attachments: [] }).added!;
   const { data } = revisionConversation(order, actor, "buyer", [first], [], picture);
   assert.equal(data.messages[1].text, "");

@@ -93,3 +93,11 @@
 .attention { margin-top: 10px; border-left: 2px solid #d3a16a; padding: 5px 10px; color: #eed0ae; font-size: 13px; }
 .attention summary { cursor: pointer; }
 .attention p { margin-top: 6px; max-width: 72ch; white-space: pre-wrap; line-height: 1.65; }
+
+.versions { margin: 14px 0; border-top: 1px solid var(--line); padding-top: 12px; }
+.versions h3 { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.versions [role=group] { display: flex; flex-wrap: wrap; gap: 6px; }
+.versions button { display: inline-flex; gap: 7px; align-items: baseline; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
+.versions button[aria-pressed=true] { border-color: #9c86bd; background: #373041; color: #f0e2ff; }
+.versions small, .versions p { color: #beb5c9; font-size: 11px; }
+.versions p { margin-top: 6px; }

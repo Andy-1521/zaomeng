@@ -21,6 +21,7 @@ test("routes legacy and new order messages to their recipients while preserving 
     await mkdir(cache);
     const buyer = { id: "buyer", username: "买家", isAdmin: false, isDesigner: false };
     const designer = { id: "designer", username: "画师", isAdmin: false, isDesigner: true };
+    const reviewer = { id: "reviewer", username: "接待", isDesigner: false, isAdmin: false, isReviewer: true };
     const order = { status: "delivered", title: "鲸鱼", userId: buyer.id, designerUserId: designer.id, designerName: designer.username };
     const orders = ["legacy", "new", "none"].map(id => ({ ...order, id, orderNumber: id + "-number" }));
     const ticket = { userId: buyer.id, pageUrl: "/dispatch", relatedOrderNumber: orders[0].orderNumber,
@@ -40,11 +41,11 @@ test("routes legacy and new order messages to their recipients while preserving 
       writeFile(join(cache, "dispatch-revision-messages-preview.json"), JSON.stringify({ messages })),
     ]);
     process.chdir(dir);
-    await writeFile(join(cache, "dev-users-preview.json"), JSON.stringify({ users: [buyer, designer] }));
+    await writeFile(join(cache, "dev-users-preview.json"), JSON.stringify({ users: [buyer, designer, reviewer] }));
     assert.deepEqual(await getOrdersWithAfterSale(orders, true), new Set(["legacy", "new"]));
     assert.deepEqual((await listDevPreviewSupportTickets({})).map(t => t.id).sort(), ["different-buyer", "general"]);
     await assert.rejects(updateDevPreviewSupportTicket({ id: "legacy", handledBy: "admin", status: "closed" }), /不存在/);
-    for (const [actor, view, counterpart] of [[buyer, "mine", designer], [designer, "accepted", buyer]] as const) {
+    for (const [actor, view, counterpart] of [[buyer, "mine", designer], [reviewer, "hall", buyer]] as const) {
       const inbox = await listDispatchChatNotifications(actor, true);
       assert.equal(inbox.length, 2);
       assert.equal(inbox[0].href, "/dispatch?view=" + view + "&order=new&chat=1");
@@ -69,11 +70,12 @@ test("routes legacy and new order messages to their recipients while preserving 
       assert.equal(response.status, 200);
       return (await response.json()).data.items as import("./notificationFeed").InboxItem[];
     }
+    assert.deepEqual(await listDispatchChatNotifications(designer, true), []);
     const buyerFeed = await feed(buyer);
     const designerFeed = await feed(designer);
     assert.deepEqual(buyerFeed.filter(item => item.actionable).map(item => [item.orderId, item.actionLabel]), [["none", "确认交付"]]);
     assert.deepEqual(designerFeed.filter(item => item.actionable).map(item => [item.orderId, item.actionLabel]).sort(),
-      [["legacy", "处理修改需求"], ["new", "处理修改需求"]]);
+      []);
     const deliveredAt = "2025-06-03T01:01:01Z";
     const versions = [0, 1, 2].map(version => ({ orderId: "new", deliveredAt, version, buyerMessages: 1 }));
     await writeFile(join(cache, "dispatch-orders-preview.json"), JSON.stringify({ orders, versions }));

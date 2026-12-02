@@ -304,7 +304,7 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
                           items: [
                             { href: "/profile", label: "个人信息" },
                             { href: "/profile/security", label: "安全中心" },
-                            { href: user.isDesigner && !user.isAdmin ? DISPATCH_HALL_HREF : "/dispatch?view=mine", label: "派单中心" },
+                            { href: (user.isReviewer || user.isDesigner) && !user.isAdmin ? DISPATCH_HALL_HREF : "/dispatch?view=mine", label: "派单中心" },
                           ],
                         },
                         {

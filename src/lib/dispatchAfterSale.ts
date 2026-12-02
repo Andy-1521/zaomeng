@@ -6,7 +6,7 @@ import { listPreviewRevisionMessages } from "./localPreviewRevisionMessages";
 import { sortFeed, type NotificationItem } from "./notificationFeed";
 
 type Order = { id: string; orderNumber: string; userId: string };
-type Actor = { id: string; username: string; isDesigner: boolean; isAdmin: boolean };
+type Actor = { id: string; username: string; isDesigner: boolean; isAdmin: boolean; isReviewer?: boolean };
 
 export async function getOrdersWithAfterSale(orders: Order[], preview = false) {
   if (!orders.length) return new Set<string>();
@@ -35,7 +35,7 @@ type Event = {
   orderId: string;
   messageId: string;
   title: string;
-  view: "mine" | "accepted";
+  view: "mine" | "hall";
   text: string;
   createdAt: string;
 };
@@ -67,10 +67,9 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
     function append(order: NonNullable<typeof orders>[number] | undefined, role: string, id: string, messageId: string, text: string, createdAt: string) {
       if (!order || (orderId && order.id !== orderId)) return;
       const buyer = order.userId === actor.id;
-      const designer = order.designerUserId ? order.designerUserId === actor.id :
-        (actor.isAdmin || actor.isDesigner) && !!actor.username && order.designerName === actor.username;
-      if ((role === "buyer" && designer) || (role !== "buyer" && buyer)) {
-        events.push({ id, messageId, text, createdAt, title: order.title, orderId: order.id, view: role === "buyer" ? "accepted" : "mine" });
+      const support = actor.isAdmin || actor.isReviewer;
+      if ((role === "buyer" && !buyer && support) || (role !== "buyer" && buyer)) {
+        events.push({ id, messageId, text, createdAt, title: order.title, orderId: order.id, view: role === "buyer" ? "hall" : "mine" });
       }
     }
     for (const message of messages) {
@@ -88,19 +87,18 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
   const [rows] = await (await getMysqlPool()).query<(RowDataPacket & Event)[]>(`
     WITH scoped AS (
       SELECT id, user_id, order_number, title,
-        CASE WHEN user_id = ? THEN 'mine' ELSE 'accepted' END AS view
+        CASE WHEN user_id = ? THEN 'mine' ELSE 'hall' END AS view
       FROM dispatch_orders
-      WHERE (user_id = ? OR designer_user_id = ? OR
-        (designer_user_id IS NULL AND ? AND BINARY designer_name = BINARY ?))
+      WHERE (user_id = ? OR ?)
         ${orderId ? "AND id = ?" : ""}
     ), events AS (
       SELECT m.id, m.id AS messageId, d.id AS orderId, d.title, d.view, m.message_text AS text, m.created_at AS createdAt
       FROM scoped d JOIN dispatch_revision_messages m ON m.order_id = d.id
-      WHERE m.sender_id <> ? AND m.sender_role = IF(d.view = 'mine', 'designer', 'buyer')
+      WHERE m.sender_id <> ? AND ((d.view = 'mine' AND m.sender_role IN ('admin','designer')) OR (d.view = 'hall' AND m.sender_role = 'buyer'))
       UNION ALL
       SELECT CONCAT('legacy-', t.id), CONCAT('ticket-', t.id), d.id, d.title, d.view, t.description, t.created_at
       FROM scoped d JOIN support_tickets t ON t.related_order_number = d.order_number AND t.user_id = d.user_id
-      WHERE t.page_url = '/dispatch' AND d.view = 'accepted'
+      WHERE t.page_url = '/dispatch' AND d.view = 'hall'
       UNION ALL
       SELECT CONCAT('legacy-reply-', t.id), CONCAT('note-', t.id), d.id, d.title, d.view, t.admin_note, COALESCE(t.handled_at,t.updated_at,t.created_at)
       FROM scoped d JOIN support_tickets t ON t.related_order_number = d.order_number AND t.user_id = d.user_id
@@ -115,6 +113,6 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
       WHERE r.user_id = ? AND r.event_key = SHA2(CONCAT('dispatch-chat-', events.id), 256))
       ${unreadOnly ? "" : "OR id IN (SELECT id FROM recent)"}
     ORDER BY createdAt DESC, id`,
-    [actor.id, actor.id, actor.id, Boolean((actor.isDesigner || actor.isAdmin) && actor.username), actor.username, ...(orderId ? [orderId] : []), actor.id, actor.id, actor.id]);
+    [actor.id, actor.id, Boolean(actor.isAdmin || actor.isReviewer), ...(orderId ? [orderId] : []), actor.id, actor.id, actor.id]);
   return rows.map(row => notification({ ...row, createdAt: new Date(row.createdAt).toISOString() }));
 }

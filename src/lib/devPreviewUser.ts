@@ -10,6 +10,7 @@ type MaterialPreviewUserCache = {
     email?: unknown;
     points?: unknown;
     isAdmin?: unknown;
+    isReviewer?: unknown;
     isDesigner?: unknown;
     createdAt?: unknown;
   };
@@ -27,6 +28,7 @@ export type DevPreviewUser = {
   password?: string;
   points: number;
   isAdmin: boolean;
+  isReviewer: boolean;
   isDesigner: boolean;
   createdAt?: string;
 };
@@ -51,6 +53,7 @@ function normalizePreviewUser(user: MaterialPreviewUserCache['user'] | Partial<D
     password: typeof (user as Partial<DevPreviewUser>)?.password === 'string' ? (user as Partial<DevPreviewUser>).password : undefined,
     points: typeof user?.points === 'number' && Number.isFinite(user.points) ? user.points : 0,
     isAdmin: user?.isAdmin === true || user?.isAdmin === 1,
+    isReviewer: user?.isReviewer === true || user?.isReviewer === 1,
     isDesigner: user?.isDesigner === true || user?.isDesigner === 1,
     createdAt: typeof user?.createdAt === 'string' ? user.createdAt : undefined,
   };
@@ -132,6 +135,7 @@ export async function createDevPreviewUser(data: {
   password: string;
   points?: number;
   isAdmin?: boolean;
+  isReviewer?: boolean;
   isDesigner?: boolean;
 }, allowLocalPreview = process.env.NODE_ENV !== 'production') {
   if (!isAllowed(allowLocalPreview)) {
@@ -150,6 +154,7 @@ export async function createDevPreviewUser(data: {
     password: data.password,
     points: Number.isFinite(data.points) ? Number(data.points) : 100,
     isAdmin: data.isAdmin === true,
+    isReviewer: data.isReviewer === true,
     isDesigner: data.isDesigner === true,
     createdAt: now,
   };
@@ -159,7 +164,7 @@ export async function createDevPreviewUser(data: {
   return user;
 }
 
-export async function updateDevPreviewUser(id: string, patch: Partial<Pick<DevPreviewUser, 'username' | 'password' | 'points' | 'isAdmin' | 'isDesigner'>>) {
+export async function updateDevPreviewUser(id: string, patch: Partial<Pick<DevPreviewUser, 'username' | 'password' | 'points' | 'isAdmin' | 'isReviewer' | 'isDesigner'>>) {
   const cacheUsers = await readDevUsersCache(true);
   const index = cacheUsers.findIndex((user) => user.id === id);
   if (index < 0) throw new Error('本地预览用户不存在');

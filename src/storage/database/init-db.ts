@@ -44,6 +44,53 @@ async function ensureIndex(tableName: string, indexName: string, createSql: stri
   }
 }
 
+export async function initializeArtworkDraftArchive() {
+  const db = await getDb();
+  await ensureColumn('dispatch_automation_jobs', 'production_mode', "ALTER TABLE dispatch_automation_jobs ADD COLUMN production_mode VARCHAR(16) NOT NULL DEFAULT 'automation'");
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_after_sale_work (
+      order_id VARCHAR(36) NOT NULL, job_id VARCHAR(36) NOT NULL, client_id VARCHAR(36) NOT NULL, actor_id VARCHAR(36) NOT NULL,
+      delivery_version INT NOT NULL, job_version INT NOT NULL, buyer_messages INT NOT NULL, note TEXT NOT NULL, attachments JSON NOT NULL,
+      fingerprint VARCHAR(64) NOT NULL, created_at DATETIME(3) NOT NULL,
+      UNIQUE KEY dispatch_after_sale_decision(order_id,delivery_version), UNIQUE KEY dispatch_after_sale_request(order_id,client_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  await ensureColumn('dispatch_automation_jobs', 'revision_round', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN revision_round INT NULL');
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_automation_drafts (
+      job_id VARCHAR(36) NOT NULL, review_version INT NOT NULL, revision_round INT NULL, file_version INT NULL,
+      source VARCHAR(16) NOT NULL, effect_key VARCHAR(500) NOT NULL, psd_key VARCHAR(500) NOT NULL,
+      comparison_key VARCHAR(500) NULL, checks_json JSON NULL, created_at DATETIME(3) NULL,
+      UNIQUE KEY dispatch_draft_version (job_id, review_version),
+      UNIQUE KEY dispatch_round_file (job_id, revision_round, file_version)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await ensureColumn('dispatch_automation_drafts','client_id','ALTER TABLE dispatch_automation_drafts ADD COLUMN client_id VARCHAR(36) NULL');
+  await ensureColumn('dispatch_automation_drafts','fingerprint','ALTER TABLE dispatch_automation_drafts ADD COLUMN fingerprint VARCHAR(64) NULL');
+  await ensureIndex('dispatch_automation_drafts','dispatch_draft_request','CREATE UNIQUE INDEX dispatch_draft_request ON dispatch_automation_drafts(job_id,client_id)');
+  // Only the live review has a known exact submission timestamp. Approval overwrites updated_at.
+  await db.execute(sql`
+    INSERT INTO dispatch_automation_drafts (job_id,review_version,source,effect_key,psd_key,comparison_key,checks_json,created_at)
+    SELECT j.id,j.version,'legacy',j.effect_key,j.psd_key,j.comparison_key,j.checks_json,
+      IF(j.status='review',j.updated_at,NULL)
+    FROM dispatch_automation_jobs j
+    WHERE j.status IN ('review','approved') AND j.effect_key IS NOT NULL AND j.psd_key IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM dispatch_automation_drafts s WHERE s.job_id=j.id AND s.review_version=j.version)
+    ON DUPLICATE KEY UPDATE job_id=dispatch_automation_drafts.job_id
+  `);
+  // Approved deliveries retain an exact effect/PSD pair even after the worker starts another revision.
+  await db.execute(sql`
+    INSERT INTO dispatch_automation_drafts (job_id,review_version,source,effect_key,psd_key)
+    SELECT j.id,a.review_version,'legacy',a.effect_key,d.source_file_key
+    FROM dispatch_automation_approvals a JOIN dispatch_automation_jobs j ON j.order_id=a.order_id
+    JOIN dispatch_delivery_versions d ON d.order_id=a.order_id AND d.version=a.delivery_version
+    WHERE d.source_file_key IS NOT NULL AND NOT EXISTS
+      (SELECT 1 FROM dispatch_automation_drafts s WHERE s.job_id=j.id AND s.review_version=a.review_version)
+    ON DUPLICATE KEY UPDATE job_id=dispatch_automation_drafts.job_id
+  `);
+}
+
 export async function initializeDatabase() {
   if (initialized) {
     return;
@@ -61,6 +108,7 @@ export async function initializeDatabase() {
       avatar TEXT NULL,
       points INT NOT NULL DEFAULT 100,
       is_admin BOOLEAN NOT NULL DEFAULT FALSE,
+      is_reviewer BOOLEAN NOT NULL DEFAULT FALSE,
       is_designer BOOLEAN NOT NULL DEFAULT FALSE,
       is_active BOOLEAN NOT NULL DEFAULT TRUE,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -85,6 +133,7 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await ensureColumn('users', 'is_reviewer', 'ALTER TABLE users ADD COLUMN is_reviewer BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn('users', 'is_designer', 'ALTER TABLE users ADD COLUMN is_designer BOOLEAN NOT NULL DEFAULT FALSE');
 
   await db.execute(sql`
@@ -363,6 +412,7 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await initializeArtworkDraftArchive();
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_revision_messages (
       id VARCHAR(36) PRIMARY KEY NOT NULL,

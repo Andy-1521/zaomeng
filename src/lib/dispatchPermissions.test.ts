@@ -40,3 +40,11 @@ test("admins can browse other artists' work while the designer hall stays claima
   assert.equal(getHallStatus(false, "completed"), "pending_assignment");
   assert.equal(isDispatchHallOrder({ status: "completed" }, true), true);
 });
+
+test("reviewers can supervise the hall without receiving designer privileges", () => {
+  const reviewer = {isAdmin:false, isReviewer:true, isDesigner:false};
+  assert.equal(canAccessDispatchView(reviewer, "hall"), true);
+  assert.equal(canAccessDispatchView(reviewer, "mine"), true);
+  assert.equal(canAccessDispatchView(reviewer, "accepted"), false);
+  assert.equal(canClaimDispatchOrders(reviewer), false);
+});

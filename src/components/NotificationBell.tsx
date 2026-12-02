@@ -26,7 +26,7 @@ function EventTime({ item }: { item: InboxItem }) {
 
 const alertTitles = {
   'new-claim': '有新派单可接', 'design-due': '制作交付提醒', 'review-ready': '首稿待你审核',
-  'revision-ready': '返修稿待你复审', 'review-failed': '制作异常待处理', 'delivery-ready': '画师已交付', chat: '工单有新消息',
+  'revision-ready': '返修稿待你复审', 'revision-assigned': '收到修稿要求', 'review-failed': '制作异常待处理', 'delivery-ready': '画师已交付', chat: '工单有新消息',
 };
 
 function notificationAlert(item: InboxItem, now: number) {

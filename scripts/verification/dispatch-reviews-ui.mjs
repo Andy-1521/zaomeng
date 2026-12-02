@@ -11,12 +11,20 @@ const photo = 'public/assets/phone-case-demo.jpg';
 const reviewer = { id: 'review-admin', username: '测试管理员', isAdmin: true };
 const orderQuery = '/dispatch?view=hall&status=in_progress';
 
-async function createFixtures(context, page) {
+function addDraft(row, source, fileVersion = 1) {
+  const old = row.drafts.at(-1);
+  if (old?.status === 'review') old.status = 'superseded';
+  row.currentDraftVersion = row.version;
+  const label = (row.round ? `第 ${row.round} 次修改` : '初稿') + (fileVersion > 1 ? ` · 文件版 ${fileVersion}` : '');
+  row.drafts.push({version:row.version, round:row.round, fileVersion, label, source, createdAt:new Date().toISOString(),
+    status:'review', effectUrl:row.effectUrl, effectDownload:row.effectDownload, psdUrl:row.psdUrl, comparisonUrl:row.comparisonUrl, checks:row.checks});
+}
+async function createFixtures(context, page, account = reviewer) {
   const items = [
     { jobId: 'a', orderId: 'order-a', orderNumber: 'K2801', title: '足球小新手机壳', status: 'review' },
     { jobId: 'b', orderId: 'order-b', orderNumber: 'K2802', title: '银色彩绘', status: 'intervention', reason: '图层文件读取失败' },
   ].map(row => ({
-    version: 1, sourceImageUrl: '/fixture/source.jpg', comparisonUrl: '/fixture/comparison.jpg',
+    drafts: [], currentDraftVersion:null, round:0, version: 1, sourceImageUrl: '/fixture/source.jpg', comparisonUrl: '/fixture/comparison.jpg',
     sourceDownloads:[{url:'/assets/phone-case-demo.jpg',name:'原照.jpg'}], effectDownload:{url:'/assets/phone-case-demo.jpg',name:'效果图.jpg'}, material: '透明壳', reviewHistory: [],
     notes: '保留漫画分格和底部英文字样。', deadline: new Date(Date.now() + 3600000).toISOString(),
     effectUrl: row.status === 'review' ? '/fixture/effect.jpg' : null,
@@ -24,12 +32,13 @@ async function createFixtures(context, page) {
     checks: { width: 1200, height: 2400, ppi: 300, layers: ['彩绘','底色'], visualReview: { summary: '边缘清晰' } },
     ...row,
   }));
+  addDraft(items[0], 'worker');
   const sent = [];
   const errors = [];
   let settings = { enabled: false, startHour: 0, endHour: 0, capacity: 1, urgent9: false, urgent3: false };
   let failSave = true;
   page.on('pageerror', error => errors.push(error.message));
-  await context.addInitScript(user => localStorage.setItem('user', JSON.stringify(user)), reviewer);
+  await context.addInitScript(user => localStorage.setItem('user', JSON.stringify(user)), account);
   await context.route('**/fixture/*.jpg', route => route.fulfill({ path: photo }));
   await context.route('**/api/**', async route => {
     const request = route.request();
@@ -37,13 +46,27 @@ async function createFixtures(context, page) {
     if (path === '/api/dispatch/orders') {
       const data = items.map(item => ({
         id: item.orderId, title: item.title, orderNumber: item.orderNumber, buyerName: '测试用户',
-        userId: 'buyer', designerName: '彩绘制作端', material: item.material, deliveryHours: 24,
+        userId: 'buyer', designerUserId: 'art-user', designerName: '彩绘制作端', manualRevision:item.manualRevision, material: item.material, deliveryHours: 24,
         createdAt: new Date().toISOString(), status: item.status === 'delivered' ? 'delivered' : 'in_progress',
-        sourceImageUrl: item.sourceImageUrl, artworkReview: item.status === 'delivered' ? undefined : {
-          id: item.jobId, status: item.status === 'intervention' ? 'failed' : item.status, isRevision: !!item.reviewHistory.length,
+        sourceImageUrl: item.sourceImageUrl, artworkReview: {
+          id: item.jobId, status: item.status === 'delivered' ? 'approved' : item.status === 'intervention' ? 'failed' : item.status, round:item.round, isRevision: !!item.reviewHistory.length,
         },
       }));
       return route.fulfill({ json: { success: true, data, hasMore: false, serverTime: new Date().toISOString() } });
+    }
+    if (path === '/api/dispatch/orders/order-a/after-sale-work') {
+      const row = items[0];
+      return route.fulfill({json:{success:true,data:{manualTask:{version:row.version,canSubmit:row.manualRevision==='queued',note:'请恢复左侧蓝色边缘',attachments:[{url:'/fixture/annotation.jpg',name:'内部标注.jpg',size:5000}]}}}});
+    }
+    if (path === '/api/dispatch/orders/order-a/after-sale-work/manual-draft') {
+      const data = await new Response(request.postDataBuffer(),{headers:request.headers()}).formData();
+      assert.match(data.get('clientId'),/^[0-9a-f-]{36}$/);
+      assert.equal(Number(data.get('version')),items[0].version);
+      assert.equal(data.get('effect').name,'effect.jpg');
+      assert.equal(data.get('psd').name,'design.psd');
+      items[0].manualRevision='review';
+      sent.push({action:'manualDraft'});
+      return route.fulfill({json:{success:true,status:'review'}});
     }
     if (path === '/api/admin/dispatch-reviews/settings') {
       if (request.method() === 'POST') {
@@ -54,7 +77,7 @@ async function createFixtures(context, page) {
     }
     if (path === '/api/dispatch/reviews/psd-preview') {
       assert.equal(params.get('jobId'), 'a');
-      assert.equal(params.get('version'), '1');
+      assert.ok(items[0].drafts.some(draft => draft.version === Number(params.get('version'))));
       if (params.has('layer')) return route.fulfill({ path: photo });
       const layers = ['彩绘', '底色'].map((name, i) => ({ id: i + 1, name, width: 1200, height: 2400, visible: true, canPreview: true, group: '' }));
       return route.fulfill({ json: { width: 1200, height: 2400, layers } });
@@ -71,8 +94,10 @@ async function createFixtures(context, page) {
           const files = data.getAll('files');
           const note = data.get('note');
           sent.push({ action, jobId: row.jobId, version: row.version, note, files: files.map(file => file.name) });
-          row.reviewHistory.push({ version: row.version, note, createdAt: new Date().toISOString(), reviewerName: reviewer.username,
+          row.reviewHistory.push({ version: row.version, draftVersion:row.currentDraftVersion, round:row.round, note, createdAt: new Date().toISOString(), reviewerName: reviewer.username,
             attachments: files.map(file => ({ name: file.name, size: file.size, url: '/fixture/annotation.jpg' })) });
+          if (row.currentDraftVersion != null) row.drafts.at(-1).status = 'returned';
+          row.currentDraftVersion = null; row.round++;
           row.status = 'queued';
         } else {
           assert.equal(action, 'replace');
@@ -81,6 +106,7 @@ async function createFixtures(context, page) {
           Object.assign(row, { status: 'review', effectUrl: '/fixture/effect.jpg', psdUrl: '/fixture/design.psd' });
         }
         row.version++;
+        if(action === 'replace') addDraft(row, 'replacement', (row.drafts.filter(d => d.round === row.round).length || 0) + 1);
       } else {
         const body = request.postDataJSON();
         sent.push(body);
@@ -90,13 +116,14 @@ async function createFixtures(context, page) {
           return route.fulfill({ status: 409, json: { message: '版本已更新，请重新审稿' } });
         }
         assert.equal(body.version, row.version);
+        if(body.action === 'approve') row.drafts.at(-1).status = 'approved';
         row.status = body.action === 'approve' ? 'delivered' : 'queued';
         row.version++;
       }
       return route.fulfill({ json: { success: true } });
     }
     if (path === '/api/notifications') return route.fulfill({ json: { success: true, data: { userId: reviewer.id, items: [] } } });
-    const data = ['/api/user/profile','/api/auth/refresh'].includes(path) ? reviewer : [];
+    const data = ['/api/user/profile','/api/auth/refresh'].includes(path) ? account : [];
     return route.fulfill({ json: { success: true, data } });
   });
   return { items, sent, errors };
@@ -209,21 +236,46 @@ try {
     assert.deepEqual(sent.at(-1), { action:'revise', jobId:'a', version:2, note:'恢复足球轮廓', files:['phone-case-demo-标注.webp'] });
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
-    await expect(page.getByRole('button',{name:'等待返修',exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'第 1 次修改 · 等待返修',exact:true})).toBeVisible();
     item.status = 'processing';
     await page.reload();
-    await page.getByRole('button',{name:'正在返修',exact:true}).click();
+    await page.getByRole('button',{name:'第 1 次修改 · 正在返修',exact:true}).click();
     Object.assign(item, { status: 'intervention', reason: '返修生成出错' });
     await page.keyboard.press('Escape');
     await page.reload();
-    await page.getByRole('button',{name:'返修异常',exact:true}).click();
-    await expect(panel.getByText('返修异常',{exact:true})).toBeVisible();
-    Object.assign(item, { status: 'review', version: 4 });
+    await page.getByRole('button',{name:'第 1 次修改 · 返修异常',exact:true}).click();
+    await expect(panel.getByRole('button',{name:'返修异常',exact:true})).toBeVisible();
+    Object.assign(item, { status: 'review', version: 5, effectUrl: '/fixture/revised.jpg', psdUrl: '/fixture/revised.psd' });
+    addDraft(item,'worker');
     await page.keyboard.press('Escape');
     await page.reload();
-    await open.click();
-    await expect(panel.getByRole('button', { name: '通过并交付', exact:true })).toBeEnabled();
-    await expect(history.getByText('退回 V2')).toBeVisible();
+    await page.getByRole('button',{name:'第 1 次修改 · 去审稿',exact:true}).click();
+    await expect(approve).toBeEnabled();
+    const versions = panel.getByRole('group', {name:'选择稿件'});
+    await history.getByRole('button',{name:'查看退回稿 · 初稿'}).click();
+    await expect(approve).toHaveCount(0);
+    await expect(panel.getByRole('button',{name:'退回修改',exact:true})).toHaveCount(0);
+    await expect(panel.getByRole('img',{name:'独立效果图',exact:true})).toHaveAttribute('src','/fixture/effect.jpg');
+    await panel.getByRole('button',{name:'查看 PSD 图层'}).click();
+    await layers.getByRole('button',{name:/底色/}).click();
+    await expect(panel.getByRole('img',{name:'底色预览图'})).toHaveAttribute('src', /version=1&layer=2/);
+    await expect(history.getByText(reviewer.username)).toBeVisible();
+    await expect(history.locator('time')).toHaveAttribute('datetime', /T/);
+    await history.getByRole('img',{name:/标注.webp/}).locator('..').click();
+    await page.getByRole('button',{name:'关闭截图预览'}).click();
+    await page.screenshot({path:output + '/previous-draft-' + width + '.png'});
+    await versions.getByRole('button',{name:/第 1 次修改/}).click();
+    await expect(approve).toBeEnabled();
+    await expect(panel.getByRole('img',{name:'独立效果图',exact:true})).toHaveAttribute('src','/fixture/revised.jpg');
+    Object.assign(item, { version: 9, effectUrl:'/fixture/replaced.jpg', psdUrl:'/fixture/replaced.psd' });
+    addDraft(item,'replacement',2);
+    await page.reload();
+    await expect(versions.getByRole('button',{name:/第 1 次修改 · 文件版 2/})).toHaveAttribute('aria-pressed','true');
+    await versions.getByRole('button',{name:'第 1 次修改 已替换'}).click();
+    await expect(approve).toHaveCount(0);
+    await panel.getByRole('button',{name:'查看 PSD 图层'}).click();
+    await layers.getByRole('button',{name:/彩绘/}).click();
+    await expect(panel.getByRole('img',{name:'彩绘预览图'})).toHaveAttribute('src',/version=5&layer=1/);
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
 
@@ -240,7 +292,17 @@ try {
     await panel.getByRole('button', { name:'通过并交付', exact:true }).click();
     await expect(panel.getByRole('status')).toContainText('稿件已交付');
     assert.equal(sent.at(-1).action, 'approve');
-    Object.assign(failed, { status: 'intervention', reason: '图片加载失败' });
+    await expect(approve).toHaveCount(0);
+    await page.goto(new URL('/dispatch?view=hall&order=order-b',origin).href);
+    const detail = page.getByRole('dialog',{name:failed.title});
+    await detail.getByRole('button',{name:'查看审稿记录'}).click();
+    await expect(page).toHaveURL(/order=order-b&panel=reviews&job=b/);
+    await expect(panel.getByRole('heading',{name:failed.title})).toBeVisible();
+    await expect(approve).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(detail).toBeVisible();
+    await detail.getByRole('button',{name:'查看审稿记录'}).click();
+    Object.assign(failed, { status: 'intervention', currentDraftVersion:null, reason: '图片加载失败' });
     await page.reload();
     await panel.getByRole('button', { name:'直接重试' }).click();
     await expect(panel.getByRole('status')).toContainText('已重新加入制作队列');
@@ -249,6 +311,43 @@ try {
     await expect(panel.getByText('找不到这张稿件。')).toBeVisible();
     await expect(panel.getByRole('article', { name:'审稿详情' })).toHaveCount(0);
     assert.deepEqual(errors, []);
+    await context.close();
+  }
+  for (const account of [{id:'audit-user',username:'审核员',isReviewer:true},{id:'art-user',username:'原画师',isDesigner:true}]) {
+    const context = await browser.newContext({viewport:{width:920,height:800},serviceWorkers:'block'});
+    const page = await context.newPage();
+    const {items:[item],sent,errors} = await createFixtures(context,page,account);
+    if (account.isReviewer) {
+      await page.goto(new URL('/dispatch?view=hall&order=order-a',origin).href);
+      const details = page.getByRole('dialog',{name:item.title});
+      await details.getByRole('button',{name:'去审稿'}).click();
+      await expect(page.getByRole('button',{name:'通过并交付'})).toBeEnabled();
+      await page.keyboard.press('Escape');
+      await expect(details).toBeVisible();
+      await details.getByRole('button',{name:'关闭订单详情'}).click();
+      await expect(page.getByRole('button',{name:'接单设置'})).toHaveCount(0);
+      await expect(page.getByRole('tab',{name:'我接的单'})).toHaveCount(0);
+      item.status = 'delivered';
+      await page.reload();
+      await expect(page.getByRole('button',{name:'订单工单'}).first()).toBeVisible();
+    } else {
+      item.status = 'delivered';
+      item.manualRevision = 'queued';
+      await page.goto(new URL('/dispatch?view=accepted&order=order-a',origin).href);
+      const task = page.getByRole('region',{name:'画师修稿任务'});
+      await expect(task.getByText('请恢复左侧蓝色边缘')).toBeVisible();
+      await expect(page.getByRole('button',{name:/订单工单|售后沟通|申请工单/})).toHaveCount(0);
+      await task.getByRole('button',{name:'放大查看内部标注.jpg'}).click();
+      await expect(page.getByRole('dialog',{name:'内部标注.jpg预览'})).toBeVisible();
+      await page.keyboard.press('Escape');
+      await task.getByLabel('修改后的效果图').setInputFiles({name:'effect.jpg',mimeType:'image/jpeg',buffer:await readFile(photo)});
+      await task.getByLabel('修改后的 PSD').setInputFiles({name:'design.psd',mimeType:'application/octet-stream',buffer:Buffer.from('8BPS')});
+      await task.getByRole('button',{name:'提交修改稿审核'}).click();
+      await expect(task.getByText('修改稿已提交，等待审核。')).toBeVisible();
+      assert.deepEqual(sent,[{action:'manualDraft'}]);
+      await expect(page.getByRole('button',{name:'通过并交付'})).toHaveCount(0);
+    }
+    assert.deepEqual(errors,[]);
     await context.close();
   }
   console.log('PASS desktop and mobile hall review dialog, settings, deep links, layer selection, annotated ticket, re-review, replacement and retry (mock APIs)');

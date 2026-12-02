@@ -1,8 +1,14 @@
 import { NextRequest } from "next/server";
+import { eq, asc } from "drizzle-orm";
+import { getDb } from "@/storage/database/client";
+import { users } from "@/storage/database/shared/schema";
+import { afterSaleWork } from "@/storage/database/shared/dispatchAutomationSchema";
 import { z } from "zod";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
 import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, refreshAliyunOSSUrlFromUrl } from "@/lib/aliyunOSS";
+import { dispatchDraftLabel } from "@/lib/dispatchDraftLabel";
+import { deliveryIsoTime } from "@/lib/dispatchDeliveryHistory";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
 import { MAX_DISPATCH_REVISION_ATTACHMENTS } from "@/lib/dispatchRevision";
 import { signReviewScreenshot, uploadReviewFile, validReviewKey, ReviewInputError } from "@/lib/dispatchReviewFiles";
@@ -19,18 +25,32 @@ async function reviewImageDownload(key: string, label: string) {
   return { url: await getAliyunOSSDownloadUrl(key, name, 1800), name };
 }
 
+async function signedDraft(jobId: string, title: string, files: { effectKey: string | null; psdKey: string | null; comparisonKey: string | null }) {
+  const key = (kind: "effect" | "psd" | "comparison", value: string | null) => value && validReviewKey(jobId, kind, value) ? value : null;
+  const effect = key("effect", files.effectKey), psd = key("psd", files.psdKey), comparison = key("comparison", files.comparisonKey);
+  const [effectUrl,effectDownload,psdUrl,comparisonUrl] = await Promise.all([effect && getAliyunOSSUrl(effect,1800),
+    effect && reviewImageDownload(effect, title + "-效果图"), psd && getAliyunOSSDownloadUrl(psd,title + ".psd",1800),
+    comparison && getAliyunOSSUrl(comparison,1800)]);
+  return { effectUrl, effectDownload, psdUrl, comparisonUrl };
+}
+
 export async function GET(request: NextRequest) {
   try {
     const actor = await getDispatchActor(request);
-    if (!actor?.isAdmin) return reviewJson({ message: "需要管理员权限" }, 403);
+    if (!actor || !(actor.isAdmin || actor.isReviewer)) return reviewJson({ message: "需要审稿权限" }, 403);
     const id = request.nextUrl.searchParams.get("job");
     const targeted = id === null ? null : await dispatchAutomation.get(z.uuid().parse(id));
     const rows = id === null ? await dispatchAutomation.list() : targeted ? [targeted] : [];
-    const history = await dispatchAutomation.reviewHistory(rows.map(row => row.jobId));
+    const jobIds = rows.map(row => row.jobId);
+    const [history, snapshots, work] = await Promise.all([dispatchAutomation.reviewHistory(jobIds),
+      id === null ? [] : dispatchAutomation.draftHistory(jobIds),
+      targeted ? (await getDb()).select({ version: afterSaleWork.jobVersion, deliveryVersion: afterSaleWork.deliveryVersion,
+        reviewerName: users.username, note: afterSaleWork.note, attachments: afterSaleWork.attachments, createdAt: afterSaleWork.createdAt })
+        .from(afterSaleWork).leftJoin(users, eq(users.id, afterSaleWork.actorId))
+        .where(eq(afterSaleWork.jobId, targeted.jobId)).orderBy(asc(afterSaleWork.jobVersion)) : []]);
     const items = await Promise.all(rows.map(async row => {
       const sources = [...new Set([row.sourceImageUrl, ...row.sourceImageUrls].filter(Boolean))];
-      const effectKey = row.effectKey && validReviewKey(row.jobId, "effect", row.effectKey) ? row.effectKey : null;
-      const [sourceImages, effectUrl, effectDownload, psdUrl, comparisonUrl] = await Promise.all([
+      const [sourceImages, currentFiles] = await Promise.all([
         Promise.all(sources.map(async (source, index) => {
           const key = getAliyunOSSKeyFromUrl(source);
           const label = row.title + "-原照" + (index + 1);
@@ -39,18 +59,28 @@ export async function GET(request: NextRequest) {
             : localAsset ? { url: source, name: imageFileName(label, source) } : null;
           return { url: await refreshAliyunOSSUrlFromUrl(source, 1800), download };
         })),
-        effectKey && getAliyunOSSUrl(effectKey, 1800),
-        effectKey && reviewImageDownload(effectKey, row.title + "-效果图"),
-        row.psdKey && getAliyunOSSDownloadUrl(row.psdKey, row.title + ".psd", 1800),
-        row.comparisonKey && getAliyunOSSUrl(row.comparisonKey, 1800),
+        signedDraft(row.jobId,row.title,row),
       ]);
+      const drafts = await Promise.all(snapshots.filter(({draft}) => draft.jobId === row.jobId && draft.version <= row.version).map(async ({draft,approvedAt,returnedAt,returnNote}) => {
+        const files = draft.version === row.version && row.effectKey === draft.effectKey && row.psdKey === draft.psdKey &&
+          row.comparisonKey === draft.comparisonKey ? currentFiles : await signedDraft(row.jobId,row.title,draft);
+        return { version:draft.version, round:draft.round, fileVersion:draft.fileVersion, source:draft.source, label:dispatchDraftLabel(draft.round,draft.fileVersion),
+          createdAt:deliveryIsoTime(draft.createdAt), checks:draft.checks, ...files,
+          status:approvedAt ? "approved" : returnedAt ? "returned" : draft.version === row.version && row.status === "review" ? "review" : "superseded",
+          decidedAt:deliveryIsoTime(approvedAt || returnedAt), returnNote };
+      }));
       const sourceImageUrls = sourceImages.map(image => image.url);
       const reviewHistory = await Promise.all((history.get(row.jobId) || []).map(async message => ({
-        ...message, attachments: await Promise.all(message.attachments.map(image => signReviewScreenshot(row.jobId, image))),
+        ...message, draftVersion: drafts.find(draft => draft.version === message.version)?.version ?? null,
+        round: drafts.find(draft => draft.version === message.version)?.round ?? null, attachments: await Promise.all(message.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
-      return { reviewHistory, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
-        sourceDownloads: sourceImages.map(image => image.download), effectDownload,
-        effectUrl, psdUrl, comparisonUrl, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
+      const workHistory = await Promise.all(work.map(async entry => ({
+        version: entry.version, deliveryVersion: entry.deliveryVersion, reviewerName: entry.reviewerName || "接待人员",
+        note: entry.note, createdAt: deliveryIsoTime(entry.createdAt),
+        attachments: await Promise.all(entry.attachments.map(image => signReviewScreenshot(row.jobId, image))),
+      })));
+      return { workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:(row.status === "review" || row.status === "approved") && row.psdKey ? row.version : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
+        sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, revisionNote: row.revisionNote, updatedAt: row.updatedAt };
     }));
@@ -61,7 +91,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const actor = await getDispatchActor(request);
-    if (!actor?.isAdmin) return reviewJson({ message: "需要管理员权限" }, 403);
+    if (!actor || !(actor.isAdmin || actor.isReviewer)) return reviewJson({ message: "需要审稿权限" }, 403);
     if (request.headers.get("sec-fetch-site") === "cross-site") return reviewJson({ message: "请在审稿页面执行此操作" }, 403);
     if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {
       const data = await request.formData();

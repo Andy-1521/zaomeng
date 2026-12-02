@@ -23,23 +23,32 @@ async function buyerNames(orders: {userId: string}[], admin: boolean, preview = 
 }
 
 async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
-  const links = new Map<string, { id: string; status: string; isRevision: boolean }>();
+  const links = new Map<string, { id: string; status: string; isRevision: boolean; round: number | null }>();
   if (adminHall && orders.length) {
     const pool = await getMysqlPool();
     const [jobs] = await pool.query<RowDataPacket[]>(
-      `SELECT order_id, id, status,
-        (revision_note <> '' OR COALESCE(JSON_LENGTH(revision_attachments),0) > 0 OR EXISTS
+      `SELECT order_id, id, status, revision_round,
+        (COALESCE(revision_round, 0) > 0 OR COALESCE(revision_note, '') <> '' OR COALESCE(JSON_LENGTH(revision_attachments),0) > 0 OR EXISTS
          (SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id = j.id)) AS is_revision
-       FROM dispatch_automation_jobs j WHERE order_id IN (?) AND status IN ('review','failed','queued','processing')`,
+       FROM dispatch_automation_jobs j WHERE order_id IN (?) AND status IN ('review','failed','queued','processing','approved')`,
       [orders.map(order => order.id)],
     );
     for (const job of jobs) {
       const isRevision = Number(job.is_revision) === 1;
-      if (isRevision || job.status === "review" || job.status === "failed")
-        links.set(job.order_id, { id: job.id, status: job.status, isRevision });
+      if (isRevision || job.status === "review" || job.status === "failed" || job.status === "approved")
+        links.set(job.order_id, { id: job.id, status: job.status, isRevision, round: job.revision_round ?? null });
     }
   }
   return links;
+}
+
+async function activeRevisions(orders: {id:string;status:string}[]) {
+  const delivered = orders.filter(order => order.status === "delivered");
+  if (!delivered.length) return new Map<string, { manual: boolean; status: string }>();
+  const [jobs] = await (await getMysqlPool()).query<RowDataPacket[]>(
+    "SELECT order_id, production_mode, status FROM dispatch_automation_jobs WHERE status<>'approved' AND order_id IN (?)",
+    [delivered.map(order => order.id)]);
+  return new Map(jobs.map(job => [String(job.order_id), { manual: job.production_mode === "manual", status: String(job.status) }]));
 }
 
 function isDatabaseUnavailable(error: unknown) {
@@ -76,7 +85,8 @@ export async function GET(request: NextRequest) {
   if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) {
     return NextResponse.json({ success: false, message: "页码无效" }, { status: 400 });
   }
-  const adminHall = dispatchView === "hall" && actor.isAdmin;
+  const staff = actor.isAdmin || Boolean(actor.isReviewer);
+  const adminHall = dispatchView === "hall" && staff;
   const hallStatus = getHallStatus(adminHall, request.nextUrl.searchParams.get("status"));
   const pageSize = 100;
   const paging = { limit: pageSize + 1, offset: (page - 1) * pageSize, group };
@@ -94,9 +104,10 @@ export async function GET(request: NextRequest) {
       if (extra && (dispatchView === "hall" ? isDispatchHallOrder(extra, adminHall) : dispatchView === "mine" ? extra.userId === actor.id :
         (extra.designerUserId === actor.id || (!extra.designerUserId && extra.designerName === actor.username)))) orders.push(extra);
     }
-    const [afterSale, names, histories, reviewLinks] = await Promise.all([getOrdersWithAfterSale(orders), buyerNames(orders, actor.isAdmin), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall)]);
+    const [afterSale, names, histories, reviewLinks, revisions] = await Promise.all([getOrdersWithAfterSale(orders), buyerNames(orders, staff), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall), activeRevisions(orders)]);
     return NextResponse.json({ success: true, data: orders.map(order => ({
-      ...hideSourceFileKey(order), artworkReview: reviewLinks.get(order.id), ...histories.get(order.id), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
+      ...hideSourceFileKey(order), artworkReview: reviewLinks.get(order.id), revisionInProgress: revisions.has(order.id),
+      manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...histories.get(order.id), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
     })), hasMore, serverTime: new Date().toISOString() });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
@@ -105,7 +116,7 @@ export async function GET(request: NextRequest) {
         : dispatchView === "accepted"
           ? await listPreviewDispatchOrders(undefined, undefined, { userId: actor.id, username: actor.username }) || []
           : await listPreviewDispatchOrders(actor.id) || [];
-      const [afterSale, names, histories] = await Promise.all([getOrdersWithAfterSale(orders, true), buyerNames(orders, actor.isAdmin, true), previewDeliverySummaries(orders)]);
+      const [afterSale, names, histories] = await Promise.all([getOrdersWithAfterSale(orders, true), buyerNames(orders, staff, true), previewDeliverySummaries(orders)]);
       const matching = orders.filter(order => dispatchView === "hall" ? hallStatus === "all" || order.status === hallStatus : group === "all" || getDispatchGroup(order.status, afterSale.has(order.id), histories.get(order.id)?.revisionAwaitingReview) === group);
       const batch = matching.slice(paging.offset, paging.offset + pageSize);
       const linked = orders.find(order => order.id === request.nextUrl.searchParams.get("order"));

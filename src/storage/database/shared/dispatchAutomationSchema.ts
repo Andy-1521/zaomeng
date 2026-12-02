@@ -22,6 +22,8 @@ export const automationJobs = mysqlTable("dispatch_automation_jobs", {
   orderId: varchar("order_id", { length: 36 }).notNull(),
   status: varchar("status", { length: 16 }).$type<AutomationStatus>().notNull(),
   version: int("version").notNull(),
+  round: int("revision_round"),
+  mode: varchar("production_mode",{length:16}).$type<"automation"|"manual">().default("automation").notNull(),
   attempt: int("attempt").notNull(),
   leaseRound: int("lease_round").notNull(),
   lease: varchar("lease", { length: 36 }),
@@ -55,3 +57,26 @@ export const automationReviewMessages = mysqlTable("dispatch_automation_review_m
   attachments: json("attachments").$type<ReviewScreenshot[]>().notNull(),
   createdAt: datetime("created_at", { mode: "string", fsp: 3 }).notNull(),
 }, table => [uniqueIndex("dispatch_review_message_version").on(table.jobId, table.version)]);
+
+export const automationDrafts = mysqlTable("dispatch_automation_drafts", {
+  jobId: varchar("job_id", { length: 36 }).notNull(),
+  version: int("review_version").notNull(),
+  round: int("revision_round"),
+  fileVersion: int("file_version"),
+  clientId:varchar("client_id",{length:36}), fingerprint:varchar("fingerprint",{length:64}),
+  source: varchar("source", { length: 16 }).$type<"worker" | "replacement" | "legacy" | "artist">().notNull(),
+  effectKey: varchar("effect_key", { length: 500 }).notNull(),
+  psdKey: varchar("psd_key", { length: 500 }).notNull(),
+  comparisonKey: varchar("comparison_key", { length: 500 }),
+  checks: json("checks_json").$type<Record<string, unknown>>(),
+  createdAt: datetime("created_at", { mode: "string", fsp: 3 }),
+}, table => [uniqueIndex("dispatch_draft_version").on(table.jobId, table.version),
+  uniqueIndex("dispatch_round_file").on(table.jobId, table.round, table.fileVersion), uniqueIndex("dispatch_draft_request").on(table.jobId,table.clientId)]);
+
+export const afterSaleWork = mysqlTable("dispatch_after_sale_work", {
+  orderId:varchar("order_id",{length:36}).notNull(), jobId:varchar("job_id",{length:36}).notNull(),
+  clientId:varchar("client_id",{length:36}).notNull(), actorId:varchar("actor_id",{length:36}).notNull(),
+  deliveryVersion:int("delivery_version").notNull(), jobVersion:int("job_version").notNull(),
+  buyerMessages:int("buyer_messages").notNull(), note:text("note").notNull(), attachments:json("attachments").$type<ReviewScreenshot[]>().notNull(),
+  fingerprint:varchar("fingerprint",{length:64}).notNull(), createdAt:datetime("created_at",{mode:"string",fsp:3}).notNull(),
+}, t=>[uniqueIndex("dispatch_after_sale_decision").on(t.orderId,t.deliveryVersion), uniqueIndex("dispatch_after_sale_request").on(t.orderId,t.clientId)]);

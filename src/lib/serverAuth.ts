@@ -7,6 +7,7 @@ export type AuthCookieUser = {
   email?: string;
   points?: number;
   isAdmin?: boolean;
+  isReviewer?: boolean;
   isDesigner?: boolean;
 };
 
@@ -58,6 +59,7 @@ function normalizeAuthCookieUser(value: unknown): AuthCookieUser | null {
     email: typeof record.email === 'string' ? record.email : undefined,
     points: typeof record.points === 'number' && Number.isFinite(record.points) ? record.points : undefined,
     isAdmin: record.isAdmin === true,
+    isReviewer: record.isReviewer === true,
     isDesigner: record.isDesigner === true,
   };
 }
@@ -68,6 +70,7 @@ export function buildAuthCookieUser(user: {
   email?: string | null;
   points?: number | null;
   isAdmin?: boolean | null;
+  isReviewer?: boolean | null;
   isDesigner?: boolean | null;
 }): AuthCookieUser {
   return {
@@ -76,6 +79,7 @@ export function buildAuthCookieUser(user: {
     email: user.email || undefined,
     points: typeof user.points === 'number' ? user.points : 0,
     isAdmin: user.isAdmin === true,
+    isReviewer: user.isReviewer === true,
     isDesigner: user.isDesigner === true,
   };
 }

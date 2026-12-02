@@ -1,12 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDispatchActor } from "@/lib/dispatchActor";
-import { isConfiguredAliyunOSSUrl } from "@/lib/aliyunOSS";
+import { getAliyunOSSKeyFromUrl, getAliyunOSSUrl, isConfiguredAliyunOSSUrl } from "@/lib/aliyunOSS";
 import { normalizeDispatchRevisionSubmission } from "@/lib/dispatchRevision";
 import { RevisionAccessError } from "@/lib/dispatchRevisionConversation";
 import { previewRevisionConversation } from "@/lib/localPreviewRevisionMessages";
 import { databaseRevisionConversation } from "@/storage/database/dispatchRevisionManager";
 
 type Context = { params: Promise<{ id: string }> };
+
+async function refreshExpiredImage(url: string): Promise<string> {
+  const key = getAliyunOSSKeyFromUrl(url);
+  if (!key || !/^(?:dispatch-comparisons|uploads\/support-feedback)\/.+\.(?:png|jpe?g|webp|gif)$/i.test(key)) return url;
+  const expires = Number(new URL(url).searchParams.get("Expires") || 0);
+  if (expires > Date.now() / 1000 + 60) return url;
+  // Keep the returned URL stable across chat polling until the next hour.
+  const seconds = 7200 - Math.floor(Date.now() / 1000) % 3600;
+  return getAliyunOSSUrl(key, seconds);
+}
 
 async function handleConversation(request: NextRequest, context: Context) {
   try {
@@ -25,6 +35,14 @@ async function handleConversation(request: NextRequest, context: Context) {
     const data = actor.preview
       ? await previewRevisionConversation(id, actor, submission)
       : await databaseRevisionConversation(id, actor, submission);
+    await Promise.all([
+      ...data.timeline.map(async event => {
+        if (event.kind === "delivery" && event.image) event.image = await refreshExpiredImage(event.image);
+      }),
+      ...data.messages.flatMap(message => message.attachments.map(async image => {
+        image.url = await refreshExpiredImage(image.url);
+      })),
+    ]);
     return NextResponse.json({ success: true, data }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof RevisionAccessError) {

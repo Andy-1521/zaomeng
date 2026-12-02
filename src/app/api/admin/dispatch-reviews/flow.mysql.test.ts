@@ -51,6 +51,15 @@ test("worker, reviewer and buyer see the same approved version across the public
       if (identity && identity !== "worker") r.cookies.set("user", createAuthCookieValue({id: identity}));
       return r;
     }
+    const roleEndpoint = (await import("@/app/api/admin/set-reviewer/route")).POST;
+    const settings = (await import("./settings/route")).GET;
+    const supervisor = randomUUID();
+    await pool.execute("INSERT INTO users(id,username,password,is_admin) VALUES (?,'管理员','test',1)", [supervisor]);
+    await pool.execute("UPDATE users SET is_admin=0 WHERE id=?", [reviewer]);
+    const grant = {targetUserId: reviewer, isReviewer: true};
+    assert.equal((await roleEndpoint(req(reviewer, grant))).status,403);
+    assert.equal((await roleEndpoint(req(supervisor, grant))).status,200);
+    assert.equal((await settings(req(reviewer))).status,403);
     const draft = async () => (await (await admin.GET(req(reviewer))).json()).items[0];
     assert.equal((await worker(req(buyer, {action:"claim"}))).status, 401);
     assert.equal((await admin.GET(req(buyer))).status, 403);
@@ -114,11 +123,35 @@ test("worker, reviewer and buyer see the same approved version across the public
     replace.set("effect",new File([new Uint8Array(png)],"new.png"));
     assert.equal((await admin.POST(req(reviewer,replace))).status,200);
     const updated = await draft();
+    const detail = async () => (await (await admin.GET(req(reviewer,undefined,"?job="+job.jobId))).json()).items[0];
+    const archived = await detail();
+    assert.equal(archived.currentDraftVersion,updated.version);
+    assert.deepEqual(archived.drafts.map((d: {round:number,fileVersion:number,status:string,source:string})=>[d.round,d.fileVersion,d.status,d.source]),
+      [[0,1,"returned","worker"],[1,1,"superseded","worker"],[1,2,"review","replacement"]]);
+    assert.match(archived.drafts[2].label,/第 1 次修改/);
+    assert.equal(archived.drafts[0].returnNote,"请改标出的字");
+    assert.ok(archived.drafts[0].decidedAt);
+    assert.ok(archived.reviewHistory[0].draftVersion === null);
+    assert.equal(archived.reviewHistory[1].draftVersion,archived.drafts[0].version);
+    assert.equal(new URL(archived.drafts[1].effectUrl).pathname,"/"+effectKey);
+    assert.notEqual(new URL(archived.drafts[2].effectUrl).pathname,"/"+effectKey);
+    const layers = (await import("@/app/api/dispatch/reviews/psd-preview/route")).GET;
+    const historicalQuery = `?jobId=${job.jobId}&version=${archived.drafts[0].version}`;
+    assert.equal((await layers(req(buyer, undefined, historicalQuery))).status,403);
+    t.mock.method(globalThis, "fetch", async (input: string) => {
+      const bytes = stored.get(new URL(input).pathname.slice(1));
+      assert.ok(bytes);
+      return new Response(new Uint8Array(bytes));
+    });
+    const historicalView = await layers(req(reviewer, undefined, historicalQuery));
+    assert.equal(historicalView.status,200);
+    assert.equal((await historicalView.json()).layers[0].name,"图案");
     const approve = (version: number) => ({action:"approve", jobId:job.jobId, version});
     assert.equal((await admin.POST(req(reviewer,approve(first.version)))).status,409);
     assert.equal((await admin.POST(req(buyer,approve(updated.version)))).status,403);
     assert.equal((await effect(req(buyer,undefined,"?version=0"),context)).status,404);
     for (let i=0;i<2;i++) assert.equal((await admin.POST(req(reviewer,approve(updated.version)))).status,200);
+    assert.equal((await detail()).drafts.at(-1).status,"approved");
     const preview = await effect(req(buyer,undefined,"?version=0"),context);
     assert.equal(preview.status,307);
     assert.equal(new URL(preview.headers.get("location")!).pathname,new URL(updated.effectUrl).pathname);
@@ -128,6 +161,36 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await source(req(buyer),context)).status,307);
     const [history] = await pool.query<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM dispatch_delivery_versions WHERE order_id=?", [order]);
     assert.equal(history[0].n,1);
+    const manualOrder=randomUUID(), manualContext={params:Promise.resolve({id:manualOrder})};
+    await pool.execute(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,designer_name,delivered_at)
+      VALUES (?,?,?,'人工单','image','模板',24,'delivered',?,'artist',UTC_TIMESTAMP())`,[manualOrder,"DP"+manualOrder,buyer,artist]);
+    await pool.execute("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES (?,?,?,'buyer','原始对话','[]',UTC_TIMESTAMP())",[randomUUID(),manualOrder,buyer]);
+    const afterSales=await import("@/app/api/dispatch/orders/[id]/after-sale-work/route");
+    const manual=await import("@/app/api/dispatch/orders/[id]/after-sale-work/manual-draft/route");
+    assert.equal((await afterSales.GET(req(buyer),manualContext)).status,403);
+    const form=new FormData();
+    form.set("clientId",randomUUID());form.set("note","接待确认后下发的简报"); form.set("deliveryVersion","0");
+    form.set("files",new File([new Uint8Array(png)],"重点.png"));
+    assert.equal((await afterSales.POST(req(artist,form),manualContext)).status,403);
+    assert.equal((await afterSales.POST(req(reviewer,form),manualContext)).status,200);
+    const again=await afterSales.POST(req(reviewer,form),manualContext);
+    assert.equal(again.status,200);
+    const manualJob=(await again.json()).jobId;
+    const {data:artistInbox}=await (await afterSales.GET(req(artist),manualContext)).json();
+    assert.equal(artistInbox.manualTask.note,"接待确认后下发的简报");
+    assert.ok(!JSON.stringify(artistInbox).includes("原始对话"));
+    assert.ok(!JSON.stringify(artistInbox.manualTask.attachments).includes('"key"'));
+    const manualFiles=new FormData();
+    manualFiles.set("clientId",randomUUID());manualFiles.set("version",String(artistInbox.manualTask.version));
+    manualFiles.set("effect",new File([new Uint8Array(png)],"效果图.png"));manualFiles.set("psd",new File([new Uint8Array(psd)],"画师.psd"));
+    assert.equal((await manual.POST(req(buyer,manualFiles),manualContext)).status,403);
+    assert.equal((await manual.POST(req(artist,manualFiles),manualContext)).status,200);
+    assert.equal((await manual.POST(req(artist,manualFiles),manualContext)).status,200);
+    const manualItem=(await (await admin.GET(req(reviewer,undefined,"?job="+manualJob))).json()).items[0];
+    assert.equal(manualItem.workHistory.length,1);assert.equal(manualItem.drafts[0].source,"artist");
+    assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,404);
+    assert.equal((await admin.POST(req(reviewer,{action:"approve",jobId:manualJob,version:manualItem.version}))).status,200);
+    assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,307);
   } finally {
     await (await getMysqlPool()).end();
     await root.query("DROP DATABASE " + database);

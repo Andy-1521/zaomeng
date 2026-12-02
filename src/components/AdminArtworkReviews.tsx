@@ -11,13 +11,24 @@ import styles from './AdminArtworkReviews.module.css';
 const endpoint = '/api/admin/dispatch-reviews';
 const statusLabel = { review: '待审稿', intervention: '需人工介入', processing: '制作中', queued: '待制作', delivered: '已交付' };
 type ImageDownload = { url: string; name: string };
-type ArtworkReview = {
-  sourceDownloads?: (ImageDownload | null)[]; effectDownload?: ImageDownload | null;
+type ReviewFiles = {
+  effectUrl?: string | null; effectDownload?: ImageDownload | null; psdUrl?: string | null;
+  comparisonUrl?: string | null; checks?: Record<string, unknown> | null;
+};
+type Draft = ReviewFiles & {
+  version: number; round: number | null; fileVersion: number | null; label: string;
+  source: 'worker' | 'artist' | 'replacement' | 'legacy'; createdAt: string | null;
+  status: 'review' | 'returned' | 'approved' | 'superseded'; decidedAt: string | null;
+};
+const draftStatuses = { review: '待审', returned: '已退回', approved: '已交付', superseded: '已替换' };
+
+type ArtworkReview = ReviewFiles & {
+  sourceDownloads?: (ImageDownload | null)[];
   jobId: string; orderId: string; orderNumber: string; title: string; version: number;
-  sourceImageUrl: string; sourceImageUrls?: string[]; effectUrl?: string | null;
-  psdUrl?: string | null; comparisonUrl?: string | null; material: string;
+  sourceImageUrl: string; sourceImageUrls?: string[]; material: string;
+  round: number | null; currentDraftVersion: number | null; drafts: Draft[];
   notes?: string | null; deadline?: string | null; revisionNote?: string | null;
-  reviewHistory?: ArtworkRevisionEntry[]; reason?: string | null; checks?: Record<string, unknown> | null; status: keyof typeof statusLabel;
+  workHistory?: ArtworkRevisionEntry[]; reviewHistory?: ArtworkRevisionEntry[]; reason?: string | null; status: keyof typeof statusLabel;
 };
 type Action = 'approve' | 'retry' | 'revise' | 'replace';
 
@@ -87,13 +98,27 @@ function ReviewDetail({item, locked, busy, submit}: {
 }) {
   const [mode, setMode] = useState<'revise' | 'replace' | null>(null);
 
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(item.currentDraftVersion);
+  const draftHeading = useRef<HTMLHeadingElement>(null);
+  const drafts = item.drafts ?? [];
+  const draft = drafts.find(row => row.version === selectedVersion);
+  const historical = !!draft && (draft.version !== item.currentDraftVersion || draft.status === 'returned' || draft.status === 'superseded');
+  const files: ReviewFiles = draft ?? {};
+  const canAct = isActionable(item) && !historical;
+  const round = item.round == null ? null : item.round === 0 ? '初稿' : `第 ${item.round} 次修改`;
+  function selectDraft(version: number | null) {
+    setMode(null);
+    setEffect(null);
+    setPsd(null);
+    setSelectedVersion(version);
+  }
   const [effect, setEffect] = useState<File | null>(null);
   const [psd, setPsd] = useState<File | null>(null);
   const [sourceIndex, setSourceIndex] = useState(0);
   const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
   const sources = Array.from(new Set([item.sourceImageUrl, ...(item.sourceImageUrls ?? [])].filter(Boolean)));
   const disabled = busy || locked;
-  const revision = !!(item.revisionNote || item.reviewHistory?.length);
+  const revision = !!(item.round || item.revisionNote || item.reviewHistory?.length);
   const repairLabels = { queued: '等待返修', processing: '正在返修', intervention: '返修异常' } as const;
   const status = revision && item.status in repairLabels ? repairLabels[item.status as keyof typeof repairLabels] : statusLabel[item.status];
   function saveReplacement(event: FormEvent) {
@@ -105,13 +130,23 @@ function ReviewDetail({item, locked, busy, submit}: {
   }
   return <article className={styles.detail} aria-label="审稿详情">
     <header className={styles.detailHeader}>
-      <div className={styles.meta}><span>{item.orderNumber}</span><span>{item.material}</span><span>{status}</span><span>{item.version ? 'V' + item.version : '尚无稿件'}</span></div>
+      <div className={styles.meta}><span>{item.orderNumber}</span><span>{item.material}</span><span>{status}</span>{round && <span>{round}</span>}</div>
       <h2>{item.title}</h2>
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
     </header>
-    {item.status === 'review' && (item.checks?.visualPassed === false || item.checks?.requiresVisualAttention === true) && <details className={styles.attention}>
+    {drafts.length > 0 && <section className={styles.versions} aria-label="稿件记录">
+      <h3 ref={draftHeading} tabIndex={-1}>稿件记录</h3>
+      <div role="group" aria-label="选择稿件">
+        {drafts.map(row => <button key={row.version} type="button" disabled={busy} aria-pressed={selectedVersion === row.version} onClick={() => selectDraft(row.version)}>
+          <span>{row.label}</span><small>{row.version === item.currentDraftVersion && row.status === 'review' ? '当前待审' : draftStatuses[row.status]}</small>
+        </button>)}
+        {item.currentDraftVersion == null && <button type="button" aria-pressed={selectedVersion == null} onClick={() => selectDraft(null)}>{status}</button>}
+      </div>
+      {draft && <p>{draft.createdAt && <time dateTime={draft.createdAt}>{new Date(draft.createdAt).toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} · </time>}{draft.source === 'replacement' ? '手工替换文件' : draft.source === 'artist' ? '画师返稿' : draft.source === 'worker' ? '制作端提交' : '归档稿件'}{historical ? ' · 历史稿件，只读' : ''}</p>}
+    </section>}
+    {(files.checks?.visualPassed === false || files.checks?.requiresVisualAttention === true) && <details className={styles.attention}>
       <summary>自动核对发现疑点 · 查看待核对项</summary>
-      <p>{typeof item.checks.visualReview === 'string' && item.checks.visualReview || '请核对原照、效果图和 PSD 图层。'}</p>
+      <p>{typeof files.checks.visualReview === 'string' && files.checks.visualReview || '请核对原照、效果图和 PSD 图层。'}</p>
     </details>}
     {item.reason && item.status === 'intervention' && <p className={styles.warning}><strong>介入原因</strong> {item.reason}</p>}
     {item.notes && <p className={styles.note}><strong>订单备注</strong><span>{item.notes}</span></p>}
@@ -126,31 +161,35 @@ function ReviewDetail({item, locked, busy, submit}: {
       </figure>
       <figure>
         <figcaption>独立效果图</figcaption>
-        {item.effectUrl ? <div className={`group relative ${styles.imageFrame}`}>
-          <img src={item.effectUrl} alt="独立效果图" />
-          <OrderImageActions label="独立效果图" download={item.effectDownload ?? null} onView={() => setPreview({ url: item.effectUrl!, name: '独立效果图' })} />
+        {files.effectUrl ? <div className={`group relative ${styles.imageFrame}`}>
+          <img src={files.effectUrl} alt="独立效果图" />
+          <OrderImageActions label="独立效果图" download={files.effectDownload ?? null} onView={() => setPreview({ url: files.effectUrl!, name: '独立效果图' })} />
         </div> : <p>尚无效果图</p>}
       </figure>
     </div>
     {sources.length > 1 && <div className={styles.sourceTabs} aria-label="切换原照">{sources.map((url,i) => <button type="button" key={url} aria-pressed={sourceIndex === i} onClick={()=>setSourceIndex(i)}>原照 {i+1}</button>)}</div>}
     <section className={styles.files} aria-label="文件核验">
       <div className={styles.filesHead}><h3>文件核验</h3><div>
-        {item.comparisonUrl && <button type="button" className={styles.comparisonLink} onClick={() => setPreview({ url: item.comparisonUrl!, name: '内部对比图' })}>内部对比图</button>}
-        {item.psdUrl && <a href={item.psdUrl} download>下载完整 PSD</a>}
+        {files.comparisonUrl && <button type="button" className={styles.comparisonLink} onClick={() => setPreview({ url: files.comparisonUrl!, name: '内部对比图' })}>内部对比图</button>}
+        {files.psdUrl && <a href={files.psdUrl} download>下载完整 PSD</a>}
       </div></div>
-      {item.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={item.version}/>}
-      <details className={styles.checkDetails}><summary>文件核验详情</summary><FileChecks value={item.checks}/></details>
+      {files.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft?.version ?? item.version}/>}
+      <details className={styles.checkDetails}><summary>文件核验详情</summary><FileChecks value={files.checks}/></details>
     </section>
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
-    <ArtworkRevisionHistory entries={item.reviewHistory ?? []}/>
-    {isActionable(item) && <div className={styles.actions}>
-      {item.status === 'review' && <button className={styles.primary} type="button" disabled={disabled || !item.effectUrl || !item.psdUrl || mode !== null} onClick={()=>void submit(item,'approve')}>通过并交付</button>}
+    <ArtworkRevisionHistory work entries={item.workHistory ?? []} drafts={[]} onSelect={selectDraft}/>
+    <ArtworkRevisionHistory entries={item.reviewHistory ?? []} drafts={drafts} onSelect={version => {
+      selectDraft(version);
+      draftHeading.current?.focus();
+    }}/>
+    {canAct && <div className={styles.actions}>
+      {item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <button className={styles.primary} type="button" disabled={disabled || !files.effectUrl || !files.psdUrl || mode !== null} onClick={()=>void submit(item,'approve')}>通过并交付</button>}
       <button type="button" disabled={disabled} aria-expanded={mode === 'revise'} onClick={()=>setMode(mode === 'revise' ? null : 'revise')}>{mode === 'revise' ? '收起工单' : '退回修改'}</button>
       {item.status === 'intervention' && <button type="button" disabled={disabled || mode !== null} onClick={()=>void submit(item,'retry')}>直接重试</button>}
       <button type="button" disabled={disabled} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>手工替换文件</button>
     </div>}
-    {mode === 'revise' && <ArtworkRevisionComposer disabled={disabled} submit={data=>submit(item, 'revise', data)} />}
-    {mode === 'replace' && <form className={styles.form} onSubmit={saveReplacement}>
+    {canAct && mode === 'revise' && <ArtworkRevisionComposer disabled={disabled} submit={data=>submit(item, 'revise', data)} />}
+    {canAct && mode === 'replace' && <form className={styles.form} onSubmit={saveReplacement}>
       <label>效果图文件<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event=>setEffect(event.target.files?.[0] ?? null)}/></label>
       <label>PSD 文件<input type="file" accept=".psd" onChange={event=>setPsd(event.target.files?.[0] ?? null)}/></label>
       <p className={styles.muted}>{item.status === 'intervention' ? '请上传效果图和 PSD，保存后可审阅新版本。' : '可单独替换一个文件，保存后需审阅新版本。'}</p>
@@ -184,7 +223,8 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
       if (seq !== sequence.current) return;
       const current: ArtworkReview | null = body.items.find((row: ArtworkReview) => row.jobId === jobId) ?? null;
       if (current?.status === 'review' && (previousStatus.current === 'queued' || previousStatus.current === 'processing')) {
-        setMessage(`修改稿 V${current.version} 已就绪，请复审。`);
+        const label = current.drafts?.find(draft => draft.version === current.currentDraftVersion)?.label || '稿件';
+        setMessage(`${label}已就绪，请复审。`);
       }
       previousStatus.current = current?.status ?? null;
       setItem(current);
@@ -227,7 +267,7 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
   return <section aria-label="彩绘审稿" className={styles.root}>
     {error && <div role="alert" className={styles.warning}>{error} <button type="button" disabled={busy || loading} onClick={()=>void load()}>重新加载</button></div>}
     {newer && <div role="status" className={styles.warning}>
-      稿件已更新到 V{newer.artworkVersion}。 <button type="button" disabled={busy || loading} onClick={()=>void load()}>查看最新稿件</button>
+      有新的稿件状态，请刷新后审阅。 <button type="button" disabled={busy || loading} onClick={()=>void load()}>查看最新稿件</button>
     </div>}
     {message && !newer && <p role="status" className={styles.success}>{message}</p>}
     {!loaded && !error && <p role="status" className={styles.empty}>正在加载稿件…</p>}

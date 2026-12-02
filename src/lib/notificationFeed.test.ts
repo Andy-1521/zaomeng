@@ -43,10 +43,11 @@ test("artwork tasks link admins to the specific draft and issue a fresh receipt 
 });
 
 test("a returned draft is a record and the completed revision creates a fresh review task", () => {
-  const job = {jobId:"j",orderId:"A",orderNumber:"DP1",title:"图案",version:16,status:"review",updatedAt:"2026-12-02T07:30:00Z",isRevision:true};
+  const job = {jobId:"j",orderId:"A",orderNumber:"DP1",title:"图案",version:16,status:"review",updatedAt:"2026-12-02T07:30:00Z",isRevision:true,round:1,fileVersion:2};
   const item = artworkReviewNotification(job)!;
   assert.equal(item.alertType,"revision-ready");
-  assert.match(item.description,/V16/);
+  assert.match(item.description,/第\s*1\s*次修改/);
+  assert.doesNotMatch(item.description,/V16/);
   const handled = row("prior",{handled:true,read:true,title:"已退回 V11"});
   const [g]=groupNotifications([handled,{...item,key:item.id,read:false}]);
   assert.equal(g.primary.id,item.id);

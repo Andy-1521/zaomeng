@@ -5,10 +5,10 @@ import AdminDiamondEditor from './AdminDiamondEditor';
 import { validPoints } from '@/lib/adminPointAdjustment';
 import { showToast } from '@/lib/toast';
 
-type Account = {id:string; username:string; email?:string|null; avatar?:string|null; points:number; isAdmin:boolean; isDesigner:boolean; createdAt?:string};
+type Account = {id:string; username:string; email?:string|null; avatar?:string|null; points:number; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
 const button = 'rounded-lg border border-white/15 px-3 py-2 text-xs text-white/80 hover:bg-white/10 disabled:opacity-40';
 const input = 'zaomeng-input min-w-0 rounded-lg px-3 py-2 text-sm';
-const role = (user:Account) => user.isAdmin ? '管理员' : user.isDesigner ? '画师' : '普通用户';
+const role = (user:Account) => user.isAdmin ? '管理员' : [user.isReviewer && '审核员', user.isDesigner && '画师'].filter(Boolean).join(' · ') || '普通用户';
 
 function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:string; back:()=>void; onUpdate:(patch:Partial<Account>)=>void}) {
   const [editing,setEditing] = useState<'points'|'avatar'|null>(null);
@@ -22,12 +22,12 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
     setEditing(field); setExpected(user.points); setValue(field === 'points' ? String(user.points) : user.avatar || '');
     setReason(''); setError(''); setRequestId(crypto.randomUUID());
   }
-  async function changeRole(field:'isAdmin'|'isDesigner') {
+  async function changeRole(field:'isAdmin'|'isDesigner'|'isReviewer') {
     const next = !user[field];
-    if (!confirm('确认' + (next ? '设置' : '取消') + user.username + '的' + (field === 'isAdmin' ? '管理员' : '画师') + '身份？')) return;
+    if (!confirm('确认' + (next ? '设置' : '取消') + user.username + '的' + (field === 'isAdmin' ? '管理员' : field === 'isReviewer' ? '审核员' : '画师') + '身份？')) return;
     setSaving(true); setError('');
     try {
-      const response = await fetch('/api/admin/' + (field === 'isAdmin' ? 'set-admin' : 'set-designer'), {
+      const response = await fetch('/api/admin/' + (field === 'isAdmin' ? 'set-admin' : field === 'isReviewer' ? 'set-reviewer' : 'set-designer'), {
         method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targetUserId:user.id,[field]:next})});
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.message || '操作失败');
@@ -65,6 +65,7 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
     <AdminDiamondEditor key={user.id} userId={user.id}/>
     <div className="flex flex-wrap gap-2"><button disabled={saving} className={button} onClick={()=>edit('avatar')}>修改头像</button>
       {user.id !== adminId && !user.isAdmin && <button disabled={saving} className={button} onClick={()=>void changeRole('isDesigner')}>{user.isDesigner ? '取消画师' : '设为画师'}</button>}
+      {user.id !== adminId && !user.isAdmin && <button disabled={saving} className={button} onClick={()=>void changeRole('isReviewer')}>{user.isReviewer ? '取消审核员' : '设为审核员'}</button>}
       {user.id !== adminId && <button disabled={saving} className={button} onClick={()=>void changeRole('isAdmin')}>{user.isAdmin ? '取消管理员' : '设为管理员'}</button>}</div>
     {editing && <form aria-label={editing === 'points' ? '调整积分' : '修改头像'} className="grid gap-3 rounded-xl border border-violet-300/30 p-3 text-sm" onSubmit={e=>{e.preventDefault();void save();}}>
       {editing === 'points' && <p className="text-xs text-white/65">当前余额 {expected} 积分</p>}

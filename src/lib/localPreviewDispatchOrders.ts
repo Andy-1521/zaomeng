@@ -5,7 +5,7 @@ import type { NormalizedDispatchOrderInput } from "@/storage/database/dispatchOr
 import { adjustmentDelta, dispatchPrice, quoteDiamonds, type DiamondAdjustment } from "./diamondWallet";
 import { getDispatchClaimError } from "./dispatchClaim";
 import { isDispatchTransitionAllowed } from "./dispatchTransitions";
-import { deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "./dispatchDeliveryHistory";
+import { DeliveryConflict, deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "./dispatchDeliveryHistory";
 import { listPreviewRevisionMessages } from "./localPreviewRevisionMessages";
 import { listLegacyDispatchPreviewTickets } from "./devPreviewSupportTickets";
 import { createDispatchClaimQueue } from "./dispatchClaimQueue";
@@ -177,6 +177,10 @@ async function previewBuyerCounts(orders: PreviewDispatchOrder[]) {
   return counts;
 }
 
+export async function previewPublishedVersions(orderId: string) {
+  return (await readState()).versions.filter(version => version.orderId === orderId).sort((a, b) => a.version - b.version);
+}
+
 export async function previewDeliverySummaries(orders: PreviewDispatchOrder[]) {
   const [state, counts] = await Promise.all([readState(), previewBuyerCounts(orders)]);
   const histories = new Map<string, DeliveryVersion[]>();
@@ -197,6 +201,7 @@ export function deliverPreviewDispatchOrder(id: string, designer: { id: string; 
     const added = nextDeliveryVersions(order, history, designer, submission, counts.get(id) ?? 0);
     const latest = added.at(-1);
     if (latest) {
+      if (order.status !== "in_progress") throw new DeliveryConflict("售后修稿须由接待人提交内部工单，审核通过后交付");
       state.versions.push(...added.map(version => ({...version, orderId: id})));
       Object.assign(order, { comparisonImageUrl: latest.comparisonImageUrl, sourceFileKey: latest.sourceFileKey,
         status: "delivered", deliveredAt: latest.deliveredAt, updatedAt: latest.deliveredAt });

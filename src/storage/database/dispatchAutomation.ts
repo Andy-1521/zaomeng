@@ -3,10 +3,9 @@ import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { caseTemplates } from "@/lib/dispatchTemplates";
 import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHistory";
-import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 import { getDb } from "./client";
 import { dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
-import { automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
+import { automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
 import { buyerMessages } from "./dispatchOrderManager";
 
 type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
@@ -46,6 +45,24 @@ function verifyAssets(jobId: string, assets: Partial<DraftAssets>) {
   return { effectKey: assets.effectKey, psdKey: assets.psdKey, comparisonKey: assets.comparisonKey ?? null, checks: assets.checks ?? null };
 }
 
+export async function archiveDraft(tx: Transaction, job: Job, version: number, source: "worker" | "replacement" | "artist", assets: DraftAssets, request?:{clientId:string; fingerprint:string}) {
+  const [previous] = job.round === null ? [] : await tx.select({ fileVersion: drafts.fileVersion }).from(drafts)
+    .where(and(eq(drafts.jobId, job.id), eq(drafts.round, job.round))).orderBy(desc(drafts.fileVersion)).limit(1);
+  await tx.insert(drafts).values({ ...assets, ...request, jobId: job.id, version, round: job.round,
+    fileVersion: job.round === null ? null : (previous?.fileVersion ?? 0) + 1, source, createdAt: now });
+}
+
+// Older installations can gain a live draft after initialization (e.g. restored test data).
+// Freeze it before its job state is overwritten. Do not assign an unverified round or submission date.
+export async function preserveLiveDraft(tx: Transaction, job: Job) {
+  if (!["approved","review"].includes(job.status) || !job.effectKey || !job.psdKey) return;
+  const [existing] = await tx.select({ version: drafts.version }).from(drafts)
+    .where(and(eq(drafts.jobId, job.id), eq(drafts.version, job.version))).limit(1);
+  if (!existing) await tx.insert(drafts).values({ jobId:job.id, version:job.version, round:job.round, fileVersion:null,
+    source:"legacy", effectKey:job.effectKey, psdKey:job.psdKey, checks:job.checks, comparisonKey:job.comparisonKey,
+    createdAt: job.status === "review" ? job.updatedAt : null });
+}
+
 function activeLease(jobId: string, lease: string) {
   return and(eq(jobs.id, jobId), eq(jobs.status, "processing"), eq(jobs.lease, lease),
     sql`${jobs.leaseExpiresAt} > UTC_TIMESTAMP(3)`);
@@ -53,18 +70,6 @@ function activeLease(jobId: string, lease: string) {
 
 function joinNotes(previous: string, note?: string) {
   return [previous, note?.trim()].filter(Boolean).join("\n").slice(-16000);
-}
-
-// Call under the order lock used by revision submissions and all approval decisions.
-export async function queueBuyerRevision(tx: Transaction, orderId: string, note: string, attachments: DispatchRevisionAttachment[]) {
-  const [job] = await tx.select().from(jobs).where(eq(jobs.orderId, orderId)).for("update");
-  if (!job) return;
-  const fresh = job.status === "approved";
-  await tx.update(jobs).set({
-    status: "queued", version: job.version + 1, error: null, lease: null, leaseExpiresAt: null,
-    revisionNote: joinNotes(fresh ? "" : job.revisionNote, note),
-    revisionAttachments: [...(fresh ? [] : job.revisionAttachments ?? []), ...attachments], updatedAt: now,
-  }).where(eq(jobs.id, job.id));
 }
 
 export type DispatchClaimSettings = Pick<typeof automationSettings.$inferSelect,
@@ -132,11 +137,11 @@ class DispatchAutomation {
       const [existing] = await tx.select().from(orders).where(and(
         eq(orders.designerUserId, designerId), inArray(orders.status, ["in_progress", "delivered"]),
         inArray(orders.id, tx.select({ orderId: jobs.orderId }).from(jobs)
-          .where(reclaimable)),
+          .where(and(eq(jobs.mode,"automation"),reclaimable))),
       )).orderBy(asc(orders.createdAt), asc(orders.id)).limit(1).for("update", { skipLocked: true });
       if (!existing) {
         const [open] = await tx.select({ count: sql<number>`COUNT(*)` }).from(jobs)
-          .where(inArray(jobs.status, ["queued", "processing", "review", "failed"]));
+          .where(and(eq(jobs.mode,"automation"),inArray(jobs.status, ["queued", "processing", "review", "failed"])));
         if (Number(open.count) >= policy.capacity) return null;
       }
       const hours = [24];
@@ -162,7 +167,7 @@ class DispatchAutomation {
         await tx.update(orders).set({ status: "in_progress", designerUserId: designerId, designerName, updatedAt: now })
           .where(eq(orders.id, order.id));
         await tx.insert(jobs).values({ id, orderId: order.id, status: "processing", version: 1,
-          attempt: 1, leaseRound: 1, lease, leaseExpiresAt: leaseExpiry, revisionNote: "", updatedAt: now });
+          round: 0, attempt: 1, leaseRound: 1, lease, leaseExpiresAt: leaseExpiry, revisionNote: "", updatedAt: now });
         [job] = await tx.select().from(jobs).where(eq(jobs.id, id));
         Object.assign(order, { status: "in_progress", designerUserId: designerId, designerName });
       }
@@ -181,13 +186,17 @@ class DispatchAutomation {
   async submit(jobId: string, lease: string, input: DraftAssets) {
     const assets = verifyAssets(jobId, input);
     const db = await getDb();
-    const [result] = await db.update(jobs).set({ ...assets, status: "review", version: sql`${jobs.version} + 1`,
-      error: null, leaseExpiresAt: null, updatedAt: now }).where(activeLease(jobId, lease));
-    if (!result.affectedRows) {
-      const [submitted] = await db.select().from(jobs).where(and(eq(jobs.id, jobId), eq(jobs.status, "review"), eq(jobs.lease, lease)));
-      if (!submitted || submitted.effectKey !== assets.effectKey || submitted.psdKey !== assets.psdKey ||
-          submitted.comparisonKey !== assets.comparisonKey) throw conflict();
-    }
+    await db.transaction(async tx => {
+      const [job] = await tx.select().from(jobs).where(eq(jobs.id, jobId)).for("update");
+      if (!job) throw conflict();
+      if (job.status === "review" && job.lease === lease && job.effectKey === assets.effectKey &&
+        job.psdKey === assets.psdKey && job.comparisonKey === assets.comparisonKey) return;
+      const version = job.version + 1;
+      const [result] = await tx.update(jobs).set({ ...assets, status: "review", version,
+        error: null, leaseExpiresAt: null, updatedAt: now }).where(activeLease(jobId, lease));
+      if (!result.affectedRows) throw conflict();
+      await archiveDraft(tx, job, version, "worker", assets);
+    });
     return { status: "review" as const };
   }
 
@@ -210,7 +219,7 @@ class DispatchAutomation {
       customMaterial: order.customMaterial, materialTemplate: order.materialTemplate, sourceImageUrl: order.sourceImageUrl,
       sourceImageUrls: order.sourceImageUrls ?? [order.sourceImageUrl], note: order.note, hollow: order.hollow,
       hollowDetails: order.hollowDetails, hollowAttachments: order.hollowAttachments, noteAttachments: order.noteAttachments,
-      status: job.status, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote, revisionAttachments: job.revisionAttachments ?? [],
+      status: job.status, round: job.round, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote, revisionAttachments: job.revisionAttachments ?? [],
       error: job.error, checks: job.checks, effectKey: job.effectKey, psdKey: job.psdKey, comparisonKey: job.comparisonKey,
       deadline: new Date((Number(createdEpoch) + order.deliveryHours * 3600) * 1000).toISOString(),
       updatedAt: deliveryIsoTime(job.updatedAt)!, createdAt: new Date(Number(createdEpoch) * 1000).toISOString(), deliveryHours: order.deliveryHours,
@@ -233,6 +242,16 @@ class DispatchAutomation {
       byJob.set(message.jobId, entries);
     }
     return byJob;
+  }
+
+  async draftHistory(jobIds: string[]) {
+    const db = await getDb();
+    if (!jobIds.length) return [];
+    return db.select({ draft: drafts, approvedAt: approvals.approvedAt, returnedAt: messages.createdAt, returnNote: messages.note })
+      .from(drafts).innerJoin(jobs, eq(jobs.id,drafts.jobId))
+      .leftJoin(approvals, and(eq(approvals.orderId,jobs.orderId), eq(approvals.version,drafts.version)))
+      .leftJoin(messages, and(eq(messages.jobId,drafts.jobId),eq(messages.version,drafts.version)))
+      .where(inArray(drafts.jobId, jobIds)).orderBy(asc(drafts.version));
   }
 
   async approvedEffect(orderId: string, deliveryVersion: number) {
@@ -258,6 +277,8 @@ class DispatchAutomation {
       }
       if (job.version !== version || !["in_progress", "delivered"].includes(order.status)) throw conflict();
 
+      await preserveLiveDraft(tx, job);
+
       if (action === "revise" || action === "retry") {
         if (job.status !== "failed" && !(action === "revise" && job.status === "review")) throw conflict();
         const revise = action === "revise";
@@ -267,6 +288,7 @@ class DispatchAutomation {
           await tx.insert(messages).values({ jobId, version, reviewerId, note: note?.trim() || "", attachments: screenshots, createdAt: now });
         }
         await tx.update(jobs).set({ status: "queued", version: version + 1, lease: null, leaseExpiresAt: null, error: null,
+          round: revise && job.status === "review" && job.round !== null ? job.round + 1 : job.round,
           revisionNote: joinNotes(job.revisionNote, note || (screenshots.length ? "请按本轮截图标注修改。" : "")),
           // A failed attempt produced no new draft, so its outstanding annotations still apply.
           revisionAttachments: revise ? [...(job.revisionAttachments ?? []).filter(asset => job.status === "failed" || "url" in asset), ...screenshots] : job.revisionAttachments,
@@ -282,18 +304,20 @@ class DispatchAutomation {
           checks: replacement.checks });
         await tx.update(jobs).set({ ...assets, status: "review", version: version + 1, error: null, lease: null,
           leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
+        await archiveDraft(tx, job, version + 1, "replacement", assets);
         return { status: "review" as const, version: version + 1, deliveryVersion: null };
       }
       if (action !== "approve" || job.status !== "review" || !job.effectKey || !job.psdKey || !order.designerUserId) throw conflict();
       if (!reviewerId) throw new DispatchAutomationError(403, "缺少审核人身份");
       const history = await tx.select().from(deliveries).where(eq(deliveries.orderId, order.id)).orderBy(asc(deliveries.version));
       const [counts] = await tx.select({ count: buyerMessages }).from(orders).where(eq(orders.id, order.id));
-      const deliveryVersion = history.length;
+      const deliveryVersion = !history.length && order.status === "delivered" ? 1 : history.length;
       const effectUrl = `/api/dispatch/orders/${encodeURIComponent(order.id)}/approved-effect?version=${deliveryVersion}`;
       const added = nextDeliveryVersions(order, history, { id: order.designerUserId, username: order.designerName ?? "" },
         { comparisonImageUrl: effectUrl, sourceFileKey: job.psdKey, clientId: `${job.id}-${version}` }, Number(counts.count));
-      if (added.length !== 1 || added[0].version !== deliveryVersion) throw conflict();
-      await tx.insert(deliveries).values({ ...added[0], deliveredAt: now, orderId: order.id });
+      if (!added.length || added.at(-1)?.version !== deliveryVersion) throw conflict();
+      await tx.insert(deliveries).values(added.map(entry => ({ ...entry, orderId:order.id,
+        deliveredAt: entry.version === deliveryVersion ? now : entry.deliveredAt?.replace("T"," ").replace("Z","") ?? null })));
       await tx.insert(approvals).values({ orderId: order.id, version, deliveryVersion, effectKey: job.effectKey, reviewerId, approvedAt: now });
       await tx.update(orders).set({ status: "delivered", sourceFileKey: job.psdKey, comparisonImageUrl: effectUrl,
         deliveredAt: now, updatedAt: now }).where(eq(orders.id, order.id));

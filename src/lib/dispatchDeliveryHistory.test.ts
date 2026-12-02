@@ -44,13 +44,13 @@ test("preview keeps chronological deliveries through concurrent retries and acce
     assert.equal((await summary()).deliveryVersions.length, 1);
     await assert.rejects(commit(update), /状态/);
     await previewRevisionConversation("order", buyer, {description: "请改", attachments: []});
-    await Promise.all([commit(update), commit(update)]);
-    assert.equal((await summary()).revisionAwaitingReview, true);
+    await assert.rejects(commit(update), /内部工单/);
+    assert.equal((await summary()).revisionAwaitingReview, false);
     await previewRevisionConversation("order", buyer, {description: "继续调整", attachments: []});
     const after = await summary();
-    assert.equal(after.revisionCount, 1);
+    assert.equal(after.revisionCount, 0);
     assert.equal(after.revisionAwaitingReview, false);
-    assert.deepEqual(after.deliveryVersions.map(v => v.comparisonImageUrl), ["image-a", update.comparisonImageUrl]);
+    assert.deepEqual(after.deliveryVersions.map(v => v.comparisonImageUrl), ["image-a"]);
     assert.ok(!JSON.stringify(after).includes("private"));
   } finally {
     process.chdir(cwd);
