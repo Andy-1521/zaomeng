@@ -66,7 +66,8 @@
             initial = doc.activeLayer;
         }
         if (spec.hollow) {
-            var substrate = place(doc, spec.preview, "底材预览_不印刷", null, 0, 0);
+            var substrate = spec.preview ? place(doc, spec.preview, "底材预览_不印刷", null, 0, 0) : doc.artLayers.add();
+            substrate.name = "底材预览_不印刷";
             substrate.move(doc, ElementPlacement.PLACEATBEGINNING);
             hideForInk.push(substrate.id);
         }

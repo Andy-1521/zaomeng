@@ -9,6 +9,7 @@ import signal
 import stat
 import subprocess
 import time
+import uuid
 import tempfile
 
 from PIL import Image
@@ -64,7 +65,7 @@ def codex_event(line):
     return None
 
 
-def invoke(cli, project, directory, prompt, work, step, lease, progress, stage):
+def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, session_file):
     env = {key:os.environ[key] for key in ("HOME","USER","LOGNAME","LANG","TMPDIR") if key in os.environ}
     bypass = os.environ.get("DISPATCH_CODEX_NO_PROXY") or os.environ.get("NO_PROXY")
     if bypass:
@@ -74,16 +75,21 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage):
     fs = {":minimal":"read", str(project):"read", str(directory):"write",
           "/Library/Developer/CommandLineTools":"read", "/opt/homebrew":"read"}
     filesystem = "{"+",".join(json.dumps(k,ensure_ascii=False)+"="+json.dumps(v) for k,v in fs.items())+"}"
-    args = [cli, "exec", "--json", "--ephemeral", "--skip-git-repo-check",
+    thread_id = str(uuid.UUID(session_file.read_text().strip())) if session_file.exists() else None
+    args = [cli, "exec", "--json", "--skip-git-repo-check",
             "-C", str(project), "-c",'default_permissions="dispatch"',
             "-c","permissions.dispatch.filesystem="+filesystem, "-c","permissions.dispatch.network.enabled=false",
             "-c",'approval_policy="never"', "-c",'features.apps=false', "-c",'features.plugins=false', "-c",'features.hooks=false',
             "-c","agents.enabled=false","-c","mcp_servers.node_repl.enabled=false",
-            "-c","mcp_servers.computer-use.enabled=false","-o",str(message),"-"]
+            "-c","mcp_servers.computer-use.enabled=false","-o",str(message)]
+    if thread_id:
+        args.extend(["resume",thread_id])
+    args.append("-")
     log_path = work / f"codex-{step}.log"
     last_error = None
+    started_id = None
     def drain(events):
-        nonlocal last_error
+        nonlocal last_error, started_id
         activity = None
         while True:
             start = events.tell()
@@ -97,6 +103,12 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage):
                 while line and not line.endswith(b"\n"):
                     line = events.readline(512 * 1024)
                 continue
+            try:
+                event = json.loads(line)
+                if isinstance(event,dict) and event.get("type") == "thread.started":
+                    started_id = str(uuid.UUID(event["thread_id"]))
+            except (ValueError, KeyError, TypeError):
+                pass
             signal_type = codex_event(line)
             if signal_type == "active":
                 last_error = None
@@ -138,6 +150,12 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage):
             raise Manual("Codex 网络连接中断，制作已停止，请核对网络后重试")
         raise Manual("Codex 项目任务未完成，请检查本机 Codex 登录及制作日志")
     lease()
+    if not started_id or (thread_id and started_id != thread_id):
+        raise Manual("本单 Codex 会话未能接续，请核对制作日志")
+    if not thread_id:
+        with tempfile.NamedTemporaryFile(dir=session_file.parent, mode="w", delete=False) as saved:
+            saved.write(started_id)
+        os.replace(saved.name,session_file)
 
 
 def template_format(path):
@@ -164,6 +182,7 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
         shutil.copyfile(template,reference)
         template = reference
     validated = {}
+    empty_layers = set()
     def png(name):
         if name in validated:
             return validated[name]
@@ -172,7 +191,10 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
         with Image.open(path) as im:
             if im.format != "PNG" or im.width*im.height > MAX_PIXELS:
                 raise Manual("图层素材不是有效的 PNG")
-            im.convert("RGBA").save(safe)
+            rgba = im.convert("RGBA")
+            if rgba.getchannel("A").getbbox() is None:
+                empty_layers.add(name)
+            rgba.save(safe)
         validated[name] = str(safe)
         return str(safe)
     groups = []
@@ -197,6 +219,10 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
         raise Manual("模板保留图层列表无效")
     spec=dict(work=str(work),size=[width,height],template=str(template) if template else None,templateVisible=visible,groups=groups,hollow=hollow,
               preview=png(plan["substrate"]) if hollow else None,white=png(plan["white"]) if hollow else None)
+    # A transparent substrate is a valid hollow preview. Photoshop cannot copy
+    # an empty selection; preserve the named empty layer directly in the PSD.
+    if hollow and plan["substrate"] in empty_layers:
+        spec["preview"] = None
     return photoshop(work,spec,progress,project_review=True)
 
 
@@ -214,8 +240,9 @@ def publish_to_design(source, directory, name):
     os.replace(tmp.name,directory/name)
 
 
-def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None):
+def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None):
     project, cli = configuration()
+    session_file = session_file or work / "thread-id"
     directory = work / "design"
     directory.mkdir()
     # Copies keep Photoshop, website credentials and uploads under the queue consumer's control.
@@ -245,7 +272,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     checks=None
     generations=[]
     stage="codex"
-    state="刚收到订单。"
+    state="请以当前目录的 order.json 和输入文件为准，重新核对项目当前流程、模板和本轮要求。此前会话里的文件路径属于历史轮次。"
     for step in range(1,13):
         lease()
         (directory/"action.json").unlink(missing_ok=True)
@@ -262,7 +289,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             publish_to_design(refreshed,directory,"order.json")
             state += " 审核员有补充要求，请重新读取 order.json 及新增标注并落实修改，再核对返稿。"
         progress(stage)
-        invoke(cli,project,directory,instructions+"\n本轮进展："+state,work,step,lease,progress,stage)
+        prompt = instructions if step == 1 else f"继续本单，当前制作目录 {directory}。沿用本轮流程，写出下一步 action.json。"
+        invoke(cli,project,directory,prompt+"\n本轮进展："+state,work,step,lease,progress,stage,session_file)
         action=json.loads(local_file(directory,"action.json",65536).read_text())
         kind=action["action"]
         if kind=="blocked":

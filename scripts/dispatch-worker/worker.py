@@ -215,7 +215,11 @@ def run_job(site, job, root):
         make_art = produce
         if os.environ.get("DISPATCH_CODEX_PROJECT"):
             from project_artist import produce as make_art
-            options.update(progress=progress, updates=updates)
+            sessions = root / ".codex-sessions"
+            sessions.mkdir(mode=0o700, exist_ok=True)
+            scope = [site.origin.geturl(), os.path.realpath(os.environ["DISPATCH_CODEX_PROJECT"]), str(job["jobId"])]
+            session_key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+            options.update(progress=progress, updates=updates, session_file=sessions / session_key)
         checks = make_art(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images, **options)
         progress("upload")
         keys = {}
