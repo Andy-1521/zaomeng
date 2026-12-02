@@ -27,9 +27,10 @@ export async function POST(request:NextRequest,ctx:Context) {
     const items=data.getAll("files");
     if (items.length>3) throw new ReviewInputError("最多上传 3 张标注图");
     const files=items.map(f=>workFile(f,8,"截图"));
-    const identity=await submissionIdentity(data,version,note,files);
+    const ticketNo=data.has("ticketNo") ? z.coerce.number().int().positive().parse(data.get("ticketNo")) : undefined;
+    const identity=await submissionIdentity(data,version,ticketNo ? JSON.stringify([ticketNo,note]) : note,files);
     const result=await requestAfterSaleWork((await ctx.params).id,actor,version,note,identity,jobId=>Promise.all(files.map(async f=>({
-      name:f.name.slice(0,255) || "修稿标注",size:f.size,key:await uploadReviewFile(jobId,"annotation",f)}))));
+      name:f.name.slice(0,255) || "修稿标注",size:f.size,key:await uploadReviewFile(jobId,"annotation",f)}))),ticketNo);
     return reviewJson({success:true,...result});
   } catch(e) {return reviewError(e);}
 }

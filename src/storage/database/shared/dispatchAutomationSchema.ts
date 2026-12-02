@@ -76,7 +76,7 @@ export const automationDrafts = mysqlTable("dispatch_automation_drafts", {
 export const afterSaleWork = mysqlTable("dispatch_after_sale_work", {
   orderId:varchar("order_id",{length:36}).notNull(), jobId:varchar("job_id",{length:36}).notNull(),
   clientId:varchar("client_id",{length:36}).notNull(), actorId:varchar("actor_id",{length:36}).notNull(),
-  deliveryVersion:int("delivery_version").notNull(), jobVersion:int("job_version").notNull(),
+  ticketNo:int("ticket_no"), deliveryVersion:int("delivery_version").notNull(), jobVersion:int("job_version").notNull(),
   buyerMessages:int("buyer_messages").notNull(), note:text("note").notNull(), attachments:json("attachments").$type<ReviewScreenshot[]>().notNull(),
   fingerprint:varchar("fingerprint",{length:64}).notNull(), createdAt:datetime("created_at",{mode:"string",fsp:3}).notNull(),
 }, t=>[uniqueIndex("dispatch_after_sale_decision").on(t.orderId,t.deliveryVersion), uniqueIndex("dispatch_after_sale_request").on(t.orderId,t.clientId)]);

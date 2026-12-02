@@ -4,8 +4,8 @@ import { caseTemplates } from "@/lib/dispatchTemplates";
 import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHistory";
 import { getDb } from "./client";
-import { dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
-import { automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
+import { dispatchRevisionMessages as chat, dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
+import { afterSaleWork, automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
 import { buyerMessages } from "./dispatchOrderManager";
 
 type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
@@ -319,6 +319,12 @@ class DispatchAutomation {
       if (!added.length || added.at(-1)?.version !== deliveryVersion) throw conflict();
       await tx.insert(deliveries).values(added.map(entry => ({ ...entry, orderId:order.id,
         deliveredAt: entry.version === deliveryVersion ? now : entry.deliveredAt?.replace("T"," ").replace("Z","") ?? null })));
+      const [brief] = await tx.select({ticketNo:afterSaleWork.ticketNo}).from(afterSaleWork)
+        .where(and(eq(afterSaleWork.orderId,order.id),eq(afterSaleWork.deliveryVersion,deliveryVersion - 1)));
+      if (brief?.ticketNo) {
+        await tx.update(chat).set({ticketState:"resolved",ticketDelivery:deliveryVersion})
+          .where(and(eq(chat.orderId,order.id),eq(chat.ticketNo,brief.ticketNo),eq(chat.ticketState,"working")));
+      }
       await tx.insert(approvals).values({ orderId: order.id, version, deliveryVersion, effectKey: job.effectKey, reviewerId, approvedAt: now });
       await tx.update(orders).set({ status: "delivered", sourceFileKey: job.psdKey, comparisonImageUrl: effectUrl,
         deliveredAt: now, updatedAt: now }).where(eq(orders.id, order.id));

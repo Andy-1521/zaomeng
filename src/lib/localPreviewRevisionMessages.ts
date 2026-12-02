@@ -41,6 +41,10 @@ export function previewRevisionConversation(orderId: string, actor: DispatchActo
     })));
     const { added, data } = revisionConversation(order, actor, role, stored, legacy, submission, senders);
     if (added) {
+      if (added.resolvesTicket) {
+        const target = stored.find(m => m.ticketNo === added.resolvesTicket);
+        if (target) target.ticketState = "resolved";
+      }
       const path = cachePath();
       await mkdir(dirname(path), { recursive: true });
       const temp = path + "." + randomUUID();

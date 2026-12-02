@@ -64,7 +64,7 @@ export async function listAfterSaleIntake(staffId: string): Promise<Notification
   const db = await getMysqlPool();
   const [rows] = await db.query<RowDataPacket[]>(`
     WITH conversation AS (
-      SELECT d.id,d.title, GREATEST(
+      SELECT d.id,d.title,(SELECT COUNT(*) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.ticket_state='open') AS pendingTickets, GREATEST(
         COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.sender_role='buyer'),'1970-01-01'),
         COALESCE((SELECT MAX(t.created_at) FROM support_tickets t WHERE t.page_url='/dispatch' AND t.related_order_number=d.order_number AND t.user_id=d.user_id),'1970-01-01')
       ) AS asked, GREATEST(
@@ -73,9 +73,9 @@ export async function listAfterSaleIntake(staffId: string): Promise<Notification
         COALESCE((SELECT MAX(w.created_at) FROM dispatch_after_sale_work w WHERE w.order_id=d.id),'1970-01-01'),
         COALESCE(d.delivered_at,'1970-01-01')
       ) AS handled FROM dispatch_orders d WHERE d.status='delivered' AND d.user_id<>?
-    ) SELECT id,title,CAST(asked AS DATETIME(3)) AS askedAt FROM conversation WHERE asked>handled`, [staffId]);
+    ) SELECT id,title,pendingTickets,CAST(asked AS DATETIME(3)) AS askedAt FROM conversation WHERE asked>handled OR pendingTickets>0`, [staffId]);
   return rows.map(row => ({
-    id: `after-sale-reply-${row.id}-${row.askedAt.getTime()}`, kind: 'dispatch', title: '买家售后待回复',
+    id: `after-sale-reply-${row.id}-${row.askedAt.getTime()}`, kind: 'dispatch', title: row.pendingTickets ? `${row.pendingTickets} 张售后工单待处理` : '买家售后待回复',
     description: row.title, orderId: row.id, orderTitle: row.title, status: '待接待', actionable: true,
     href: '/dispatch?view=hall&order=' + encodeURIComponent(row.id) + '&chat=1', tone: 'warning',
     actionLabel: '接待买家', createdAt: row.askedAt.toISOString(),

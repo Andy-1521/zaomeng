@@ -120,7 +120,7 @@ function ReviewTimeline({ item, busy, onPreview }: {
       detail:[ticket.reviewerName,target?.label].filter(Boolean).join(' · '), ticket});
   }
   for (const ticket of item.workHistory ?? []) {
-    events.push({kind:'request', version:ticket.version, time:ticket.createdAt, title:'发起售后修稿',
+    events.push({kind:'request', version:ticket.version, time:ticket.createdAt, title:ticket.ticketNo ? `工单 #${ticket.ticketNo} 发起修稿` : '发起售后修稿',
       detail:ticket.reviewerName + ' · ' + (ticket.deliveryVersion ? '第 ' + ticket.deliveryVersion + ' 次公开返稿' : '首次交付'), ticket});
   }
   // Job versions order submissions and decisions even for archived files without timestamps.

@@ -101,6 +101,7 @@ type DispatchOrder = {
   hasAfterSale?: boolean;
   revisionCount?: number;
   revisionAwaitingReview?: boolean;
+  hasOpenTickets?: boolean;
   deliveryVersions?: { comparisonImageUrl: string | null; deliveredAt: string | null }[];
   buyerName?: string;
   id: string;
@@ -763,7 +764,7 @@ function DispatchPageContent() {
     params.delete("order");
     window.history.replaceState(null, "", `/dispatch?${params}`);
   };
-  const personalOrders = orders.filter(order => group === "all" || getDispatchGroup(order.status, !!(order.hasAfterSale || unreadByOrder[order.id]), order.revisionAwaitingReview) === group)
+  const personalOrders = orders.filter(order => group === "all" || getDispatchGroup(order.status, order.hasOpenTickets ?? !!(order.hasAfterSale || unreadByOrder[order.id]), order.revisionAwaitingReview) === group)
     .sort((left, right) => Number(!!unreadByOrder[right.id]) - Number(!!unreadByOrder[left.id]));
   const setReviewJob = (jobId: string | null) => {
     const url = new URL(window.location.href);
@@ -854,7 +855,7 @@ function DispatchPageContent() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<DeliveryTimeBadge hours={order.deliveryHours} /></div></div>
-                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} revisionAwaitingReview={order.revisionAwaitingReview} afterSale={!!(order.hasAfterSale || unreadByOrder[order.id])} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
+                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} revisionAwaitingReview={order.revisionAwaitingReview} afterSale={order.hasOpenTickets ?? !!(order.hasAfterSale || unreadByOrder[order.id])} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
                   <p className={`mt-2 truncate text-[11px] text-white/50 ${view === "accepted" && (order.manualRevision || order.status === "in_progress") ? "pr-20" : ""}`}>{reviewStaff && <span className="mr-2" title={order.buyerName || order.userId}>下单用户 · {order.buyerName || order.userId}</span>}{order.confirmedAt ? `收货于 ${formatDate(order.confirmedAt)}` : order.deliveredAt ? `交付于 ${formatDate(order.deliveredAt)}` : `发布于 ${formatDate(order.createdAt)}`}</p>
                   {view !== "accepted" && order.designerName ? <p className="mt-0.5 text-[11px] text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : null}
@@ -870,7 +871,7 @@ function DispatchPageContent() {
                 </button> : <span className="text-xs text-white/42">PSD 源文件已交付</span>}
                 <div className="ml-auto flex shrink-0 items-center gap-2">
                   {chatAction(order)}
-                  {order.status === "delivered" && <button type="button" disabled={Boolean(confirmingId) || order.revisionInProgress} onClick={() => void confirmDelivery(order.id)} className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold disabled:opacity-55">{order.revisionInProgress ? "修稿处理中" : "确认收货"}</button>}
+                  {order.status === "delivered" && <button type="button" disabled={Boolean(confirmingId) || order.revisionInProgress || order.hasOpenTickets} onClick={() => void confirmDelivery(order.id)} className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold disabled:opacity-55">{order.revisionInProgress ? "修稿处理中" : order.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
                 </div>
               </div> : null}
             </article>)}
@@ -904,7 +905,7 @@ function DispatchPageContent() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<DeliveryTimeBadge hours={order.deliveryHours} /></div></div>
-                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} afterSale={order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />{reviewStaff && order.artworkReview && <HallReviewButton job={order.artworkReview} open={setReviewJob} />}{reviewStaff && (order.status === "delivered" || order.status === "completed") && chatAction(order)}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
+                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} afterSale={order.hasOpenTickets ?? order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />{reviewStaff && order.artworkReview && <HallReviewButton job={order.artworkReview} open={setReviewJob} />}{reviewStaff && (order.status === "delivered" || order.status === "completed") && chatAction(order)}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
                   <div className={`mt-1.5 flex min-w-0 flex-col items-start gap-0.5 text-[11px] ${order.status === "pending_assignment" && order.userId !== user.id ? "pr-[5.25rem]" : ""}`}><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">{reviewStaff && <span className="mr-2">下单用户 · {order.buyerName || order.userId}</span>}发布于 {formatDate(order.createdAt)}</span></div>
                   {order.designerName ? <p className="mt-2 text-xs text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : null}
@@ -925,7 +926,7 @@ function DispatchPageContent() {
           <section id={`dispatch-order-details-${selectedOrder.id}`} role="dialog" aria-modal="true" aria-labelledby="dispatch-order-detail-title" className="zaomeng-glass-panel max-h-[min(92vh,820px)] w-full max-w-4xl overflow-y-auto rounded-2xl p-4 sm:p-6">
             <header className="mb-4 flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2"><DispatchStatusBadge status={selectedOrder.status} revisionAwaitingReview={selectedOrder.revisionAwaitingReview} afterSale={!!(selectedOrder.hasAfterSale || unreadByOrder[selectedOrder.id])} />{reviewStaff && view === "hall" && selectedOrder.artworkReview && <HallReviewButton job={selectedOrder.artworkReview} open={setReviewJob} />}</div>
+                <div className="flex flex-wrap items-center gap-2"><DispatchStatusBadge status={selectedOrder.status} revisionAwaitingReview={selectedOrder.revisionAwaitingReview} afterSale={selectedOrder.hasOpenTickets ?? !!(selectedOrder.hasAfterSale || unreadByOrder[selectedOrder.id])} />{reviewStaff && view === "hall" && selectedOrder.artworkReview && <HallReviewButton job={selectedOrder.artworkReview} open={setReviewJob} />}</div>
                 <h2 id="dispatch-order-detail-title" className="mt-2 truncate text-lg font-semibold text-white sm:text-xl">{selectedOrder.title}</h2>
                 <div className="mt-1 text-xs text-white/55">{selectedOrder.confirmedAt ? `收货于 ${formatDate(selectedOrder.confirmedAt)}` : selectedOrder.deliveredAt ? `交付于 ${formatDate(selectedOrder.deliveredAt)}` : `发布于 ${formatDate(selectedOrder.createdAt)}`}</div>
               </div>
@@ -989,7 +990,7 @@ function DispatchPageContent() {
                 <div className="ml-auto flex gap-2">
                   {chatAction(selectedOrder)}
                   {selectedOrderIsMine && selectedOrder.status === "delivered" &&
-                    <button type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress} onClick={() => void confirmDelivery(selectedOrder.id)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : "确认收货"}</button>}
+                    <button type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => void confirmDelivery(selectedOrder.id)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
                 </div>
                 {selectedOrderIsMine && selectedOrder.status === "completed" && selectedOrder.hasSourceFile &&
                   <a href={`/api/dispatch/orders/${selectedOrder.id}/source`} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"><Icon name="download" />下载 PSD 源文件</a>}

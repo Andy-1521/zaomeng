@@ -59,5 +59,12 @@ export function normalizeDispatchRevisionSubmission(
   const attachments = normalizeFeedbackAttachments(body.attachments, userId, isAllowedAssetUrl, MAX_DISPATCH_REVISION_ATTACHMENTS);
 
   if (!description && !attachments.length) throw new Error("请填写修改内容");
-  return { description, attachments, ...(typeof clientId === "string" ? { clientId } : {}) };
+  if (body.newTicket !== undefined && typeof body.newTicket !== "boolean") throw new Error("工单类型无效");
+  const quotedTicket = body.quotedTicket;
+  if (quotedTicket !== undefined && (typeof quotedTicket !== "number" || !Number.isSafeInteger(quotedTicket) || quotedTicket < 1 || body.newTicket)) throw new Error("引用工单无效");
+  const resolvesTicket = body.resolvesTicket;
+  if (resolvesTicket !== undefined && (typeof resolvesTicket !== "number" || !Number.isSafeInteger(resolvesTicket) || resolvesTicket < 1 || body.newTicket)) throw new Error("工单编号无效");
+  if ((body.newTicket || resolvesTicket) && !clientId) throw new Error("缺少工单提交标识");
+  if (resolvesTicket && quotedTicket && resolvesTicket !== quotedTicket) throw new Error("解决说明需对应所引用的工单");
+  return { description, attachments, ...(typeof quotedTicket === "number" ? {quotedTicket} : {}), ...(body.newTicket === true ? {newTicket:true} : {}), ...(typeof resolvesTicket === "number" ? {resolvesTicket} : {}), ...(typeof clientId === "string" ? { clientId } : {}) };
 }

@@ -44,6 +44,17 @@ async function ensureIndex(tableName: string, indexName: string, createSql: stri
   }
 }
 
+export async function initializeDispatchTicketRecords() {
+  await ensureColumn('dispatch_after_sale_work', 'ticket_no', 'ALTER TABLE dispatch_after_sale_work ADD COLUMN ticket_no INT NULL');
+  const table = 'dispatch_revision_messages';
+  await ensureColumn(table, 'ticket_no', 'ALTER TABLE dispatch_revision_messages ADD COLUMN ticket_no INT NULL');
+  await ensureColumn(table, 'ticket_state', 'ALTER TABLE dispatch_revision_messages ADD COLUMN ticket_state VARCHAR(16) NULL');
+  await ensureColumn(table, 'ticket_delivery', 'ALTER TABLE dispatch_revision_messages ADD COLUMN ticket_delivery INT NULL');
+  await ensureColumn(table, 'quoted_ticket', 'ALTER TABLE dispatch_revision_messages ADD COLUMN quoted_ticket INT NULL');
+  await ensureColumn(table, 'resolves_ticket', 'ALTER TABLE dispatch_revision_messages ADD COLUMN resolves_ticket INT NULL');
+  await ensureIndex(table, 'dispatch_ticket_number', 'CREATE UNIQUE INDEX dispatch_ticket_number ON dispatch_revision_messages(order_id,ticket_no)');
+}
+
 export async function initializeArtworkDraftArchive() {
   const db = await getDb();
   await ensureColumn('dispatch_automation_jobs', 'production_mode', "ALTER TABLE dispatch_automation_jobs ADD COLUMN production_mode VARCHAR(16) NOT NULL DEFAULT 'automation'");
@@ -428,6 +439,7 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await initializeDispatchTicketRecords();
   await ensureColumn('captured_images', 'folder_id', 'ALTER TABLE captured_images ADD COLUMN folder_id VARCHAR(36) NULL');
   await ensureColumn('captured_images', 'is_favorite', 'ALTER TABLE captured_images ADD COLUMN is_favorite BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureIndex('captured_images', 'captured_images_user_folder_idx', 'CREATE INDEX captured_images_user_folder_idx ON captured_images (user_id, folder_id)');

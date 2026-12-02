@@ -44,7 +44,7 @@ export async function GET(request: NextRequest) {
     const jobIds = rows.map(row => row.jobId);
     const [history, snapshots, work] = await Promise.all([dispatchAutomation.reviewHistory(jobIds),
       id === null ? [] : dispatchAutomation.draftHistory(jobIds),
-      targeted ? (await getDb()).select({ version: afterSaleWork.jobVersion, deliveryVersion: afterSaleWork.deliveryVersion,
+      targeted ? (await getDb()).select({ version: afterSaleWork.jobVersion, ticketNo: afterSaleWork.ticketNo, deliveryVersion: afterSaleWork.deliveryVersion,
         reviewerName: users.username, note: afterSaleWork.note, attachments: afterSaleWork.attachments, createdAt: afterSaleWork.createdAt })
         .from(afterSaleWork).leftJoin(users, eq(users.id, afterSaleWork.actorId))
         .where(eq(afterSaleWork.jobId, targeted.jobId)).orderBy(asc(afterSaleWork.jobVersion)) : []]);
@@ -75,7 +75,7 @@ export async function GET(request: NextRequest) {
         round: drafts.find(draft => draft.version === message.version)?.round ?? null, attachments: await Promise.all(message.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
       const workHistory = await Promise.all(work.map(async entry => ({
-        version: entry.version, deliveryVersion: entry.deliveryVersion, reviewerName: entry.reviewerName || "接待人员",
+        version: entry.version, ticketNo:entry.ticketNo, deliveryVersion: entry.deliveryVersion, reviewerName: entry.reviewerName || "接待人员",
         note: entry.note, createdAt: deliveryIsoTime(entry.createdAt),
         attachments: await Promise.all(entry.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));

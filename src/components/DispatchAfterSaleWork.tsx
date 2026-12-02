@@ -5,7 +5,7 @@ import { ArtworkRevisionComposer } from "./ArtworkRevisionTicket";
 
 type WorkStatus = { eligible: boolean; deliveryVersion: number; route: "manual" | "automation"; reason: string | null };
 
-export default function DispatchAfterSaleWork({ orderId, onClose, onSent }: { orderId: string; onClose: () => void; onSent: () => void }) {
+export default function DispatchAfterSaleWork({ orderId, ticketNo, onClose, onSent }: { orderId: string; ticketNo?:number; onClose: () => void; onSent: () => void }) {
   const [retry, setRetry] = useState(0);
   const [status, setStatus] = useState<WorkStatus | null>(null);
   const [error, setError] = useState("");
@@ -42,6 +42,7 @@ export default function DispatchAfterSaleWork({ orderId, onClose, onSent }: { or
       const files = data.getAll("files").filter((entry): entry is File => entry instanceof File);
       const payload = JSON.stringify([status.deliveryVersion, data.get("note"), files.map(f => [f.name, f.size, f.lastModified])]);
       if (attempt.current?.payload !== payload) attempt.current = { payload, id: crypto.randomUUID() };
+      if (ticketNo) data.set("ticketNo",String(ticketNo));
       data.set("clientId", attempt.current.id);
       data.set("deliveryVersion", String(status.deliveryVersion));
       const response = await fetch(endpoint, { method: "POST", body: data });
@@ -58,7 +59,7 @@ export default function DispatchAfterSaleWork({ orderId, onClose, onSent }: { or
   return <dialog ref={dialog} aria-label="提交内部修稿" className="fixed inset-0 m-auto max-h-[85dvh] w-[min(30rem,92vw)] overflow-y-auto rounded-2xl border border-white/15 bg-[#121723] p-5 text-white backdrop:bg-black/65"
     onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!inFlight.current) onClose(); }}
     onDragEnter={e => e.stopPropagation()} onDragOver={e => e.stopPropagation()} onDrop={e => e.stopPropagation()}>
-    <header className="mb-3 flex items-center justify-between gap-2"><h3 className="font-medium">内部修稿工单</h3>
+    <header className="mb-3 flex items-center justify-between gap-2"><h3 className="font-medium">内部修稿工单{ticketNo && ` · #${ticketNo}`}</h3>
       <button type="button" aria-label="关闭内部修稿" disabled={sending} onClick={onClose} className="rounded-lg px-2 py-1 text-sm text-white/65">关闭</button></header>
     {success ? <p role="status" className="text-sm text-emerald-200">{success}</p> : <>
       {status ? status.eligible ? <>

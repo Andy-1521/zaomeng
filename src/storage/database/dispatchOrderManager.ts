@@ -109,6 +109,9 @@ export const buyerMessages = sql<number>`((SELECT COUNT(*) FROM dispatch_revisio
   (SELECT COUNT(*) FROM support_tickets t WHERE t.page_url = '/dispatch'
     AND t.related_order_number = dispatch_orders.order_number AND t.user_id = dispatch_orders.user_id))`;
 
+const outstandingTickets = sql<number>`EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id=dispatch_orders.id AND m.ticket_state IN ('open','working'))`;
+const numberedTickets = sql<number>`EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id=dispatch_orders.id AND m.ticket_no IS NOT NULL)`;
+
 export class DispatchOrderManager {
   async create(userId: string, input: NormalizedDispatchOrderInput, expectedCents: number, requestId: string) {
     const connection = await (await getMysqlPool()).getConnection();
@@ -170,7 +173,7 @@ export class DispatchOrderManager {
       const revised = sql`EXISTS (SELECT 1 FROM dispatch_delivery_versions v
         WHERE v.order_id = ${dispatchOrders.id} AND v.version > 0 AND v.buyer_messages = ${buyerMessages}
         AND v.version = (SELECT MAX(last_v.version) FROM dispatch_delivery_versions last_v WHERE last_v.order_id = v.order_id))`;
-      const needsRevision = sql`(${hasChat} AND NOT ${revised})`;
+      const needsRevision = sql`IF(${numberedTickets},${outstandingTickets},(${hasChat} AND NOT ${revised}))`;
       filters.push(eq(dispatchOrders.status, "delivered"), options.group === "aftersale" ? needsRevision : sql`NOT ${needsRevision}`);
     }
     if (options.recentUpdates) filters.push(sql`${dispatchOrders.status} <> 'pending_assignment'`);
@@ -181,22 +184,27 @@ export class DispatchOrderManager {
   }
 
   async deliverySummaries(orders: DispatchOrder[]) {
-    const result = new Map<string, ReturnType<typeof deliverySummary>>();
+    const result = new Map<string, ReturnType<typeof deliverySummary> & {hasOpenTickets?:boolean}>();
     if (!orders.length) return result;
     const ids = orders.map(order => order.id);
     const db = await getDb();
     const [versions, counts] = await Promise.all([
       db.select().from(dispatchDeliveryVersions).where(inArray(dispatchDeliveryVersions.orderId, ids)).orderBy(asc(dispatchDeliveryVersions.version)),
-      db.select({ id: dispatchOrders.id, count: buyerMessages }).from(dispatchOrders).where(inArray(dispatchOrders.id, ids)),
+      db.select({ id: dispatchOrders.id, count: buyerMessages, open:outstandingTickets, numbered:numberedTickets }).from(dispatchOrders).where(inArray(dispatchOrders.id, ids)),
     ]);
-    const countsById = new Map(counts.map(row => [row.id, Number(row.count)]));
+    const countsById = new Map(counts.map(row => [row.id, row]));
     const byOrder = new Map<string, DeliveryVersion[]>();
     for (const row of versions) {
       const history = byOrder.get(row.orderId) ?? [];
       history.push(row);
       byOrder.set(row.orderId, history);
     }
-    for (const order of orders) result.set(order.id, deliverySummary(order, byOrder.get(order.id) ?? [], countsById.get(order.id) ?? 0));
+    for (const order of orders) {
+      const count = countsById.get(order.id);
+      const summary = deliverySummary(order, byOrder.get(order.id) ?? [], Number(count?.count ?? 0));
+      if (count?.numbered && order.status === "delivered") summary.revisionAwaitingReview = summary.revisionCount > 0 && !Number(count.open);
+      result.set(order.id, { ...summary, hasOpenTickets:count?.numbered ? Boolean(Number(count.open)) : undefined });
+    }
     return result;
   }
 
@@ -233,6 +241,8 @@ export class DispatchOrderManager {
         eq(dispatchOrders.id, id), eq(dispatchOrders.userId, userId), eq(dispatchOrders.status, "delivered"),
       )).for("update");
       if (!order) return null;
+      const [pending] = await tx.select({ open:outstandingTickets }).from(dispatchOrders).where(eq(dispatchOrders.id,id));
+      if (Number(pending.open)) return null;
       const [job] = await tx.select({ status: automationJobs.status }).from(automationJobs).where(eq(automationJobs.orderId, id));
       if (job && job.status !== "approved") return null;
       await tx.update(dispatchOrders).set({ status: "completed", confirmedAt: sql`UTC_TIMESTAMP()`,

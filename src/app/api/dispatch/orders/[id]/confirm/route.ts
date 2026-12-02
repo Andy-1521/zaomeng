@@ -18,7 +18,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     if (!order || order.userId !== userId) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
     if (!canConfirmDispatchOrder(order, userId)) return NextResponse.json({ success: false, message: "当前订单还不能确认收货" }, { status: 409 });
     const updated = await dispatchOrderManager.confirm(id, userId);
-    if (!updated) return NextResponse.json({ success: false, message: "订单状态已更新，请刷新后重试" }, { status: 409 });
+    if (!updated) return NextResponse.json({ success: false, message: "请先完成待处理工单和修稿，再刷新订单确认收货" }, { status: 409 });
     const { sourceFileKey: _sourceFileKey, ...data } = updated;
     return NextResponse.json({ success: true, data });
   } catch (error) {
@@ -31,7 +31,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
         status: "delivered",
         userId,
       });
-      if (!updated) return NextResponse.json({ success: false, message: "订单状态已更新，请刷新后重试" }, { status: 409 });
+      if (!updated) return NextResponse.json({ success: false, message: "请先完成待处理工单和修稿，再刷新订单确认收货" }, { status: 409 });
       const { sourceFileKey: _sourceFileKey, ...data } = updated;
       return NextResponse.json({ success: true, data, preview: true });
     }

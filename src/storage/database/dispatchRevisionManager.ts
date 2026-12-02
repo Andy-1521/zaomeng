@@ -42,6 +42,8 @@ export async function databaseRevisionConversation(orderId: string, actor: Dispa
     const senders = new Map(profiles.map(profile => [profile.id, profile]));
     const { added, data } = revisionConversation(order, actor, role, stored, tickets, submission, senders);
     if (added) {
+      if (added.resolvesTicket) await tx.update(dispatchRevisionMessages).set({ticketState:"resolved"}).where(and(
+        eq(dispatchRevisionMessages.orderId,orderId),eq(dispatchRevisionMessages.ticketNo,added.resolvesTicket)));
       await tx.insert(dispatchRevisionMessages).values({
         ...added, createdAt: added.createdAt.replace("T", " ").replace("Z", ""),
       });

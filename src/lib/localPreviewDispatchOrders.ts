@@ -135,10 +135,12 @@ export async function updatePreviewDispatchOrder(
   expected?: { status: PreviewDispatchOrder["status"]; userId?: string; designer?: { id: string; username: string } },
 ) {
   if (!isAllowed(allow)) return null;
-  return mutate(state => {
+  return mutate(async state => {
     const order = state.orders.find(item => item.id === id);
     if (!order) return null;
     if (expected && !isDispatchTransitionAllowed(order, expected)) return null;
+    if (patch.status === "completed" && (await listPreviewRevisionMessages()).some(m =>
+      m.orderId === id && (m.ticketState === "open" || m.ticketState === "working"))) return null;
     Object.assign(order, patch, { updatedAt: new Date().toISOString() });
     return order;
   });
@@ -182,14 +184,20 @@ export async function previewPublishedVersions(orderId: string) {
 }
 
 export async function previewDeliverySummaries(orders: PreviewDispatchOrder[]) {
-  const [state, counts] = await Promise.all([readState(), previewBuyerCounts(orders)]);
+  const [state, counts, messages] = await Promise.all([readState(), previewBuyerCounts(orders), listPreviewRevisionMessages()]);
   const histories = new Map<string, DeliveryVersion[]>();
   for (const version of state.versions) {
     const versions = histories.get(version.orderId) ?? [];
     versions.push(version);
     histories.set(version.orderId, versions);
   }
-  return new Map(orders.map(order => [order.id, deliverySummary(order, histories.get(order.id) ?? [], counts.get(order.id) ?? 0)]));
+  return new Map(orders.map(order => {
+    const tickets = messages.filter(m => m.orderId === order.id && m.ticketNo);
+    const hasOpenTickets = tickets.some(m => m.ticketState === "open" || m.ticketState === "working");
+    const summary = deliverySummary(order, histories.get(order.id) ?? [], counts.get(order.id) ?? 0);
+    if (tickets.length && order.status === "delivered") summary.revisionAwaitingReview = summary.revisionCount > 0 && !hasOpenTickets;
+    return [order.id, {...summary,hasOpenTickets:tickets.length ? hasOpenTickets : undefined}];
+  }));
 }
 
 export function deliverPreviewDispatchOrder(id: string, designer: { id: string; username: string }, submission: DeliverySubmission) {

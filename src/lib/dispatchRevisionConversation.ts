@@ -5,6 +5,11 @@ import type { DispatchRevisionAttachment } from "./dispatchRevision";
 export type RevisionSender = { name: string; avatar: string | null; isVip: boolean };
 
 export type RevisionMessage = {
+  ticketNo?: number | null;
+  ticketState?: "open" | "working" | "resolved" | null;
+  ticketDelivery?: number | null;
+  quotedTicket?: number | null;
+  resolvesTicket?: number | null;
   sender: RevisionSender;
   isOwn: boolean;
   id: string;
@@ -40,7 +45,7 @@ type LegacyRevisionTicket = {
   adminNote: string | null;
 };
 
-export type RevisionSubmission = { description: string; attachments: DispatchRevisionAttachment[]; clientId?: string };
+export type RevisionSubmission = { newTicket?: boolean; quotedTicket?: number; resolvesTicket?: number; description: string; attachments: DispatchRevisionAttachment[]; clientId?: string };
 
 export class RevisionAccessError extends Error {
   constructor(public readonly status: number, message: string) { super(message); }
@@ -82,17 +87,25 @@ export function revisionConversation(
   let added: StoredRevisionMessage | undefined;
   if (submission) {
     const existing = submission.clientId && stored.find(message => message.senderId === actor.id && message.clientId === submission.clientId);
+    if (submission.newTicket && role !== "buyer" || submission.resolvesTicket && role !== "admin")
+      throw new RevisionAccessError(403, "当前账号无法执行此工单操作");
+    if (submission.quotedTicket && !stored.some(m=>m.ticketNo===submission.quotedTicket)) throw new RevisionAccessError(400,"引用的工单不属于本订单");
     if (existing) {
       const sameAttachments = existing.attachments.length === submission.attachments.length && existing.attachments.every((image, i) =>
         image.name === submission.attachments[i].name && image.url === submission.attachments[i].url && image.size === submission.attachments[i].size);
-      if (existing.text !== submission.description || !sameAttachments) throw new RevisionAccessError(409, "该消息已提交，内容无法更改");
+      if ((existing.quotedTicket ?? null) !== (submission.quotedTicket ?? null) || Boolean(existing.ticketNo) !== Boolean(submission.newTicket) || (existing.resolvesTicket ?? null) !== (submission.resolvesTicket ?? null) || existing.text !== submission.description || !sameAttachments) throw new RevisionAccessError(409, "该消息已提交，内容无法更改");
     } else {
       if (!canSend) throw new RevisionAccessError(409, "当前订单无法发送售后消息");
       if (!submission.description && !submission.attachments.length) throw new RevisionAccessError(400, "请填写问题或添加图片");
+      if (submission.resolvesTicket && !stored.some(m => m.ticketNo === submission.resolvesTicket && m.ticketState === "open"))
+        throw new RevisionAccessError(409,"工单状态已更新，请刷新后重试");
       // Keep the reply order stable even for sends committed in the same millisecond.
       const lastTime = stored.length ? Date.parse(utcTimestamp(stored[stored.length - 1].createdAt)) : 0;
       const createdAt = new Date(Math.max(Date.now(), lastTime + 1)).toISOString();
       added = {
+        ...(submission.newTicket ? {ticketNo: stored.reduce((max,m)=>Math.max(max,m.ticketNo ?? 0),0) + 1, ticketState:"open" as const} : {}),
+        ...(submission.quotedTicket ? {quotedTicket:submission.quotedTicket} : {}),
+        ...(submission.resolvesTicket ? {resolvesTicket: submission.resolvesTicket} : {}),
         id: randomUUID(), orderId: order.id, senderId: actor.id, role, text: submission.description,
         attachments: submission.attachments, clientId: submission.clientId ?? null, createdAt,
       };
@@ -113,10 +126,10 @@ export function revisionConversation(
         createdAt: utcTimestamp(ticket.handledAt || ticket.updatedAt || ticket.createdAt) });
     }
   }
-  for (const { id, senderId, role: senderRole, text, attachments, createdAt } of added ? [...stored, added] : stored) {
+  for (const { id, senderId, role: senderRole, text, attachments, createdAt, ticketNo, ticketState, ticketDelivery, resolvesTicket, quotedTicket } of added ? [...stored, added] : stored) {
     const fallbackName = senderRole === "buyer" ? "买家" : senderRole === "admin" ? "客服" : senderId === order.designerUserId && order.designerName ? order.designerName : "画师";
-    messages.push({ id, role: senderRole, isOwn: senderId === actor.id, sender: sender(senderId, fallbackName), text, attachments, createdAt: utcTimestamp(createdAt) });
+    messages.push({ id, ...(quotedTicket ? {quotedTicket} : {}), ...(ticketNo ? {ticketNo, ticketDelivery, ticketState:added?.resolvesTicket === ticketNo ? "resolved" : ticketState} : {}), ...(resolvesTicket ? {resolvesTicket} : {}), role: senderRole, isOwn: senderId === actor.id, sender: sender(senderId, fallbackName), text, attachments, createdAt: utcTimestamp(createdAt) });
   }
   messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  return { data: { messages, canSend, canHandle: role === "admin" && opened && order.status === "delivered" }, added };
+  return { data: { messages, canSend, canApply:role === "buyer" && canSend, canHandle: role === "admin" && opened && order.status === "delivered" }, added };
 }

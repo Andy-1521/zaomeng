@@ -6,7 +6,7 @@ import ReviewScreenshotEditor from './ReviewScreenshotEditor';
 import { MAX_DISPATCH_REVISION_ATTACHMENTS as maxFiles, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE as maxBytes } from '@/lib/dispatchRevision';
 
 export type ArtworkRevisionEntry = {
-  version: number; deliveryVersion?: number; draftVersion?: number | null; round?: number | null; reviewerName: string; note: string; attachments: {name: string; size: number; url: string}[]; createdAt: string;
+  version: number; ticketNo?: number | null; deliveryVersion?: number; draftVersion?: number | null; round?: number | null; reviewerName: string; note: string; attachments: {name: string; size: number; url: string}[]; createdAt: string;
 };
 
 export function ArtworkRevisionComposer({ disabled, submit }: { disabled: boolean; submit: (data: FormData) => Promise<void> }) {

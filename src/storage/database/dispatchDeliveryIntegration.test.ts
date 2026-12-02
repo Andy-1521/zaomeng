@@ -122,6 +122,63 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
       assert.equal(data.timeline.at(-1).kind,"receipt");
     }
     await assert.rejects(write(revision),/审核/);
+
+    // A single conversation can have overlapping applications, each with its own disposition.
+    const caseId = "numbered";
+    const caseContext = {params: Promise.resolve({id:caseId})};
+    const path = "/api/dispatch/orders/numbered/revision";
+    await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,hollow,delivery_hours,
+      designer_user_id,designer_name,status,comparison_image_url,delivered_at)
+      VALUES ('numbered','DPNUM','buyer','并行售后','test','菲林壳',0,24,'artist','画师','delivered','original',UTC_TIMESTAMP())`);
+    const post = (user:string, body:object) => message(request(user,path,body), caseContext);
+    const application = {description:"调整颜色",newTicket:true,clientId:randomUUID()};
+    for (const response of await Promise.all([post("buyer",application),post("buyer",application)])) {
+      assert.equal(response.status,200);
+      assert.deepEqual((await response.json()).data.messages.map((m:{ticketNo:number})=>m.ticketNo),[1]);
+    }
+    assert.equal((await post("buyer",{...application,description:"重复标识"})).status,409);
+    assert.equal((await post("reviewer",{...application,clientId:randomUUID()})).status,403);
+    assert.equal((await post("artist",{description:"回复"})).status,403);
+    const first = await requestAfterSaleWork(caseId,staff,0,"第一张工单的内部说明",identity(),async()=>[],1);
+    const more = await Promise.all(["调整边缘","咨询格式"].map(description=>post("buyer",{description,newTicket:true,clientId:randomUUID()})));
+    assert.deepEqual(more.map(r=>r.status),[200,200]);
+    assert.equal((await post("buyer",{description:"补充要求",quotedTicket:99})).status,400);
+    for (const sender of ["reviewer","buyer"]) assert.equal((await post(sender,{description:"引用原申请",quotedTicket:2})).status,200);
+    const resolution={description:"格式已说明",clientId:randomUUID(),resolvesTicket:3,quotedTicket:3};
+    assert.equal((await post("buyer",resolution)).status,403);
+    assert.equal((await post("reviewer",{...resolution,quotedTicket:2})).status,400);
+    assert.equal((await post("reviewer",{...resolution,resolvesTicket:1,quotedTicket:1})).status,409);
+    async function approveNumbered() {
+      const {manualTask} = await readAfterSaleWork(caseId,artist);
+      const draft = await submitManualAfterSaleDraft(caseId,artist,manualTask!.version,identity(),async jobId=>({
+        effectKey:`dispatch-review/${jobId}/effect-${randomUUID()}.png`,psdKey:`dispatch-review/${jobId}/psd-${randomUUID()}.psd`,
+      }));
+      return dispatchAutomation.decide(first.jobId,draft.version,"approve",undefined,undefined,staff.id);
+    }
+    await approveNumbered();
+    assert.equal(await dispatchOrderManager.confirm(caseId,"buyer"),null);
+    assert.ok((await group("aftersale")).some((o:{id:string;hasOpenTickets:boolean})=>o.id===caseId && o.hasOpenTickets));
+    const staffFeed = await notifications(request("reviewer","/api/notifications"));
+    assert.ok((await staffFeed.json()).data.items.some((n:{orderId:string;title:string})=>n.orderId===caseId && n.title.includes("2 张")));
+    for (let i=0;i<2;i++) assert.equal((await post("reviewer",resolution)).status,200);
+    // Release the second case even though there have been no buyer messages since the first release.
+    await requestAfterSaleWork(caseId,staff,1,"第二张工单的内部说明",identity(),async()=>[],2);
+    await approveNumbered();
+    assert.equal((await post("buyer",{description:"谢谢",quotedTicket:1})).status,200);
+    assert.equal((await readAfterSaleWork(caseId,staff)).eligible,false);
+    await assert.rejects(requestAfterSaleWork(caseId,staff,2,"不应产生修稿",identity(),async()=>[]),/没有待处理工单/);
+    assert.ok(await dispatchOrderManager.confirm(caseId,"buyer"));
+    for (const sender of ["buyer","reviewer"]) {
+      const record = await conversation(request(sender,path),caseContext);
+      const {data} = await record.json();
+      assert.equal(data.canSend,false);
+      assert.deepEqual(data.messages.filter((m:{ticketNo:number})=>m.ticketNo).map((m:{ticketNo:number;ticketState:string;ticketDelivery:number|null})=>
+        [m.ticketNo,m.ticketState,m.ticketDelivery]),[[1,"resolved",1],[2,"resolved",2],[3,"resolved",null]]);
+      assert.equal(data.messages.filter((m:{quotedTicket:number})=>m.quotedTicket===2).length,2);
+      assert.equal(data.messages.filter((m:{resolvesTicket:number})=>m.resolvesTicket===3).length,1);
+      assert.equal(data.timeline.at(-1).kind,"receipt");
+      assert.ok(!JSON.stringify(data).includes("内部说明"));
+    }
   } finally {
     await (await getMysqlPool()).end();
     if (originalUrl === undefined) delete process.env.MYSQL_URL;

@@ -1,8 +1,8 @@
 import {randomUUID} from "node:crypto";
-import {and,desc,eq,sql} from "drizzle-orm";
+import {and,desc,eq,isNotNull,sql} from "drizzle-orm";
 import type {DispatchActor} from "@/lib/dispatchActor";
 import {getDb} from "./client";
-import {dispatchOrders as orders,dispatchDeliveryVersions as deliveries,users} from "./shared/schema";
+import {dispatchRevisionMessages as messages,dispatchOrders as orders,dispatchDeliveryVersions as deliveries,users} from "./shared/schema";
 import {automationJobs as jobs,automationDrafts as drafts,afterSaleWork, type ReviewScreenshot} from "./shared/dispatchAutomationSchema";
 import {DispatchAutomationError,archiveDraft,preserveLiveDraft,type DraftAssets} from "./dispatchAutomation";
 import {buyerMessages} from "./dispatchOrderManager";
@@ -26,9 +26,12 @@ async function context(tx:Transaction,orderId:string,actor:DispatchActor,write:b
   const [counts]=await tx.select({total:buyerMessages}).from(orders).where(eq(orders.id,order.id));
   const deliveryVersion=last?.version ?? 0;
   const count=Number(counts.total);
+  const numbered = staff ? await tx.select({no:messages.ticketNo,state:messages.ticketState}).from(messages).where(and(eq(messages.orderId,orderId),isNotNull(messages.ticketNo))) : [];
+  const open = numbered.filter(ticket => ticket.state === "open");
   const reason=order.status!=="delivered" ? "仅待确认的已交付订单可发起修稿" : job && job.status!=="approved" ? "这张订单已有内部制作任务"
+    : numbered.length ? (open.length ? null : "当前没有待处理工单")
     : count<=(last?.buyerMessages ?? 0) ? "等待买家提交本版售后问题" : null;
-  return {order,job,staff,artist,deliveryVersion,count,reason};
+  return {order,job,staff,artist,deliveryVersion,count,reason,open};
 }
 
 export async function readAfterSaleWork(orderId:string,actor:DispatchActor) {
@@ -43,17 +46,19 @@ export async function readAfterSaleWork(orderId:string,actor:DispatchActor) {
 }
 
 export async function requestAfterSaleWork(orderId:string,actor:DispatchActor,deliveryVersion:number,note:string,request:Identity,
-    upload:(jobId:string)=>Promise<ReviewScreenshot[]>) {
+    upload:(jobId:string)=>Promise<ReviewScreenshot[]>, ticketNo?:number) {
   return (await getDb()).transaction(async tx=>{
     const ctx=await context(tx,orderId,actor,true);
     if (!ctx.staff) throw new DispatchAutomationError(403,"需要售后接待权限");
     const [prior]=await tx.select().from(afterSaleWork).where(and(eq(afterSaleWork.orderId,orderId),eq(afterSaleWork.clientId,request.clientId)));
     if (prior) {
-      if (prior.actorId!==actor.id || prior.fingerprint!==request.fingerprint || prior.deliveryVersion!==deliveryVersion)
+      if (prior.ticketNo !== (ticketNo ?? null) || prior.actorId!==actor.id || prior.fingerprint!==request.fingerprint || prior.deliveryVersion!==deliveryVersion)
         throw conflict("该提交标识已经用于其他要求");
       return {jobId:prior.jobId, status:ctx.job?.status ?? "queued", route:ctx.job?.mode ?? "manual"};
     }
     if (ctx.reason || deliveryVersion!==ctx.deliveryVersion) throw conflict(ctx.reason || "交付版本已更新，请刷新后重试");
+    if ((ctx.open.length || ticketNo) && !ctx.open.some(ticket => ticket.no === ticketNo)) throw conflict("请选择本次处理的待处理工单");
+    if (ticketNo) await tx.update(messages).set({ticketState:"working"}).where(and(eq(messages.orderId,orderId),eq(messages.ticketNo,ticketNo)));
     const jobId=ctx.job?.id ?? randomUUID();
     const attachments=await upload(jobId);
     if (!note.trim() && !attachments.length) throw new DispatchAutomationError(400,"请填写修稿要求或添加标注图");
@@ -73,7 +78,7 @@ export async function requestAfterSaleWork(orderId:string,actor:DispatchActor,de
       await tx.insert(jobs).values({id:jobId,orderId,mode:"manual",round:deliveryVersion+1,status:"queued",version,attempt:0,leaseRound:1,
         revisionNote,revisionAttachments:attachments,updatedAt:now});
     }
-    await tx.insert(afterSaleWork).values({orderId,jobId,actorId:actor.id,deliveryVersion,jobVersion:version,buyerMessages:ctx.count,
+    await tx.insert(afterSaleWork).values({orderId,jobId,actorId:actor.id,ticketNo,deliveryVersion,jobVersion:version,buyerMessages:ctx.count,
       note,attachments,...request,createdAt:now});
     return {jobId,status:"queued",route:ctx.job?.mode ?? "manual"};
   });

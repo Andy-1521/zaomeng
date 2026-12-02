@@ -117,7 +117,7 @@ export async function GET(request: NextRequest) {
           ? await listPreviewDispatchOrders(undefined, undefined, { userId: actor.id, username: actor.username }) || []
           : await listPreviewDispatchOrders(actor.id) || [];
       const [afterSale, names, histories] = await Promise.all([getOrdersWithAfterSale(orders, true), buyerNames(orders, staff, true), previewDeliverySummaries(orders)]);
-      const matching = orders.filter(order => dispatchView === "hall" ? hallStatus === "all" || order.status === hallStatus : group === "all" || getDispatchGroup(order.status, afterSale.has(order.id), histories.get(order.id)?.revisionAwaitingReview) === group);
+      const matching = orders.filter(order => dispatchView === "hall" ? hallStatus === "all" || order.status === hallStatus : group === "all" || getDispatchGroup(order.status, histories.get(order.id)?.hasOpenTickets ?? afterSale.has(order.id), histories.get(order.id)?.revisionAwaitingReview) === group);
       const batch = matching.slice(paging.offset, paging.offset + pageSize);
       const linked = orders.find(order => order.id === request.nextUrl.searchParams.get("order"));
       if (linked && !batch.includes(linked)) batch.push(linked);
