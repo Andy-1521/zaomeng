@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DISPATCH_HALL_HINT, DISPATCH_HALL_HREF, getDispatchView, type DispatchView } from "./dispatchView";
+import { DISPATCH_HALL_HINT, DISPATCH_HALL_HREF, dispatchReviewsHref, getDispatchView, type DispatchView } from "./dispatchView";
 
 test("defaults dispatch view to mine", () => {
   assert.equal(getDispatchView(null), "mine");
@@ -22,4 +22,9 @@ test("keeps the public hall copy independent from admin operations", () => {
 
 test("uses one canonical route for the dispatch hall", () => {
   assert.equal(DISPATCH_HALL_HREF, "/dispatch?view=hall");
+});
+
+test("review notifications and the hall share the same deep link", () => {
+  assert.equal(dispatchReviewsHref(), "/dispatch?view=hall");
+  assert.equal(dispatchReviewsHref("a/b"), "/dispatch?view=hall&panel=reviews&job=a%2Fb");
 });

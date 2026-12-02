@@ -1,4 +1,4 @@
-.root { min-width: 0; font-size: 14px; color: #eeeaf4; }
+.root { --line: rgb(255 255 255 / .11); --surface: rgb(255 255 255 / .025); min-width: 0; font-size: 14px; color: #eeeaf4; }
 .toolbar, .filters, .actions, .filesHead, .filesHead > div, .sourceTabs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .toolbar, .filesHead { justify-content: space-between; }
 .toolbar { margin-bottom: 14px; }
@@ -24,7 +24,10 @@
 .rowMeta [data-status=review] { color: #d0bdf6; }
 .rowMeta [data-status=intervention], .urgent, .rowTime b { color: #f3bc8d; }
 .rowTime { font-size: 12px; color: #b6b0c2; }
-.detail { padding: clamp(14px, 1.6vw, 24px); }
+.detail { padding: 0; border: 0; background: transparent; }
+.checkDetails { margin-top: 10px; }
+.checkDetails summary { cursor: pointer; color: #c5bfd0; font-size: 13px; }
+.checkDetails[open] summary { margin-bottom: 8px; }
 .meta { display: flex; gap: 7px; flex-wrap: wrap; }
 .meta span + span::before { content: '·'; margin-right: 7px; color: #84808e; }
 .detailHeader h2 { font-size: clamp(18px, 1.7vw, 24px); font-weight: 650; margin: 4px 0; overflow-wrap: anywhere; }
@@ -71,7 +74,7 @@
 @media (max-width: 420px) {
   .filters button { padding: 6px 7px; }
   .refresh { padding: 6px 9px; }
-  .detail { padding: 12px; }
+
   .pair { gap: 6px; }
 }
 .settings { border: 1px solid var(--line); background: var(--surface); border-radius: 9px; margin-bottom: 14px; }
@@ -86,3 +89,7 @@
 .workHours label { display: grid; gap: 4px; font-size: 13px; color: #cfc9d8; }
 .workHours select { background: #24212c; color: #e5dfed; border: 1px solid #454151; border-radius: 6px; padding: 5px 8px; }
 .rush span { color: #b8b1c5; font-size: 13px; }
+
+.attention { margin-top: 10px; border-left: 2px solid #d3a16a; padding: 5px 10px; color: #eed0ae; font-size: 13px; }
+.attention summary { cursor: pointer; }
+.attention p { margin-top: 6px; max-width: 72ch; white-space: pre-wrap; line-height: 1.65; }

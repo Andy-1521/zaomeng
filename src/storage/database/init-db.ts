@@ -346,6 +346,14 @@ export async function initializeDatabase() {
   `);
 
   await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_automation_review_messages (
+      job_id VARCHAR(36) NOT NULL, review_version INT NOT NULL, reviewer_id VARCHAR(36) NOT NULL,
+      note TEXT NOT NULL, attachments JSON NOT NULL, created_at DATETIME(3) NOT NULL,
+      UNIQUE KEY dispatch_review_message_version (job_id, review_version)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_automation_approvals (
       order_id VARCHAR(36) NOT NULL, review_version INT NOT NULL, delivery_version INT NOT NULL,
       reviewer_id VARCHAR(36) NOT NULL, approved_at DATETIME(3) NOT NULL,

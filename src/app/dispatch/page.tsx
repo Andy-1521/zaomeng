@@ -1,5 +1,7 @@
 "use client";
 
+import dynamic from "next/dynamic";
+import AdminArtworkSettings from "@/components/AdminArtworkSettings";
 import modal from "@/components/FormDialog.module.css";
 
 import { Suspense, useEffect, useRef, useState, type ChangeEvent } from "react";
@@ -29,6 +31,10 @@ type DispatchAttachment = { name: string; url: string; size: number };
 
 import DispatchMaterialTemplate from "@/components/DispatchMaterialTemplate";
 import { standardMaterialTemplate, dispatchMaterials, maxTemplateBytes, type MaterialTemplate } from "@/lib/dispatchTemplates";
+
+const ArtworkReviews = dynamic(() => import("@/components/AdminArtworkReviews"), {
+  loading: () => <p role="status" className="py-8 text-sm text-white/55">正在加载审稿工作区…</p>,
+});
 
 function MaterialPicker({ value, customMaterial, onSelect, onCustomChange }: {
   value: string;
@@ -191,6 +197,38 @@ function ImagePreview({ image, close }: { image: { url: string; title: string };
   </dialog>;
 }
 
+function ArtworkReviewDialog({ jobId, close }: { jobId: string; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    const trigger = document.activeElement;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    element.showModal();
+    return () => {
+      document.body.style.overflow = overflow;
+      element.close();
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, []);
+  return <dialog ref={dialog} aria-labelledby="artwork-review-title" onCancel={event => { event.preventDefault(); close(); }}
+    onClick={event => {
+      if (event.target !== event.currentTarget) return;
+      const bounds = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();
+    }}
+    className={`${modal.panel} fixed inset-0 m-auto w-[min(940px,calc(100%-1.5rem))] max-w-none p-0 [--line:#323745] [--surface:#181d28] backdrop:bg-black/70 backdrop:backdrop-blur-sm`}>
+    <div className="flex max-h-[inherit] min-h-0 flex-col">
+      <header className={`${modal.header} border-b border-white/10`}>
+        <h2 id="artwork-review-title">彩绘审稿</h2>
+        <button type="button" aria-label="关闭审稿" onClick={close} className={modal.close}>×</button>
+      </header>
+      <div className={`${modal.body} px-4 py-4 sm:px-6`}><ArtworkReviews jobId={jobId} /></div>
+    </div>
+  </dialog>;
+}
+
 function DispatchStatusBadge({ status, afterSale = false, revisionAwaitingReview }: { status: string; afterSale?: boolean; revisionAwaitingReview?: boolean }) {
   if (status === "delivered" && revisionAwaitingReview) return <span className="rounded-full border border-cyan-200/25 bg-cyan-300/10 px-2.5 py-1 text-[11px] font-medium text-cyan-100">修改稿待验收</span>;
   if (getDispatchGroup(status, afterSale) === "aftersale") return <span className="rounded-full border border-violet-300/30 bg-violet-400/10 px-2.5 py-1 text-[11px] font-medium text-violet-200">售后中</span>;
@@ -206,6 +244,7 @@ function DispatchPageContent() {
   const [orders, setOrders] = useState<DispatchOrder[]>([]);
   const view = getDispatchView(searchParams.get("view"));
   const isAdmin = Number(user?.isAdmin) === 1;
+  const reviewJob = view === "hall" && isAdmin && searchParams.get("panel") === "reviews" ? searchParams.get("job") : null;
   const hallStatus = getHallStatus(isAdmin, searchParams.get("status"));
   const group = parseDispatchGroup(searchParams.get("group"));
   const page = Math.max(1, Number(searchParams.get("page")) || 1);
@@ -337,7 +376,7 @@ function DispatchPageContent() {
   useEffect(() => {
     if (isLoading) return;
     if (!user?.id) {
-      router.replace("/login?next=/dispatch");
+      router.replace("/login?next=" + encodeURIComponent(window.location.pathname + window.location.search));
       return;
     }
     if (!canAccessDispatchView({ isAdmin, isDesigner }, view)) {
@@ -382,11 +421,13 @@ function DispatchPageContent() {
       if (document.visibilityState === "visible") void fetchOrders(true);
     };
     const timer = window.setInterval(refreshVisibleOrders, 30000);
+    window.addEventListener("dispatchOrdersChanged", refreshVisibleOrders);
     window.addEventListener("dispatchDeliveriesChanged", refreshVisibleOrders);
     document.addEventListener("visibilitychange", refreshVisibleOrders);
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      window.removeEventListener("dispatchOrdersChanged", refreshVisibleOrders);
       window.removeEventListener("dispatchDeliveriesChanged", refreshVisibleOrders);
       document.removeEventListener("visibilitychange", refreshVisibleOrders);
     };
@@ -717,15 +758,29 @@ function DispatchPageContent() {
   };
   const personalOrders = orders.filter(order => group === "all" || getDispatchGroup(order.status, !!(order.hasAfterSale || unreadByOrder[order.id]), order.revisionAwaitingReview) === group)
     .sort((left, right) => Number(!!unreadByOrder[right.id]) - Number(!!unreadByOrder[left.id]));
+  const setReviewJob = (jobId: string | null) => {
+    const url = new URL(window.location.href);
+    if (jobId) {
+      url.searchParams.set("panel", "reviews");
+      url.searchParams.set("job", jobId);
+    } else {
+      url.searchParams.delete("panel");
+      url.searchParams.delete("job");
+    }
+    window.history.replaceState(null, "", url);
+  };
   const changeView = (nextView: DispatchView) => {
     const params = new URLSearchParams(window.location.search);
     params.set("view", nextView);
-    if (nextView === view) return;
+    if (nextView === view && !reviewJob) return;
+    params.delete("panel");
+    params.delete("job");
     params.delete("group");
     params.delete("status");
     params.delete("page");
     params.delete("order");
     params.delete("chat");
+    setSelectedOrderId(null);
     setRevisionFor(null);
     setLoadingOrders(true);
     window.history.replaceState(null, "", `/dispatch?${params.toString()}`);
@@ -748,7 +803,7 @@ function DispatchPageContent() {
           </button> : null}
         </div>
 
-        <div className="mb-5 flex items-center justify-between gap-3">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex rounded-full border border-white/[0.08] bg-white/[0.035] p-1" role="tablist" aria-label="派单视图">
             {([
               ...(canAccessDispatchView({ isAdmin, isDesigner }, "mine") ? [["mine", "我的派单"]] : []),
@@ -759,7 +814,7 @@ function DispatchPageContent() {
               </button>
             ))}
           </div>
-          {view === "hall" ? <span className="text-[11px] text-white/34">{isAdmin ? "管理员 · 全部用户的订单" : DISPATCH_HALL_HINT}</span> : null}
+          {view === "hall" && <span className="text-[11px] text-white/45">{isAdmin ? "管理员 · 全部用户的订单" : DISPATCH_HALL_HINT}</span>}
         </div>
 
         {view !== "hall" ? <section aria-label={view === "mine" ? "我的派单" : "我接的单"} className={getDispatchOrderListClassName()}>
@@ -812,6 +867,7 @@ function DispatchPageContent() {
             </article>)}
           </div>}
         </section> : <section aria-label="接单大厅" className={getDispatchOrderListClassName()}>
+          {isAdmin && <div className="[--line:#323745] [--surface:#181d28] [--accent:#c8bbff]"><AdminArtworkSettings /></div>}
           {isAdmin && <div role="group" aria-label="大厅订单状态" className="mb-4 flex flex-wrap gap-1 border-b border-white/10 pb-3">
             {hallStatuses.map(status => <button key={status} type="button" aria-pressed={hallStatus === status} onClick={() => changeGroup(status)}
               className={`rounded-lg px-3 py-1.5 text-xs transition focus-visible:outline-2 focus-visible:outline-violet-300 ${hallStatus === status ? "bg-violet-300/12 font-medium text-violet-100" : "text-white/55 hover:bg-white/5 hover:text-white"}`}>{status === "all" ? "全部" : getDispatchStatusLabel(status)}</button>)}
@@ -839,7 +895,7 @@ function DispatchPageContent() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<DeliveryTimeBadge hours={order.deliveryHours} /></div></div>
-                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} afterSale={order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />{isAdmin && order.artworkReview && <Link href={`/admin/generations?tab=dispatch-reviews&job=${order.artworkReview.id}`} className="rounded-full border border-amber-300/25 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-400/20">{order.artworkReview.status === "review" ? "去审稿" : "处理制作异常"}</Link>}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
+                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} afterSale={order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />{isAdmin && order.artworkReview && <button type="button" aria-haspopup="dialog" onClick={() => setReviewJob(order.artworkReview!.id)} className="rounded-full border border-amber-300/25 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-400/20">{order.artworkReview.status === "review" ? "去审稿" : "处理制作异常"}</button>}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
                   <div className={`mt-1.5 flex min-w-0 flex-col items-start gap-0.5 text-[11px] ${order.status === "pending_assignment" && order.userId !== user.id ? "pr-[5.25rem]" : ""}`}><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">{isAdmin && <span className="mr-2">下单用户 · {order.buyerName || order.userId}</span>}发布于 {formatDate(order.createdAt)}</span></div>
                   {order.designerName ? <p className="mt-2 text-xs text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : null}
@@ -854,7 +910,9 @@ function DispatchPageContent() {
             <span>第 {page} 页</span><button disabled={!hasMore} className="disabled:opacity-30" onClick={() => changeGroup(view === "hall" ? hallStatus : group, page + 1)}>下一页</button>
           </nav>}
 
-        {selectedOrder && !revisionFor ? <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedOrderId(null); }}>
+        {reviewJob && <ArtworkReviewDialog key={reviewJob} jobId={reviewJob} close={() => setReviewJob(null)} />}
+
+        {!reviewJob && selectedOrder && !revisionFor ? <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedOrderId(null); }}>
           <section id={`dispatch-order-details-${selectedOrder.id}`} role="dialog" aria-modal="true" aria-labelledby="dispatch-order-detail-title" className="zaomeng-glass-panel max-h-[min(92vh,820px)] w-full max-w-4xl overflow-y-auto rounded-2xl p-4 sm:p-6">
             <header className="mb-4 flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
@@ -933,7 +991,7 @@ function DispatchPageContent() {
           </section>
         </div> : null}
 
-        {revisionOrder && <DispatchAfterSaleDialog key={revisionOrder.id} order={revisionOrder}
+        {!reviewJob && revisionOrder && <DispatchAfterSaleDialog key={revisionOrder.id} order={revisionOrder}
           onMessagesRendered={markRendered} close={closeTicket} upload={uploadImage}
           onSent={() => {
             setOrders(items => items.map(item => item.id === revisionOrder.id ? { ...item, hasAfterSale: true, revisionAwaitingReview: revisionOrder.userId === user?.id ? false : item.revisionAwaitingReview } : item));

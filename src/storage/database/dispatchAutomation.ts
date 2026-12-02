@@ -6,7 +6,7 @@ import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHis
 import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 import { getDb } from "./client";
 import { dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
-import { automationSettings, automationJobs as jobs, automationApprovals as approvals } from "./shared/dispatchAutomationSchema";
+import { automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
 import { buyerMessages } from "./dispatchOrderManager";
 
 type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
@@ -220,6 +220,21 @@ class DispatchAutomation {
   async get(jobId: string) { return (await this.rows(jobId))[0] ?? null; }
   async list() { return this.rows(); }
 
+  async reviewHistory(jobIds: string[]) {
+    const byJob = new Map<string, { version: number; note: string; attachments: ReviewScreenshot[]; reviewerName: string; createdAt: string }[]>();
+    if (!jobIds.length) return byJob;
+    const db = await getDb();
+    const history = await db.select({ message: messages, username: users.username }).from(messages)
+      .leftJoin(users, eq(users.id, messages.reviewerId)).where(inArray(messages.jobId, jobIds)).orderBy(asc(messages.version));
+    for (const { message, username } of history) {
+      const entries = byJob.get(message.jobId) ?? [];
+      entries.push({ version: message.version, note: message.note, attachments: message.attachments,
+        reviewerName: username || "审稿人", createdAt: deliveryIsoTime(message.createdAt)! });
+      byJob.set(message.jobId, entries);
+    }
+    return byJob;
+  }
+
   async approvedEffect(orderId: string, deliveryVersion: number) {
     const db = await getDb();
     const [row] = await db.select({ userId: orders.userId, effectKey: approvals.effectKey }).from(approvals)
@@ -229,7 +244,7 @@ class DispatchAutomation {
     return row ?? null;
   }
 
-  async decide(jobId: string, version: number, action: "approve" | "revise" | "retry" | "replace", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string) {
+  async decide(jobId: string, version: number, action: "approve" | "revise" | "retry" | "replace", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string, screenshots: ReviewScreenshot[] = []) {
     const db = await getDb();
     return db.transaction(async tx => {
       const [ref] = await tx.select({ orderId: jobs.orderId }).from(jobs).where(eq(jobs.id, jobId));
@@ -244,10 +259,18 @@ class DispatchAutomation {
       if (job.version !== version || !["in_progress", "delivered"].includes(order.status)) throw conflict();
 
       if (action === "revise" || action === "retry") {
-        if (job.status !== (action === "revise" ? "review" : "failed")) throw conflict();
-        if (action === "revise" && !note?.trim()) throw new DispatchAutomationError(400, "请填写返修要求");
+        if (job.status !== "failed" && !(action === "revise" && job.status === "review")) throw conflict();
+        const revise = action === "revise";
+        if (revise) {
+          if (!reviewerId) throw new DispatchAutomationError(403, "缺少审核人身份");
+          if (!note?.trim() && !screenshots.length) throw new DispatchAutomationError(400, "请填写修改要求或添加截图");
+          await tx.insert(messages).values({ jobId, version, reviewerId, note: note?.trim() || "", attachments: screenshots, createdAt: now });
+        }
         await tx.update(jobs).set({ status: "queued", version: version + 1, lease: null, leaseExpiresAt: null, error: null,
-          revisionNote: joinNotes(job.revisionNote, note), updatedAt: now }).where(eq(jobs.id, jobId));
+          revisionNote: joinNotes(job.revisionNote, note || (screenshots.length ? "请按本轮截图标注修改。" : "")),
+          // A failed attempt produced no new draft, so its outstanding annotations still apply.
+          revisionAttachments: revise ? [...(job.revisionAttachments ?? []).filter(asset => job.status === "failed" || "url" in asset), ...screenshots] : job.revisionAttachments,
+          updatedAt: now }).where(eq(jobs.id, jobId));
         return { status: "queued" as const, version: version + 1, deliveryVersion: null };
       }
       if (action === "replace") {

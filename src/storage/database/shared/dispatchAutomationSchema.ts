@@ -1,6 +1,8 @@
 import { boolean, datetime, index, int, json, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 
+export type ReviewScreenshot = { name: string; size: number; key: string };
+
 export type AutomationStatus = "queued" | "processing" | "review" | "approved" | "failed";
 
 export const automationSettings = mysqlTable("dispatch_automation_settings", {
@@ -25,7 +27,7 @@ export const automationJobs = mysqlTable("dispatch_automation_jobs", {
   lease: varchar("lease", { length: 36 }),
   leaseExpiresAt: datetime("lease_expires_at", { mode: "string", fsp: 3 }),
   revisionNote: text("revision_note").notNull(),
-  revisionAttachments: json("revision_attachments").$type<DispatchRevisionAttachment[]>(),
+  revisionAttachments: json("revision_attachments").$type<(DispatchRevisionAttachment | ReviewScreenshot)[]>(),
   error: text("error"),
   effectKey: varchar("effect_key", { length: 500 }),
   psdKey: varchar("psd_key", { length: 500 }),
@@ -44,3 +46,12 @@ export const automationApprovals = mysqlTable("dispatch_automation_approvals", {
   effectKey: varchar("effect_key", { length: 500 }).notNull(),
 }, table => [uniqueIndex("dispatch_approved_review").on(table.orderId, table.version),
   uniqueIndex("dispatch_approved_delivery").on(table.orderId, table.deliveryVersion)]);
+
+export const automationReviewMessages = mysqlTable("dispatch_automation_review_messages", {
+  jobId: varchar("job_id", { length: 36 }).notNull(),
+  version: int("review_version").notNull(),
+  reviewerId: varchar("reviewer_id", { length: 36 }).notNull(),
+  note: text("note").notNull(),
+  attachments: json("attachments").$type<ReviewScreenshot[]>().notNull(),
+  createdAt: datetime("created_at", { mode: "string", fsp: 3 }).notNull(),
+}, table => [uniqueIndex("dispatch_review_message_version").on(table.jobId, table.version)]);

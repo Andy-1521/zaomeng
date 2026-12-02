@@ -1,0 +1,68 @@
+import { getCompositeImageData, getLayerImageData, readPsd, type Layer } from "market-ag-psd";
+import { getAliyunOSSUrl } from "./aliyunOSS";
+import { MAX_PSD_PARSE_BYTES, renderPsdPixels } from "./marketPsd";
+import { ReviewInputError } from "./dispatchReviewFiles";
+import { readLimitedResponseBuffer } from "./safeRemoteImage";
+
+export type ReviewLayer = {
+  id: number; name: string; group: string; width: number; height: number; visible: boolean; canPreview: boolean;
+};
+
+// Decode one image at a time so a many-layer PSD never requires a full-document bitmap per layer in memory.
+export function openReviewPsd(bytes: Buffer) {
+  const psd = readPsd(bytes, { useRawData: true, skipThumbnail: true, skipLinkedFilesData: true, imageResourcesWhitelist: [] });
+  const nodes: Layer[] = [];
+  const layers: ReviewLayer[] = [];
+  function visit(children: Layer[], group: string, parentVisible: boolean) {
+    for (const node of [...children].reverse()) {
+      const visible = parentVisible && !node.hidden;
+      if (node.children) {
+        visit(node.children, [group, node.name].filter(Boolean).join(" / "), visible);
+      } else {
+        nodes.push(node);
+        const width = Math.max(0, (node.right ?? 0) - (node.left ?? 0));
+        const height = Math.max(0, (node.bottom ?? 0) - (node.top ?? 0));
+        layers.push({ id: nodes.length, name: node.name || `图层 ${nodes.length}`, width, height, group, visible,
+          canPreview: width > 0 && height > 0 && !!node.rawData?.channels.some(channel => channel.id >= -1 && channel.data?.length) });
+      }
+    }
+  }
+  visit(psd.children ?? [], "", true);
+  return {
+    info: { layers, width: psd.width, height: psd.height },
+    async image(id: number) {
+      const selected = id === 0 ? psd : layers[id - 1];
+      if (!selected || (id !== 0 && !layers[id - 1].canPreview)) throw new ReviewInputError("此图层没有独立像素预览", 404);
+      const sampleBytes = Math.max(1, (psd.bitsPerChannel ?? 8) / 8);
+      if (selected.width * selected.height * 5 * sampleBytes > 192 * 1024 * 1024)
+        throw new ReviewInputError("该图层像素尺寸过大，请下载 PSD 查看", 422);
+      const pixels = id === 0 ? getCompositeImageData(psd) : getLayerImageData(nodes[id - 1]);
+      if (!pixels) throw new ReviewInputError("此图层没有独立像素预览", 404);
+      return renderPsdPixels(pixels.data, pixels.width, pixels.height, 960);
+    },
+  };
+}
+
+let cached: { key: string; doc: ReturnType<typeof openReviewPsd> } | undefined;
+let queue: Promise<void> = Promise.resolve();
+let pending = 0;
+
+export async function readReviewPsd(key: string, layer: number | null) {
+  if (pending >= 48) throw new ReviewInputError("正在生成其他图层，请稍后重试", 503);
+  pending++;
+  const work = queue.then(async () => {
+    if (cached?.key !== key) {
+      cached = undefined;
+      const response = await fetch(await getAliyunOSSUrl(key, 120), {
+        redirect: "error", cache: "no-store", signal: AbortSignal.timeout(60_000),
+      });
+      if (!response.ok || Number(response.headers.get("content-length")) > MAX_PSD_PARSE_BYTES)
+        throw new ReviewInputError("PSD 文件暂时无法读取，请重新打开预览", 502);
+      const bytes = await readLimitedResponseBuffer(response, MAX_PSD_PARSE_BYTES);
+      cached = { key, doc: openReviewPsd(bytes) };
+    }
+    return layer === null ? cached.doc.info : cached.doc.image(layer);
+  });
+  queue = work.then(() => {}, () => {});
+  try { return await work; } finally { pending--; }
+}

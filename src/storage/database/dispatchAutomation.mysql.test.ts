@@ -84,7 +84,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(await jobs.approvedEffect("order", 0), null);
     await assert.rejects(orders.deliver("order", "artist", "测试画师", { comparisonImageUrl: "bypass", sourceFileKey: null }));
     const first = (await jobs.get(jobId))!;
-    await jobs.decide(jobId, first.version, "revise", "保留镂空");
+    await jobs.decide(jobId, first.version, "revise", "保留镂空", undefined, "admin");
     await jobs.saveSettings({ ...defaults, enabled: false }, "admin");
     assert.equal(await jobs.claim(), null);
     await jobs.saveSettings(defaults, "admin");

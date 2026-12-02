@@ -3,7 +3,7 @@ import { z } from "zod";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
 import { caseTemplates, standardMaterialTemplate } from "@/lib/dispatchTemplates";
 import { assertAliyunOSSObjectExists, getAliyunOSSUrl, refreshAliyunOSSUrlsInValue } from "@/lib/aliyunOSS";
-import { isWorkerAuthorized, ReviewInputError, uploadReviewFile, validReviewKey } from "@/lib/dispatchReviewFiles";
+import { isWorkerAuthorized, signReviewScreenshot, ReviewInputError, uploadReviewFile, validReviewKey } from "@/lib/dispatchReviewFiles";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
 
 export const runtime = "nodejs";
@@ -38,7 +38,8 @@ export async function POST(request: NextRequest) {
       const signed = (key?: string | null) => key ? getAliyunOSSUrl(key, 1800) : null;
       const [sources, attachments, templateUrl, previousEffectUrl, previousPsdUrl] = await Promise.all([
         refreshAliyunOSSUrlsInValue({ sourceImageUrl: order.sourceImageUrl, sourceImageUrls: order.sourceImageUrls, noteAttachments: order.noteAttachments, hollowAttachments: order.hollowAttachments }),
-        refreshAliyunOSSUrlsInValue(job.revisionAttachments), signed(templateKey), signed(job.previousEffectKey), signed(job.previousPsdKey),
+        Promise.all(job.revisionAttachments.map(image => "key" in image
+          ? signReviewScreenshot(job.jobId, image) : refreshAliyunOSSUrlsInValue(image))), signed(templateKey), signed(job.previousEffectKey), signed(job.previousPsdKey),
       ]);
       return reviewJson({ job: { jobId: job.jobId, lease: job.lease, attempt: job.attempt, version: job.version,
         order: { id: order.id, orderNumber: order.orderNumber, title: order.title, material: order.material,

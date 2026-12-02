@@ -179,7 +179,7 @@ async function fetchImageResponse(
   return { response, finalUrl: imageUrl };
 }
 
-async function readLimitedResponseBuffer(response: Response, maxBytes: number) {
+export async function readLimitedResponseBuffer(response: Response, maxBytes: number) {
   if (!response.body) {
     const arrayBuffer = await response.arrayBuffer();
     if (arrayBuffer.byteLength > maxBytes) {

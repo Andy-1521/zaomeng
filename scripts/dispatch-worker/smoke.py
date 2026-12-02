@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from PIL import Image
+from PIL import Image, ImageDraw
 from psd_tools import PSDImage
 
 from artwork import PLAN, Manual, produce, raster
@@ -23,12 +23,15 @@ class ArchivedModels:
             return {"panels":[{"source":0,"quad":[221,142,320,913,740,846,646,110],"box":[0,0,1000,1000],"name":"整面印刷","detail":"保留文字、烟花与小羊","background":[0,255,0]}],"ratio":1004/2067,"notes":"历史回放，规格参考"}
         assert any("新版重开" in label for label,_ in images)
         if brief.get("revision"):
-            assert "previousLayers" in brief and any("上一版 PSD" in label for label,_ in images)
+            assert any("返修标注截图" in label for label,_ in images)
+        if "previousLayers" in brief:
+            assert any("上一版 PSD" in label for label,_ in images)
         return {"pass":False,"summary":"回放示例有字形待核，供管理员审稿"}
 
     def edit(self,refs,prompt,size,work,n):
-        if "返修" in prompt:
-            assert len(refs)==2
+        if "此次返修意见" in prompt:
+            assert len(refs) == (3 if "上一版同区" in prompt else 2)
+            assert "圈线" in prompt and refs[-1].getpixel((1,1))[:3] == (255,0,0)
         return raster(ARCHIVE/"生成/整面_原始生成.png")
 
 
@@ -71,13 +74,22 @@ def main():
     assert working_now("22:00-05:00",datetime(2026,1,1,1,30)) and not working_now("22:00-05:00",datetime(2026,1,1,8,30))
     job={"order":{"deliveryHours":24,"sourceImageUrl":addr+"/photo","title":"历史回放","hollow":True},"jobId":"offline","lease":"offline-lease","attempt":1}
     with patch("worker.produce",functools.partial(produce,models=ArchivedModels())):
+        annotation = root/"annotation.png"
+        marked = Image.new("RGB",(60,60),"white")
+        ImageDraw.Draw(marked).rectangle((0,0,28,28), outline="red", width=4)
+        marked.save(annotation)
+        inputs["/annotation"] = annotation
+        job.update(revisionNote="首轮失败后，按标注重做",revisionAttachments=[{"url":addr+"/annotation"}])
         run_job(queue,job,root)
         assert results[-1]["action"]=="submit", (root,results[-1])
         assert results[-1]["checks"]["requiresVisualAttention"] is True
         assert uploads==["effect","psd","comparison"]
         draft = next(root.glob("*/draft.psd"))
         assert PSDImage.open(draft).width==995
-        inputs.update({"/old-effect":draft.parent/"effect.png","/old-psd":draft})
+        with Image.open(draft.parent/"effect.png") as effect:
+            effect.thumbnail((500,500))
+            effect.save(root/"old-preview.webp")
+        inputs.update({"/old-effect":root/"old-preview.webp","/old-psd":draft})
         job["order"]["deliveryHours"]=3
         job.update(revisionNote="保留上一版图案与文字",previousEffectUrl=addr+"/old-effect",previousPsdUrl=addr+"/old-psd")
         run_job(queue,job,root)

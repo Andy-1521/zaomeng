@@ -1,3 +1,5 @@
+import { dispatchReviewsHref } from "./dispatchView";
+
 export type NotificationItem = {
   id: string;
   kind: 'wallet' | 'market' | 'support' | 'dispatch' | 'admin-market' | 'admin-support' | 'admin-artwork';
@@ -27,7 +29,7 @@ export function artworkReviewNotification(job: {
     id: `artwork-${job.jobId}-${job.status}-${job.version}`, kind: 'admin-artwork',
     title: `${job.orderNumber} · ${job.title}`,
     description: failed ? '自动制作遇到问题，需要管理员介入。' : `V${job.version} 已就绪，等待管理员审稿。`,
-    href: '/admin/generations?tab=dispatch-reviews&job=' + encodeURIComponent(job.jobId),
+    href: dispatchReviewsHref(job.jobId),
     actionable: true, actionLabel: failed ? '查看介入原因' : '打开审稿',
     tone: failed ? 'danger' : 'warning', createdAt: job.updatedAt,
   };

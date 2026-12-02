@@ -277,11 +277,13 @@ def photoshop(work, spec):
     return ink,effect,{"width":p.width,"height":p.height,"ppi":float((work/"ps-ok").read_text().strip()),"colorMode":p.color_mode.name,"bitDepth":p.depth,"layers":layers,"photoshopReopened":True}
 
 
-def produce(work, sources, attachments, template, previous, brief, lease, models=None):
+def produce(work, sources, attachments, template, previous, brief, lease, models=None, revision_images=()):
     models = models or Models()
     photos = [raster(f) for f in sources]
     labeled = [(f"实拍 {i}",im) for i,im in enumerate(photos)]
     labeled += [(f"订单标注 {i}",raster(p)) for i,p in enumerate(attachments)]
+    annotations = [raster(path) for path in revision_images]
+    labeled += [(f"返修标注截图 {i+1}（圈线和批注仅指示问题，不印刷）", image) for i,image in enumerate(annotations)]
     template_img = raster(template) if template else None
     if template_img:
         brief["templateCanvas"] = list(template_img.size)
@@ -294,12 +296,17 @@ def produce(work, sources, attachments, template, previous, brief, lease, models
         if previous_psd.width*previous_psd.height > MAX_PIXELS:
             raise Manual("上一版 PSD 过大，请将原稿另存为订单刀模尺寸")
         brief["previousLayers"] = [l.name for l in previous_psd.descendants()][:100]
-        if previous_psd.size != previous_effect.size:
-            raise Manual("上一版 PSD 与效果图版面不一致，请人工核对返修参考")
-        labeled.append(("上一版实际交付效果",previous_effect))
+        labeled.append(("上一版效果图",previous_effect))
         merged = previous_psd.topil()
         if merged is None:
             raise Manual("上一版 PSD 缺少合成预览，请人工核查历史图层")
+        if previous_psd.size != previous_effect.size:
+            # The site compresses large effect PNGs for review. Use the full-resolution PSD
+            # composite for editing if the displayed effect is a proportional thumbnail.
+            scale = min(previous_effect.width/previous_psd.width, previous_effect.height/previous_psd.height)
+            if scale > 1 or max(abs(a - b*scale) for a,b in zip(previous_effect.size,previous_psd.size)) > 2:
+                raise Manual("上一版 PSD 与效果图版面不一致，请人工核对返修参考")
+            previous_effect = merged.convert("RGBA")
         labeled.append(("上一版 PSD 合成预览",merged.convert("RGBA")))
     lease()
     plan = models.vision(PLAN,brief,labeled)
@@ -358,7 +365,13 @@ def produce(work, sources, attachments, template, previous, brief, lease, models
         else:
             prompt += f"。恢复完整印刷画面，平底色保持均匀 RGB{background}，保留原有细线和纹样。"
         if previous_effect:
-            prompt += " 第二张图片为上一版同区，保留未要求修改内容。此次返修意见："+str(brief["revision"])[:1500]
+            prompt += " 第二张图片为上一版同区，保留未要求修改内容。"
+        if annotations:
+            first_annotation = len(refs) + 1
+            refs.extend(annotations)
+            prompt += f" 第{first_annotation}张起为返修标注截图：按截图指出的问题修正相关区域，圈线、箭头、批注和界面均不属于印刷图案。"
+        if brief.get("revision"):
+            prompt += " 此次返修意见（最新意见优先）："+str(brief["revision"])[-6000:]
         w,h = crop.size
         generated = models.edit(refs,prompt,generation_size(w,h),work,i)
         record = {"panel":name,"model":IMAGE_MODEL,"requested":generation_size(w,h),"actual":list(generated.size)}

@@ -144,8 +144,9 @@ def run_job(site, job, root):
         for category in ("hollowAttachments", "noteAttachments"):
             for i, item in enumerate((order.get(category) or [])[:3]):
                 attachments.append(site.fetch(item["url"], work / f"{category}-{i}", 35*MIB))
+        revision_images = []
         for i, item in enumerate(job.get("revisionAttachments") or []):
-            attachments.append(site.fetch(item["url"], work / f"revision-{i}", 35*MIB))
+            revision_images.append(site.fetch(item["url"], work / f"revision-{i}", 35*MIB))
         template = site.fetch(job["templateUrl"], work / "template", 120*MIB) if job.get("templateUrl") else None
         if order.get("materialTemplate") and not template:
             raise Manual("订单模板链接缺失，请重新关联模板")
@@ -153,11 +154,11 @@ def run_job(site, job, root):
         for field in ("previousEffectUrl", "previousPsdUrl"):
             if job.get(field):
                 previous[field] = site.fetch(job[field], work / field, 120*MIB)
-        if job.get("revisionNote") and len(previous) != 2:
+        if previous and len(previous) != 2:
             raise Manual("返修缺少上一版效果图或分层 PSD，请补全原稿再继续")
         brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","customTemplate","hollow","hollowDetails","note")}
         brief["revision"] = job.get("revisionNote") or ""
-        checks = produce(work, sources, attachments, template, previous, brief, check_lease)
+        checks = produce(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images)
         keys = {}
         for kind, name in (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg")):
             check_lease()

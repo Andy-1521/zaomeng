@@ -33,7 +33,7 @@ export type MarketPsdLayerPreview = {
   previewUrl?: string;
 };
 
-const MAX_PSD_PARSE_BYTES = 120 * 1024 * 1024;
+export const MAX_PSD_PARSE_BYTES = 120 * 1024 * 1024;
 
 
 type PsdLayerNode = {
@@ -68,19 +68,14 @@ type PreviewOptions = {
   saveLayer?: (buffer: Buffer, key: string) => Promise<string>;
 };
 
-async function createLayerPreview(layer: PsdLayerNode, options: PreviewOptions, index: number) {
-  const data = layer.imageData?.data;
-  const width = Number(layer.imageData?.width || 0);
-  const height = Number(layer.imageData?.height || 0);
-
-  if (!data || width <= 0 || height <= 0) return undefined;
+export function renderPsdPixels(data: Uint8ClampedArray | Uint8Array | Uint16Array | Float32Array, width: number, height: number, edge: number) {
   const channelCount = Math.round(data.length / (width * height));
   const channels = channelCount === 1 || channelCount === 2 || channelCount === 3 || channelCount === 4 ? channelCount : 4;
 
   // Photoshop stores all four channels at the document depth, including alpha.
   const pixels = data instanceof Uint16Array ? Uint8Array.from(data, value => Math.round(value / 257))
     : data instanceof Float32Array ? Uint8ClampedArray.from(data, value => value * 255) : data;
-  const previewBuffer = await sharp(Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength), {
+  return sharp(Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength), {
     raw: {
       width,
       height,
@@ -88,10 +83,18 @@ async function createLayerPreview(layer: PsdLayerNode, options: PreviewOptions, 
     },
   })
     .ensureAlpha()
-    .resize({ width: 360, height: 360, fit: 'inside', withoutEnlargement: true })
+    .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true })
     .webp({ quality: 78 })
     .toBuffer();
+}
 
+async function createLayerPreview(layer: PsdLayerNode, options: PreviewOptions, index: number) {
+  const data = layer.imageData?.data;
+  const width = Number(layer.imageData?.width || 0);
+  const height = Number(layer.imageData?.height || 0);
+
+  if (!data || width <= 0 || height <= 0) return undefined;
+  const previewBuffer = await renderPsdPixels(data, width, height, 360);
   const key = `${options.keyPrefix}/layer-${index + 1}.webp`;
   return options.saveLayer ? options.saveLayer(previewBuffer, key) : uploadToCozeStorage(previewBuffer, key, 'image/webp');
 }

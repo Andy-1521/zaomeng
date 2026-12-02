@@ -35,7 +35,7 @@ test("artwork tasks link admins to the specific draft and issue a fresh receipt 
   const { artworkReviewNotification } = await import("./notificationFeed");
   const job = { jobId: "job/1", orderId: "A", orderNumber: "K2196", title: "小玉", status: "review", version: 2, updatedAt: "2026-12-01T06:00:00Z" };
   const first = artworkReviewNotification(job)!;
-  assert.equal(first.href, "/admin/generations?tab=dispatch-reviews&job=job%2F1");
+  assert.equal(first.href, "/dispatch?view=hall&panel=reviews&job=job%2F1");
   assert.equal(first.actionable, true);
   assert.notEqual(artworkReviewNotification({ ...job, version: 3 })!.id, first.id);
   assert.equal(artworkReviewNotification({ ...job, status: "failed" })!.tone, "danger");
