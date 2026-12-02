@@ -1,38 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import DispatchImageField, { DispatchThumbnails } from './DispatchImageField';
-import FeedbackImagePreview from './FeedbackImagePreview';
+import DispatchImageField from './DispatchImageField';
 import ReviewScreenshotEditor from './ReviewScreenshotEditor';
 import { MAX_DISPATCH_REVISION_ATTACHMENTS as maxFiles, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE as maxBytes } from '@/lib/dispatchRevision';
 
 export type ArtworkRevisionEntry = {
   version: number; deliveryVersion?: number; draftVersion?: number | null; round?: number | null; reviewerName: string; note: string; attachments: {name: string; size: number; url: string}[]; createdAt: string;
 };
-
-export function ArtworkRevisionHistory({ entries, drafts, onSelect, work = false }: {
-  work?: boolean;
-  entries: ArtworkRevisionEntry[]; drafts: {version: number; label: string}[]; onSelect: (version: number) => void;
-}) {
-  const [preview, setPreview] = useState<{ name: string; url: string } | null>(null);
-  if (!entries.length) return null;
-  return <section aria-label={work ? "售后修稿要求" : "内部退回工单"} className="my-3 rounded-xl border border-white/10 p-3">
-    <h3 className="mb-2 text-sm font-medium">{work ? "售后修稿要求" : "退回工单"} · {entries.length}</h3>
-    <ol className="space-y-3">{entries.map(entry => {
-      const draft = drafts.find(row => row.version === entry.draftVersion);
-      const fallback = entry.round == null ? '未关联稿件文件' : (entry.round === 0 ? '初稿' : `第 ${entry.round} 次修改`) + ' · 无关联文件';
-      return <li key={entry.version} className="border-l-2 border-violet-300/35 pl-3">
-      <div className="flex flex-wrap items-baseline gap-2 text-xs text-white/60">
-        <strong className="text-white/85">{entry.reviewerName}</strong>{work ? <span>基于{entry.deliveryVersion ? `第 ${entry.deliveryVersion} 次公开返稿` : "首次交付"}</span> : draft ? <button type="button" className="text-violet-200 underline underline-offset-2" onClick={() => onSelect(draft.version)}>查看退回稿 · {draft.label}</button> : <span>{fallback}</span>}
-        <time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time>
-      </div>
-      {entry.note && <p className="my-1 whitespace-pre-wrap break-words text-sm">{entry.note}</p>}
-      <DispatchThumbnails files={entry.attachments} onPreview={(url,name)=>setPreview({url,name})}/>
-    </li>;
-    })}</ol>
-    {preview && <FeedbackImagePreview image={preview} close={()=>setPreview(null)}/>}
-  </section>;
-}
 
 export function ArtworkRevisionComposer({ disabled, submit }: { disabled: boolean; submit: (data: FormData) => Promise<void> }) {
   const [note,setNote] = useState('');

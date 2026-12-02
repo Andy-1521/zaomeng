@@ -94,10 +94,23 @@
 .attention summary { cursor: pointer; }
 .attention p { margin-top: 6px; max-width: 72ch; white-space: pre-wrap; line-height: 1.65; }
 
-.versions { margin: 14px 0; border-top: 1px solid var(--line); padding-top: 12px; }
-.versions h3 { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-.versions [role=group] { display: flex; flex-wrap: wrap; gap: 6px; }
-.versions button { display: inline-flex; gap: 7px; align-items: baseline; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
-.versions button[aria-pressed=true] { border-color: #9c86bd; background: #373041; color: #f0e2ff; }
-.versions small, .versions p { color: #beb5c9; font-size: 11px; }
-.versions p { margin-top: 6px; }
+.versions { margin: 14px 0; border-block: 1px solid var(--line); }
+.versions summary { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; list-style: none; font-size: 13px; font-weight: 600; }
+.versions summary::-webkit-details-marker { display: none; }
+.versions small, .versions time, .versions p { color: #b5afc1; font-size: 12px; font-weight: 400; }
+.versions summary small { margin-left: auto; }
+.versions summary i { width: 7px; height: 7px; border-right: 1.5px solid #c6bfd5; border-bottom: 1.5px solid #c6bfd5; transform: rotate(45deg); margin: -3px 4px 0; }
+.versions[open] summary i { transform: rotate(225deg); margin-top: 3px; }
+.versions ol { list-style: none; padding: 4px 0 14px 5px; }
+.versions li { position: relative; padding: 0 0 13px 16px; border-left: 1px solid #403c4b; min-width: 0; }
+.versions li:last-child { border-color: transparent; padding-bottom: 0; }
+.versions li::before { position: absolute; content: ''; left: -4px; top: 4px; height: 7px; width: 7px; border-radius: 50%; background: #80788f; }
+.versions li[data-viewing=true]::before { background: #d6c2ff; box-shadow: 0 0 0 3px #302b3d; }
+.eventHead { display: flex; align-items: baseline; gap: 10px; font-variant-numeric: tabular-nums; }
+.versions li > button { display: flex; align-items: baseline; gap: 14px; text-align: left; padding: 3px 0; font-size: 14px; font-weight: 550; }
+.versions li > button span { color: #c6b8de; font-size: 12px; font-weight: 400; }
+.versions li > button:hover span { text-decoration: underline; }
+.versions li > strong { display: block; margin: 2px 0; font-size: 14px; font-weight: 550; }
+.versions .eventNote { white-space: pre-wrap; overflow-wrap: anywhere; color: #e0dae9; }
+.readOnly { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: baseline; font-size: 12px; color: #cfc3df; }
+.readOnly button { text-decoration: underline; text-underline-offset: 3px; }

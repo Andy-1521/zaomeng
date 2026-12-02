@@ -247,9 +247,10 @@ class DispatchAutomation {
   async draftHistory(jobIds: string[]) {
     const db = await getDb();
     if (!jobIds.length) return [];
-    return db.select({ draft: drafts, approvedAt: approvals.approvedAt, returnedAt: messages.createdAt, returnNote: messages.note })
+    return db.select({ draft: drafts, approvedBy: users.username, approvedAt: approvals.approvedAt, returnedAt: messages.createdAt, returnNote: messages.note })
       .from(drafts).innerJoin(jobs, eq(jobs.id,drafts.jobId))
       .leftJoin(approvals, and(eq(approvals.orderId,jobs.orderId), eq(approvals.version,drafts.version)))
+      .leftJoin(users, eq(users.id, approvals.reviewerId))
       .leftJoin(messages, and(eq(messages.jobId,drafts.jobId),eq(messages.version,drafts.version)))
       .where(inArray(drafts.jobId, jobIds)).orderBy(asc(drafts.version));
   }

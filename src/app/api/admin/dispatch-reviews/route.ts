@@ -61,13 +61,13 @@ export async function GET(request: NextRequest) {
         })),
         signedDraft(row.jobId,row.title,row),
       ]);
-      const drafts = await Promise.all(snapshots.filter(({draft}) => draft.jobId === row.jobId && draft.version <= row.version).map(async ({draft,approvedAt,returnedAt,returnNote}) => {
+      const drafts = await Promise.all(snapshots.filter(({draft}) => draft.jobId === row.jobId && draft.version <= row.version).map(async ({draft,approvedBy,approvedAt,returnedAt,returnNote}) => {
         const files = draft.version === row.version && row.effectKey === draft.effectKey && row.psdKey === draft.psdKey &&
           row.comparisonKey === draft.comparisonKey ? currentFiles : await signedDraft(row.jobId,row.title,draft);
         return { version:draft.version, round:draft.round, fileVersion:draft.fileVersion, source:draft.source, label:dispatchDraftLabel(draft.round,draft.fileVersion),
           createdAt:deliveryIsoTime(draft.createdAt), checks:draft.checks, ...files,
           status:approvedAt ? "approved" : returnedAt ? "returned" : draft.version === row.version && row.status === "review" ? "review" : "superseded",
-          decidedAt:deliveryIsoTime(approvedAt || returnedAt), returnNote };
+          approvedBy, decidedAt:deliveryIsoTime(approvedAt || returnedAt), returnNote };
       }));
       const sourceImageUrls = sourceImages.map(image => image.url);
       const reviewHistory = await Promise.all((history.get(row.jobId) || []).map(async message => ({

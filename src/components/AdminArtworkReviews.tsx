@@ -5,7 +5,8 @@ import OrderImageActions from './OrderImageActions';
 import { useNotificationInbox } from '@/lib/useDispatchChatUnread';
 import FeedbackImagePreview from './FeedbackImagePreview';
 import DispatchReviewPsdPreview from './DispatchReviewPsdPreview';
-import { ArtworkRevisionComposer, ArtworkRevisionHistory, type ArtworkRevisionEntry } from './ArtworkRevisionTicket';
+import { ArtworkRevisionComposer, type ArtworkRevisionEntry } from './ArtworkRevisionTicket';
+import { DispatchThumbnails } from './DispatchImageField';
 import styles from './AdminArtworkReviews.module.css';
 
 const endpoint = '/api/admin/dispatch-reviews';
@@ -18,7 +19,7 @@ type ReviewFiles = {
 type Draft = ReviewFiles & {
   version: number; round: number | null; fileVersion: number | null; label: string;
   source: 'worker' | 'artist' | 'replacement' | 'legacy'; createdAt: string | null;
-  status: 'review' | 'returned' | 'approved' | 'superseded'; decidedAt: string | null;
+  status: 'review' | 'returned' | 'approved' | 'superseded'; decidedAt: string | null; approvedBy?: string | null;
 };
 const draftStatuses = { review: '待审', returned: '已退回', approved: '已交付', superseded: '已替换' };
 
@@ -92,6 +93,58 @@ function FileChecks({value}: {value?: ArtworkReview['checks']}) {
     : <p className={styles.muted}>暂无文件核验记录</p>;
 }
 
+type TimelineEvent = {
+  kind: 'draft' | 'return' | 'request' | 'approval';
+  version: number; time: string | null; title: string; detail?: string; draft?: Draft; ticket?: ArtworkRevisionEntry;
+};
+const reviewDate = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+});
+
+function ReviewTimeline({ item, selected, select, busy, onPreview }: {
+  item: ArtworkReview; selected: number | null; select: (version: number) => void;
+  busy: boolean; onPreview: (url: string, name: string) => void;
+}) {
+  const drafts = item.drafts ?? [];
+  const events: TimelineEvent[] = [];
+  for (const draft of drafts) {
+    events.push({kind:'draft', version:draft.version, time:draft.createdAt, title:draft.label, draft});
+    if (draft.status === 'approved') events.push({kind:'approval', version:draft.version, time:draft.decidedAt,
+      title:'审核通过并交付', detail:[draft.approvedBy,draft.label].filter(Boolean).join(' · ')});
+  }
+  for (const ticket of item.reviewHistory ?? []) {
+    const target = drafts.find(d => d.version === ticket.draftVersion);
+    events.push({kind:'return', version:ticket.version, time:ticket.createdAt, title:'退回修改',
+      detail:[ticket.reviewerName,target?.label].filter(Boolean).join(' · '), ticket});
+  }
+  for (const ticket of item.workHistory ?? []) {
+    events.push({kind:'request', version:ticket.version, time:ticket.createdAt, title:'发起售后修稿',
+      detail:ticket.reviewerName + ' · ' + (ticket.deliveryVersion ? '第 ' + ticket.deliveryVersion + ' 次公开返稿' : '首次交付'), ticket});
+  }
+  // Job versions order submissions and decisions even for archived files without timestamps.
+  events.sort((a,b) => a.version - b.version);
+  if (!events.length) return null;
+  return <details className={styles.versions}>
+    <summary><span>稿件记录</span><small>{events.length} 条记录</small><i aria-hidden="true" /></summary>
+    <ol aria-label="审稿时间线">{events.map(event => {
+      const {draft, ticket} = event;
+      const viewing = !!draft && selected === draft.version;
+      return <li key={event.kind + event.version} data-viewing={viewing}>
+        <div className={styles.eventHead}>
+          {event.time ? <time dateTime={event.time}>{reviewDate.format(new Date(event.time))}</time> : <small>时间未记录</small>}
+          {draft && <small>{draft.version === item.currentDraftVersion && draft.status === 'review' ? '当前待审' : draftStatuses[draft.status]}</small>}
+        </div>
+        {draft ? <button type="button" disabled={busy} aria-pressed={viewing} onClick={() => select(draft.version)}>
+          {event.title}<span>{viewing ? '查看中' : '查看稿件'}</span>
+        </button> : <strong>{event.title}</strong>}
+        {event.detail && <p>{event.detail}</p>}
+        {ticket?.note && <p className={styles.eventNote}>{ticket.note}</p>}
+        {!!ticket?.attachments.length && <DispatchThumbnails files={ticket.attachments} onPreview={onPreview}/>}
+      </li>;
+    })}</ol>
+  </details>;
+}
+
 function ReviewDetail({item, locked, busy, submit}: {
   item: ArtworkReview; locked: boolean; busy: boolean;
   submit: (item: ArtworkReview, action: Action, payload?: string | FormData) => Promise<void>;
@@ -99,7 +152,6 @@ function ReviewDetail({item, locked, busy, submit}: {
   const [mode, setMode] = useState<'revise' | 'replace' | null>(null);
 
   const [selectedVersion, setSelectedVersion] = useState<number | null>(item.currentDraftVersion);
-  const draftHeading = useRef<HTMLHeadingElement>(null);
   const drafts = item.drafts ?? [];
   const draft = drafts.find(row => row.version === selectedVersion);
   const historical = !!draft && (draft.version !== item.currentDraftVersion || draft.status === 'returned' || draft.status === 'superseded');
@@ -134,16 +186,10 @@ function ReviewDetail({item, locked, busy, submit}: {
       <h2>{item.title}</h2>
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
     </header>
-    {drafts.length > 0 && <section className={styles.versions} aria-label="稿件记录">
-      <h3 ref={draftHeading} tabIndex={-1}>稿件记录</h3>
-      <div role="group" aria-label="选择稿件">
-        {drafts.map(row => <button key={row.version} type="button" disabled={busy} aria-pressed={selectedVersion === row.version} onClick={() => selectDraft(row.version)}>
-          <span>{row.label}</span><small>{row.version === item.currentDraftVersion && row.status === 'review' ? '当前待审' : draftStatuses[row.status]}</small>
-        </button>)}
-        {item.currentDraftVersion == null && <button type="button" aria-pressed={selectedVersion == null} onClick={() => selectDraft(null)}>{status}</button>}
-      </div>
-      {draft && <p>{draft.createdAt && <time dateTime={draft.createdAt}>{new Date(draft.createdAt).toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} · </time>}{draft.source === 'replacement' ? '手工替换文件' : draft.source === 'artist' ? '画师返稿' : draft.source === 'worker' ? '制作端提交' : '归档稿件'}{historical ? ' · 历史稿件，只读' : ''}</p>}
-    </section>}
+    <ReviewTimeline item={item} selected={selectedVersion} select={selectDraft} busy={busy}
+      onPreview={(url,name) => setPreview({url,name})}/>
+    {historical && <p className={styles.readOnly}>{draft.label} · 历史稿件，只读
+      <button type="button" disabled={busy} onClick={() => selectDraft(item.currentDraftVersion)}>{item.currentDraftVersion == null ? "返回当前任务" : "返回当前稿件"}</button></p>}
     {(files.checks?.visualPassed === false || files.checks?.requiresVisualAttention === true) && <details className={styles.attention}>
       <summary>自动核对发现疑点 · 查看待核对项</summary>
       <p>{typeof files.checks.visualReview === 'string' && files.checks.visualReview || '请核对原照、效果图和 PSD 图层。'}</p>
@@ -177,11 +223,6 @@ function ReviewDetail({item, locked, busy, submit}: {
       <details className={styles.checkDetails}><summary>文件核验详情</summary><FileChecks value={files.checks}/></details>
     </section>
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
-    <ArtworkRevisionHistory work entries={item.workHistory ?? []} drafts={[]} onSelect={selectDraft}/>
-    <ArtworkRevisionHistory entries={item.reviewHistory ?? []} drafts={drafts} onSelect={version => {
-      selectDraft(version);
-      draftHeading.current?.focus();
-    }}/>
     {canAct && <div className={styles.actions}>
       {item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <button className={styles.primary} type="button" disabled={disabled || !files.effectUrl || !files.psdUrl || mode !== null} onClick={()=>void submit(item,'approve')}>通过并交付</button>}
       <button type="button" disabled={disabled} aria-expanded={mode === 'revise'} onClick={()=>setMode(mode === 'revise' ? null : 'revise')}>{mode === 'revise' ? '收起工单' : '退回修改'}</button>
