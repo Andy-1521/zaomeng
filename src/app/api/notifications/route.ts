@@ -7,12 +7,13 @@ import { readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
 import { listPreviewDispatchOrders, previewDeliverySummaries } from '@/lib/localPreviewDispatchOrders';
 import { getOrdersWithAfterSale, listDispatchChatNotifications } from '@/lib/dispatchAfterSale';
 import { supportTicketManager } from '@/storage/database/supportTicketManager';
+import { dispatchAutomation } from '@/storage/database/dispatchAutomation';
 import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
 import type { SupportTicket } from '@/storage/database/shared/schema';
 
 import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
 import { formatDiamonds } from "@/lib/diamondWallet";
-import { renderedChatKeys, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
+import { artworkReviewNotification, renderedChatKeys, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -360,13 +361,18 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
       if (!(await actor)?.isAdmin) return [];
       return [await getAdminSupportPendingNotification(request)].filter((n): n is NotificationItem => !!n);
     })(),
+    (async () => {
+      if (!(await actor)?.isAdmin) return [];
+      const jobs = await dispatchAutomation.list();
+      return jobs.map(artworkReviewNotification).filter((item): item is NotificationItem => item !== null);
+    })(),
   ]);
   for (const [index, source] of sources.entries()) {
     if (source.status === 'rejected') console.warn('[Notifications] source unavailable', index, source.reason?.code || source.reason?.cause?.code || source.reason?.name);
   }
   const partial = sources.some(source => source.status === 'rejected');
   if (sources.every(source => source.status === 'rejected')) throw new Error('通知来源不可用');
-  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).filter((item, index) => item.pendingClaim || item.reviewDelivery || index < 24) : []));
+  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).filter((item, index) => item.pendingClaim || item.reviewDelivery || item.kind === 'admin-artwork' || index < 24) : []));
   const eventsById = new Map(sorted.map(item => [item.id, item]));
   const items = sorted.filter(item => {
     if (item.kind !== 'dispatch' || item.status !== '待确认' || !item.deliveryVersion) return true;

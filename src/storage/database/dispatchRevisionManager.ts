@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { DispatchActor } from "@/lib/dispatchActor";
 import { getRevisionRole, RevisionAccessError, revisionConversation, revisionSenderIds, type RevisionSubmission } from "@/lib/dispatchRevisionConversation";
+import { queueBuyerRevision } from "./dispatchAutomation";
 import { getDb } from "./client";
 import { dispatchOrders, dispatchRevisionMessages, supportTickets, users } from "./shared/schema";
 
@@ -37,6 +38,7 @@ export async function databaseRevisionConversation(orderId: string, actor: Dispa
       await tx.insert(dispatchRevisionMessages).values({
         ...added, createdAt: added.createdAt.replace("T", " ").replace("Z", ""),
       });
+      if (added.role === "buyer") await queueBuyerRevision(tx, order.id, added.text, added.attachments);
     }
     return data;
   });

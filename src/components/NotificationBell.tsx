@@ -8,7 +8,7 @@ import { groupNotifications, notificationTime, sortFeed, type NotificationSectio
 import { showToast } from '@/lib/toast';
 import { UnreadBadge } from '@/components/ui/UnreadBadge';
 
-const sourceLabel: Record<InboxItem['kind'], string> = { wallet: '钱包', market: '图市', support: '反馈', dispatch: '派单', 'admin-market': '图市管理', 'admin-support': '客服管理' };
+const sourceLabel: Record<InboxItem['kind'], string> = { wallet: '钱包', market: '图市', support: '反馈', dispatch: '派单', 'admin-market': '图市管理', 'admin-support': '客服管理', 'admin-artwork': '彩绘审稿' };
 const events = ['marketPendingChanged', 'supportTicketsChanged', 'dispatchOrdersChanged', 'dispatchChatRead', 'dispatchDeliveriesChanged', 'focus'];
 type Filter = 'all' | 'todo' | 'unread';
 const sections: { key: NotificationSection; label: string }[] = [
@@ -125,8 +125,9 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
   const tasks = groups.filter(group => group.section === 'action');
   const pending = tasks.filter(group => group.primary.pendingClaim).length;
   const reviews = tasks.filter(group => group.items.some(item => item.reviewDelivery)).length;
+  const artwork = tasks.filter(group => group.primary.kind === 'admin-artwork').length;
   const chatCount = unread.filter(item => item.chat).length;
-  const counts = [pending && pending + ' 待接单', reviews && reviews + ' 待验收', chatCount && chatCount + ' 工单未读'].filter(Boolean);
+  const counts = [artwork && artwork + ' 待审稿处理', pending && pending + ' 待接单', reviews && reviews + ' 待验收', chatCount && chatCount + ' 工单未读'].filter(Boolean);
   const label = counts.length > 1 ? '订单提醒' : counts[0];
   const alerts = sortFeed(unread.filter(item => item.chat || item.reviewDelivery));
   const alert = alerts.find(item => !dismissed.includes(item.key));
@@ -136,7 +137,7 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
   }
   return <div className="relative" ref={root}>
     <button type="button" ref={trigger} aria-label={['通知', ...counts, unread.length && unread.length + ' 条未读'].filter(Boolean).join('，')} aria-expanded={open}
-      onClick={() => { if (!open) { onOpen(); setFilter(chatCount ? 'all' : pending || reviews ? 'todo' : 'all'); void refresh(); } setOpen(!open); }}
+      onClick={() => { if (!open) { onOpen(); setFilter(chatCount ? 'all' : pending || reviews || artwork ? 'todo' : 'all'); void refresh(); } setOpen(!open); }}
       className={'relative inline-flex h-9 items-center justify-center gap-1 rounded-full border ' + (label
         ? 'border-amber-300/45 bg-amber-300/10 px-2.5 text-amber-200' : 'w-9 border-white/10 bg-white/[0.05] text-white/75 hover:bg-white/10')}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 4-1 5-3 8h18c-2-3-3-4-3-8ZM10 20a2.1 2.1 0 0 0 4 0"/></svg>

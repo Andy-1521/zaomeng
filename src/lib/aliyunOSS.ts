@@ -234,6 +234,8 @@ export function getAliyunOSSKeyFromUrl(url: string) {
   try {
     const parsed = new URL(url);
     const key = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+    // Review files are signed only after an order or administrator permission check.
+    if (key.replace(/^\/+/, '').startsWith('dispatch-review/')) return null;
     return key && !key.includes('..') ? key : null;
   } catch {
     return null;

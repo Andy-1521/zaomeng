@@ -1,6 +1,6 @@
 export type NotificationItem = {
   id: string;
-  kind: 'wallet' | 'market' | 'support' | 'dispatch' | 'admin-market' | 'admin-support';
+  kind: 'wallet' | 'market' | 'support' | 'dispatch' | 'admin-market' | 'admin-support' | 'admin-artwork';
   title: string;
   description: string;
   href: string;
@@ -17,6 +17,21 @@ export type NotificationItem = {
   chat?: { orderId: string; messageId: string };
 };
 export type InboxItem = NotificationItem & { key: string; read: boolean };
+
+export function artworkReviewNotification(job: {
+  jobId: string; orderNumber: string; title: string; status: string; version: number; updatedAt: string;
+}): NotificationItem | null {
+  if (job.status !== 'review' && job.status !== 'failed') return null;
+  const failed = job.status === 'failed';
+  return {
+    id: `artwork-${job.jobId}-${job.status}-${job.version}`, kind: 'admin-artwork',
+    title: `${job.orderNumber} · ${job.title}`,
+    description: failed ? '自动制作遇到问题，需要管理员介入。' : `V${job.version} 已就绪，等待管理员审稿。`,
+    href: '/admin/generations?tab=dispatch-reviews&job=' + encodeURIComponent(job.jobId),
+    actionable: true, actionLabel: failed ? '查看介入原因' : '打开审稿',
+    tone: failed ? 'danger' : 'warning', createdAt: job.updatedAt,
+  };
+}
 
 export function notificationTime(value?: string | null) {
   if (!value) return 0;

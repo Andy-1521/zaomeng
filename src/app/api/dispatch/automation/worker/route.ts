@@ -1,0 +1,67 @@
+import { NextRequest } from "next/server";
+import { z } from "zod";
+import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
+import { caseTemplates, standardMaterialTemplate } from "@/lib/dispatchTemplates";
+import { assertAliyunOSSObjectExists, getAliyunOSSUrl, refreshAliyunOSSUrlsInValue } from "@/lib/aliyunOSS";
+import { isWorkerAuthorized, ReviewInputError, uploadReviewFile, validReviewKey } from "@/lib/dispatchReviewFiles";
+import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
+
+export const runtime = "nodejs";
+const identity = z.object({ jobId: z.uuid(), lease: z.string().min(16).max(256) });
+const schema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("claim") }),
+  identity.extend({ action: z.literal("renew") }),
+  identity.extend({ action: z.literal("fail"), reason: z.string().trim().min(1).max(2000) }),
+  identity.extend({ action: z.literal("submit"), effectKey: z.string(), psdKey: z.string(),
+    comparisonKey: z.string().nullish(), checks: z.record(z.string(), z.unknown()).optional() }),
+]);
+
+export async function POST(request: NextRequest) {
+  if (!isWorkerAuthorized(request.headers.get("authorization"))) return reviewJson({ message: "制作端未授权" }, 401);
+  try {
+    if (request.headers.get("content-type")?.startsWith("multipart/form-data")) {
+      const data = await request.formData();
+      const { jobId, lease } = identity.parse({ jobId: data.get("jobId"), lease: data.get("lease") });
+      const kind = z.enum(["effect", "psd", "comparison"]).parse(data.get("kind"));
+      await dispatchAutomation.renew(jobId, lease);
+      return reviewJson({ key: await uploadReviewFile(jobId, kind, data.get("file")) });
+    }
+    const input = schema.parse(await request.json());
+    if (input.action === "claim") {
+      const job = await dispatchAutomation.claim();
+      if (!job) return reviewJson({ job: null });
+      const { order } = job;
+      const template = order.materialTemplate;
+      const preset = template && "id" in template ? caseTemplates.find(x => x.id === template.id && x.material === order.material)
+        : standardMaterialTemplate(order.material);
+      const templateKey = template && "key" in template ? template.key : preset && "dispatch-templates/catalog/" + preset.object;
+      const signed = (key?: string | null) => key ? getAliyunOSSUrl(key, 1800) : null;
+      const [sources, attachments, templateUrl, previousEffectUrl, previousPsdUrl] = await Promise.all([
+        refreshAliyunOSSUrlsInValue({ sourceImageUrl: order.sourceImageUrl, sourceImageUrls: order.sourceImageUrls, noteAttachments: order.noteAttachments, hollowAttachments: order.hollowAttachments }),
+        refreshAliyunOSSUrlsInValue(job.revisionAttachments), signed(templateKey), signed(job.previousEffectKey), signed(job.previousPsdKey),
+      ]);
+      return reviewJson({ job: { jobId: job.jobId, lease: job.lease, attempt: job.attempt, version: job.version,
+        order: { id: order.id, orderNumber: order.orderNumber, title: order.title, material: order.material,
+          customMaterial: order.customMaterial, hollow: order.hollow, hollowDetails: order.hollowDetails, note: order.note,
+          createdAt: order.createdAt, deliveryHours: order.deliveryHours, ...(sources as Pick<typeof order,
+            "sourceImageUrl" | "sourceImageUrls" | "noteAttachments" | "hollowAttachments">) },
+        revisionNote: job.revisionNote, revisionAttachments: attachments,
+        templateUrl, previousEffectUrl, previousPsdUrl } });
+    }
+    if (input.action === "renew") await dispatchAutomation.renew(input.jobId, input.lease);
+    if (input.action === "fail") await dispatchAutomation.fail(input.jobId, input.lease, input.reason);
+    if (input.action === "submit") {
+      const assets = { effect: input.effectKey, psd: input.psdKey, comparison: input.comparisonKey };
+      if (JSON.stringify(input.checks || {}).length > 32000) throw new ReviewInputError("检查记录过长");
+      for (const kind of ["effect", "psd", "comparison"] as const) {
+        const key = assets[kind];
+        if (kind === "comparison" && !key) continue;
+        if (!key || !validReviewKey(input.jobId, kind, key)) throw new ReviewInputError("文件与本次制作任务不匹配");
+        await assertAliyunOSSObjectExists(key);
+      }
+      await dispatchAutomation.submit(input.jobId, input.lease, { effectKey: input.effectKey, psdKey: input.psdKey,
+        comparisonKey: input.comparisonKey ?? undefined, checks: input.checks });
+    }
+    return reviewJson({ success: true });
+  } catch (error) { return reviewError(error); }
+}

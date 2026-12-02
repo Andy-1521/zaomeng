@@ -30,3 +30,14 @@ test("reading a task never clears the order action; independent non-order events
   assert.equal(groups[0].section, "action");
   assert.equal(groups[0].unreadCount, 0);
 });
+
+test("artwork tasks link admins to the specific draft and issue a fresh receipt per version", async () => {
+  const { artworkReviewNotification } = await import("./notificationFeed");
+  const job = { jobId: "job/1", orderId: "A", orderNumber: "K2196", title: "小玉", status: "review", version: 2, updatedAt: "2026-12-01T06:00:00Z" };
+  const first = artworkReviewNotification(job)!;
+  assert.equal(first.href, "/admin/generations?tab=dispatch-reviews&job=job%2F1");
+  assert.equal(first.actionable, true);
+  assert.notEqual(artworkReviewNotification({ ...job, version: 3 })!.id, first.id);
+  assert.equal(artworkReviewNotification({ ...job, status: "failed" })!.tone, "danger");
+  assert.equal(artworkReviewNotification({ ...job, status: "approved" }), null);
+});

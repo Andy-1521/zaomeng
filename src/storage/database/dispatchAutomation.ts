@@ -1,0 +1,283 @@
+import { randomUUID } from "node:crypto";
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { caseTemplates } from "@/lib/dispatchTemplates";
+import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
+import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHistory";
+import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
+import { getDb } from "./client";
+import { dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
+import { automationSettings, automationJobs as jobs, automationApprovals as approvals } from "./shared/dispatchAutomationSchema";
+import { buyerMessages } from "./dispatchOrderManager";
+
+type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
+type Job = typeof jobs.$inferSelect;
+export type DraftAssets = { effectKey: string; psdKey: string; comparisonKey?: string | null; checks?: Record<string, unknown> | null };
+export class DispatchAutomationError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+const now = sql`UTC_TIMESTAMP(3)`;
+const leaseExpiry = sql`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE)`;
+const leaseExpired = sql`${jobs.leaseExpiresAt} <= UTC_TIMESTAMP(3)`;
+const reclaimable = or(eq(jobs.status, "queued"), and(eq(jobs.status, "processing"), leaseExpired,
+  sql`${jobs.leaseRound} < 3`));
+const conflict = () => new DispatchAutomationError(409, "任务状态或版本已更新，请刷新后重试");
+
+const standardTemplates = caseTemplates.filter(template => !template.archived);
+const supportedTemplate = and(inArray(orders.material, standardTemplates.map(template => template.material)), or(
+  isNull(orders.materialTemplate),
+  sql`JSON_TYPE(${orders.materialTemplate}) = 'NULL'`,
+  ...standardTemplates.map(template => and(eq(orders.material, template.material),
+    sql`JSON_UNQUOTE(JSON_EXTRACT(${orders.materialTemplate}, '$.id')) = ${template.id}
+        AND JSON_EXTRACT(${orders.materialTemplate}, '$.key') IS NULL`)),
+));
+
+function verifyAssets(jobId: string, assets: Partial<DraftAssets>) {
+  for (const [kind, key] of [["effect", assets.effectKey], ["psd", assets.psdKey], ["comparison", assets.comparisonKey]] as const) {
+    if (kind === "comparison" && key == null) continue;
+    const prefix = `dispatch-review/${jobId}/${kind}-`;
+    const suffix = kind === "psd" ? /\.psd$/ : /\.(?:png|jpg|webp)$/;
+    const file = typeof key === "string" && key.startsWith(prefix) ? key.slice(prefix.length) : "";
+    if (!/^[0-9a-f-]{36}\.[a-z]+$/i.test(file) || !suffix.test(file)) {
+      throw new DispatchAutomationError(400, "稿件文件无效，请重新上传");
+    }
+  }
+  if (!assets.effectKey || !assets.psdKey) throw new DispatchAutomationError(400, "请提供效果图和 PSD 文件");
+  return { effectKey: assets.effectKey, psdKey: assets.psdKey, comparisonKey: assets.comparisonKey ?? null, checks: assets.checks ?? null };
+}
+
+function activeLease(jobId: string, lease: string) {
+  return and(eq(jobs.id, jobId), eq(jobs.status, "processing"), eq(jobs.lease, lease),
+    sql`${jobs.leaseExpiresAt} > UTC_TIMESTAMP(3)`);
+}
+
+function joinNotes(previous: string, note?: string) {
+  return [previous, note?.trim()].filter(Boolean).join("\n").slice(-16000);
+}
+
+// Call under the order lock used by revision submissions and all approval decisions.
+export async function queueBuyerRevision(tx: Transaction, orderId: string, note: string, attachments: DispatchRevisionAttachment[]) {
+  const [job] = await tx.select().from(jobs).where(eq(jobs.orderId, orderId)).for("update");
+  if (!job) return;
+  const fresh = job.status === "approved";
+  await tx.update(jobs).set({
+    status: "queued", version: job.version + 1, error: null, lease: null, leaseExpiresAt: null,
+    revisionNote: joinNotes(fresh ? "" : job.revisionNote, note),
+    revisionAttachments: [...(fresh ? [] : job.revisionAttachments ?? []), ...attachments], updatedAt: now,
+  }).where(eq(jobs.id, job.id));
+}
+
+export type DispatchClaimSettings = Pick<typeof automationSettings.$inferSelect,
+  "enabled" | "startHour" | "endHour" | "capacity" | "urgent9" | "urgent3">;
+
+const settingFields = { enabled: automationSettings.enabled, startHour: automationSettings.startHour,
+  endHour: automationSettings.endHour, capacity: automationSettings.capacity,
+  urgent9: automationSettings.urgent9, urgent3: automationSettings.urgent3 };
+
+export function inDispatchClaimHours(startHour: number, endHour: number, currentHour: number) {
+  if (startHour === endHour) return true;
+  if (startHour < endHour) return currentHour >= startHour && currentHour < endHour;
+  return currentHour >= startHour || currentHour < endHour;
+}
+
+class DispatchAutomation {
+  async settings() {
+    const db = await getDb();
+    const [settings] = await db.select(settingFields).from(automationSettings).where(eq(automationSettings.id, 1));
+    if (!settings) throw new DispatchAutomationError(503, "接单设置尚未初始化");
+    return settings;
+  }
+
+  async saveSettings(settings: DispatchClaimSettings, reviewerId: string) {
+    const { enabled, startHour, endHour, capacity, urgent9, urgent3 } = settings;
+    if (!reviewerId) throw new DispatchAutomationError(403, "缺少管理员身份");
+    if (![startHour, endHour].every(hour => Number.isInteger(hour) && hour >= 0 && hour < 24)
+      || !Number.isInteger(capacity) || capacity < 1 || capacity > 8
+      || ![enabled, urgent9, urgent3].every(value => typeof value === "boolean")) {
+      throw new DispatchAutomationError(400, "接单设置无效");
+    }
+    const db = await getDb();
+    const values = { enabled, startHour, endHour, capacity, urgent9, urgent3 };
+    const [result] = await db.update(automationSettings).set({ ...values, updatedBy: reviewerId, updatedAt: now })
+      .where(eq(automationSettings.id, 1));
+    if (!result.affectedRows) throw new DispatchAutomationError(503, "接单设置尚未初始化");
+    return values;
+  }
+
+  private async expireUnresponsiveJobs() {
+    const db = await getDb();
+    await db.update(jobs).set({ status: "failed", error: "制作端连续三次失联，请检查连接后重试",
+      version: sql`${jobs.version} + 1`, lease: null, leaseExpiresAt: null, updatedAt: now })
+      .where(and(eq(jobs.status, "processing"), leaseExpired, sql`${jobs.leaseRound} >= 3`));
+  }
+
+  async claim() {
+    const designerId = process.env.DISPATCH_AUTOMATION_DESIGNER_ID?.trim();
+    const minRemaining = Number(process.env.DISPATCH_AUTOMATION_MIN_REMAINING_MINUTES ?? "120");
+    if (!designerId || !Number.isSafeInteger(minRemaining) || minRemaining < 0 || minRemaining >= 1440) {
+      throw new DispatchAutomationError(503, "自动接单画师或预留审核时间尚未配置");
+    }
+    const db = await getDb();
+    await this.expireUnresponsiveJobs();
+    return db.transaction(async tx => {
+      // Serialize every worker's capacity check and claim with admin setting changes.
+      const [policy] = await tx.select({ ...settingFields, hour: sql<number>`HOUR(UTC_TIMESTAMP() + INTERVAL 8 HOUR)` })
+        .from(automationSettings).where(eq(automationSettings.id, 1)).for("update");
+      if (!policy) throw new DispatchAutomationError(503, "接单设置尚未初始化");
+      if (!policy.enabled || !inDispatchClaimHours(policy.startHour, policy.endHour, Number(policy.hour))) return null;
+      const [artist] = await tx.select({ name: users.username }).from(users)
+        .where(and(eq(users.id, designerId), eq(users.isActive, true), eq(users.isDesigner, true))).limit(1);
+      if (!artist) throw new DispatchAutomationError(503, "自动接单画师账号不可用");
+      // Lock orders before their job in the same order as buyer messages, confirmation, and approval.
+      const [existing] = await tx.select().from(orders).where(and(
+        eq(orders.designerUserId, designerId), inArray(orders.status, ["in_progress", "delivered"]),
+        inArray(orders.id, tx.select({ orderId: jobs.orderId }).from(jobs)
+          .where(reclaimable)),
+      )).orderBy(asc(orders.createdAt), asc(orders.id)).limit(1).for("update", { skipLocked: true });
+      if (!existing) {
+        const [open] = await tx.select({ count: sql<number>`COUNT(*)` }).from(jobs)
+          .where(inArray(jobs.status, ["queued", "processing", "review", "failed"]));
+        if (Number(open.count) >= policy.capacity) return null;
+      }
+      const hours = [24];
+      if (policy.urgent9) hours.push(9);
+      if (policy.urgent3) hours.push(3);
+      const [order] = existing ? [existing] : await tx.select().from(orders).where(and(
+        eq(orders.status, "pending_assignment"), inArray(orders.deliveryHours, hours), ne(orders.userId, designerId),
+        isNull(orders.designerUserId), isNull(orders.designerName), supportedTemplate,
+        sql`UNIX_TIMESTAMP(${orders.createdAt}) + ${orders.deliveryHours} * 3600 >= UNIX_TIMESTAMP() + ${minRemaining} * 60`,
+      )).orderBy(asc(orders.createdAt), asc(orders.id)).limit(1).for("update", { skipLocked: true });
+      if (!order) return null;
+      const lease = randomUUID();
+      let job: Job;
+      if (existing) {
+        const [eligible] = await tx.select().from(jobs).where(and(eq(jobs.orderId, order.id), reclaimable)).for("update");
+        if (!eligible) return null;
+        job = { ...eligible, leaseRound: eligible.status === "processing" ? eligible.leaseRound + 1 : 1, status: "processing", attempt: eligible.attempt + 1, version: eligible.version + 1 };
+        await tx.update(jobs).set({ status: job.status, lease, leaseExpiresAt: leaseExpiry,
+          attempt: job.attempt, leaseRound: job.leaseRound, version: job.version, updatedAt: now }).where(eq(jobs.id, job.id));
+      } else {
+        const designerName = getDispatchDesignerName(artist.name);
+        const id = randomUUID();
+        await tx.update(orders).set({ status: "in_progress", designerUserId: designerId, designerName, updatedAt: now })
+          .where(eq(orders.id, order.id));
+        await tx.insert(jobs).values({ id, orderId: order.id, status: "processing", version: 1,
+          attempt: 1, leaseRound: 1, lease, leaseExpiresAt: leaseExpiry, revisionNote: "", updatedAt: now });
+        [job] = await tx.select().from(jobs).where(eq(jobs.id, id));
+        Object.assign(order, { status: "in_progress", designerUserId: designerId, designerName });
+      }
+      return { jobId: job.id, order, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
+        revisionAttachments: job.revisionAttachments ?? [], previousEffectKey: job.effectKey, previousPsdKey: job.psdKey };
+    }, { isolationLevel: "read committed" });
+  }
+
+  async renew(jobId: string, lease: string) {
+    const db = await getDb();
+    const [result] = await db.update(jobs).set({ leaseExpiresAt: leaseExpiry, updatedAt: now }).where(activeLease(jobId, lease));
+    if (!result.affectedRows) throw conflict();
+    return { status: "processing" as const };
+  }
+
+  async submit(jobId: string, lease: string, input: DraftAssets) {
+    const assets = verifyAssets(jobId, input);
+    const db = await getDb();
+    const [result] = await db.update(jobs).set({ ...assets, status: "review", version: sql`${jobs.version} + 1`,
+      error: null, leaseExpiresAt: null, updatedAt: now }).where(activeLease(jobId, lease));
+    if (!result.affectedRows) {
+      const [submitted] = await db.select().from(jobs).where(and(eq(jobs.id, jobId), eq(jobs.status, "review"), eq(jobs.lease, lease)));
+      if (!submitted || submitted.effectKey !== assets.effectKey || submitted.psdKey !== assets.psdKey ||
+          submitted.comparisonKey !== assets.comparisonKey) throw conflict();
+    }
+    return { status: "review" as const };
+  }
+
+  async fail(jobId: string, lease: string, reason: string) {
+    const db = await getDb();
+    const [result] = await db.update(jobs).set({ status: "failed", version: sql`${jobs.version} + 1`, lease: null,
+      leaseExpiresAt: null, error: reason.trim().slice(0, 1000) || "制作失败", updatedAt: now }).where(activeLease(jobId, lease));
+    if (!result.affectedRows) throw conflict();
+    return { status: "failed" as const };
+  }
+
+  private async rows(jobId?: string) {
+    const db = await getDb();
+    await this.expireUnresponsiveJobs();
+    const rows = await db.select({ job: jobs, order: orders, createdEpoch: sql<number>`UNIX_TIMESTAMP(${orders.createdAt})` }).from(jobs).innerJoin(orders, eq(orders.id, jobs.orderId))
+      .where(jobId ? eq(jobs.id, jobId) : undefined)
+      .orderBy(asc(sql`${jobs.status} = 'approved'`), desc(jobs.updatedAt), desc(jobs.id)).limit(jobId ? 1 : 500);
+    return rows.map(({ job, order, createdEpoch }) => ({
+      jobId: job.id, orderId: order.id, orderNumber: order.orderNumber, title: order.title, material: order.material,
+      customMaterial: order.customMaterial, materialTemplate: order.materialTemplate, sourceImageUrl: order.sourceImageUrl,
+      sourceImageUrls: order.sourceImageUrls ?? [order.sourceImageUrl], note: order.note, hollow: order.hollow,
+      hollowDetails: order.hollowDetails, hollowAttachments: order.hollowAttachments, noteAttachments: order.noteAttachments,
+      status: job.status, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote, revisionAttachments: job.revisionAttachments ?? [],
+      error: job.error, checks: job.checks, effectKey: job.effectKey, psdKey: job.psdKey, comparisonKey: job.comparisonKey,
+      deadline: new Date((Number(createdEpoch) + order.deliveryHours * 3600) * 1000).toISOString(),
+      updatedAt: deliveryIsoTime(job.updatedAt)!, createdAt: new Date(Number(createdEpoch) * 1000).toISOString(), deliveryHours: order.deliveryHours,
+    }));
+  }
+
+  async get(jobId: string) { return (await this.rows(jobId))[0] ?? null; }
+  async list() { return this.rows(); }
+
+  async approvedEffect(orderId: string, deliveryVersion: number) {
+    const db = await getDb();
+    const [row] = await db.select({ userId: orders.userId, effectKey: approvals.effectKey }).from(approvals)
+      .innerJoin(orders, eq(orders.id, approvals.orderId))
+      .where(and(eq(approvals.orderId, orderId), eq(approvals.deliveryVersion, deliveryVersion),
+        inArray(orders.status, ["delivered", "completed"])));
+    return row ?? null;
+  }
+
+  async decide(jobId: string, version: number, action: "approve" | "revise" | "retry" | "replace", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string) {
+    const db = await getDb();
+    return db.transaction(async tx => {
+      const [ref] = await tx.select({ orderId: jobs.orderId }).from(jobs).where(eq(jobs.id, jobId));
+      if (!ref) throw new DispatchAutomationError(404, "审核任务不存在");
+      const [order] = await tx.select().from(orders).where(eq(orders.id, ref.orderId)).for("update");
+      const [job] = await tx.select().from(jobs).where(eq(jobs.id, jobId)).for("update");
+      if (!order || !job) throw new DispatchAutomationError(404, "审核任务不存在");
+      if (action === "approve") {
+        const [prior] = await tx.select().from(approvals).where(and(eq(approvals.orderId, order.id), eq(approvals.version, version)));
+        if (prior) return { status: "approved" as const, version, deliveryVersion: prior.deliveryVersion };
+      }
+      if (job.version !== version || !["in_progress", "delivered"].includes(order.status)) throw conflict();
+
+      if (action === "revise" || action === "retry") {
+        if (job.status !== (action === "revise" ? "review" : "failed")) throw conflict();
+        if (action === "revise" && !note?.trim()) throw new DispatchAutomationError(400, "请填写返修要求");
+        await tx.update(jobs).set({ status: "queued", version: version + 1, lease: null, leaseExpiresAt: null, error: null,
+          revisionNote: joinNotes(job.revisionNote, note), updatedAt: now }).where(eq(jobs.id, jobId));
+        return { status: "queued" as const, version: version + 1, deliveryVersion: null };
+      }
+      if (action === "replace") {
+        if (job.status !== "review" && job.status !== "failed") throw conflict();
+        if (!replacement?.effectKey && !replacement?.psdKey) throw new DispatchAutomationError(400, "请选择需要替换的文件");
+        const base = job.status === "review" ? job : null;
+        const assets = verifyAssets(jobId, { effectKey: replacement.effectKey ?? base?.effectKey ?? undefined,
+          psdKey: replacement.psdKey ?? base?.psdKey ?? undefined, comparisonKey: replacement.comparisonKey,
+          checks: replacement.checks });
+        await tx.update(jobs).set({ ...assets, status: "review", version: version + 1, error: null, lease: null,
+          leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
+        return { status: "review" as const, version: version + 1, deliveryVersion: null };
+      }
+      if (action !== "approve" || job.status !== "review" || !job.effectKey || !job.psdKey || !order.designerUserId) throw conflict();
+      if (!reviewerId) throw new DispatchAutomationError(403, "缺少审核人身份");
+      const history = await tx.select().from(deliveries).where(eq(deliveries.orderId, order.id)).orderBy(asc(deliveries.version));
+      const [counts] = await tx.select({ count: buyerMessages }).from(orders).where(eq(orders.id, order.id));
+      const deliveryVersion = history.length;
+      const effectUrl = `/api/dispatch/orders/${encodeURIComponent(order.id)}/approved-effect?version=${deliveryVersion}`;
+      const added = nextDeliveryVersions(order, history, { id: order.designerUserId, username: order.designerName ?? "" },
+        { comparisonImageUrl: effectUrl, sourceFileKey: job.psdKey, clientId: `${job.id}-${version}` }, Number(counts.count));
+      if (added.length !== 1 || added[0].version !== deliveryVersion) throw conflict();
+      await tx.insert(deliveries).values({ ...added[0], deliveredAt: now, orderId: order.id });
+      await tx.insert(approvals).values({ orderId: order.id, version, deliveryVersion, effectKey: job.effectKey, reviewerId, approvedAt: now });
+      await tx.update(orders).set({ status: "delivered", sourceFileKey: job.psdKey, comparisonImageUrl: effectUrl,
+        deliveredAt: now, updatedAt: now }).where(eq(orders.id, order.id));
+      await tx.update(jobs).set({ status: "approved", lease: null, leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
+      return { status: "approved" as const, version, deliveryVersion };
+    }, { isolationLevel: "read committed" });
+  }
+}
+
+export const dispatchAutomation = new DispatchAutomation();

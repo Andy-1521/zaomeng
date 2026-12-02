@@ -6,6 +6,7 @@ import { diamondPackages, formatDiamonds } from "@/lib/diamondWallet";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter } from "next/navigation";
+import AdminArtworkReviews from "@/components/AdminArtworkReviews";
 import AdminDispatchQueue from "@/components/AdminDispatchQueue";
 import AdminSupportDesk, { type SupportTicketRecord, type SupportTicketStatusFilter, type SupportTicketPriorityFilter, type SupportTicketTypeFilter } from "@/components/AdminSupportDesk";
 import AdminUsersPanel from "@/components/AdminUsersPanel";
@@ -38,7 +39,7 @@ interface GenerationRecord {
   uploadedImage?: string;
 }
 
-type TabType = "dispatch" | "generations" | "market-stats" | "users" | "recharge-codes" | "support-tickets";
+type TabType = "dispatch-reviews" | "dispatch" | "generations" | "market-stats" | "users" | "recharge-codes" | "support-tickets";
 
 type RequestParamsValue = Record<string, unknown> | null;
 
@@ -614,6 +615,7 @@ function SafeImage({ alt, ...props }: Omit<ImageProps, "loader">) {
 const adminTabs: { key: TabType; label: string; icon: string }[] = [
   { key: "generations", label: "生图记录", icon: "M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h2" },
   { key: "dispatch", label: "派单订单", icon: "M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h4" },
+  { key: "dispatch-reviews", label: "彩绘审稿", icon: "M3 3h14v8 M3 3v17h8 M5 15l4-4 3 3 M12 19l1-4 6-6 3 3-6 6z" },
   { key: "market-stats", label: "图市统计", icon: "M4 4v16h16 M8 16v-5 M13 16V6 M18 16v-8" },
   { key: "users", label: "用户管理", icon: "M14 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M4 19v-1a7 7 0 0 1 14 0v1 M17 6a3 3 0 0 1 0 5 M19 14a5 5 0 0 1 2 4" },
   { key: "recharge-codes", label: "兑换码", icon: "M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4z M15 8v1 M15 12v1 M15 16v1" },
@@ -1621,6 +1623,7 @@ export default function AdminGenerationsPage() {
                     setError(null);
                     const url = new URL(window.location.href);
                     url.searchParams.set("tab", tab.key);
+                    url.searchParams.delete("job");
                     window.history.pushState(null, "", url);
                     setActiveTab(tab.key);
                     setPage(0);
@@ -1643,6 +1646,7 @@ export default function AdminGenerationsPage() {
 
             {/* ===== Market Stats Tab ===== */}
             {activeTab === "dispatch" && sessionRefreshed && <AdminDispatchQueue />}
+            {activeTab === "dispatch-reviews" && sessionRefreshed && currentAdminId && <AdminArtworkReviews />}
             {activeTab === "market-stats" && !marketStats && <div role="status" className="p-6 text-sm text-white/65">{marketError ? <>图市统计暂时无法读取。<button onClick={() => setMarketAttempt(n => n + 1)} className="ml-2 text-cyan-200">重试</button></> : "正在加载图市统计…"}</div>}
             {activeTab === "market-stats" && marketStats && (
               <div className="flex-1 min-h-0 flex flex-col gap-3">

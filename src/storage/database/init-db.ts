@@ -324,6 +324,38 @@ export async function initializeDatabase() {
   `);
 
   await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_automation_settings (
+      id INT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE, start_hour INT NOT NULL DEFAULT 0,
+      end_hour INT NOT NULL DEFAULT 0, capacity INT NOT NULL DEFAULT 1,
+      urgent_9h BOOLEAN NOT NULL DEFAULT FALSE, urgent_3h BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_by VARCHAR(36) NULL, updated_at DATETIME(3) NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  await db.execute(sql`INSERT INTO dispatch_automation_settings (id) VALUES (1) ON DUPLICATE KEY UPDATE id=1`);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_automation_jobs (
+      id VARCHAR(36) PRIMARY KEY, order_id VARCHAR(36) NOT NULL, status VARCHAR(16) NOT NULL,
+      version INT NOT NULL, attempt INT NOT NULL, lease_round INT NOT NULL DEFAULT 1, lease VARCHAR(36) NULL, lease_expires_at DATETIME(3) NULL,
+      revision_note TEXT NOT NULL, revision_attachments JSON NULL, error TEXT NULL,
+      effect_key VARCHAR(500) NULL, psd_key VARCHAR(500) NULL, comparison_key VARCHAR(500) NULL,
+      checks_json JSON NULL, updated_at DATETIME(3) NOT NULL,
+      UNIQUE KEY dispatch_automation_order (order_id),
+      KEY dispatch_automation_queue (status, lease_expires_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_automation_approvals (
+      order_id VARCHAR(36) NOT NULL, review_version INT NOT NULL, delivery_version INT NOT NULL,
+      reviewer_id VARCHAR(36) NOT NULL, approved_at DATETIME(3) NOT NULL,
+      effect_key VARCHAR(500) NOT NULL,
+      UNIQUE KEY dispatch_approved_review (order_id, review_version),
+      UNIQUE KEY dispatch_approved_delivery (order_id, delivery_version)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_revision_messages (
       id VARCHAR(36) PRIMARY KEY NOT NULL,
       order_id VARCHAR(36) NOT NULL,

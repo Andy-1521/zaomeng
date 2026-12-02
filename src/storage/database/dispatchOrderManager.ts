@@ -8,7 +8,8 @@ import type { RowDataPacket } from "mysql2/promise";
 import { getDb, getMysqlPool } from "./client";
 import { dispatchDeliveryVersions, dispatchOrders } from "./shared/schema";
 import type { DispatchOrder } from "./shared/schema";
-import { deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "@/lib/dispatchDeliveryHistory";
+import { automationJobs } from "./shared/dispatchAutomationSchema";
+import { DeliveryConflict, deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "@/lib/dispatchDeliveryHistory";
 import { getDispatchClaimError } from "@/lib/dispatchClaim";
 
 import { dispatchMaterials, normalizeMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
@@ -103,7 +104,7 @@ export function normalizeDispatchOrderInput(value: unknown, userId?: string): No
 }
 
 // Count requests while the dispatch order is locked for both messages and delivery writes.
-const buyerMessages = sql<number>`((SELECT COUNT(*) FROM dispatch_revision_messages m
+export const buyerMessages = sql<number>`((SELECT COUNT(*) FROM dispatch_revision_messages m
   WHERE m.order_id = dispatch_orders.id AND m.sender_role = 'buyer') +
   (SELECT COUNT(*) FROM support_tickets t WHERE t.page_url = '/dispatch'
     AND t.related_order_number = dispatch_orders.order_number AND t.user_id = dispatch_orders.user_id))`;
@@ -204,6 +205,9 @@ export class DispatchOrderManager {
     return db.transaction(async tx => {
       const [order] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id)).for("update");
       if (!order) return null;
+      const [automation] = await tx.select({ id: automationJobs.id }).from(automationJobs)
+        .where(eq(automationJobs.orderId, id)).limit(1);
+      if (automation) throw new DeliveryConflict("自动接单稿件须经管理员审核后交付");
       const history = await tx.select().from(dispatchDeliveryVersions).where(eq(dispatchDeliveryVersions.orderId, id)).orderBy(asc(dispatchDeliveryVersions.version));
       const [count] = await tx.select({ total: buyerMessages }).from(dispatchOrders).where(eq(dispatchOrders.id, id));
       const added = nextDeliveryVersions(order, history, { id: designerId, username: designerName }, submission, Number(count.total));
@@ -223,17 +227,18 @@ export class DispatchOrderManager {
 
   async confirm(id: string, userId: string) {
     const db = await getDb();
-    const result = await db.update(dispatchOrders).set({
-      status: "completed",
-      confirmedAt: sql`UTC_TIMESTAMP()`,
-      updatedAt: sql`UTC_TIMESTAMP()` as unknown as string,
-    }).where(and(
-      eq(dispatchOrders.id, id),
-      eq(dispatchOrders.userId, userId),
-      eq(dispatchOrders.status, "delivered"),
-    ));
-    if (!result[0]?.affectedRows) return null;
-    return this.getById(id);
+    return db.transaction(async tx => {
+      const [order] = await tx.select().from(dispatchOrders).where(and(
+        eq(dispatchOrders.id, id), eq(dispatchOrders.userId, userId), eq(dispatchOrders.status, "delivered"),
+      )).for("update");
+      if (!order) return null;
+      const [job] = await tx.select({ status: automationJobs.status }).from(automationJobs).where(eq(automationJobs.orderId, id));
+      if (job && job.status !== "approved") return null;
+      await tx.update(dispatchOrders).set({ status: "completed", confirmedAt: sql`UTC_TIMESTAMP()`,
+        updatedAt: sql`UTC_TIMESTAMP()` as unknown as string }).where(eq(dispatchOrders.id, id));
+      const [updated] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id));
+      return updated;
+    });
   }
 
   async claim(id: string, actorId: string, designerName: string) {

@@ -288,6 +288,13 @@ function DispatchPageContent() {
       showToast("当前图片链接暂不支持下载", "error");
       return;
     }
+    if (resolved.origin === window.location.origin && /^\/api\/dispatch\/orders\/[^/]+\/approved-effect$/.test(resolved.pathname)) {
+      resolved.searchParams.set("download", "1");
+      const link = document.createElement("a");
+      link.href = resolved.href;
+      link.click();
+      return;
+    }
     const extension = resolved.pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase() || "jpg";
     const fileName = fileStem + "." + extension;
     try {

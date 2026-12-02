@@ -1,0 +1,228 @@
+"""Mac dispatch queue consumer. Only the site owns claim selection and job state."""
+import argparse
+import concurrent.futures
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+import signal
+import socket
+import subprocess
+import ssl
+import tempfile
+import threading
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from artwork import Manual, Models, keychain, produce
+
+MIB = 1024 * 1024
+ENDPOINT = "/api/dispatch/automation/worker"
+STOP = threading.Event()
+
+
+def public_address(host, port):
+    addresses = [ipaddress.ip_address(item[4][0]) for item in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+    if not addresses or any(not ip.is_global or ip.is_multicast for ip in addresses):
+        raise Manual("素材地址在内网，请将附件重新上传到网站对象存储")
+    return str(addresses[0])
+
+
+def download(url, path, site, hosts, limit):
+    for _ in range(4):
+        parsed = urlsplit(url)
+        local = (parsed.scheme, parsed.netloc) == (site.scheme, site.netloc) and site.hostname in {"127.0.0.1", "localhost", "::1"}
+        if parsed.username or parsed.password or not parsed.hostname or parsed.hostname not in hosts:
+            raise Manual("素材域名未经配置，请核对对象存储域名和附件来源")
+        if not local and (parsed.scheme != "https" or parsed.port not in (443, None)):
+            raise Manual("素材链接须使用可信 HTTPS 地址")
+        peer = ("::1" if parsed.hostname == "::1" else "127.0.0.1") if local else public_address(parsed.hostname, 443)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        sock = socket.create_connection((peer, port), timeout=45)
+        conn = http.client.HTTPConnection(parsed.hostname, port, timeout=45)
+        try:
+            conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=parsed.hostname) if parsed.scheme == "https" else sock
+            conn.request("GET", parsed.path + ("?" + parsed.query if parsed.query else ""))
+            response = conn.getresponse()
+            if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
+                url = urljoin(url, response.getheader("Location"))
+                continue
+            if response.status != 200:
+                raise Manual(f"下载订单素材失败 (HTTP {response.status})，请检查附件或重新签发链接")
+            total = 0
+            with path.open("wb") as handle:
+                while True:
+                    chunk = response.read(MIB)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > limit:
+                        raise Manual("附件超过本机处理大小，请提供精简的图片或模板")
+                    handle.write(chunk)
+            if total == 0:
+                raise Manual("订单附件为空，请重新上传")
+            return path
+        finally:
+            conn.close()
+            sock.close()
+    raise Manual("下载附件发生过多跳转，请重新上传")
+
+
+class Site:
+    def __init__(self, origin, token, hosts):
+        self.origin = urlsplit(origin.rstrip("/"))
+        if (self.origin.scheme != "https" and not (self.origin.scheme == "http" and self.origin.hostname in {"127.0.0.1", "localhost", "::1"})) or self.origin.path or self.origin.username or self.origin.password or self.origin.query or self.origin.fragment:
+            raise ValueError("DISPATCH_SITE_URL 必须为 HTTPS 站点或本机测试站点")
+        self.hosts = set(hosts) | {self.origin.hostname}
+        self.client = httpx.Client(base_url=origin, headers={"Authorization": "Bearer " + token}, trust_env=False, timeout=120)
+
+    def action(self, action, **values):
+        response = self.client.post(ENDPOINT, json={"action": action, **values})
+        response.raise_for_status()
+        return response.json()
+
+    def upload(self, kind, path, ownership):
+        if path.stat().st_size > (120 if kind=="psd" else 15)*MIB:
+            raise Manual("审稿文件超过网站大小限制，请精简图层或效果图后重交")
+        with path.open("rb") as handle:
+            response = self.client.post(ENDPOINT, data={"kind": kind, **ownership}, files={"file": (path.name, handle, {"effect":"image/png","comparison":"image/jpeg","psd":"image/vnd.adobe.photoshop"}[kind])})
+        response.raise_for_status()
+        return response.json()["key"]
+
+    def fetch(self, url, path, limit):
+        return download(url, path, self.origin, self.hosts, limit)
+
+
+def run_job(site, job, root):
+    ownership = {"jobId": job["jobId"], "lease": job["lease"]}
+    label = hashlib.sha256(str(job["jobId"]).encode()).hexdigest()[:16]
+    work = Path(tempfile.mkdtemp(prefix=label + "-", dir=root))
+    done = threading.Event()
+    lost = threading.Event()
+
+    def heartbeat():
+        while not done.wait(35):
+            try:
+                site.action("renew", **ownership)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in (401, 403, 404, 409, 410):
+                    lost.set()
+                    return
+            except httpx.TransportError:
+                continue
+
+    def check_lease():
+        if lost.is_set():
+            raise Manual("制作租约已失效，请检查网站任务状态")
+        site.action("renew", **ownership)
+
+    threading.Thread(target=heartbeat, daemon=True).start()
+    try:
+        order = job["order"]
+        if order.get("deliveryHours") not in (3,9,24):
+            raise Manual("订单交期超出网站支持的 3、9、24 小时选项，请检查接单范围")
+        check_lease()
+        urls = list(dict.fromkeys(order.get("sourceImageUrls") or [order.get("sourceImageUrl")]))
+        if not urls or not all(isinstance(u, str) and u for u in urls) or len(urls) > 10:
+            raise Manual("请核对原图数量和链接，最多支持 10 张同款原图")
+        sources = [site.fetch(url, work / f"photo-{i}", 35*MIB) for i,url in enumerate(urls)]
+        attachments = []
+        for category in ("hollowAttachments", "noteAttachments"):
+            for i, item in enumerate((order.get(category) or [])[:3]):
+                attachments.append(site.fetch(item["url"], work / f"{category}-{i}", 35*MIB))
+        for i, item in enumerate(job.get("revisionAttachments") or []):
+            attachments.append(site.fetch(item["url"], work / f"revision-{i}", 35*MIB))
+        template = site.fetch(job["templateUrl"], work / "template", 120*MIB) if job.get("templateUrl") else None
+        if order.get("materialTemplate") and not template:
+            raise Manual("订单模板链接缺失，请重新关联模板")
+        previous = {}
+        for field in ("previousEffectUrl", "previousPsdUrl"):
+            if job.get(field):
+                previous[field] = site.fetch(job[field], work / field, 120*MIB)
+        if job.get("revisionNote") and len(previous) != 2:
+            raise Manual("返修缺少上一版效果图或分层 PSD，请补全原稿再继续")
+        brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","hollow","hollowDetails","note")}
+        brief["revision"] = job.get("revisionNote") or ""
+        checks = produce(work, sources, attachments, template, previous, brief, check_lease)
+        keys = {}
+        for kind, name in (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg")):
+            check_lease()
+            keys[kind+"Key"] = site.upload(kind, work / name, ownership)
+        site.action("submit", **ownership, **keys, checks=checks)
+        print(f"{label} 已提交审稿", flush=True)
+    except Exception as exc:
+        reason = str(exc)[:350] if isinstance(exc, Manual) else "制作步骤异常（" + type(exc).__name__ + "），请检查本机工作目录或重新排队"
+        (work / "status.txt").write_text(reason)
+        print(f"{label} {reason} {work.name}", flush=True)
+        if not lost.is_set():
+            try:
+                site.action("fail", **ownership, reason=reason)
+            except (httpx.HTTPError, ValueError):
+                print(f"{label} 无法写回失败状态，请核对网络及租约", flush=True)
+    finally:
+        done.set()
+
+
+def working_now(hours, now=None):
+    start, end = hours.split("-")
+    current = (now or datetime.now(ZoneInfo("Asia/Shanghai"))).strftime("%H:%M")
+    for value in (start,end):
+        if datetime.strptime(value, "%H:%M").strftime("%H:%M") != value:
+            raise ValueError("工作时间须为 HH:MM-HH:MM")
+    if start == end:
+        return True
+    return start <= current < end if start < end else current >= start or current < end
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--once", action="store_true", help="最多领取一个任务并在完成后退出")
+    parser.add_argument("--doctor", action="store_true", help="核对本机凭据及 Photoshop，不领取订单")
+    args = parser.parse_args()
+    os.umask(0o077)
+    hours = os.environ.get("DISPATCH_WORK_HOURS", "00:00-00:00")
+    working_now(hours)
+    capacity = int(os.environ.get("DISPATCH_CONCURRENCY", "1"))
+    if capacity not in range(1, 9):
+        raise ValueError("并发数须为 1 到 8")
+    root = Path(os.environ.get("DISPATCH_WORK_DIR", "~/Library/Application Support/ZaomengDispatch/jobs")).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    token = os.environ.get("DISPATCH_WORKER_TOKEN") or keychain("zaomeng.dispatch.worker")
+    site = Site(os.environ["DISPATCH_SITE_URL"], token, filter(None, os.environ.get("DISPATCH_ASSET_HOSTS","").split(",")))
+    Models()  # Check local production credentials before taking any assignment.
+    ps = subprocess.run(["/usr/bin/osascript","-e",'tell application id "com.adobe.Photoshop" to get version'],capture_output=True,timeout=30)
+    if ps.returncode:
+        raise Manual("无法访问 Photoshop，请核对安装及 macOS 自动化授权")
+    if args.doctor:
+        print("本机制作依赖、凭据及 Photoshop 连接正常")
+        return 0
+    signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+    signal.signal(signal.SIGINT, lambda *_: STOP.set())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=capacity) as pool:
+        active = set()
+        while not STOP.is_set():
+            active = {f for f in active if not f.done()}
+            if working_now(hours) and len(active) < capacity:
+                try:
+                    job = site.action("claim").get("job")
+                    if job:
+                        active.add(pool.submit(run_job, site, job, root))
+                        if not args.once:
+                            continue
+                except (httpx.HTTPError, ValueError) as exc:
+                    print(f"领取失败 {type(exc).__name__}，请检查站点、令牌或网络", flush=True)
+                    if args.once:
+                        return 1
+            if args.once:
+                break
+            STOP.wait(20)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
