@@ -194,6 +194,8 @@ export async function GET(request: NextRequest) {
   const view = (item: Record<string, unknown>) => marketListingView(item, userId);
   const mode = request.nextUrl.searchParams.get('mode') || 'approved';
   const keyword = request.nextUrl.searchParams.get('keyword') || '';
+  const selection = request.nextUrl.searchParams.get('purchase');
+  const purchase = userId && (mode === 'approved' || mode === 'market') && (selection === 'bought' || selection === 'unbought') ? selection : undefined;
 
   if (mode === 'mine' || mode === 'purchased' || mode === 'pending') {
     if (!userId) {
@@ -220,7 +222,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      data: (await marketManager.listApproved(userId, { keyword, limit: 120 })).map(view),
+      data: (await marketManager.listApproved(userId, { keyword, limit: 120, purchase })).map(view),
     });
   } catch (error) {
     const allowLocalPreview = isLocalPreviewRequest(request);
@@ -239,7 +241,10 @@ export async function GET(request: NextRequest) {
     );
     if (previewItems) {
       console.warn('[图市] 本地数据库不可用，使用 .cache/market-preview.json 预览数据:', error);
-      return NextResponse.json({ success: true, data: previewItems.map((item) => view({ ...item, purchased: Boolean(userId && (item.buyerId === userId || item.purchasedBy?.includes(userId))) })), preview: true });
+      const listings = previewItems.map(item => view({ ...item, purchased: Boolean(userId && (item.buyerId === userId || item.purchasedBy?.includes(userId))) }));
+      const matches = purchase === 'bought' ? listings.filter(item => item.purchased)
+        : purchase === 'unbought' ? listings.filter(item => !item.purchased && item.sellerId !== userId) : listings;
+      return NextResponse.json({ success: true, data: matches, preview: true });
     }
     throw error;
   }

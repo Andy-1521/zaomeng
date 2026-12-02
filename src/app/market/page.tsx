@@ -221,6 +221,7 @@ function MarketPageContent() {
   const imageSearchUrlRef = useRef("");
   const { user, isLoading, refreshUser } = useUser();
   const [activeTab, setActiveTab] = useState<MarketTab>("market");
+  const [purchaseFilter, setPurchaseFilter] = useState<"all" | "bought" | "unbought">("all");
   const [mineStatus, setMineStatus] = useState<"all" | MarketItem["status"]>("all");
   const [keyword, setKeyword] = useState("");
   const [items, setItems] = useState<MarketItem[]>([]);
@@ -277,6 +278,7 @@ function MarketPageContent() {
   }, [pendingCount, user?.id, user?.isAdmin]);
 
   const publicMarketLocked = !user?.id && activeTab === "market";
+  const marketPurchase = activeTab === "market" && user?.id ? purchaseFilter : "all";
   const mineMatches = useMemo(() => {
     if (activeTab !== "mine") return [];
     const query = keyword.trim().toLowerCase();
@@ -285,8 +287,11 @@ function MarketPageContent() {
   }, [activeTab, items, keyword]);
   const visibleItems = useMemo(() => {
     if (activeTab === "mine") return mineStatus === "all" ? mineMatches : mineMatches.filter(item => item.status === mineStatus);
+    if (marketPurchase === "bought") return items.filter(item => item.purchased);
+    if (marketPurchase === "unbought") return items.filter(item => !item.purchased && item.sellerId !== user?.id);
     return publicMarketLocked ? items.slice(0, PUBLIC_MARKET_PREVIEW_LIMIT) : items;
-  }, [activeTab, mineStatus, mineMatches, publicMarketLocked, items]);
+  }, [activeTab, mineStatus, mineMatches, publicMarketLocked, items, marketPurchase, user?.id]);
+  const filteredEmpty = marketPurchase !== "all" || (activeTab === "mine" && (mineStatus !== "all" || Boolean(keyword.trim())));
   const hasMorePublicItems =
     publicMarketLocked && items.length > visibleItems.length;
 
@@ -370,6 +375,7 @@ function MarketPageContent() {
     try {
       const mode = activeTab === "market" ? "approved" : activeTab;
       const params = new URLSearchParams({ mode });
+      if (marketPurchase !== "all") params.set("purchase", marketPurchase);
       if (serverKeyword) params.set("keyword", serverKeyword);
       const response = await fetch(
         `/api/market/listings?${params.toString()}`,
@@ -394,7 +400,7 @@ function MarketPageContent() {
     } finally {
       if (request === listingRequest.current) setLoading(false);
     }
-  }, [activeTab, serverKeyword]);
+  }, [activeTab, serverKeyword, marketPurchase, user?.id]);
 
   const resetImageSearchState = useCallback(() => {
     setImageSearchPreviewUrl((current) => {
@@ -810,7 +816,7 @@ function MarketPageContent() {
         }
         await refreshUser();
         showToast("购买成功，可直接下载素材", "success");
-        await loadItems();
+        if (!imageSearchActive) await loadItems();
         setItems((current) =>
           current.map((entry) =>
             entry.id === item.id ? { ...entry, purchased: true } : entry,
@@ -826,7 +832,7 @@ function MarketPageContent() {
         setBusyItemId("");
       }
     },
-    [loadItems, quoteItem, refreshUser],
+    [imageSearchActive, loadItems, quoteItem, refreshUser],
   );
 
   const downloadItem = useCallback(
@@ -1032,6 +1038,10 @@ function MarketPageContent() {
                   </label>
                 </div>
               </div>
+              {activeTab === "market" && user?.id && <div role="group" aria-label="购买状态筛选" className={styles.statusFilters}>
+                {([["all", "全部"], ["bought", "已购"], ["unbought", "未购"]] as const).map(([value, label]) =>
+                  <button key={value} type="button" aria-pressed={purchaseFilter === value} onClick={() => setPurchaseFilter(value)}>{label}</button>)}
+              </div>}
               {activeTab === "mine" && <div role="group" aria-label="上架状态筛选" className={styles.statusFilters}>
                 {(["all", "pending", "approved", "rejected", "delisted"] as const).map(status => {
                   const count = status === "all" ? mineMatches.length : mineMatches.filter(item => item.status === status).length;
@@ -1111,9 +1121,9 @@ function MarketPageContent() {
                 </div>
               ) : visibleItems.length === 0 ? (
                 <div className="rounded-[2rem] border border-white/10 bg-white/[0.035] px-8 py-16 text-center">
-                  <p className="text-lg font-medium text-white/70">{activeTab === "mine" && (mineStatus !== "all" || keyword.trim()) ? "没有符合筛选条件的素材" : "暂无素材"}</p>
+                  <p className="text-lg font-medium text-white/70">{filteredEmpty ? "没有符合筛选条件的素材" : "暂无素材"}</p>
                   <p className="mt-2 text-sm text-white/40">
-                    {activeTab === "mine" && (mineStatus !== "all" || keyword.trim()) ? <button type="button" className="text-violet-200" onClick={() => { setMineStatus("all"); setKeyword(""); }}>清除筛选</button> : "可以从订单结果图点击“上架”提交到图市。"}
+                    {filteredEmpty ? <button type="button" className="text-violet-200" onClick={() => { setMineStatus("all"); setPurchaseFilter("all"); setKeyword(""); }}>清除筛选</button> : "可以从订单结果图点击“上架”提交到图市。"}
                   </p>
                 </div>
               ) : (

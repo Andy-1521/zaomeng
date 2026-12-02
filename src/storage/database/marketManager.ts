@@ -145,7 +145,7 @@ export class MarketManager {
     return item ? sanitizeItem({ ...item, purchased: Boolean(item.purchased) }) : null;
   }
 
-  async listApproved(viewerId?: string | null, options?: { keyword?: string; limit?: number }) {
+  async listApproved(viewerId?: string | null, options?: { keyword?: string; limit?: number; purchase?: "bought" | "unbought" }) {
     const pool = await getMysqlPool();
     const keyword = options?.keyword?.trim();
     const limit = Math.max(1, Math.min(options?.limit ?? 80, 120));
@@ -156,6 +156,12 @@ export class MarketManager {
       keywordSql = ` AND (mi.title LIKE ? OR mi.category LIKE ? OR mi.description LIKE ?)`;
       params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
     }
+    let purchaseSql = '';
+    if (viewerId && options?.purchase === 'bought') purchaseSql = ' AND mp.id IS NOT NULL';
+    if (viewerId && options?.purchase === 'unbought') {
+      purchaseSql = ' AND mp.id IS NULL AND mi.seller_id <> ?';
+      params.push(viewerId);
+    }
     params.push(limit);
 
     const [rows] = await pool.query<(RowDataPacket & MarketItem & { sellerName?: string | null; purchased?: number })[]>(
@@ -164,7 +170,7 @@ export class MarketManager {
        FROM market_items mi
        LEFT JOIN users u ON u.id = mi.seller_id
        LEFT JOIN market_purchases mp ON mp.item_id = mi.id AND mp.buyer_id = ?
-       WHERE mi.status = 'approved'${keywordSql}
+       WHERE mi.status = 'approved'${keywordSql}${purchaseSql}
        ORDER BY mi.created_at DESC
        LIMIT ?`,
       params
