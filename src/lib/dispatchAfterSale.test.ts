@@ -71,7 +71,12 @@ test("routes legacy and new order messages to their recipients while preserving 
       return (await response.json()).data.items as import("./notificationFeed").InboxItem[];
     }
     assert.deepEqual(await listDispatchChatNotifications(designer, true), []);
+    await writeFile(join(cache, "market-preview.json"), JSON.stringify([
+      {id:"archived", sellerId:buyer.id, status:"archived"},
+      {id:"approved", sellerId:buyer.id, status:"approved"},
+    ]));
     const buyerFeed = await feed(buyer);
+    assert.deepEqual(buyerFeed.filter(item => item.kind === "market").map(item => item.id), ["market-approved"]);
     const designerFeed = await feed(designer);
     assert.deepEqual(buyerFeed.filter(item => item.actionable).map(item => [item.orderId, item.actionLabel]), [["none", "确认交付"]]);
     assert.deepEqual(designerFeed.filter(item => item.actionable).map(item => [item.orderId, item.actionLabel]).sort(),

@@ -38,34 +38,50 @@
         copy.close(SaveOptions.DONOTSAVECHANGES);
         app.activeDocument = doc;
     }
-    try {
-        var res = 300, mode = NewDocumentMode.RGB, bits = BitsPerChannelType.EIGHT, profile = "sRGB IEC61966-2.1";
-        if (spec.template) {
-            var ref = opened(spec.template);
-            if (Math.round(ref.width.as("px")) != spec.size[0] || Math.round(ref.height.as("px")) != spec.size[1]) throw Error("Template size mismatch: " + ref.width.as("px") + "x" + ref.height.as("px"));
-            if (ref.mode == DocumentMode.CMYK) mode = NewDocumentMode.CMYK;
-            else if (ref.mode != DocumentMode.RGB) throw Error("Unsupported template color mode");
-            res = ref.resolution; bits = ref.bitsPerChannel; profile = ref.colorProfileName;
-            ref.close(SaveOptions.DONOTSAVECHANGES);
+    // Capture original layer objects before adding artwork; template layers may share names.
+    function indexLayers(container, map) {
+        for (var i = 0; i < container.layers.length; i++) {
+            var layer = container.layers[i];
+            map[layer.id] = layer;
+            if (layer.typename == "LayerSet") indexLayers(layer, map);
         }
-        var doc = app.documents.add(spec.size[0], spec.size[1], res, "Dispatch artwork", mode, DocumentFill.TRANSPARENT, 1, bits, profile);
-        owned.push(doc);
-        var initial = doc.activeLayer;
-        initial.name = "Empty construction layer";
+    }
+    function reveal(layer) {
+        if (layer.parent.typename == "LayerSet") reveal(layer.parent);
+        layer.visible = true;
+    }
+    try {
+        var doc, initial = null, originals = {}, hideForInk = [];
+        if (spec.template) {
+            // This path is a task-local input copy. Save the artwork to a separate PSD.
+            doc = opened(spec.template);
+            if (Math.round(doc.width.as("px")) != spec.size[0] || Math.round(doc.height.as("px")) != spec.size[1]) throw Error("Template size mismatch");
+            if (doc.mode != DocumentMode.RGB && doc.mode != DocumentMode.CMYK) throw Error("Unsupported template color mode");
+            doc.activeChannels = doc.componentChannels;
+            indexLayers(doc, originals);
+            doc.activeLayer = doc.layers[0];
+        } else {
+            doc = app.documents.add(spec.size[0], spec.size[1], 300, "Dispatch artwork", NewDocumentMode.RGB, DocumentFill.TRANSPARENT, 1, BitsPerChannelType.EIGHT, "sRGB IEC61966-2.1");
+            owned.push(doc);
+            initial = doc.activeLayer;
+        }
         if (spec.hollow) {
-            place(doc, spec.preview, "底材预览_不印刷", null, 0, 0);
+            var substrate = place(doc, spec.preview, "底材预览_不印刷", null, 0, 0);
+            substrate.move(doc, ElementPlacement.PLACEATBEGINNING);
+            hideForInk.push(substrate.id);
         }
         for (var i = 0; i < spec.groups.length; i++) {
-            var s = spec.groups[i];
-            var group = doc.layerSets.add();
+            var s = spec.groups[i], parent = s.templateGroupId ? originals[s.templateGroupId] : doc;
+            if (!parent || (parent != doc && parent.typename != "LayerSet")) throw Error("Template layer group missing");
+            var group = parent.layerSets.add();
             group.name = s.name;
-            if (s.bg) place(doc, s.bg, "底色", group, s.left, s.top);
+            if (s.bg) hideForInk.push(place(doc, s.bg, "底色", group, s.left, s.top).id);
             for (var n = 0; n < s.layers.length; n++) {
                 var layer = s.layers[n];
                 place(doc, layer.path, layer.name, group, layer.x, layer.y);
             }
         }
-        if (initial.name == "Empty construction layer") initial.remove();
+        if (initial) initial.remove();
         if (spec.white) {
             var white = opened(spec.white);
             white.selection.selectAll(); white.selection.copy();
@@ -78,6 +94,15 @@
             doc.selection.deselect();
             doc.activeChannels = doc.componentChannels;
         }
+        if (spec.template) {
+            // Photoshop can reveal the active template layer during a paste. Set final visibility after assembly.
+            for (var id in originals) if (originals.hasOwnProperty(id)) originals[id].visible = false;
+            var keep = spec.templateVisible || [];
+            for (var r = 0; r < keep.length; r++) reveal(originals[keep[r]]);
+            for (var g = 0; g < spec.groups.length; g++) {
+                if (spec.groups[g].templateGroupId) reveal(originals[spec.groups[g].templateGroupId]);
+            }
+        }
         var path = spec.work + "/draft.psd";
         var options = new PhotoshopSaveOptions();
         options.layers = true; options.alphaChannels = true; options.embedColorProfile = true;
@@ -85,12 +110,9 @@
         doc.close(SaveOptions.DONOTSAVECHANGES);
         doc = opened(path);
         png(doc, "effect.png");
-        if (spec.hollow) doc.artLayers.getByName("底材预览_不印刷").visible = false;
-        else {
-            for (var j = 0; j < spec.groups.length; j++) {
-                if (spec.groups[j].bg) doc.layerSets[spec.groups.length - 1 - j].artLayers.getByName("底色").visible = false;
-            }
-        }
+        var reopened = {};
+        indexLayers(doc, reopened);
+        for (var h = 0; h < hideForInk.length; h++) reopened[hideForInk[h]].visible = false;
         png(doc, "ink.png");
         log("ps-ok", String(doc.resolution));
     } catch (error) {

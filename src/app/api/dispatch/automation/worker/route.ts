@@ -45,7 +45,8 @@ export async function POST(request: NextRequest) {
       ]);
       return reviewJson({ job: { jobId: job.jobId, lease: job.lease, attempt: job.attempt, version: job.version,
         order: { id: order.id, orderNumber: order.orderNumber, title: order.title, material: order.material,
-          customMaterial: order.customMaterial, customTemplate: Boolean(template && "key" in template), hollow: order.hollow, hollowDetails: order.hollowDetails, note: order.note,
+          customMaterial: order.customMaterial, customTemplate: Boolean(template && "key" in template),
+          templateRequired: Boolean(template || preset), templateName: template && "key" in template ? template.name : preset?.filename, hollow: order.hollow, hollowDetails: order.hollowDetails, note: order.note,
           createdAt: order.createdAt, deliveryHours: order.deliveryHours, ...(sources as Pick<typeof order,
             "sourceImageUrl" | "sourceImageUrls" | "noteAttachments" | "hollowAttachments">) },
         revisionNote: job.revisionNote, revisionAttachments: attachments,

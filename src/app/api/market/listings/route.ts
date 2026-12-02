@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
-import { writeFile } from 'fs/promises';
+import { rename, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { marketManager, transactionManager, userManager } from '@/storage/database';
 import { marketListingView } from '@/lib/marketListingView';
@@ -24,21 +24,28 @@ function isLocalPreviewRequest(request: NextRequest) {
   return isLocalHost && isLocalWorkspace;
 }
 
-async function writeLocalPreviewMarketItem(item: LocalPreviewMarketItem, allowLocalPreview = process.env.NODE_ENV !== 'production') {
-  if (!allowLocalPreview) return false;
-  const filePath = join(process.cwd(), '.cache', 'market-preview.json');
-  const currentItems = await readLocalPreviewMarketItems(allowLocalPreview);
-  if (!currentItems) return false;
-  const nextItems = [item, ...currentItems.filter((entry) => entry.id !== item.id)];
-  await writeFile(filePath, JSON.stringify(nextItems, null, 2), 'utf8');
-  return true;
-}
+let previewWriteQueue = Promise.resolve();
 
-async function writeLocalPreviewMarketItems(items: LocalPreviewMarketItem[], allowLocalPreview = process.env.NODE_ENV !== 'production') {
-  if (!allowLocalPreview) return false;
-  const filePath = join(process.cwd(), '.cache', 'market-preview.json');
-  await writeFile(filePath, JSON.stringify(items, null, 2), 'utf8');
-  return true;
+function updatePreviewItem(
+  id: string,
+  update: (item?: LocalPreviewMarketItem) => LocalPreviewMarketItem | NextResponse,
+) {
+  const operation = previewWriteQueue.then(async () => {
+    const items = await readLocalPreviewMarketItems(true);
+    if (!items) throw new Error('本地预览数据不可用');
+    const index = items.findIndex(item => item.id === id);
+    const next = update(items[index]);
+    if (next instanceof NextResponse) return next;
+    if (index < 0) items.unshift(next);
+    else items[index] = next;
+    const path = join(process.cwd(), '.cache', 'market-preview.json');
+    const temp = path + '.' + randomUUID() + '.tmp';
+    await writeFile(temp, JSON.stringify(items, null, 2), 'utf8');
+    await rename(temp, path);
+    return next;
+  });
+  previewWriteQueue = operation.then(() => undefined, () => undefined);
+  return operation;
 }
 
 async function loadLocalPreviewMarketItems(
@@ -53,7 +60,7 @@ async function loadLocalPreviewMarketItems(
   let filteredItems = items;
 
   if (mode === 'mine') {
-    filteredItems = filteredItems.filter((item) => item.sellerId === userId);
+    filteredItems = filteredItems.filter((item) => item.sellerId === userId && item.status !== 'archived');
   } else if (mode === 'pending') {
     filteredItems = filteredItems.filter((item) => item.status === 'pending');
   } else if (mode === 'purchased') {
@@ -392,8 +399,7 @@ export async function POST(request: NextRequest) {
         psdLayerCount: itemInput.psdLayerCount,
         psdLayers: itemInput.psdLayers,
       });
-      const wrotePreview = await writeLocalPreviewMarketItem(previewItem, true);
-      if (!wrotePreview) throw error;
+      await updatePreviewItem(previewItem.id, () => previewItem);
       console.warn('[图市] 本地数据库不可用，已写入 .cache/market-preview.json 预览上架:', error);
       return NextResponse.json({ success: true, message: '本地预览已提交审核', data: marketListingView(previewItem, userId), preview: true });
     }
@@ -441,7 +447,7 @@ export async function PATCH(request: NextRequest) {
 
   try {
     const existingItem = await marketManager.getItemById(body.id, userId);
-    if (!existingItem) {
+    if (!existingItem || existingItem.status === 'archived') {
       return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
     }
     if (!isAdmin && existingItem.sellerId !== userId) {
@@ -449,29 +455,57 @@ export async function PATCH(request: NextRequest) {
     }
 
     const item = await marketManager.reviewItem(body.id, body.status, body.rejectionReason);
-    return NextResponse.json({ success: true, data: item && marketListingView(item, userId) });
+    if (!item) return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
+    return NextResponse.json({ success: true, data: marketListingView(item, userId) });
   } catch (error) {
     if (!isLocalPreviewRequest(request)) throw error;
-    const items = await readLocalPreviewMarketItems(true);
-    if (!items) throw error;
-    const index = items.findIndex((item) => item.id === body.id);
-    if (index < 0) {
-      return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
-    }
-    if (!isAdmin && items[index].sellerId !== userId) {
-      return NextResponse.json({ success: false, message: '只能下架自己上架的素材' }, { status: 403 });
-    }
-    const now = new Date().toISOString();
-    const updatedItem: LocalPreviewMarketItem = {
-      ...items[index],
-      status: body.status,
-      rejectionReason: body.status === 'rejected' ? body.rejectionReason || '未通过审核' : null,
-      approvedAt: body.status === 'approved' ? now : null,
-      updatedAt: now,
-    };
-    items[index] = updatedItem;
-    await writeLocalPreviewMarketItems(items, true);
-    console.warn('[图市] 本地数据库不可用，已写入 .cache/market-preview.json 预览审核:', error);
+    const updatedItem = await updatePreviewItem(body.id, (item) => {
+      if (!item || item.status === 'archived') {
+        return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
+      }
+      if (!isAdmin && item.sellerId !== userId) {
+        return NextResponse.json({ success: false, message: '只能下架自己上架的素材' }, { status: 403 });
+      }
+      const now = new Date().toISOString();
+      return {
+        ...item, status: body.status,
+        rejectionReason: body.status === 'rejected' ? body.rejectionReason || '未通过审核' : null,
+        approvedAt: body.status === 'approved' ? now : null, updatedAt: now,
+      };
+    });
+    if (updatedItem instanceof NextResponse) return updatedItem;
     return NextResponse.json({ success: true, data: marketListingView(updatedItem, userId), preview: true });
+  }
+}
+
+function deleteResponse(item: { sellerId?: string; status?: string } | null | undefined, userId: string) {
+  if (!item) return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
+  if (item.sellerId !== userId) return NextResponse.json({ success: false, message: '只能删除自己上架的素材' }, { status: 403 });
+  if (item.status === 'archived') return NextResponse.json({ success: true });
+  if (item.status !== 'delisted') return NextResponse.json({ success: false, message: '请先下架素材，再删除' }, { status: 409 });
+  return null;
+}
+
+export async function DELETE(request: NextRequest) {
+  const userId = getCookieUserId(request);
+  if (!userId) return NextResponse.json({ success: false, message: '未登录' }, { status: 401 });
+  const body = await request.json().catch(() => null);
+  if (typeof body?.id !== 'string' || !body.id.trim() || body.confirmDelete !== true) {
+    return NextResponse.json({ success: false, message: '请选择素材并确认删除' }, { status: 400 });
+  }
+  try {
+    if (await marketManager.archiveDelistedItem(body.id, userId)) return NextResponse.json({ success: true });
+    const item = await marketManager.getItemById(body.id, userId);
+    return deleteResponse(item, userId) ?? NextResponse.json({ success: false, message: '素材状态已更新，请刷新后重试' }, { status: 409 });
+  } catch (error) {
+    if (isLocalPreviewRequest(request)) {
+      const result = await updatePreviewItem(body.id, item => deleteResponse(item, userId) ?? {
+        ...item, status: 'archived', updatedAt: new Date().toISOString(),
+      });
+      if (result instanceof NextResponse) return result;
+      return NextResponse.json({ success: true, preview: true });
+    }
+    console.error('[图市] 删除上架素材失败:', error);
+    return NextResponse.json({ success: false, message: '删除失败，请稍后重试' }, { status: 500 });
   }
 }

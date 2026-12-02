@@ -2,7 +2,7 @@ import { marketDiamondPrice } from '@/lib/diamondWallet';
 import { payDiamonds, postDiamonds } from './diamondWallet';
 import { randomUUID } from 'crypto';
 import type { RowDataPacket } from 'mysql2/promise';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { getDb, getMysqlPool } from './client';
 import { marketItems, users } from './shared/schema';
 import type { InsertMarketItem, MarketItem } from './shared/schema';
@@ -183,7 +183,7 @@ export class MarketManager {
     const pool = await getMysqlPool();
     const [rows] = await pool.query<(RowDataPacket & { id: string; status: string })[]>(
       `SELECT id,title,status,rejection_reason AS rejectionReason,created_at AS createdAt,updated_at AS updatedAt
-       FROM market_items WHERE seller_id=? AND status <> 'pending'
+       FROM market_items WHERE seller_id=? AND status NOT IN ('pending', 'archived')
        ORDER BY COALESCE(updated_at,created_at) DESC LIMIT 24`, [sellerId]);
     return rows;
   }
@@ -193,7 +193,7 @@ export class MarketManager {
     const items = await db
       .select()
       .from(marketItems)
-      .where(eq(marketItems.sellerId, sellerId))
+      .where(and(eq(marketItems.sellerId, sellerId), ne(marketItems.status, 'archived')))
       .orderBy(desc(marketItems.createdAt));
     return items.map((item) => sanitizeItem(item));
   }
@@ -240,7 +240,7 @@ export class MarketManager {
          SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejectedItems,
          SUM(CASE WHEN status = 'delisted' THEN 1 ELSE 0 END) AS delistedItems,
          SUM(CASE WHEN psd_url IS NOT NULL AND psd_url <> '' THEN 1 ELSE 0 END) AS psdItems
-       FROM market_items`
+       FROM market_items WHERE status <> 'archived'`
     );
     const [purchaseRows] = await pool.query<(RowDataPacket & {
       totalPurchases: number;
@@ -323,8 +323,18 @@ export class MarketManager {
       approvedAt: status === 'approved' ? sql`UTC_TIMESTAMP()` : null,
     };
 
-    await db.update(marketItems).set(updateData).where(eq(marketItems.id, id));
+    const [result] = await db.update(marketItems).set(updateData)
+      .where(and(eq(marketItems.id, id), ne(marketItems.status, 'archived')));
+    if (!result.affectedRows) return null;
     return this.getItemById(id);
+  }
+
+  async archiveDelistedItem(id: string, sellerId: string) {
+    const db = await getDb();
+    const [result] = await db.update(marketItems)
+      .set({ status: 'archived', updatedAt: sql`UTC_TIMESTAMP()` })
+      .where(and(eq(marketItems.id, id), eq(marketItems.sellerId, sellerId), eq(marketItems.status, 'delisted')));
+    return result.affectedRows > 0;
   }
 
   async purchaseItem(itemId: string, buyerId: string, expectedCents: number) {

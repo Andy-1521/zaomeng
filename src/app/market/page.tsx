@@ -226,7 +226,7 @@ function MarketPageContent() {
   const [keyword, setKeyword] = useState("");
   const [items, setItems] = useState<MarketItem[]>([]);
   const [selectedItem, setSelectedItem] = useState<MarketItem | null>(null);
-  const [delistConfirmItem, setDelistConfirmItem] = useState<MarketItem | null>(
+  const [removalItem, setRemovalItem] = useState<MarketItem | null>(
     null,
   );
   const [loading, setLoading] = useState(true);
@@ -897,39 +897,34 @@ function MarketPageContent() {
     [loadItems],
   );
 
-  const performDelistItem = useCallback(
+  const confirmListingRemoval = useCallback(
     async (item: MarketItem) => {
-      if (item.status === "delisted") return;
-
+      const deleting = item.status === "delisted";
+      const failure = deleting ? "删除失败" : "下架失败";
       setBusyItemId(item.id);
       try {
         const response = await fetch("/api/market/listings", {
-          method: "PATCH",
+          method: deleting ? "DELETE" : "PATCH",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: item.id, status: "delisted" }),
+          body: JSON.stringify(deleting ? { id: item.id, confirmDelete: true } : { id: item.id, status: "delisted" }),
         });
-        const data = await parseJsonApiResponse<ApiResponse<MarketItem>>(
-          response,
-          "下架失败",
-        );
-        if (!response.ok || !data.success) {
-          throw new Error(toUserFacingErrorMessage(data.message, "下架失败"));
+        const result = await parseJsonApiResponse<ApiResponse<MarketItem>>(response, failure);
+        if (!response.ok || !result.success) throw new Error(toUserFacingErrorMessage(result.message, failure));
+        if (deleting) {
+          setItems(current => current.filter(entry => entry.id !== item.id));
+          setSelectedItem(current => current?.id === item.id ? null : current);
+        } else {
+          const updated = result.data || { ...item, status: "delisted" as const };
+          setItems(current => current.map(entry => entry.id === item.id ? updated : entry));
+          setSelectedItem(current => current?.id === item.id ? { ...current, ...updated } : current);
         }
-
-        const updatedItem = data.data || { ...item, status: "delisted" as const };
-        showToast("已下架", "success");
-        setItems((current) =>
-          current.map((entry) => (entry.id === item.id ? updatedItem : entry)),
-        );
-        setSelectedItem((current) =>
-          current?.id === item.id ? { ...current, ...updatedItem } : current,
-        );
-        setDelistConfirmItem(null);
+        setRemovalItem(null);
+        showToast(deleting ? "已删除上架记录" : "已下架", "success");
         await loadItems();
         void loadMarketStats();
       } catch (error) {
-        showToast(toUserFacingErrorFromUnknown(error, "下架失败"), "error");
+        showToast(toUserFacingErrorFromUnknown(error, failure), "error");
       } finally {
         setBusyItemId("");
       }
@@ -937,10 +932,7 @@ function MarketPageContent() {
     [loadItems, loadMarketStats],
   );
 
-  const delistItem = useCallback((item: MarketItem) => {
-    if (item.status === "delisted") return;
-    setDelistConfirmItem(item);
-  }, []);
+  const removalAction = removalItem?.status === "delisted" ? "删除" : "下架";
 
   const canDownloadSelected =
     selectedItem &&
@@ -951,10 +943,9 @@ function MarketPageContent() {
     !selectedItem.purchased &&
     selectedItem.sellerId !== user?.id,
   );
-  const canDelistSelected = Boolean(
+  const canRemoveSelected = Boolean(
     selectedItem &&
-      selectedItem.sellerId === user?.id &&
-      selectedItem.status !== "delisted",
+      selectedItem.sellerId === user?.id,
   );
 
   const selectedLayer = selectedItem?.psdLayers?.find(layer => layer.id === selectedLayerPreviewId);
@@ -1143,10 +1134,9 @@ function MarketPageContent() {
                           marketImageRatios[item.id] ??
                           getStableMarketImageRatio(item.id);
                         const showListingStatus = activeTab === "mine";
-                        const canDelistCard =
+                        const canRemoveCard =
                           showListingStatus &&
-                          item.sellerId === user?.id &&
-                          item.status !== "delisted";
+                          item.sellerId === user?.id;
                         const original = listPrice(item);
                         const cardPrice = item.status === "approved" && !item.purchased && item.sellerId !== user?.id
                           ? quoteItem(item).payable : original;
@@ -1182,8 +1172,8 @@ function MarketPageContent() {
                             </button>
                             {showListingStatus && <div className="mx-2.5 flex items-center justify-between border-t border-white/10 py-2">
                               <span className={`rounded-md border px-2 py-0.5 text-[11px] ${getMarketItemStatusBadgeClass(item.status)}`}>{MARKET_ITEM_STATUS_LABEL[item.status]}</span>
-                              {canDelistCard && <button type="button" onClick={() => delistItem(item)} disabled={busyItemId === item.id}
-                                className="rounded px-1.5 py-1 text-xs text-rose-200 hover:bg-white/10">下架</button>}
+                              {canRemoveCard && <button type="button" onClick={() => setRemovalItem(item)} disabled={busyItemId === item.id}
+                                className="rounded px-1.5 py-1 text-xs text-rose-200 hover:bg-white/10">{item.status === "delisted" ? "删除" : "下架"}</button>}
                             </div>}
                           </article>
                         );
@@ -1480,9 +1470,9 @@ function MarketPageContent() {
         </div>
       ) : null}
 
-      {delistConfirmItem ? (
-        <MarketDialog titleId="market-delist-confirm-title" confirm className="w-[min(380px,calc(100%-24px))] p-4"
-          onDismiss={() => { if (busyItemId !== delistConfirmItem.id) setDelistConfirmItem(null); }}>
+      {removalItem ? (
+        <MarketDialog titleId="market-removal-confirm-title" confirm className="w-[min(380px,calc(100%-24px))] p-4"
+          onDismiss={() => { if (busyItemId !== removalItem.id) setRemovalItem(null); }}>
             <div className="flex items-start gap-3">
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-red-200/18 bg-red-400/[0.09] text-red-100">
                 <svg
@@ -1502,39 +1492,41 @@ function MarketPageContent() {
               </span>
               <div className="min-w-0">
                 <h2
-                  id="market-delist-confirm-title"
+                  id="market-removal-confirm-title"
                   className="text-base font-semibold text-white"
                 >
-                  确认下架素材
+                  确认{removalAction}素材
                 </h2>
                 <p className="mt-1 line-clamp-2 text-sm text-white/56">
-                  {delistConfirmItem.title}
+                  {removalItem.title}
                 </p>
               </div>
             </div>
 
             <p className="mt-4 rounded-2xl border border-white/10 bg-white/[0.035] px-3 py-2.5 text-xs leading-5 text-white/48">
-              确认下架这个素材吗？下架后不会在图市公开展示，已购用户仍可在购买记录中查看和下载。
+              {removalItem.status === "delisted"
+                ? "删除后，这条记录会从「我的上架」移除。已购用户仍可查看和下载素材。"
+                : "确认下架这个素材吗？下架后不会在图市公开展示，已购用户仍可在购买记录中查看和下载。"}
             </p>
 
             <div className="mt-5 flex gap-2">
               <button
                 type="button"
-                onClick={() => setDelistConfirmItem(null)}
-                disabled={busyItemId === delistConfirmItem.id}
+                onClick={() => setRemovalItem(null)}
+                disabled={busyItemId === removalItem.id}
                 className="flex-1 rounded-full border border-white/10 bg-white/[0.055] px-4 py-2.5 text-sm font-semibold text-white/64 transition hover:bg-white/[0.09] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 取消
               </button>
               <button
                 type="button"
-                onClick={() => void performDelistItem(delistConfirmItem)}
-                disabled={busyItemId === delistConfirmItem.id}
+                onClick={() => void confirmListingRemoval(removalItem)}
+                disabled={busyItemId === removalItem.id}
                 className="flex-1 rounded-full border border-red-200/20 bg-red-400/[0.16] px-4 py-2.5 text-sm font-semibold text-red-50 transition hover:border-red-100/34 hover:bg-red-400/[0.22] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {busyItemId === delistConfirmItem.id
-                  ? "下架中..."
-                  : "确认下架"}
+                {busyItemId === removalItem.id
+                  ? `${removalAction}中…`
+                  : `确认${removalAction}`}
               </button>
             </div>
         </MarketDialog>
@@ -1619,8 +1611,8 @@ function MarketPageContent() {
             label={`购买素材，支付 ${formatDiamonds(payable)} 钻石`}
             pendingLabel={busyItemId === selectedItem.id ? "购买中…" : undefined}
             onClick={() => void purchaseItem(selectedItem)} /> : <p className="text-xs text-slate-400">当前状态暂不可购买</p>}
-          {canDelistSelected && <button type="button" className={styles.button} disabled={busyItemId === selectedItem.id}
-            onClick={() => delistItem(selectedItem)}>下架素材</button>}
+          {canRemoveSelected && <button type="button" className={styles.button} disabled={busyItemId === selectedItem.id}
+            onClick={() => setRemovalItem(selectedItem)}>{selectedItem.status === "delisted" ? "删除素材" : "下架素材"}</button>}
         </footer>
       </MarketDialog>}
 

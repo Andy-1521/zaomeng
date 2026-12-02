@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
 
     if (previewUser?.isAdmin) {
       if (request.nextUrl.searchParams.get('view') === 'overview') {
-        const items = await readLocalPreviewMarketItems(true);
+        const items = (await readLocalPreviewMarketItems(true))?.filter(item => item.status !== 'archived');
         if (!items) return NextResponse.json({ success: false, message: '图市统计暂时无法读取' }, { status: 503 });
         const count = (status: string) => items.filter(i => (i.status || 'approved') === status).length;
         return NextResponse.json({ success: true, preview: true, data: { totalItems: items.length, pendingItems: count('pending'), approvedItems: count('approved'), rejectedItems: count('rejected'), delistedItems: count('delisted'), psdItems: items.filter(i => i.psdUrl).length } });

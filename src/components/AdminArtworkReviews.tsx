@@ -65,6 +65,7 @@ function urgency(item: ArtworkReview) {
 
 const checkLabels: Record<string,string> = {
   summary:'摘要', findings:'核验项', comment:'备注', pass:'通过', name:'名称', status:'状态',
+  templateName:'订单模板', templateSha256:'模板文件 SHA-256',
   visualReview:'视觉核对', notes:'核验备注', layers:'图层', layerCount:'图层数',
 };
 function checkText(value: unknown): string {
@@ -87,7 +88,7 @@ function FileChecks({value}: {value?: ArtworkReview['checks']}) {
   if (typeof value.bitDepth === 'number') records.push(['位深', value.bitDepth + ' 位']);
   if (typeof value.photoshopReopened === 'boolean') records.push(['Photoshop 复检', value.photoshopReopened ? '已重新打开' : '待核对']);
   if (typeof value.hollow === 'boolean') records.push(['镂空要求', value.hollow ? '镂空' : '实底']);
-  if (typeof value.templateApplied === 'boolean') records.push(['套版', value.templateApplied ? '已套版' : '未套版']);
+  if (typeof value.templateApplied === 'boolean') records.push(['套版', value.templateApplied ? (value.templateSha256 ? '基于订单模板制版' : '已匹配模板规格') : '未套版']);
   const layers = Array.isArray(value.layers) ? value.layers.filter((item): item is string => typeof item === 'string') : [];
   const layerCount = layers.length || (typeof value.layerCount === 'number' ? value.layerCount : 0);
   if (layerCount) records.push(['图层', layerCount + ' 层' + (layers.length ? ' · ' + layers.join(' / ') : '')]);

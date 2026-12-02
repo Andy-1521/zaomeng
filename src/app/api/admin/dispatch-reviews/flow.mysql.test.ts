@@ -11,7 +11,7 @@ test("worker, reviewer and buyer see the same approved version across the public
   const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET!;
   const database = "dispatch_review_api_" + randomUUID().replaceAll("-", "");
   const root = await mysql.createConnection({ socketPath, user: "root" });
-  const buyer = randomUUID(), reviewer = randomUUID(), artist = randomUUID(), order = randomUUID();
+  const buyer = randomUUID(), reviewer = randomUUID(), artist = randomUUID();
   const token = randomUUID() + randomUUID();
   Object.assign(process.env, {
     MYSQL_URL: `mysql://root@localhost/${database}?socketPath=${encodeURIComponent(socketPath)}`,
@@ -33,7 +33,7 @@ test("worker, reviewer and buyer see the same approved version across the public
     await (await import("@/storage/database/init-db")).initializeDatabase();
     const pool = await getMysqlPool();
     await pool.execute("INSERT INTO users (id, username, password, is_admin, is_designer) VALUES (?, 'buyer','test',0,0),(?,'reviewer','test',1,0),(?,'artist','test',0,1)", [buyer, reviewer, artist]);
-    await pool.execute("INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,material,delivery_hours) VALUES (?,?,?,'fixture','https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/test.png','透明 PC 硬壳',24)", [order, "DP" + order, buyer]);
+    await pool.execute("UPDATE users SET ordinary_cents=490 WHERE id=?",[buyer]);
     const { createAuthCookieValue } = await import("@/lib/serverAuth");
     const worker = (await import("@/app/api/dispatch/automation/worker/route")).POST;
     const admin = await import("./route");
@@ -41,7 +41,6 @@ test("worker, reviewer and buyer see the same approved version across the public
     const source = (await import("@/app/api/dispatch/orders/[id]/source/route")).GET;
     const confirm = (await import("@/app/api/dispatch/orders/[id]/confirm/route")).POST;
     const download = (await import("@/app/api/image/download-url/route")).GET;
-    const context = {params: Promise.resolve({id: order})};
     function req(identity: string, body?: object, query = "") {
       const headers = new Headers();
       if (identity === "worker") headers.set("authorization", "Bearer " + token);
@@ -51,6 +50,15 @@ test("worker, reviewer and buyer see the same approved version across the public
       if (identity && identity !== "worker") r.cookies.set("user", createAuthCookieValue({id: identity}));
       return r;
     }
+    const template = {key:`dispatch-templates/users/${buyer}/${randomUUID()}.psd`, name:"本单替换模板.psd"};
+    stored.set(template.key,writePsdBuffer({width:32,height:32,children:[{name:"定位线"}]}));
+    const publish = (await import("@/app/api/dispatch/orders/route")).POST;
+    const published = await publish(req(buyer,{requestId:randomUUID(),title:"模板测试",material:"透明 PC 硬壳",
+      materialTemplate:template,sourceImageUrl:"https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/test.png",
+      deliveryHours:24,expectedCents:490}));
+    assert.equal(published.status,200);
+    const order = (await published.json()).data.id;
+    const context = {params: Promise.resolve({id: order})};
     const roleEndpoint = (await import("@/app/api/admin/set-reviewer/route")).POST;
     const settings = (await import("./settings/route")).GET;
     const supervisor = randomUUID();
@@ -65,6 +73,10 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await admin.GET(req(buyer))).status, 403);
     let {job} = await (await worker(req("worker", {action:"claim"}))).json();
     assert.equal(job.order.id, order);
+    assert.equal(job.order.templateName,template.name);
+    assert.equal(job.order.templateRequired,true);
+    assert.equal(job.order.customTemplate,true);
+    assert.equal(new URL(job.templateUrl).pathname,"/"+template.key);
     const png = await sharp({create:{width:32,height:32,channels:3,background:"red"}}).png().toBuffer();
     const psd = writePsdBuffer({width:32,height:32,children:[{name:"图案"}]});
     async function upload(kind: string, bytes: Buffer) {

@@ -131,7 +131,7 @@ function toSupportNotification(ticket: SupportTicket | Awaited<ReturnType<typeof
 function toMarketNotification(item: MarketNotificationSource): NotificationItem | null {
   const id = String(item.id || '');
   const status = String(item.status || '');
-  if (!id || !status || status === 'pending') return null;
+  if (!id || !status || status === 'pending' || status === 'archived') return null;
   const label = marketStatusLabel(status);
   const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '上架素材';
   const description = status === 'rejected' && item.rejectionReason
@@ -377,7 +377,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
     (async () => {
       const user = await actor;
       if (!(user?.isAdmin || user?.isReviewer)) return [];
-      return (await Promise.all([listArtworkNotifications(userId), listAfterSaleIntake(userId)])).flat();
+      return (await Promise.all([listArtworkNotifications(), listAfterSaleIntake(userId)])).flat();
     })(),
   ]);
   for (const [index, source] of sources.entries()) {
@@ -400,7 +400,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
   return { partial, items: items.map(withReceiptKey) };
 }
 
-function withReceiptKey(item: NotificationItem & { ownDecision?: boolean }) {
+function withReceiptKey(item: NotificationItem) {
   const versionKey = createHash('sha256').update(JSON.stringify([item.id, item.status, item.createdAt, item.description])).digest('hex');
   // An immutable chat message stays read even if its order title changes. Honor previously stored version keys.
   const key = item.chat ? createHash('sha256').update(item.id).digest('hex') : versionKey;
@@ -476,7 +476,7 @@ export async function GET(request: NextRequest) {
     const { items, partial } = feed;
     const read = await receipts(request, userId, items.flatMap(n => n.chat ? [n.versionKey, n.key] : [n.key]), false);
     const chatOnly = request.nextUrl.searchParams.get('scope') === 'dispatch-chat';
-    const messages = items.map(({ versionKey, ownDecision, ...item }) => ({ ...item, read: !!ownDecision || read.has(item.key) || read.has(versionKey) }))
+    const messages = items.map(({ versionKey, ...item }) => ({ ...item, read: !!item.handled || read.has(item.key) || read.has(versionKey) }))
       .filter(item => !chatOnly || !item.read);
     return NextResponse.json({ success: true, data: { userId, deliverySignal: signal, items: messages, partial, totalCount: messages.length,
       actionableCount: messages.filter(n => n.actionable).length, unreadCount: messages.filter(n => !n.read).length } },

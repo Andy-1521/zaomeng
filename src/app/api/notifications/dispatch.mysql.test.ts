@@ -25,6 +25,8 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.equal(response.status,200);
     const {data} = await response.json();
     assert.equal(data.partial,false);
+    assert.equal(data.unreadCount, data.items.filter((item: InboxItem) => !item.read).length);
+    assert.equal(data.actionableCount, data.items.filter((item: InboxItem) => item.actionable && !item.handled).length);
     return data.items;
   }
   try {
@@ -68,6 +70,8 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     await pool.query("UPDATE dispatch_automation_jobs SET status='review',version=6,lease='lease2' WHERE id='job'");
     const revision = (await inbox('admin')).filter(item=>item.kind==='admin-artwork');
     assert.equal(revision.length,2); assert.equal(revision.filter(item=>item.alertType==='revision-ready' && item.actionable && !item.read).length,1);
+    const colleagueRevision = (await inbox('second-admin')).filter(item => item.kind === 'admin-artwork');
+    assert.deepEqual(colleagueRevision.filter(item => !item.read).map(item => item.alertType), ['revision-ready']);
     await pool.query("UPDATE dispatch_automation_jobs SET status='failed',version=7 WHERE id='job'");
     assert.ok((await inbox('admin')).some(item=>item.alertType==='review-failed'));
     const artist = await inbox('designer');
@@ -83,7 +87,11 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     await pool.query("UPDATE dispatch_orders SET status='delivered',delivered_at=UTC_TIMESTAMP(),updated_at=UTC_TIMESTAMP() WHERE id='work'");
     const approved = (await inbox('admin')).filter(item=>item.kind==='admin-artwork');
     assert.equal(approved.length,2); assert.ok(approved.every(item=>item.handled && item.read && !item.actionable));
-    assert.ok((await inbox('second-admin')).filter(item=>item.kind==='admin-artwork').every(item=>!item.read && !item.actionable));
+    const colleague = await inbox('second-admin');
+    const history = colleague.filter(item => item.kind === 'admin-artwork');
+    assert.equal(history.length, 2);
+    assert.ok(history.every(item => item.handled && item.read && !item.actionable));
+    assert.ok(colleague.some(item => item.chat?.messageId === 'question' && !item.read));
     assert.ok((await inbox('buyer')).some(item=>item.alertType==='delivery-ready' && item.orderId==='work' && item.actionable));
   } finally {
     await (await getMysqlPool()).end();

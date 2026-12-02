@@ -1,4 +1,5 @@
 """Have Codex design an order with the live artwork project's guidance and a bounded Photoshop interface."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -139,10 +140,29 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage):
     lease()
 
 
+def template_format(path):
+    with path.open("rb") as source:
+        header = source.read(4)
+    if header == b"8BPS":
+        return ".psd", PSDImage.open(path).size
+    with Image.open(path) as image:
+        if image.format != "TIFF":
+            raise Manual("订单模板须为 PSD 或 TIFF")
+        return ".tif", image.size
+
+
 def render(directory, work, plan, template, hollow, progress=lambda stage: None):
     width,height = pair(plan["size"],1,16000)
-    if width*height > MAX_PIXELS or (template and PSDImage.open(template).size != (width,height)):
-        raise Manual("画布与订单模板或尺寸限制不符")
+    if width*height > MAX_PIXELS:
+        raise Manual("画布尺寸超过本机处理范围")
+    if template:
+        extension, canvas = template_format(template)
+        if canvas != (width,height):
+            raise Manual("画布与订单模板的像素尺寸不符")
+        # Photoshop selects its TIFF reader by extension. Open a private copy, never the source.
+        reference = work / ("order-template" + extension)
+        shutil.copyfile(template,reference)
+        template = reference
     validated = {}
     def png(name):
         if name in validated:
@@ -166,10 +186,16 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
             layers.append(dict(name=str(layer["name"])[:80],path=png(layer["file"]),x=x,y=y))
         if not layers or len(layers)>100:
             raise Manual("请核对可编辑的印刷图层")
-        groups.append(dict(name=str(g["name"])[:80],left=left,top=top,layers=layers,bg=png(g["base"]) if not hollow and g.get("base") else None))
+        target = g.get("templateGroupId")
+        if target is not None and (not template or type(target) is not int or target <= 0):
+            raise Manual("模板目标图层组无效")
+        groups.append(dict(templateGroupId=target,name=str(g["name"])[:80],left=left,top=top,layers=layers,bg=png(g["base"]) if not hollow and g.get("base") else None))
     if not 1 <= len(groups) <= 20:
         raise Manual("请核对印刷分区数量")
-    spec=dict(work=str(work),size=[width,height],template=str(template) if template else None,groups=groups,hollow=hollow,
+    visible = plan.get("templateVisible", [])
+    if not isinstance(visible,list) or any(type(i) is not int or i <= 0 for i in visible):
+        raise Manual("模板保留图层列表无效")
+    spec=dict(work=str(work),size=[width,height],template=str(template) if template else None,templateVisible=visible,groups=groups,hollow=hollow,
               preview=png(plan["substrate"]) if hollow else None,white=png(plan["white"]) if hollow else None)
     return photoshop(work,spec,progress,project_review=True)
 
@@ -204,7 +230,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     for label, paths in (("photo",sources),("attachment",attachments),("annotation",revision_images)):
         files[label]=[material(f"{label}-{i}",p,".png") for i,p in enumerate(paths)]
     if template:
-        files["template"]=material("template",template,".psd")
+        files["template"]=material("template",template,template_format(template)[0])
     for label,path in previous.items():
         files[label]=material(label,path,".psd" if label=="previousPsdUrl" else ".png")
     (directory/"order.json").write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
@@ -213,7 +239,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
 读取和查看本单原照、模板及上次稿件、审核意见和标注，用项目里最新技术制作。只针对本单操作，不更改共享项目资料或其他工程。模型与 Photoshop 由本机制作服务为你调用；不要读取钥匙串、访问网站或自行调用外部接口。
 在订单目录内可使用项目 Python、Pillow、NumPy、psd-tools 处理图像和拆分图层。每一步写 action.json，完成动作后结束本次调用：
 1. 如需 AI 临摹，写 {{"action":"generate","references":["ref.png"],"prompt":"依据实拍和标注明确本次临摹细节","size":[宽,高]}}，refs 为本单 PNG 文件，服务默认按该比例请求 2K。如项目流程指定请求像素，可另传 requestSize:[宽,高]。下一步会收到实际尺寸和原始回图。
-2. Photoshop 制版写 {{"action":"render","size":[宽,高],"groups":[{{"name":"印刷区","origin":[0,0],"base":"base.png","layers":[{{"name":"可编辑元素","file":"ink.png","at":[x,y]}}]}}]}}。按模板尺寸，需要独立底色时提供 base；整图可作为一个图层传入。图层图片先裁到非透明内容边界，at 对应其左上角。镂空款另给全画布 substrate 和 white 两个 PNG 文件名，分别为底材预览和白墨通道。所有输入文件名用英文数字下划线短横线。程序在真正的 Photoshop 中组装、重开、导出效果和关底图。
+2. Photoshop 制版写 {{"action":"render","size":[宽,高],"groups":[{{"name":"印刷区","origin":[0,0],"base":"base.png","layers":[{{"name":"可编辑元素","file":"ink.png","at":[x,y]}}]}}]}}。有订单模板时，Photoshop 直接用该文件副本制版，原有图层和生产结构都保留。对照模板图层、蒙版、刀线和分区坐标放置新图案。PSD 可用 psd-tools 读取 layer_id、bbox；有目标印刷组时给相应 group 加 templateGroupId。在 render 顶层用 templateVisible:[图层ID] 指定本款应显示的原有生产图层（组内逐个指定）；其余模板层留在 PSD 中可切换查看，示例花色不要带入效果图。按模板尺寸，需要独立底色时提供 base；整图可作为一个图层传入。图层图片先裁到非透明内容边界，at 对应其左上角。镂空款另给全画布 substrate 和 white 两个 PNG 文件名，分别为底材预览和白墨通道。所有输入文件名用英文数字下划线短横线。程序在真正的 Photoshop 中组装、重开、导出效果和关底图。
 3. 打开本轮 proof.png、ink-proof.png 与原图/标注比对，通过后写 {{"action":"finish","summary":"按本款要求实际核验的结果与待核处","passed":true或false}}。可继续修改并再次 render。疑点须如实记录。
 4. 无法做出可供审核的稿件时写 {{"action":"blocked","reason":"具体阻碍与需要审核员补充的内容"}}。仅人工审核通过后网站才交付。"""
     checks=None
@@ -275,6 +301,13 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             checks.update(generation=generations,visualReview=str(action["summary"])[:650],visualPassed=action["passed"],
                           requiresVisualAttention=not action["passed"],hollow=bool(brief.get("hollow")),templateApplied=bool(template),
                           notes="Codex 彩绘提取项目制作 · Photoshop 重开核验")
+            if template:
+                checks["templateName"] = brief.get("templateName") or files["template"]
+                with template.open("rb") as source:
+                    digest = hashlib.sha256()
+                    for block in iter(lambda:source.read(1024*1024), b""):
+                        digest.update(block)
+                checks["templateSha256"] = digest.hexdigest()
             (work/"checks.json").write_text(json.dumps(checks,ensure_ascii=False,indent=2))
             return checks
         else:

@@ -187,7 +187,7 @@ def run_job(site, job, root):
         for i, item in enumerate(job.get("revisionAttachments") or []):
             revision_images.append(site.fetch(item["url"], work / f"revision-{i}", 35*MIB))
         template = site.fetch(job["templateUrl"], work / "template", 120*MIB) if job.get("templateUrl") else None
-        if order.get("materialTemplate") and not template:
+        if (order.get("templateRequired") or order.get("customTemplate") or order.get("materialTemplate")) and not template:
             raise Manual("订单模板链接缺失，请重新关联模板")
         previous = {}
         for field in ("previousEffectUrl", "previousPsdUrl"):
@@ -195,7 +195,7 @@ def run_job(site, job, root):
                 previous[field] = site.fetch(job[field], work / field, 120*MIB)
         if previous and len(previous) != 2:
             raise Manual("返修缺少上一版效果图或分层 PSD，请补全原稿再继续")
-        brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","customTemplate","hollow","hollowDetails","note")}
+        brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","customTemplate","templateName","hollow","hollowDetails","note")}
         brief["revision"] = job.get("revisionNote") or ""
         progress("prepare")
         brief_version = job.get("version")
