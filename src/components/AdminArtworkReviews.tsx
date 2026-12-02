@@ -65,7 +65,7 @@ function urgency(item: ArtworkReview) {
 
 const checkLabels: Record<string,string> = {
   summary:'摘要', findings:'核验项', comment:'备注', pass:'通过', name:'名称', status:'状态',
-  templateName:'订单模板', templateSha256:'模板文件 SHA-256',
+  workflowVersion:'开工时彩绘流程版本', previousPsdSha256:'返修依据 PSD SHA-256', templateName:'订单模板', templateSha256:'模板文件 SHA-256',
   visualReview:'视觉核对', notes:'核验备注', layers:'图层', layerCount:'图层数',
 };
 function checkText(value: unknown): string {

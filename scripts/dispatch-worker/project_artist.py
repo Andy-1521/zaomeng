@@ -241,7 +241,21 @@ def publish_to_design(source, directory, name):
     os.replace(tmp.name,directory/name)
 
 
-def recover_render(work, directory, files, brief):
+def project_workflow(project):
+    docs = {project/name for name in ("AGENTS.md","README.md","交接/项目交接.md")}
+    for directory in (".agents/skills/phone-case-print-extraction", ".agents/skills/model-intelligence", "视觉设计/手机壳项目资料"):
+        docs.update((project/directory).rglob("*.md"))
+    digest = hashlib.sha256()
+    newest = 0
+    for doc in sorted(docs):
+        if not doc.is_file():
+            continue
+        digest.update(str(doc.relative_to(project)).encode() + b"\0" + hashlib.sha256(doc.read_bytes()).digest())
+        newest = max(newest,doc.stat().st_mtime_ns)
+    return digest.hexdigest(), newest
+
+
+def recover_render(work, directory, files, brief, workflow, modified):
     # The worker names attempts with a job-specific prefix. Only reuse the latest
     # failed Photoshop plan, after matching the order and every input byte.
     prefix, sep, _ = work.name.partition("-")
@@ -252,6 +266,13 @@ def recover_render(work, directory, files, brief):
         return None
     last = max(others, key=lambda d: d.stat().st_ctime_ns)
     if not (last / "status.txt").is_file() or not any(last.glob("photoshop-*/ps-error.txt")):
+        return None
+    # For pre-versioned attempts, only reuse a plan created after the last document edit.
+    stamp = last / "workflow-version.txt"
+    if stamp.exists():
+        if stamp.read_text() != workflow:
+            return None
+    elif modified > (last / "status.txt").stat().st_mtime_ns:
         return None
     old = last / "design"
     try:
@@ -311,7 +332,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     generations=[]
     stage="codex"
     state="请以当前目录的 order.json 和输入文件为准，重新核对项目当前流程、模板和本轮要求。此前会话里的文件路径属于历史轮次。"
-    recovered = recover_render(work, directory, files, brief)
+    workflow, modified = project_workflow(project)
+    (work/"workflow-version.txt").write_text(workflow)
+    recovered = recover_render(work, directory, files, brief, workflow, modified)
     first_turn = True
     used_checkpoint = False
     for step in range(1,13):
@@ -381,6 +404,13 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         elif kind=="finish" and checks and type(action.get("passed")) is bool and str(action.get("summary") or "").strip():
             for name in ("draft.psd","effect.png","comparison.jpg"):
                 shutil.copyfile(attempt/name,work/name)
+            checks["workflowVersion"] = workflow[:16]
+            if previous.get("previousPsdUrl"):
+                with previous["previousPsdUrl"].open("rb") as previous_file:
+                    digest = hashlib.sha256()
+                    for block in iter(lambda:previous_file.read(1024*1024), b""):
+                        digest.update(block)
+                checks["previousPsdSha256"] = digest.hexdigest()
             if used_checkpoint:
                 checks["resumedRender"] = True
             checks.update(generation=generations,visualReview=str(action["summary"])[:650],visualPassed=action["passed"],

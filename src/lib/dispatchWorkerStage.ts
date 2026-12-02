@@ -5,7 +5,7 @@ export const workerStageLabel: Record<WorkerStage, string> = {
   download: '正在下载订单素材',
   prepare: '正在准备制作文件',
   codex: 'Codex 正在处理订单要求',
-  layers: 'Codex 正在处理分层素材',
+  layers: '正在核对回图、准备分层',
   model: '正在等待生图服务返回',
   photoshop_wait: '等待使用 Photoshop',
   photoshop: 'Photoshop 正在组装并重开 PSD',
