@@ -18,6 +18,9 @@ def main():
     parser.add_argument("--asset-host", action="append", default=[], help="允许下载附件的精确 OSS 域名，可重复")
     parser.add_argument("--hours", default="00:00-00:00", help="上海时间 HH:MM-HH:MM")
     parser.add_argument("--concurrency", type=int, default=1)
+    parser.add_argument("--codex-project", type=Path, help="通过此本机 Codex 项目制作")
+    parser.add_argument("--codex-bin", type=Path, help="Codex 可执行文件的绝对路径")
+    parser.add_argument("--codex-no-proxy", help="制作端直接连接的服务域名")
     args = parser.parse_args()
     domain = "gui/" + str(os.getuid())
     target = domain + "/" + LABEL
@@ -42,6 +45,15 @@ def main():
               "EnvironmentVariables":{"DISPATCH_SITE_URL":args.site,"DISPATCH_ASSET_HOSTS":",".join(args.asset_host),"DISPATCH_WORK_HOURS":args.hours,"DISPATCH_CONCURRENCY":str(args.concurrency)},
               "RunAtLoad":True,"KeepAlive":True,"ThrottleInterval":30,
               "StandardOutPath":str(SUPPORT/"worker.log"),"StandardErrorPath":str(SUPPORT/"worker-errors.log")}
+    if args.codex_project:
+        from shutil import which
+        cli = args.codex_bin or which("codex")
+        if not cli or not os.access(cli,os.X_OK) or not (args.codex_project/"AGENTS.md").is_file() or args.concurrency != 1:
+            parser.error("请检查彩绘项目路径、Codex 可执行文件和并发数 1")
+        config["EnvironmentVariables"].update(DISPATCH_CODEX_PROJECT=str(args.codex_project.resolve()),
+                                              DISPATCH_CODEX_BIN=str(Path(cli).resolve()))
+        if args.codex_no_proxy:
+            config["EnvironmentVariables"]["DISPATCH_CODEX_NO_PROXY"] = args.codex_no_proxy
     with PLIST.open("wb") as handle:
         plistlib.dump(config,handle)
     if subprocess.run(["/bin/launchctl","print",target], capture_output=True).returncode == 0:

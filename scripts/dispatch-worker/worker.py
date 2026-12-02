@@ -158,7 +158,10 @@ def run_job(site, job, root):
             raise Manual("返修缺少上一版效果图或分层 PSD，请补全原稿再继续")
         brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","customTemplate","hollow","hollowDetails","note")}
         brief["revision"] = job.get("revisionNote") or ""
-        checks = produce(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images)
+        make_art = produce
+        if os.environ.get("DISPATCH_CODEX_PROJECT"):
+            from project_artist import produce as make_art
+        checks = make_art(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images)
         keys = {}
         for kind, name in (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg")):
             check_lease()
@@ -204,7 +207,14 @@ def main():
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     token = os.environ.get("DISPATCH_WORKER_TOKEN") or keychain("zaomeng.dispatch.worker")
     site = Site(os.environ["DISPATCH_SITE_URL"], token, filter(None, os.environ.get("DISPATCH_ASSET_HOSTS","").split(",")))
-    Models()  # Check local production credentials before taking any assignment.
+    if os.environ.get("DISPATCH_CODEX_PROJECT"):
+        from project_artist import configuration
+        project, _ = configuration()
+        print(f"制作方式：Codex 项目 · {project.name}", flush=True)
+        if capacity != 1:
+            raise Manual("彩绘项目通过本机 Photoshop 串行制作，请将并发设置为 1")
+    else:
+        Models()
     ps = subprocess.run(["/usr/bin/osascript","-e",'tell application id "com.adobe.Photoshop" to get version'],capture_output=True,timeout=30)
     if ps.returncode:
         raise Manual("无法访问 Photoshop，请核对安装及 macOS 自动化授权")
