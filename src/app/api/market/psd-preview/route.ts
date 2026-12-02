@@ -1,3 +1,4 @@
+import { hasCompleteLayerList } from '@/lib/marketLayerLimit';
 import { NextRequest, NextResponse } from 'next/server';
 import { marketManager, userManager } from '@/storage/database';
 import { isLocalPreviewRequestHost, readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
@@ -34,7 +35,7 @@ export async function POST(request: NextRequest) {
       }
       if (!entry.psdUrl) return NextResponse.json({ success: false, message: '该素材不包含 PSD' }, { status: 404 });
       const view = { ...entry, purchased: Boolean(bought) };
-      if (Array.isArray(entry.psdLayers) && entry.psdLayers.length) {
+      if (hasCompleteLayerList(entry)) {
         return NextResponse.json({ success: true, data: marketListingView(view, userId) });
       }
       const { layers, layerCount } = await localPsdLayers(entry);
@@ -53,7 +54,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, message: '无权查看该 PSD 预览' }, { status: 403 });
     }
 
-    if (item.psdLayers && item.psdLayers.length > 0) {
+    if (hasCompleteLayerList(item)) {
       return NextResponse.json({ success: true, data: marketListingView(item, userId) });
     }
 

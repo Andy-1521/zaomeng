@@ -17,6 +17,7 @@ import MarketIcon from "@/components/MarketIcon";
 import form from "@/components/FormDialog.module.css";
 import MarketDialog from "./MarketDialog";
 import styles from "./Market.module.css";
+import { hasCompleteLayerList, marketLayerPreviewLimit } from "@/lib/marketLayerLimit";
 import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import { quoteDiamonds, marketDiamondPrice, formatDiamonds } from "@/lib/diamondWallet";
@@ -715,7 +716,7 @@ function MarketPageContent() {
   const requestPsdPreview = useCallback(
     async (item: MarketItem, force = false) => {
       if (!item.hasPsd) return;
-      if (!force && (item.psdLayers?.length || attemptedPsdPreviews.current.has(item.id))) return;
+      if (!force && (hasCompleteLayerList(item) || attemptedPsdPreviews.current.has(item.id))) return;
       attemptedPsdPreviews.current.add(item.id);
       if (psdPreviewingItemId === item.id) return;
 
@@ -766,7 +767,7 @@ function MarketPageContent() {
 
   useEffect(() => {
     if (!selectedItem?.hasPsd) return;
-    if (selectedItem.psdLayers && selectedItem.psdLayers.length > 0) return;
+    if (hasCompleteLayerList(selectedItem)) return;
     if (psdPreviewErrorByItemId[selectedItem.id]) return;
     void requestPsdPreview(selectedItem);
   }, [psdPreviewErrorByItemId, requestPsdPreview, selectedItem]);
@@ -1555,17 +1556,18 @@ function MarketPageContent() {
                     <strong>整图预览</strong>
                   </button>
                   {selectedItem.psdLayers?.map(layer => <button type="button" key={layer.id} className={styles.layer}
-                    aria-pressed={selectedLayerPreviewId === layer.id} onClick={() => setSelectedLayerPreviewId(layer.id)}>
+                    disabled={!layer.previewUrl} aria-pressed={selectedLayerPreviewId === layer.id} onClick={() => setSelectedLayerPreviewId(layer.id)}>
                     <span className={`${styles.thumb} ${styles.checker}`}>{layer.previewUrl && <SafeImage src={layer.previewUrl} alt="" fill sizes="37px" className="object-contain" />}</span>
                     <span className="min-w-0"><strong>{layer.name}</strong>
-                      <small>{layer.width} × {layer.height}{layer.visible ? "" : " · 隐藏层"}{layer.previewUrl ? "" : " · 无预览"}</small>
+                      <small>{layer.width} × {layer.height}{layer.visible ? "" : " · 隐藏层"}{layer.previewUrl ? "" : layer.width && layer.height ? " · 无预览" : " · 无独立像素"}</small>
                     </span>
                   </button>)}
                 </div>
-                {!selectedItem.psdLayers?.length && (psdPreviewingItemId === selectedItem.id
+                {layerCount > marketLayerPreviewLimit && <p className={styles.terms}>显示前 {marketLayerPreviewLimit} 层</p>}
+                {!hasCompleteLayerList(selectedItem) && (psdPreviewingItemId === selectedItem.id
                   ? <p className={styles.terms} role="status">正在解析 PSD 图层…</p>
                   : <div className="mt-2">
-                    {psdPreviewErrorByItemId[selectedItem.id] && <p className="mb-2 text-xs text-amber-200">图层暂不可预览，可继续查看整图。</p>}
+                    {psdPreviewErrorByItemId[selectedItem.id] && <p className="mb-2 text-xs text-amber-200">{psdPreviewErrorByItemId[selectedItem.id]}</p>}
                     <button type="button" className={styles.button} onClick={() => void requestPsdPreview(selectedItem, true)}>重新解析图层</button>
                   </div>)}
               </> : <p className={styles.description}>原图</p>}

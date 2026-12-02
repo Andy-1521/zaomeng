@@ -1,3 +1,4 @@
+import { hasCompleteLayerList } from '@/lib/marketLayerLimit';
 import { NextRequest, NextResponse } from 'next/server';
 import { localPsdLayerImage } from '@/lib/localMarketPsdPreview';
 import { readDevPreviewUserById } from '@/lib/devPreviewUser';
@@ -62,7 +63,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json(info, { headers });
     }
     if (kind === 'layer' && local && 'psdUrl' in item && item.psdUrl &&
-      (!Array.isArray(item.psdLayers) || !item.psdLayers.length)) {
+      !hasCompleteLayerList(item)) {
       const bytes = await localPsdLayerImage(item, Number(index));
       if (!bytes) return failure(404);
       return new NextResponse(new Uint8Array(bytes), { headers: { ...headers, 'Content-Type': 'image/webp' } });

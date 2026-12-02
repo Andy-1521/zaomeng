@@ -1,4 +1,5 @@
-import { initializeCanvas, readPsd } from 'ag-psd';
+import { initializeCanvas, readPsd } from 'market-ag-psd';
+import { marketLayerPreviewLimit } from './marketLayerLimit';
 import sharp from 'sharp';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
 
@@ -33,7 +34,7 @@ export type MarketPsdLayerPreview = {
 };
 
 const MAX_PSD_PARSE_BYTES = 120 * 1024 * 1024;
-const MAX_LAYER_PREVIEWS = 24;
+
 
 type PsdLayerNode = {
   name?: string;
@@ -43,7 +44,7 @@ type PsdLayerNode = {
   right?: number;
   bottom?: number;
   imageData?: {
-    data?: Uint8ClampedArray | Uint8Array | Buffer;
+    data?: Uint8ClampedArray | Uint8Array | Uint16Array | Float32Array;
     width?: number;
     height?: number;
   };
@@ -76,7 +77,10 @@ async function createLayerPreview(layer: PsdLayerNode, options: PreviewOptions, 
   const channelCount = Math.round(data.length / (width * height));
   const channels = channelCount === 1 || channelCount === 2 || channelCount === 3 || channelCount === 4 ? channelCount : 4;
 
-  const previewBuffer = await sharp(Buffer.from(data), {
+  // Photoshop stores all four channels at the document depth, including alpha.
+  const pixels = data instanceof Uint16Array ? Uint8Array.from(data, value => Math.round(value / 257))
+    : data instanceof Float32Array ? Uint8ClampedArray.from(data, value => value * 255) : data;
+  const previewBuffer = await sharp(Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength), {
     raw: {
       width,
       height,
@@ -107,7 +111,8 @@ export async function inspectMarketPsd(buffer: Buffer, options: PreviewOptions) 
     skipThumbnail: true,
   }) as PsdLayerNode;
 
-  const layers = flattenLayers(psd.children).slice(0, MAX_LAYER_PREVIEWS);
+  const allLayers = flattenLayers(psd.children);
+  const layers = allLayers.slice(0, marketLayerPreviewLimit);
   const previews: MarketPsdLayerPreview[] = [];
 
   for (let index = 0; index < layers.length; index += 1) {
@@ -136,7 +141,7 @@ export async function inspectMarketPsd(buffer: Buffer, options: PreviewOptions) 
 
   return {
     layers: previews,
-    layerCount: flattenLayers(psd.children).length,
+    layerCount: allLayers.length,
   };
 }
 
