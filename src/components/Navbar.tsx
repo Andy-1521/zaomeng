@@ -242,11 +242,11 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
             </div>
           )}
 
-          {showUserMenu && user && (
+          {user && (
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
               <NotificationBell key={user.id} onOpen={() => setAccountMenuOpen(false)} />
 
-              <div ref={accountMenuRef} className={`group relative ${accountMenuOpen ? "account-menu-open" : ""}`}>
+              {showUserMenu && <div ref={accountMenuRef} className={`group relative ${accountMenuOpen ? "account-menu-open" : ""}`}>
                 <button
                   type="button"
                   onClick={() => setAccountMenuOpen((current) => !current)}
@@ -346,8 +346,7 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
                     </div>
                   </div>
                 </div>
-              </div>
-
+              </div>}
 
             </div>
           )}

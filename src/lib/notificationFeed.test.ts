@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { groupNotifications, type InboxItem } from "./notificationFeed";
+import { artworkReviewNotification, deadlineLabel, deadlineStage, groupNotifications, type InboxItem } from "./notificationFeed";
 
 const row = (id: string, extra: Partial<InboxItem> = {}): InboxItem => ({
   id, key: id, kind: "dispatch", title: id, description: id, tone: "info",
@@ -40,4 +40,29 @@ test("artwork tasks link admins to the specific draft and issue a fresh receipt 
   assert.notEqual(artworkReviewNotification({ ...job, version: 3 })!.id, first.id);
   assert.equal(artworkReviewNotification({ ...job, status: "failed" })!.tone, "danger");
   assert.equal(artworkReviewNotification({ ...job, status: "approved" }), null);
+});
+
+test("a returned draft is a record and the completed revision creates a fresh review task", () => {
+  const job = {jobId:"j",orderId:"A",orderNumber:"DP1",title:"图案",version:16,status:"review",updatedAt:"2026-12-02T07:30:00Z",isRevision:true};
+  const item = artworkReviewNotification(job)!;
+  assert.equal(item.alertType,"revision-ready");
+  assert.match(item.description,/V16/);
+  const handled = row("prior",{handled:true,read:true,title:"已退回 V11"});
+  const [g]=groupNotifications([handled,{...item,key:item.id,read:false}]);
+  assert.equal(g.primary.id,item.id);
+  assert.equal(g.unreadCount,1);
+  assert.equal(groupNotifications([handled])[0].section,"updates");
+});
+
+test("outstanding deadlines cross the warning threshold even after reading; handled work stops reminding",()=>{
+  const now=Date.parse("2026-12-02T08:00:00Z");
+  const overdue=row("late",{orderId:"X",actionable:true,deadline:new Date(now-60000).toISOString(),read:true});
+  const soon=row("soon",{orderId:"Y",actionable:true,deadline:new Date(now+7200000).toISOString()});
+  const future=row("later",{orderId:"Z",actionable:true,deadline:new Date(now+7200001).toISOString()});
+  assert.equal(deadlineStage(overdue,now),"overdue");
+  assert.equal(deadlineStage(soon,now),"soon");
+  assert.equal(deadlineStage(future,now),null);
+  assert.equal(deadlineStage({...overdue,actionable:false},now),null);
+  assert.match(deadlineLabel(soon,now),/2 小时/);
+  assert.deepEqual(groupNotifications([future,soon,overdue],now).map(g=>g.primary.id),["late","soon","later"]);
 });

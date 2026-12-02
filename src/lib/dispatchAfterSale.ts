@@ -43,7 +43,7 @@ type Event = {
 function notification(event: Event): NotificationItem {
   return {
     id: "dispatch-chat-" + event.id,
-    kind: "dispatch",
+    kind: "dispatch", alertType: "chat",
     chat: { orderId: event.orderId, messageId: event.messageId },
     title: "订单售后新消息",
     description: event.title + " · " + (event.text.slice(0, 100) || "图片消息"),
@@ -82,7 +82,7 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
       if (ticket.adminNote?.trim() && ticket.handledBy !== actor.id) append(order, "admin", "legacy-reply-" + ticket.id, "note-" + ticket.id, ticket.adminNote, ticket.handledAt || ticket.updatedAt || ticket.createdAt);
     }
     const sorted = sortFeed(events.map(notification));
-    return unreadOnly ? sorted : sorted.slice(0, 24);
+    return sorted;
   }
 
   const [rows] = await (await getMysqlPool()).query<(RowDataPacket & Event)[]>(`
@@ -107,10 +107,14 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
       WHERE t.page_url = '/dispatch' AND d.view = 'mine' AND COALESCE(t.admin_note,'') <> ''
         AND (t.handled_by IS NULL OR t.handled_by <> ?)
     )
+    , recent AS (
+      SELECT id FROM events ORDER BY createdAt DESC, id LIMIT 24
+    )
     SELECT id,messageId,orderId,title,view,text,createdAt FROM events
-    ${unreadOnly ? `WHERE NOT EXISTS (SELECT 1 FROM notification_reads r
-      WHERE r.user_id = ? AND r.event_key = SHA2(CONCAT('dispatch-chat-', events.id), 256))` : ""}
-    ORDER BY createdAt DESC, id ${unreadOnly ? "" : "LIMIT 24"}`,
-    [actor.id, actor.id, actor.id, Boolean((actor.isDesigner || actor.isAdmin) && actor.username), actor.username, ...(orderId ? [orderId] : []), actor.id, actor.id, ...(unreadOnly ? [actor.id] : [])]);
+    WHERE NOT EXISTS (SELECT 1 FROM notification_reads r
+      WHERE r.user_id = ? AND r.event_key = SHA2(CONCAT('dispatch-chat-', events.id), 256))
+      ${unreadOnly ? "" : "OR id IN (SELECT id FROM recent)"}
+    ORDER BY createdAt DESC, id`,
+    [actor.id, actor.id, actor.id, Boolean((actor.isDesigner || actor.isAdmin) && actor.username), actor.username, ...(orderId ? [orderId] : []), actor.id, actor.id, actor.id]);
   return rows.map(row => notification({ ...row, createdAt: new Date(row.createdAt).toISOString() }));
 }

@@ -4,89 +4,136 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useUser } from '@/contexts/UserContext';
 import { countUnreadChats, type InboxItem } from './notificationFeed';
 
-const chatEndpoint = '/api/notifications?scope=dispatch-chat';
+const endpoint = '/api/notifications';
+const chatEndpoint = endpoint + '?scope=dispatch-chat';
 const emptyItems: InboxItem[] = [];
-
-type ChatState = {
-  userId?: string;
-  items: InboxItem[];
-  persist: (ids: string[], orderId?: string) => Promise<void>;
+const changeEvents = ['marketPendingChanged', 'supportTicketsChanged', 'dispatchOrdersChanged'];
+type Feed = {
+  items: InboxItem[]; loaded: boolean; warning: string; now: number;
+  refresh: () => void;
+  markRead: (ids: string[], orderId?: string) => Promise<void>;
 };
-const emptyState: ChatState = { items: emptyItems, persist: async () => {} };
-const ChatContext = createContext<ChatState>(emptyState);
+const FeedContext = createContext<Feed>({ items: emptyItems, loaded: false, warning: '', now: 0,
+  refresh: () => {}, markRead: async () => {} });
 
-export function DispatchChatUnreadProvider({ children }: { children: ReactNode }) {
-  const { user } = useUser();
-  const userId = user?.id;
-  const [snapshot, setSnapshot] = useState<{ userId: string; items: InboxItem[] }>();
-  const sequence = useRef(0);
-  const lastDelivery = useRef<string | undefined>(undefined);
-
-  const refresh = useCallback(async () => {
-    if (!userId || document.hidden) return;
-    const version = ++sequence.current;
-    try {
-      const res = await fetch(chatEndpoint + '&deliveries=1', { cache: 'no-store' });
-      if (!res.ok) return;
-      const { data } = await res.json();
-      if (version === sequence.current && data.userId === userId) {
-        if (typeof data.deliverySignal === 'string' && lastDelivery.current !== data.deliverySignal) {
-          lastDelivery.current = data.deliverySignal;
-          window.dispatchEvent(new Event('dispatchDeliveriesChanged'));
-        }
-        setSnapshot({ userId, items: data.items });
-      }
-    } catch { /* Retain unread indicators until the next successful poll. */ }
-  }, [userId]);
-
+function NotificationProvider({ userId, children }: { userId?: string; children: ReactNode }) {
+  const [items, setItems] = useState<InboxItem[]>(emptyItems);
+  const [loaded, setLoaded] = useState(false);
+  const [warning, setWarning] = useState('');
+  const [now, setNow] = useState(Date.now);
+  const refreshRef = useRef<() => void>(() => {});
+  const refresh = useCallback(() => refreshRef.current(), []);
+  const receipts = useRef(new Set<string>());
+  const notifier = useRef<BroadcastChannel | null>(null);
+  const { refreshUser } = useUser();
   useEffect(() => {
     if (!userId) return;
-    let disposed = false;
-    let timer: number;
-    const poll = async () => {
-      await refresh();
-      if (!disposed) timer = window.setTimeout(poll, 5000);
-    };
-    void poll();
-    window.addEventListener('focus', refresh);
-    window.addEventListener('dispatchOrdersChanged', refresh);
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      ++sequence.current;
-      lastDelivery.current = undefined;
-      disposed = true;
-      clearTimeout(timer);
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener('dispatchOrdersChanged', refresh);
-      document.removeEventListener('visibilitychange', refresh);
-    };
-  }, [userId, refresh]);
+    let disposed = false, polling = false, dirty = false;
+    let controller: AbortController | undefined;
+    let timer: number | undefined;
+    let lastRead = 0;
+    let deliveryKeys: string | undefined;
+    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('zaomeng-inbox-' + userId);
+    notifier.current = channel;
 
-  const persist = useCallback(async (ids: string[], orderId?: string) => {
+    async function poll() {
+      if (disposed || document.hidden || polling) return;
+      window.clearTimeout(timer);
+      polling = true;
+      dirty = false;
+      controller = new AbortController();
+      try {
+        const response = await fetch(endpoint, { cache:'no-store', signal:controller.signal });
+        if (disposed) return;
+        if (response.status === 401) { setItems(emptyItems); void refreshUser(); return; }
+        if (!response.ok) throw new Error();
+        const { data } = await response.json();
+        if (disposed) return;
+        if (data.userId !== userId) { setItems(emptyItems); void refreshUser(); return; }
+        if (!Array.isArray(data.items)) throw new Error();
+        const incoming = (data.items as InboxItem[]).map(item => receipts.current.has(item.key) ? { ...item, read:true } : item);
+        setItems(incoming);
+        setWarning(data.partial ? '部分通知暂时无法加载' : '');
+        if (!data.partial) {
+          const keys = incoming.filter(item => item.reviewDelivery && !item.handled).map(item => item.key).sort().join(',');
+          if (deliveryKeys !== undefined && deliveryKeys !== keys) window.dispatchEvent(new Event('dispatchDeliveriesChanged'));
+          deliveryKeys = keys;
+        }
+      } catch {
+        if (!disposed && !controller.signal.aborted) setWarning('通知暂时无法加载');
+      } finally {
+        polling = false;
+        if (!disposed) {
+          lastRead = Date.now(); setNow(lastRead); setLoaded(true);
+          if (!document.hidden) timer = window.setTimeout(poll, dirty ? 0 : 10000);
+        }
+      }
+    }
+    const request = () => {
+      if (document.hidden) return;
+      if (polling) dirty = true;
+      else { window.clearTimeout(timer); timer = window.setTimeout(poll, 25); }
+    };
+    const resume = () => { if (!document.hidden && !polling && Date.now() - lastRead > 750) request(); };
+    const visibility = () => { if (document.hidden) window.clearTimeout(timer); else resume(); };
+    const changed = () => { request(); channel?.postMessage('changed'); };
+    const storageChanged = (event: StorageEvent) => {
+      if (event.key !== 'user') return;
+      let cachedId: string | undefined;
+      try { cachedId = JSON.parse(event.newValue || 'null')?.id; } catch { /* Verify an invalid cache with the server. */ }
+      if (cachedId !== userId) { setItems(emptyItems); void refreshUser(); }
+    };
+    refreshRef.current = request;
+    if (channel) channel.onmessage = request;
+    void poll();
+    window.addEventListener('focus', resume);
+    window.addEventListener('storage', storageChanged);
+    document.addEventListener('visibilitychange', visibility);
+    for (const name of changeEvents) window.addEventListener(name, changed);
+    return () => {
+      disposed = true; controller?.abort(); window.clearTimeout(timer);
+      refreshRef.current = () => {}; channel?.close(); notifier.current = null;
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('storage', storageChanged);
+      document.removeEventListener('visibilitychange', visibility);
+      for (const name of changeEvents) window.removeEventListener(name, changed);
+    };
+  }, [userId, refreshUser]);
+
+  const markRead = useCallback(async (ids: string[], orderId?: string) => {
     if (!userId) return;
     for (let offset = 0; offset < ids.length; offset += 200) {
       const batch = ids.slice(offset, offset + 200);
-      const res = await fetch(chatEndpoint, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(orderId ? { orderId, messageIds: batch } : { keys: batch }),
+      const response = await fetch(orderId ? chatEndpoint : endpoint, {
+        method:'PATCH', headers:{ 'Content-Type':'application/json' }, keepalive:true,
+        body: JSON.stringify(orderId ? { orderId, messageIds:batch } : { keys:batch }),
       });
-      if (!res.ok) throw new Error('已读状态保存失败');
-      const { keys } = await res.json();
-      const read = new Set<string>(keys);
-      ++sequence.current;
-      if (read.size) window.dispatchEvent(new Event('dispatchChatRead'));
-      setSnapshot(old => old?.userId === userId ? { userId, items: old.items.filter(item => !read.has(item.key)) } : old);
+      if (!response.ok) throw new Error('已读状态保存失败');
+      const result = await response.json();
+      if (!Array.isArray(result.keys)) throw new Error('已读状态保存失败');
+      const saved = receipts.current;
+      for (const key of result.keys) saved.add(key);
+      setItems(current => current.map(item => saved.has(item.key) && !item.read ? { ...item, read:true } : item));
+      while (saved.size > 2048) saved.delete(saved.values().next().value!);
+      notifier.current?.postMessage('changed');
     }
   }, [userId]);
 
-  const state = useMemo(() => ({ userId: snapshot?.userId, items: snapshot?.items ?? emptyItems, persist }), [snapshot, persist]);
-  return <ChatContext.Provider value={state}>{children}</ChatContext.Provider>;
+  const feed = useMemo(() => ({ items, loaded, now, warning, refresh, markRead }), [items, loaded, now, warning, refresh, markRead]);
+  return <FeedContext.Provider value={feed}>{children}</FeedContext.Provider>;
 }
 
+export function DispatchChatUnreadProvider({ children }: { children: ReactNode }) {
+  const { user } = useUser();
+  return <NotificationProvider key={user?.id} userId={user?.id}>{children}</NotificationProvider>;
+}
+
+export function useNotificationInbox() { return useContext(FeedContext); }
+
 export function useDispatchChatUnread(userId?: string) {
-  const state = useContext(ChatContext);
-  const loaded = !!userId && state.userId === userId;
-  const items = loaded ? state.items : emptyItems;
+  const state = useNotificationInbox();
+  const loaded = !!userId && state.loaded;
+  const items = useMemo(() => loaded ? state.items.filter(item => item.chat && !item.read) : emptyItems, [state.items, loaded]);
   const unreadByOrder = useMemo(() => countUnreadChats(items), [items]);
   const observed = useMemo(() => new Map<string, Set<string>>(), [userId]);
   const markRendered = useCallback((orderId: string, messageIds: string[]) => {
@@ -96,8 +143,7 @@ export function useDispatchChatUnread(userId?: string) {
     const fresh = messageIds.filter(id => !seen.has(id));
     if (!fresh.length) return;
     fresh.forEach(id => seen.add(id));
-    // Persist directly even if the conversation arrived before the unread poll.
-    void state.persist(fresh, orderId).catch(() => fresh.forEach(id => seen.delete(id)));
-  }, [userId, observed, state.persist]);
-  return { items, loaded, unreadByOrder, markRendered, markRead: state.persist };
+    void state.markRead(fresh, orderId).catch(() => fresh.forEach(id => seen.delete(id)));
+  }, [userId, observed, state.markRead]);
+  return { items, loaded, unreadByOrder, markRendered, markRead: state.markRead };
 }

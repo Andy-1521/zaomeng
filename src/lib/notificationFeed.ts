@@ -10,10 +10,15 @@ export type NotificationItem = {
   tone: 'info' | 'success' | 'warning' | 'danger';
   createdAt?: string | null;
   actionable?: boolean;
+  handled?: boolean;
+  deadline?: string;
+  alertType?: 'new-claim' | 'design-due' | 'review-ready' | 'revision-ready' | 'review-failed' | 'delivery-ready' | 'chat';
   actionLabel?: string;
   orderId?: string;
   orderTitle?: string;
   deliveryVersion?: number;
+  artworkJobId?: string;
+  artworkVersion?: number;
   pendingClaim?: boolean;
   reviewDelivery?: boolean;
   chat?: { orderId: string; messageId: string };
@@ -21,16 +26,19 @@ export type NotificationItem = {
 export type InboxItem = NotificationItem & { key: string; read: boolean };
 
 export function artworkReviewNotification(job: {
-  jobId: string; orderNumber: string; title: string; status: string; version: number; updatedAt: string;
+  jobId: string; orderId?: string; deadline?: string; isRevision?: boolean; orderNumber: string; title: string; status: string; version: number; updatedAt: string;
 }): NotificationItem | null {
   if (job.status !== 'review' && job.status !== 'failed') return null;
   const failed = job.status === 'failed';
+  const actionLabel = failed ? (job.isRevision ? '处理返修异常' : '处理制作异常') : job.isRevision ? '复审修改稿' : '打开审稿';
   return {
     id: `artwork-${job.jobId}-${job.status}-${job.version}`, kind: 'admin-artwork',
     title: `${job.orderNumber} · ${job.title}`,
-    description: failed ? '自动制作遇到问题，需要管理员介入。' : `V${job.version} 已就绪，等待管理员审稿。`,
+    orderId: job.orderId, orderTitle: job.title, deadline: job.deadline, artworkJobId: job.jobId, artworkVersion: job.version,
+    alertType: failed ? 'review-failed' : job.isRevision ? 'revision-ready' : 'review-ready',
+    description: failed ? `V${job.version} 制作中断，请查看原因。` : job.isRevision ? `修改稿 V${job.version} 已就绪，请核对返修内容。` : `V${job.version} 已就绪，等待审稿。`,
     href: dispatchReviewsHref(job.jobId),
-    actionable: true, actionLabel: failed ? '查看介入原因' : '打开审稿',
+    actionable: true, actionLabel,
     tone: failed ? 'danger' : 'warning', createdAt: job.updatedAt,
   };
 }
@@ -39,6 +47,39 @@ export function notificationTime(value?: string | null) {
   if (!value) return 0;
   const iso = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d$/.test(value) ? value.replace(' ', 'T') + 'Z' : value;
   return Date.parse(iso) || 0;
+}
+
+// All production and review reminders use the same handover deadline, including urgent orders.
+export function deadlineStage(item: Pick<NotificationItem,'actionable'|'deadline'>, now = Date.now()) {
+  if (!item.actionable || !item.deadline) return null;
+  const remaining = Date.parse(item.deadline) - now;
+  if (!Number.isFinite(remaining) || remaining > 2 * 3600000) return null;
+  return remaining <= 0 ? 'overdue' : 'soon';
+}
+
+export function deadlineLabel(item: Pick<NotificationItem,'actionable'|'deadline'>, now = Date.now()) {
+  if (!item.actionable || !item.deadline) return '';
+  const time = Date.parse(item.deadline);
+  if (!Number.isFinite(time)) return '';
+  const minutes = Math.ceil(Math.abs(time - now) / 60000);
+  const span = minutes >= 60 ? `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ' ' + (minutes % 60) + ' 分' : ''}` : `${Math.max(1, minutes)} 分钟`;
+  if (time <= now) return '已超时 ' + span;
+  if (deadlineStage(item, now)) return '距交付 ' + span;
+  return new Intl.DateTimeFormat('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai' }).format(time) + ' 前交付';
+}
+
+export function compareNotificationPriority(a: NotificationItem, b: NotificationItem, now = Date.now()) {
+  const rank = (item: NotificationItem) => {
+    const stage = deadlineStage(item, now);
+    return stage === 'overdue' ? 0 : stage === 'soon' ? 1 : 2;
+  };
+  const priority = rank(a) - rank(b);
+  if (priority) return priority;
+  if (deadlineStage(a, now)) {
+    const difference = Date.parse(a.deadline!) - Date.parse(b.deadline!);
+    if (difference) return difference;
+  }
+  return notificationTime(b.createdAt) - notificationTime(a.createdAt) || a.id.localeCompare(b.id);
 }
 
 export function sortFeed<T extends NotificationItem>(items: T[]) {
@@ -61,7 +102,7 @@ export function renderedChatKeys(items: (Pick<InboxItem, 'chat' | 'key'> & { rea
 
 export type NotificationSection = 'action' | 'chat' | 'updates';
 
-export function groupNotifications(items: InboxItem[]) {
+export function groupNotifications(items: InboxItem[], now = Date.now()) {
   const byKey = new Map<string, InboxItem[]>();
   for (const item of sortFeed(items)) {
     const orderId = item.orderId ?? item.chat?.orderId;
@@ -71,12 +112,12 @@ export function groupNotifications(items: InboxItem[]) {
     else byKey.set(key, [item]);
   }
   const groups = Array.from(byKey, ([key, events]) => {
-    const action = events.find(item => item.actionable);
+    const action = events.filter(item => item.actionable && !item.handled).sort((a,b)=>compareNotificationPriority(a,b,now))[0];
     const unreadChat = events.find(item => item.chat && !item.read);
     const section: NotificationSection = action ? 'action' : unreadChat ? 'chat' : 'updates';
     const primary = action ?? unreadChat ?? events[0];
     return { key, section, primary, items: events, unreadCount: events.filter(item => !item.read).length };
   });
   const rank = { action: 0, chat: 1, updates: 2 };
-  return groups.sort((a, b) => rank[a.section] - rank[b.section]);
+  return groups.sort((a, b) => rank[a.section] - rank[b.section] || (a.section === 'action' ? compareNotificationPriority(a.primary,b.primary,now) : 0));
 }

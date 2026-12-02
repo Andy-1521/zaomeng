@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import OrderImageActions from './OrderImageActions';
+import { useNotificationInbox } from '@/lib/useDispatchChatUnread';
 import FeedbackImagePreview from './FeedbackImagePreview';
 import DispatchReviewPsdPreview from './DispatchReviewPsdPreview';
 import { ArtworkRevisionComposer, ArtworkRevisionHistory, type ArtworkRevisionEntry } from './ArtworkRevisionTicket';
@@ -166,6 +167,11 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [locked, setLocked] = useState(false);
+  const {items: inbox} = useNotificationInbox();
+  // Preserve an open markup or return form while preventing decisions on an older draft.
+  const newer = item && inbox.find(event => event.artworkJobId === jobId && event.actionable &&
+    event.artworkVersion !== undefined && event.artworkVersion > item.version);
+  const previousStatus = useRef<ArtworkReview['status'] | null>(null);
   const sequence = useRef(0);
   const mutating = useRef(false);
   const load = useCallback(async () => {
@@ -176,14 +182,19 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
       const body = await response.json();
       if (!response.ok || !Array.isArray(body.items)) throw new Error(body.message || '稿件读取失败，请重试。');
       if (seq !== sequence.current) return;
-      setItem(body.items.find((row: ArtworkReview) => row.jobId === jobId) ?? null);
+      const current: ArtworkReview | null = body.items.find((row: ArtworkReview) => row.jobId === jobId) ?? null;
+      if (current?.status === 'review' && (previousStatus.current === 'queued' || previousStatus.current === 'processing')) {
+        setMessage(`修改稿 V${current.version} 已就绪，请复审。`);
+      }
+      previousStatus.current = current?.status ?? null;
+      setItem(current);
       setLoaded(true); setError(''); setLocked(false);
     } catch (err) {
       if (seq === sequence.current) {setError(err instanceof Error ? err.message : '稿件读取失败'); setLocked(true);}
     } finally { if (seq === sequence.current) setLoading(false); }
   }, [jobId]);
   useEffect(() => {
-    setItem(null); setLoaded(false); setMessage('');
+    previousStatus.current = null; setItem(null); setLoaded(false); setMessage('');
     void load();
     return () => { ++sequence.current; };
   }, [load]);
@@ -215,9 +226,12 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
   }
   return <section aria-label="彩绘审稿" className={styles.root}>
     {error && <div role="alert" className={styles.warning}>{error} <button type="button" disabled={busy || loading} onClick={()=>void load()}>重新加载</button></div>}
-    {message && <p role="status" className={styles.success}>{message}</p>}
+    {newer && <div role="status" className={styles.warning}>
+      稿件已更新到 V{newer.artworkVersion}。 <button type="button" disabled={busy || loading} onClick={()=>void load()}>查看最新稿件</button>
+    </div>}
+    {message && !newer && <p role="status" className={styles.success}>{message}</p>}
     {!loaded && !error && <p role="status" className={styles.empty}>正在加载稿件…</p>}
     {loaded && !item && <p className={styles.empty}>找不到这张稿件。</p>}
-    {item && <ReviewDetail key={item.jobId + ':' + item.version + ':' + item.status} item={item} locked={locked || loading} busy={busy} submit={submit}/>}
+    {item && <ReviewDetail key={item.jobId + ':' + item.version + ':' + item.status} item={item} locked={locked || loading || Boolean(newer)} busy={busy} submit={submit}/>}
   </section>;
 }

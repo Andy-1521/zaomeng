@@ -1,0 +1,129 @@
+// A real browser with deterministic API fixtures; no test order is changed.
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { chromium, expect } from '@playwright/test';
+
+const origin = new URL(process.env.PREVIEW_ORIGIN || 'http://127.0.0.1:5001');
+assert.ok(['127.0.0.1','localhost'].includes(origin.hostname));
+const out = '.cache/dispatch-notifications-ui';
+await mkdir(out, { recursive:true });
+
+const launch = await chromium.launch();
+try {
+  for (const width of [1360,390]) {
+    const context = await launch.newContext({ viewport:{width,height:820}, serviceWorkers:'block' });
+    const page = await context.newPage();
+    const user = { id:'owner', username:'验收管理员', isAdmin:true, isDesigner:false };
+    let full = 0, chatPolls = 0, active = [];
+    function event(key, alertType, title, extra = {}) {
+      return {
+        key, id:key, alertType, title, orderTitle:title, orderId:key, description:'验收订单',
+        actionLabel:alertType === 'chat' ? '打开工单' : '查看订单',
+        kind: alertType.includes('review') || alertType.includes('revision') ? 'admin-artwork' : 'dispatch',
+        tone:'warning', actionable:alertType !== 'chat', handled:false, read:false, createdAt:new Date().toISOString(),
+        href:'/dispatch?view=hall&panel=reviews&job=' + key, ...extra,
+      };
+    }
+    const initial = event('first','review-ready','第一张稿件');
+    const second = event('claim','new-claim','第二张派单',{pendingClaim:true, href:'/dispatch?view=hall&order=claim'});
+    const done = event('done','review-ready','已经交付的记录',{read:true,handled:true,actionable:false});
+    active = [initial,second,done];
+    await context.route('**/api/**', async route => {
+      const {pathname,searchParams} = new URL(route.request().url());
+      if (pathname === '/api/notifications') {
+        if (route.request().method() === 'PATCH') {
+          const keys = route.request().postDataJSON().keys || [];
+          for(const item of active) if(keys.includes(item.key)) item.read = true;
+          return route.fulfill({json:{success:true,keys}});
+        }
+        if (searchParams.get('scope')) chatPolls++; else full++;
+        return route.fulfill({json:{success:true,data:{userId:user.id,items:active,partial:false}}});
+      }
+      if (pathname === '/api/user/profile' || pathname === '/api/auth/refresh') return route.fulfill({json:{success:true,data:user}});
+      if (pathname === '/api/admin/dispatch-reviews') return route.fulfill({json:{items:[]}});
+      if (pathname === '/api/admin/dispatch-reviews/settings') return route.fulfill({json:{settings:{enabled:true,startHour:0,endHour:0,capacity:1,urgent9:false,urgent3:false}}});
+      return route.fulfill({json:{success:true,data:[],items:[],records:[],stats:{}}});
+    });
+    const signal = () => page.evaluate(() => window.dispatchEvent(new Event('dispatchOrdersChanged')));
+    const go = path => page.goto(new URL(path,origin).href);
+    const alert = page.getByRole('complementary',{name:'订单提醒'});
+    const bell = page.getByRole('button',{name:/^通知(?:，|$)/});
+    const center = page.getByRole('region',{name:'通知中心'});
+    const close = () => alert.getByRole('button',{name:'收起这条提醒'}).click();
+    await go('/dispatch?view=hall');
+    await expect(alert).toBeVisible();
+    const firstText = await alert.getByRole('link').textContent();
+    await close();
+    await expect(alert.getByRole('link')).not.toHaveText(firstText);
+    await close();
+    await expect(alert).toHaveCount(0);
+    await signal();
+    await expect.poll(() => full).toBeGreaterThan(1);
+    await expect(alert).toHaveCount(0);
+    await bell.click();
+    await expect(center.getByRole('button',{name:'需我处理 2'})).toHaveAttribute('aria-pressed','true');
+    await center.getByRole('button',{name:'全部已读'}).click();
+    await expect(center.getByRole('button',{name:'未读 0'})).toBeVisible();
+    await expect(center.getByRole('button',{name:'需我处理 2'})).toBeVisible();
+    await center.getByRole('button',{name:/^全部 3$/}).click();
+    await expect(center.getByRole('region',{name:'最近动态'}).getByText(done.title)).toBeVisible();
+    await page.keyboard.press('Escape');
+    const due = event('due','design-due','即将超时的制作单',{ read:true, deadline:new Date(Date.now()+10*60000).toISOString() });
+    active = [due,...active];
+    await signal();
+    await expect(alert).toContainText(due.title);
+    const box = await alert.boundingBox();
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width + 1);
+    await page.screenshot({path:out+'/deadline-'+width+'.png'});
+    await close();
+    await signal();
+    await expect(alert).toHaveCount(0);
+    due.deadline = new Date(Date.now()-120000).toISOString();
+    await signal();
+    await expect(alert).toContainText(due.title);
+    await expect(alert).toContainText(/超时|逾期/);
+    due.handled = true; due.actionable = false;
+    await signal(); await expect(alert).toHaveCount(0);
+
+    const revision = event('r2','revision-ready','已修订的稿件');
+    active = [revision,...active];
+    await signal();
+    await expect(alert).toContainText('返修稿待你复审');
+    await alert.getByRole('link').click();
+    await expect(page).toHaveURL(new URL(revision.href,origin).href);
+    await page.getByRole('button',{name:'关闭审稿'}).click();
+    revision.handled = true; revision.actionable = false;
+    for (const [key,type,title] of [['failed','review-failed','返修制作失败'],['delivery','delivery-ready','待验收订单'],['m','chat','刚收到的工单消息']]) {
+      const item = event(key,type,title, type === 'chat' ? {chat:{orderId:key,messageId:key},href:'/dispatch?view=mine&order=m&chat=1'} : {});
+      active = [item,...active]; await signal();
+      await expect(alert).toContainText(title);
+      await expect(alert.getByRole('link')).toHaveAttribute('href',item.href);
+      await close();
+    }
+    await go('/admin/generations?tab=dispatch');
+    await expect(bell).toBeVisible();
+    await expect(alert).toHaveCount(0);
+    const next = event('r3','revision-ready','第三版回审稿件');
+    active = [next,...active]; await signal();
+    await expect(alert).toContainText(next.title);
+    await bell.click(); await page.screenshot({path:out+'/center-'+width+'.png'});
+    await page.keyboard.press('Escape');
+    Object.assign(user,{id:'other',username:'另一个账号'});
+    active = [event('first','review-ready','其他账号自己的稿件')];
+    await signal();
+    await expect(alert).toContainText('其他账号自己的稿件');
+    await expect(alert).not.toContainText(next.title);
+    await close();
+
+    // Simulate a background tab and advance both foreground and background timers.
+    await page.clock.install();
+    await page.evaluate(() => { Object.defineProperty(document,'hidden',{configurable:true,value:true}); document.dispatchEvent(new Event('visibilitychange')); });
+    const before = full; await page.clock.fastForward(35000); assert.equal(full,before);
+    await page.evaluate(() => { Object.defineProperty(document,'hidden',{configurable:true,value:false}); document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); });
+    await page.clock.fastForward(50); await expect.poll(() => full).toBe(before+1);
+    await page.clock.fastForward(10050); await expect.poll(() => full).toBe(before+2);
+    assert.equal(chatPolls,0);
+    await context.close();
+  }
+  console.log('PASS desktop/mobile actionable notifications, one-at-a-time dismissal, deadline re-alert, navigation, account isolation and shared foreground polling (mock APIs)');
+} finally { await launch.close(); }
