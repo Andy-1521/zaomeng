@@ -265,7 +265,11 @@ def recover_render(work, directory, files, brief, workflow, modified):
     if not others:
         return None
     last = max(others, key=lambda d: d.stat().st_ctime_ns)
-    if not (last / "status.txt").is_file() or not any(last.glob("photoshop-*/ps-error.txt")):
+    failure = last / "status.txt"
+    if not failure.is_file():
+        return None
+    interrupted = failure.read_text().startswith("画师与网站通信") and any(last.glob("photoshop-*/ps-ok"))
+    if not interrupted and not any(last.glob("photoshop-*/ps-error.txt")):
         return None
     # For pre-versioned attempts, only reuse a plan created after the last document edit.
     stamp = last / "workflow-version.txt"

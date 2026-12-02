@@ -201,7 +201,15 @@ def run_job(site, job, root):
         brief_version = job.get("version")
         def updates():
             nonlocal brief_version
-            result = site.action("brief", **ownership, version=brief_version)
+            for attempt in range(4):
+                try:
+                    result = site.action("brief", **ownership, version=brief_version)
+                    break
+                except httpx.TransportError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(2 ** attempt)
+                    check_lease()
             if result["version"] == brief_version:
                 return None
             new_images = []
