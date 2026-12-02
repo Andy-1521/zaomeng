@@ -21,8 +21,8 @@ import { toUserFacingErrorMessage } from "@/lib/userFacingError";
 import { dispatchGroupLabels, getDispatchGroup, parseDispatchGroup, type DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
 import { useDispatchChatUnread } from "@/lib/useDispatchChatUnread";
 import { DISPATCH_HALL_HINT, getDispatchView, type DispatchView } from "@/lib/dispatchView";
-import { canAccessDispatchView } from "@/lib/dispatchPermissions";
-import { estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel } from "@/lib/dispatchCardState";
+import { canAccessDispatchView, getHallStatus, hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
+import { dispatchTimestamp, estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel } from "@/lib/dispatchCardState";
 import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { getDispatchCardContentClassName, getDispatchCardDeliveryActionClassName, getDispatchCardHallClaimActionClassName, getDispatchOrderListClassName } from "@/lib/dispatchCardDeliveryActionClassName";
 type DispatchAttachment = { name: string; url: string; size: number };
@@ -87,6 +87,7 @@ type DeliveryFile = { name: string; status: "uploading" | "ready" | "error"; val
 type DeliveryDraft = Partial<Record<DeliveryKind, DeliveryFile>>;
 
 type DispatchOrder = {
+  artworkReview?: { id: string; status: "review" | "failed" };
   hasAfterSale?: boolean;
   revisionCount?: number;
   revisionAwaitingReview?: boolean;
@@ -119,7 +120,7 @@ type DispatchOrder = {
 
 const MAX_ATTACHMENTS = 3;
 function formatDate(value: string) {
-  const date = new Date(value);
+  const date = new Date(dispatchTimestamp(value));
   if (Number.isNaN(date.getTime())) return "刚刚提交";
   return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).format(date);
 }
@@ -204,6 +205,8 @@ function DispatchPageContent() {
   const [publishOpen, setPublishOpen] = useState(false);
   const [orders, setOrders] = useState<DispatchOrder[]>([]);
   const view = getDispatchView(searchParams.get("view"));
+  const isAdmin = Number(user?.isAdmin) === 1;
+  const hallStatus = getHallStatus(isAdmin, searchParams.get("status"));
   const group = parseDispatchGroup(searchParams.get("group"));
   const page = Math.max(1, Number(searchParams.get("page")) || 1);
   const [hasMore, setHasMore] = useState(false);
@@ -329,7 +332,6 @@ function DispatchPageContent() {
 
   const [listRevision, setListRevision] = useState(0);
   const refreshOrders = () => setListRevision(revision => revision + 1);
-  const isAdmin = Number(user?.isAdmin) === 1;
   const isDesigner = Number(user?.isDesigner) === 1;
 
   useEffect(() => {
@@ -355,7 +357,7 @@ function DispatchPageContent() {
       const requestStartedAt = Date.now();
       try {
         const orderQuery = linkedOrder ? "&order=" + encodeURIComponent(linkedOrder) : "";
-        const filterQuery = view === "hall" ? "" : `&group=${group}&page=${page}`;
+        const filterQuery = view === "hall" ? `&status=${hallStatus}&page=${page}` : `&group=${group}&page=${page}`;
         const response = await fetch(`/api/dispatch/orders?view=${view}${filterQuery}${orderQuery}`, { credentials: "include", signal: controller.signal });
         const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: DispatchOrder[]; hasMore?: boolean; serverTime?: string };
         if (controller.signal.aborted) return;
@@ -388,7 +390,7 @@ function DispatchPageContent() {
       window.removeEventListener("dispatchDeliveriesChanged", refreshVisibleOrders);
       document.removeEventListener("visibilitychange", refreshVisibleOrders);
     };
-  }, [isLoading, router, user?.id, isAdmin, isDesigner, view, linkedOrder, listRevision, group, page, unreadOrderIds]);
+  }, [isLoading, router, user?.id, isAdmin, isDesigner, view, linkedOrder, listRevision, group, hallStatus, page, unreadOrderIds]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(Date.now() + serverClockOffsetRef.current), 30_000);
@@ -703,10 +705,11 @@ function DispatchPageContent() {
     </>;
   }
 
-  const changeGroup = (nextGroup: DispatchOrderGroup, nextPage = 1) => {
+  const changeGroup = (nextGroup: DispatchOrderGroup | HallStatus, nextPage = 1) => {
     const params = new URLSearchParams(window.location.search);
     params.set("view", view);
-    if (nextGroup === "all") params.delete("group"); else params.set("group", nextGroup);
+    const key = view === "hall" ? "status" : "group";
+    if (nextGroup === "all") params.delete(key); else params.set(key, nextGroup);
     if (nextPage === 1) params.delete("page"); else params.set("page", String(nextPage));
     params.delete("chat");
     params.delete("order");
@@ -719,6 +722,7 @@ function DispatchPageContent() {
     params.set("view", nextView);
     if (nextView === view) return;
     params.delete("group");
+    params.delete("status");
     params.delete("page");
     params.delete("order");
     params.delete("chat");
@@ -755,7 +759,7 @@ function DispatchPageContent() {
               </button>
             ))}
           </div>
-          {view === "hall" ? <span className="text-[11px] text-white/34">{DISPATCH_HALL_HINT}</span> : null}
+          {view === "hall" ? <span className="text-[11px] text-white/34">{isAdmin ? "管理员 · 全部用户的订单" : DISPATCH_HALL_HINT}</span> : null}
         </div>
 
         {view !== "hall" ? <section aria-label={view === "mine" ? "我的派单" : "我接的单"} className={getDispatchOrderListClassName()}>
@@ -790,7 +794,7 @@ function DispatchPageContent() {
                     <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} revisionAwaitingReview={order.revisionAwaitingReview} afterSale={!!(order.hasAfterSale || unreadByOrder[order.id])} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
                   <p className={`mt-2 truncate text-[11px] text-white/50 ${view === "accepted" && (order.hasAfterSale || order.status === "in_progress") ? "pr-20" : ""}`}>{isAdmin && <span className="mr-2" title={order.buyerName || order.userId}>下单用户 · {order.buyerName || order.userId}</span>}{order.confirmedAt ? `收货于 ${formatDate(order.confirmedAt)}` : order.deliveredAt ? `交付于 ${formatDate(order.deliveredAt)}` : `发布于 ${formatDate(order.createdAt)}`}</p>
-                  {view !== "accepted" && order.designerName ? <p className="mt-0.5 text-[11px] text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : null}
+                  {view !== "accepted" && order.designerName ? <p className="mt-0.5 text-[11px] text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : null}
                 </div>
               </div>
               {view === "accepted" && (order.hasAfterSale || unreadByOrder[order.id] > 0) && order.status !== "in_progress" && chatAction(order, true)}
@@ -807,15 +811,15 @@ function DispatchPageContent() {
               </div> : null}
             </article>)}
           </div>}
-          {!loadingOrders && !ordersError && (page > 1 || hasMore) && <nav aria-label="订单分页" className="mt-4 flex items-center justify-center gap-5 text-xs text-white/65">
-            <button disabled={page <= 1} className="disabled:opacity-30" onClick={() => changeGroup(group, page - 1)}>上一页</button>
-            <span>第 {page} 页</span><button disabled={!hasMore} className="disabled:opacity-30" onClick={() => changeGroup(group, page + 1)}>下一页</button>
-          </nav>}
         </section> : <section aria-label="接单大厅" className={getDispatchOrderListClassName()}>
+          {isAdmin && <div role="group" aria-label="大厅订单状态" className="mb-4 flex flex-wrap gap-1 border-b border-white/10 pb-3">
+            {hallStatuses.map(status => <button key={status} type="button" aria-pressed={hallStatus === status} onClick={() => changeGroup(status)}
+              className={`rounded-lg px-3 py-1.5 text-xs transition focus-visible:outline-2 focus-visible:outline-violet-300 ${hallStatus === status ? "bg-violet-300/12 font-medium text-violet-100" : "text-white/55 hover:bg-white/5 hover:text-white"}`}>{status === "all" ? "全部" : getDispatchStatusLabel(status)}</button>)}
+          </div>}
           {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载接单大厅…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><button type="button" onClick={refreshOrders} className="zaomeng-ghost-button mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</button></div> : orders.length === 0 ? (
             <div className="zaomeng-glass-panel rounded-2xl px-5 py-14 text-center">
-              <p className="text-sm font-medium text-white/78">暂时没有可接的派单</p>
-              <p className="mt-1 text-xs text-white/38">用户发布需求后，会出现在这里，由设计师自由接单。</p>
+              <p className="text-sm font-medium text-white/78">{isAdmin ? "当前没有符合条件的订单" : "暂时没有可接的派单"}</p>
+              {isAdmin && hallStatus !== "all" ? <button onClick={() => changeGroup("all")} className="mt-3 text-xs text-cyan-200">查看全部订单</button> : null}
             </div>
           ) : <div className="space-y-2">
             {orders.map((order) => <article
@@ -835,16 +839,20 @@ function DispatchPageContent() {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<DeliveryTimeBadge hours={order.deliveryHours} /></div></div>
-                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
+                    <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} afterSale={order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />{isAdmin && order.artworkReview && <Link href={`/admin/generations?tab=dispatch-reviews&job=${order.artworkReview.id}`} className="rounded-full border border-amber-300/25 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-400/20">{order.artworkReview.status === "review" ? "去审稿" : "处理制作异常"}</Link>}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
                   <div className={`mt-1.5 flex min-w-0 flex-col items-start gap-0.5 text-[11px] ${order.status === "pending_assignment" && order.userId !== user.id ? "pr-[5.25rem]" : ""}`}><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">{isAdmin && <span className="mr-2">下单用户 · {order.buyerName || order.userId}</span>}发布于 {formatDate(order.createdAt)}</span></div>
-                  {order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : order.designerName ? <p className="mt-2 text-xs text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : null}
+                  {order.designerName ? <p className="mt-2 text-xs text-white/68">接单设计师：<span className="font-medium text-cyan-100">{order.designerName}</span></p> : order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : null}
                 </div>
               </div>
               {order.status === "pending_assignment" && order.userId !== user.id ? <button type="button" disabled={claimingOrderId === order.id} onClick={(event) => { event.stopPropagation(); void claimHallOrder(order); }} className={`zaomeng-primary-button disabled:cursor-not-allowed disabled:opacity-50 ${getDispatchCardHallClaimActionClassName()}`}>{claimingOrderId === order.id ? "接单中…" : "我要接单"}</button> : null}
             </article>)}
           </div>}
         </section>}
+        {!loadingOrders && !ordersError && (page > 1 || hasMore) && <nav aria-label="订单分页" className="mt-4 flex items-center justify-center gap-5 text-xs text-white/65">
+            <button disabled={page <= 1} className="disabled:opacity-30" onClick={() => changeGroup(view === "hall" ? hallStatus : group, page - 1)}>上一页</button>
+            <span>第 {page} 页</span><button disabled={!hasMore} className="disabled:opacity-30" onClick={() => changeGroup(view === "hall" ? hallStatus : group, page + 1)}>下一页</button>
+          </nav>}
 
         {selectedOrder && !revisionFor ? <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedOrderId(null); }}>
           <section id={`dispatch-order-details-${selectedOrder.id}`} role="dialog" aria-modal="true" aria-labelledby="dispatch-order-detail-title" className="zaomeng-glass-panel max-h-[min(92vh,820px)] w-full max-w-4xl overflow-y-auto rounded-2xl p-4 sm:p-6">

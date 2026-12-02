@@ -99,7 +99,7 @@ class Models:
             raise Manual("图像服务未返回可读取的生成结果，请重新出稿") from exc
 
 
-PLAN = """你是印前设计师。识别该款所有印刷区域和模板位置。参考图带编号，模板原有示例图案绝不印入新稿。结合材质、备注、标注及上一版，判断能否拆成互不重叠的矩形印刷分区。适合近纯色可分离底色或有明确全镂空底的绘图。半透墨、复杂异形刀模、需人工核白墨、文字不清、目标不确定或无法匹配模板时返回 {"manual":"具体需要人员处理的内容"}。模板为空时允许做同比例审稿，指出机型待核。每个分区包含 source(原图编号从0开始)、quad(原图四角左上、左下、右下、右上共8个0至1000整数)、box(模板内的左上右下四个0至1000整数)、background(该区实色印刷底色RGB；镂空时只可用饱和品红、纯绿、亮蓝中与主体不冲突的色键，不能以黑白灰作分色底)、name(简短中文印刷区名称)、detail(此区必须保留的具体要素、文字、位置及要改动的局部)。返回 {"panels":[...],"notes":"套版或遮挡说明","ratio":0.5}。ratio为完整校正后印刷画面宽/高。最多四区。每区一次建稿。另为每区给出 elements 数组：列出文字、挂件、烟花等周围有空隙且可独立编辑的图案，每一项 name 和 box。box 是本区校正后局部画面的千分比坐标，保留完整边缘及抗锯齿。与主体相连的部分由主体层保留。"""
+PLAN = """你是印前设计师。识别该款所有印刷区域和模板位置。参考图带编号，订单实拍是图案的唯一来源。标准材质模板是供画师参考画布规格和分层的示例；示例花色与实拍不同是预期的。实拍只显示一只常规满版壳背且工艺未要求镂空时，可取壳背四角做一个满版印刷区，box 为 [0,0,1000,1000]。首稿无上一版属于正常情况。模板原有示例图案绝不印入新稿。结合材质、备注、标注及上一版，判断能否拆成互不重叠的矩形印刷分区。适合近纯色可分离底色或有明确全镂空底的绘图。半透墨、复杂异形刀模、需人工核白墨、文字不清、目标不确定或无法匹配模板时返回 {"manual":"具体需要人员处理的内容"}。模板为空时允许做同比例审稿，指出机型待核。每个分区包含 source(原图编号从0开始)、quad(必须是8个整数的扁平列表 [左上x,左上y,左下x,左下y,右下x,右下y,右上x,右上y]，逐点定位倾斜的壳背，不得填写四值矩形)、box(模板内的左上右下四个0至1000整数)、background(该区实色印刷底色RGB；镂空时只可用饱和品红、纯绿、亮蓝中与主体不冲突的色键，不能以黑白灰作分色底)、name(简短中文印刷区名称)、detail(此区必须保留的具体要素、文字、位置及要改动的局部)。返回 {"panels":[...],"notes":"套版或遮挡说明","ratio":0.5}。ratio为完整校正后印刷画面宽/高。最多四区。每区一次建稿。另为每区给出 elements 数组：列出文字、挂件、烟花等周围有空隙且可独立编辑的图案，每一项 name 和 box。box 是本区校正后局部画面的千分比坐标，保留完整边缘及抗锯齿。与主体相连的部分由主体层保留。"""
 REVIEW = """进行独立彩绘审稿。逐项比对原照、用户标注、模板、反馈、上一版、校正分区参考及新版 Photoshop 重开效果图。确认数量、方向、图形、字形、边沿、孔位、镂空和可见色；检查模板示例、手机硬件、相机、手指和反光残留，检查返修范围与保持项。对照中明显有错、无法判别或没有覆盖所有可见区域即返回 {"pass":false,"summary":"具体应修项"}，通过机器初审才返回 {"pass":true,"summary":"按本款描述核对结果和仍需管理员确认的细节"}。"""
 
 
@@ -284,7 +284,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, models
     labeled += [(f"订单标注 {i}",raster(p)) for i,p in enumerate(attachments)]
     template_img = raster(template) if template else None
     if template_img:
-        labeled.append(("当前订单工厂模板",template_img))
+        brief["templateCanvas"] = list(template_img.size)
+        if brief.get("customTemplate"):
+            labeled.append(("客户指定模板，仅参考尺寸和印刷分区",template_img))
     previous_effect = None
     if previous:
         previous_effect = raster(previous["previousEffectUrl"])
@@ -301,6 +303,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, models
         labeled.append(("上一版 PSD 合成预览",merged.convert("RGBA")))
     lease()
     plan = models.vision(PLAN,brief,labeled)
+    if isinstance(plan,dict) and isinstance(plan.get("panels"), list):
+        if any(not isinstance(p,dict) or not isinstance(p.get("quad"),list) or len(p["quad"])!=8 for p in plan["panels"]):
+            plan = models.vision(PLAN + " 上一次输出的 quad 数据格式错误。请重新从原照识别真实四角，每个角是独立的 x 和 y，展开为八个整数。",brief,labeled)
     (work/"plan.json").write_text(json.dumps(plan,ensure_ascii=False,indent=2))
     if not isinstance(plan,dict) or plan.get("manual"):
         raise Manual("人工核版：" + bounded_text(plan.get("manual") if isinstance(plan,dict) else "查看原图与模板"))

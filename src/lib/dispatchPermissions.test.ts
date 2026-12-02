@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canAccessDispatchView, canClaimDispatchOrders, isDispatchHallOrder } from "./dispatchPermissions";
+import { canAccessDispatchView, canClaimDispatchOrders, getHallStatus, isDispatchHallOrder } from "./dispatchPermissions";
 
 test("ordinary accounts can only open their own dispatch view", () => {
   const user = { isAdmin: false, isDesigner: false };
@@ -31,4 +31,12 @@ test("the public hall only contains orders waiting for a designer", () => {
   assert.equal(isDispatchHallOrder({ status: "in_progress" }), false);
   assert.equal(isDispatchHallOrder({ status: "delivered" }), false);
   assert.equal(isDispatchHallOrder({ status: "completed" }), false);
+});
+
+test("admins can browse other artists' work while the designer hall stays claimable", () => {
+  assert.equal(getHallStatus(true, null), "all");
+  assert.equal(getHallStatus(true, "in_progress"), "in_progress");
+  assert.equal(getHallStatus(true, "unknown"), "all");
+  assert.equal(getHallStatus(false, "completed"), "pending_assignment");
+  assert.equal(isDispatchHallOrder({ status: "completed" }, true), true);
 });

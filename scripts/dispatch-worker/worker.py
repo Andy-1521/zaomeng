@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from PIL import Image, ImageOps
+
 from artwork import Manual, Models, keychain, produce
 
 MIB = 1024 * 1024
@@ -87,10 +89,17 @@ class Site:
         return response.json()
 
     def upload(self, kind, path, ownership):
+        mime = {"effect":"image/png","comparison":"image/jpeg","psd":"image/vnd.adobe.photoshop"}[kind]
+        if kind in ("effect","comparison") and path.stat().st_size > 15*MIB:
+            with Image.open(path) as image:
+                preview = ImageOps.contain(image, (2560,2560), Image.Resampling.LANCZOS)
+                path = path.with_name(kind + "-preview.webp")
+                preview.save(path, "WEBP", quality=93, method=5)
+            mime = "image/webp"
         if path.stat().st_size > (120 if kind=="psd" else 15)*MIB:
             raise Manual("审稿文件超过网站大小限制，请精简图层或效果图后重交")
         with path.open("rb") as handle:
-            response = self.client.post(ENDPOINT, data={"kind": kind, **ownership}, files={"file": (path.name, handle, {"effect":"image/png","comparison":"image/jpeg","psd":"image/vnd.adobe.photoshop"}[kind])})
+            response = self.client.post(ENDPOINT, data={"kind": kind, **ownership}, files={"file": (path.name, handle, mime)})
         response.raise_for_status()
         return response.json()["key"]
 
@@ -146,7 +155,7 @@ def run_job(site, job, root):
                 previous[field] = site.fetch(job[field], work / field, 120*MIB)
         if job.get("revisionNote") and len(previous) != 2:
             raise Manual("返修缺少上一版效果图或分层 PSD，请补全原稿再继续")
-        brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","hollow","hollowDetails","note")}
+        brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","customTemplate","hollow","hollowDetails","note")}
         brief["revision"] = job.get("revisionNote") or ""
         checks = produce(work, sources, attachments, template, previous, brief, check_lease)
         keys = {}

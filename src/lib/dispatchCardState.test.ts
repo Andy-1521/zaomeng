@@ -14,6 +14,7 @@ test("closes the selected dispatch card when toggled again", () => {
 test("shows elapsed waiting time with minute precision", () => {
   const now = Date.parse("2026-11-27T12:00:00.000Z");
   assert.equal(formatDispatchWaitTime("2026-11-27T11:59:40.000Z", now), "刚刚发布");
+  assert.equal(formatDispatchWaitTime("2026-11-27 11:42:00", now), "已等18分");
   assert.equal(formatDispatchWaitTime("2026-11-27T11:42:00.000Z", now), "已等18分");
   assert.equal(formatDispatchWaitTime("2026-11-27T11:00:00.000Z", now), "已等1小时");
   assert.equal(formatDispatchWaitTime("2026-11-27T10:36:00.000Z", now), "已等1小时24分");

@@ -3,7 +3,7 @@ import { getDispatchGroup, parseDispatchGroup } from "@/lib/dispatchOrderGroup";
 import { NextRequest, NextResponse } from "next/server";
 import { getOrdersWithAfterSale } from "@/lib/dispatchAfterSale";
 import { getDispatchActor } from "@/lib/dispatchActor";
-import { canAccessDispatchView, isDispatchHallOrder } from "@/lib/dispatchPermissions";
+import { canAccessDispatchView, getHallStatus, isDispatchHallOrder } from "@/lib/dispatchPermissions";
 import { isAllowedDispatchAssetUrl } from "@/lib/dispatchAccess";
 import { dispatchOrderManager, normalizeDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
 import { createPreviewDispatchOrder, previewDeliverySummaries, isLocalDispatchPreviewRequest, listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
@@ -20,6 +20,19 @@ async function buyerNames(orders: {userId: string}[], admin: boolean, preview = 
     (await (await getMysqlPool()).query<RowDataPacket[]>("SELECT id, username FROM users WHERE id IN (?)", [ids]))[0];
   for (const user of users) names.set(user.id, user.username);
   return names;
+}
+
+async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
+  const links = new Map<string, { id: string; status: string }>();
+  if (adminHall && orders.length) {
+    const pool = await getMysqlPool();
+    const [jobs] = await pool.query<RowDataPacket[]>(
+      "SELECT order_id, id, status FROM dispatch_automation_jobs WHERE order_id IN (?) AND status IN ('review','failed')",
+      [orders.map(order => order.id)],
+    );
+    for (const job of jobs) links.set(job.order_id, { id: job.id, status: job.status });
+  }
+  return links;
 }
 
 function isDatabaseUnavailable(error: unknown) {
@@ -56,11 +69,13 @@ export async function GET(request: NextRequest) {
   if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) {
     return NextResponse.json({ success: false, message: "页码无效" }, { status: 400 });
   }
+  const adminHall = dispatchView === "hall" && actor.isAdmin;
+  const hallStatus = getHallStatus(adminHall, request.nextUrl.searchParams.get("status"));
   const pageSize = 100;
   const paging = { limit: pageSize + 1, offset: (page - 1) * pageSize, group };
   try {
     const orders = await dispatchOrderManager.list(dispatchView === "hall"
-      ? { status: "pending_assignment", limit: 100 }
+      ? { status: hallStatus, limit: paging.limit, offset: paging.offset }
       : dispatchView === "accepted"
         ? { designerUserId: actor.id, designerName: actor.username, ...paging }
         : { userId: actor.id, ...paging });
@@ -69,22 +84,22 @@ export async function GET(request: NextRequest) {
     const target = request.nextUrl.searchParams.get("order");
     if (target && !orders.some(order => order.id === target)) {
       const extra = await dispatchOrderManager.getById(target);
-      if (extra && (dispatchView === "hall" ? isDispatchHallOrder(extra) : dispatchView === "mine" ? extra.userId === actor.id :
+      if (extra && (dispatchView === "hall" ? isDispatchHallOrder(extra, adminHall) : dispatchView === "mine" ? extra.userId === actor.id :
         (extra.designerUserId === actor.id || (!extra.designerUserId && extra.designerName === actor.username)))) orders.push(extra);
     }
-    const [afterSale, names, histories] = await Promise.all([getOrdersWithAfterSale(orders), buyerNames(orders, actor.isAdmin), dispatchOrderManager.deliverySummaries(orders)]);
+    const [afterSale, names, histories, reviewLinks] = await Promise.all([getOrdersWithAfterSale(orders), buyerNames(orders, actor.isAdmin), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall)]);
     return NextResponse.json({ success: true, data: orders.map(order => ({
-      ...hideSourceFileKey(order), ...histories.get(order.id), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
+      ...hideSourceFileKey(order), artworkReview: reviewLinks.get(order.id), ...histories.get(order.id), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
     })), hasMore, serverTime: new Date().toISOString() });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
       const orders = dispatchView === "hall"
-        ? (await listPreviewDispatchOrders() || []).filter(isDispatchHallOrder)
+        ? (await listPreviewDispatchOrders() || []).filter(order => isDispatchHallOrder(order, adminHall))
         : dispatchView === "accepted"
           ? await listPreviewDispatchOrders(undefined, undefined, { userId: actor.id, username: actor.username }) || []
           : await listPreviewDispatchOrders(actor.id) || [];
       const [afterSale, names, histories] = await Promise.all([getOrdersWithAfterSale(orders, true), buyerNames(orders, actor.isAdmin, true), previewDeliverySummaries(orders)]);
-      const matching = orders.filter(order => dispatchView === "hall" || group === "all" || getDispatchGroup(order.status, afterSale.has(order.id), histories.get(order.id)?.revisionAwaitingReview) === group);
+      const matching = orders.filter(order => dispatchView === "hall" ? hallStatus === "all" || order.status === hallStatus : group === "all" || getDispatchGroup(order.status, afterSale.has(order.id), histories.get(order.id)?.revisionAwaitingReview) === group);
       const batch = matching.slice(paging.offset, paging.offset + pageSize);
       const linked = orders.find(order => order.id === request.nextUrl.searchParams.get("order"));
       if (linked && !batch.includes(linked)) batch.push(linked);

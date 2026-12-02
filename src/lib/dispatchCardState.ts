@@ -13,8 +13,13 @@ export function getDispatchStatusLabel(status: string) {
   return dispatchStatusLabels[status] || "处理中";
 }
 
+export function dispatchTimestamp(value: string) {
+  const sqlUtc = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?$/.test(value);
+  return Date.parse(sqlUtc ? value.replace(" ", "T") + "Z" : value);
+}
+
 export function formatDispatchWaitTime(createdAt: string, now = Date.now()) {
-  const created = Date.parse(createdAt);
+  const created = dispatchTimestamp(createdAt);
   if (!Number.isFinite(created)) return "刚刚发布";
 
   const elapsedMs = Math.max(0, now - created);
