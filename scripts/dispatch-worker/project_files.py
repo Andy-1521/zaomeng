@@ -41,13 +41,33 @@ def owned_folder(parent, name, owner):
     raise ValueError("款式目录已被其他工程占用")
 
 
+def existing_layout(visuals, record):
+    number = record.get("orderNumber")
+    if not number:
+        return None, None
+    for index in (visuals/"outputs").glob("造梦接单_*/*/订单记录.json"):
+        if index.is_symlink() or index.parent.is_symlink():
+            continue
+        try:
+            data = json.loads(index.read_text())
+        except (PermissionError, ValueError):
+            continue
+        if data.get("订单号") == number:
+            delivery = Path(data.get("交付目录") or ".")
+            if delivery.parent == visuals/"手机壳交付" and delivery.is_dir() and not delivery.is_symlink():
+                return index.parent, delivery
+            return index.parent, None
+    return None, None
+
+
 def archive_version(project, work, record):
     visuals = project / "视觉设计"
     name = style_name(record["title"])
     style = style_name(name + "_" + record["material"])
     owner = record["owner"]
     date = datetime.date.fromisoformat(record["date"]).strftime("%Y%m%d")
-    folder = owned_folder(visuals/"outputs"/("造梦接单_"+date), name, owner)
+    existing, _ = existing_layout(visuals,record)
+    folder = existing or owned_folder(visuals/"outputs"/("造梦接单_"+date), name, owner)
     version = folder / ("审稿_"+work.name)
     if version.exists():
         return version
@@ -77,7 +97,8 @@ def archive_version(project, work, record):
 def publish_approved(project, work, record, delivery):
     version = archive_version(project,work,record)
     style = style_name(style_name(record["title"])+"_"+record["material"])
-    folder = owned_folder(project/"视觉设计"/"手机壳交付",style,record["owner"])
+    _, existing = existing_layout(project/"视觉设计",record)
+    folder = existing or owned_folder(project/"视觉设计"/"手机壳交付",style,record["owner"])
     marker = folder/".交付版本"
     if marker.exists() and int(marker.read_text()) >= delivery:
         return
@@ -88,7 +109,13 @@ def publish_approved(project, work, record, delivery):
         for name in (style+"_审稿分层.psd","效果预览.png","透明印刷图.png","白墨参考_白印黑空.png","镂空蒙版_白色露壳.png"):
             (temp/name).unlink(missing_ok=True)
             if (version/name).is_file():
-                shutil.copyfile(version/name,temp/name)
+                target = name
+                if existing and name.endswith(".psd"):
+                    prior = list(folder.glob("*.psd"))
+                    if len(prior) == 1:
+                        target = prior[0].name
+                (temp/target).unlink(missing_ok=True)
+                shutil.copyfile(version/name,temp/target)
         (temp/".交付版本").unlink(missing_ok=True)
         (temp/".交付版本").write_text(str(delivery))
         # macOS atomic directory exchange. A failed exchange leaves the previous set intact.

@@ -238,7 +238,7 @@ def run_job(site, job, root):
         if os.environ.get("DISPATCH_CODEX_PROJECT"):
             project_path = str(Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve())
             origin = site.origin.geturl()
-            record = dict(job=job["jobId"], owner=origin+"/"+str(order["id"]), site=origin,
+            record = dict(job=job["jobId"], orderNumber=order.get("orderNumber"), owner=origin+"/"+str(order["id"]), site=origin,
                           project=project_path, title=order["title"], material=order.get("customMaterial") or order["material"],
                           hollow=order.get("hollow"), date=str(order["createdAt"])[:10],
                           effectKey=keys["effectKey"], psdKey=keys["psdKey"])
