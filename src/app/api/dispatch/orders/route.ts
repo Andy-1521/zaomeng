@@ -23,11 +23,14 @@ async function buyerNames(orders: {userId: string}[], admin: boolean, preview = 
 }
 
 async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
-  const links = new Map<string, { id: string; status: string; isRevision: boolean; round: number | null }>();
+  const links = new Map<string, { id: string; status: string; isRevision: boolean; round: number | null; connectionWarning: string | null }>();
   if (adminHall && orders.length) {
     const pool = await getMysqlPool();
     const [jobs] = await pool.query<RowDataPacket[]>(
-      `SELECT order_id, id, status, revision_round,
+      `SELECT order_id, id, status, revision_round, production_mode,
+        CASE WHEN status='processing' AND production_mode='automation' THEN
+          CASE WHEN updated_at <= UTC_TIMESTAMP(3) - INTERVAL 90 SECOND THEN '画师联系中断'
+               WHEN worker_stage='reconnecting' THEN 'Codex 正在重连' END END AS connection_warning,
         (COALESCE(revision_round, 0) > 0 OR COALESCE(revision_note, '') <> '' OR COALESCE(JSON_LENGTH(revision_attachments),0) > 0 OR EXISTS
          (SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id = j.id)) AS is_revision
        FROM dispatch_automation_jobs j WHERE order_id IN (?) AND status IN ('review','failed','queued','processing','approved')`,
@@ -35,8 +38,8 @@ async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
     );
     for (const job of jobs) {
       const isRevision = Number(job.is_revision) === 1;
-      if (isRevision || job.status === "review" || job.status === "failed" || job.status === "approved")
-        links.set(job.order_id, { id: job.id, status: job.status, isRevision, round: job.revision_round ?? null });
+      if (job.production_mode === "automation" || isRevision || job.status === "review" || job.status === "failed" || job.status === "approved")
+        links.set(job.order_id, { id: job.id, status: job.status, isRevision, round: job.revision_round ?? null, connectionWarning: job.connection_warning ?? null });
     }
   }
   return links;

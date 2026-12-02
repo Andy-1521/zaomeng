@@ -1,4 +1,5 @@
 import { boolean, datetime, index, int, json, mysqlTable, primaryKey, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import type { WorkerStage } from "@/lib/dispatchWorkerStage";
 import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 
 export type ReviewScreenshot = { name: string; size: number; key: string };
@@ -13,6 +14,7 @@ export const automationSettings = mysqlTable("dispatch_automation_settings", {
   capacity: int("capacity").default(1).notNull(),
   urgent9: boolean("urgent_9h").default(false).notNull(),
   urgent3: boolean("urgent_3h").default(false).notNull(),
+  lastPollAt: datetime("worker_poll_at", {mode: "string", fsp: 3}),
   updatedBy: varchar("updated_by", { length: 36 }),
   updatedAt: datetime("updated_at", { mode: "string", fsp: 3 }),
 });
@@ -28,6 +30,8 @@ export const automationJobs = mysqlTable("dispatch_automation_jobs", {
   leaseRound: int("lease_round").notNull(),
   lease: varchar("lease", { length: 36 }),
   leaseExpiresAt: datetime("lease_expires_at", { mode: "string", fsp: 3 }),
+  workerStage: varchar("worker_stage", {length: 20}).$type<WorkerStage>(),
+  workerProgressAt: datetime("worker_progress_at", {mode: "string", fsp: 3}),
   revisionNote: text("revision_note").notNull(),
   revisionAttachments: json("revision_attachments").$type<(DispatchRevisionAttachment | ReviewScreenshot)[]>(),
   error: text("error"),

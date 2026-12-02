@@ -24,7 +24,7 @@ async function createFixtures(context, page, account = reviewer) {
     { jobId: 'a', orderId: 'order-a', orderNumber: 'K2801', title: '足球小新手机壳', status: 'review' },
     { jobId: 'b', orderId: 'order-b', orderNumber: 'K2802', title: '银色彩绘', status: 'intervention', reason: '图层文件读取失败' },
   ].map(row => ({
-    drafts: [], currentDraftVersion:null, round:0, version: 1, sourceImageUrl: '/fixture/source.jpg', comparisonUrl: '/fixture/comparison.jpg',
+    artist:{name:'山雀',avatar:'/images/avatar.png'}, drafts: [], currentDraftVersion:null, round:0, version: 1, sourceImageUrl: '/fixture/source.jpg', comparisonUrl: '/fixture/comparison.jpg',
     sourceDownloads:[{url:'/assets/phone-case-demo.jpg',name:'原照.jpg'}], effectDownload:{url:'/assets/phone-case-demo.jpg',name:'效果图.jpg'}, material: '透明壳', reviewHistory: [],
     orderStatus:'delivered', deliveryHours:24, customMaterial:null, notes: '保留漫画分格和底部英文字样。', deadline: new Date(Date.now() + 3600000).toISOString(),
     effectUrl: row.status === 'review' ? '/fixture/effect.jpg' : null,
@@ -238,9 +238,8 @@ try {
     await ticket.getByRole('button', { name: '提交工单并重新制作' }).click();
     const versions = panel.getByRole('list', {name:'审稿时间线'});
     const history = versions.getByRole('listitem').filter({hasText:'退回修改'});
-    const disclosure = panel.locator('summary').filter({hasText:'稿件记录'});
-    await expect(versions).toBeHidden();
-    await disclosure.click();
+    const disclosure = panel.locator('summary').filter({hasText:'审核记录'});
+    await expect(versions).toBeVisible();
     await expect(history.getByText('恢复足球轮廓')).toBeVisible();
     await expect(history.getByRole('img', { name: /标注.webp/ })).toHaveCount(1);
     assert.deepEqual(sent.at(-1), { action:'revise', jobId:'a', version:2, note:'恢复足球轮廓', files:['phone-case-demo-标注.webp'] });
@@ -248,17 +247,30 @@ try {
     await expect(panel).toHaveCount(0);
     await expect(page.getByRole('button',{name:'第 1 次修改 · 等待返修',exact:true})).toBeVisible();
     item.status = 'processing';
+    const now = new Date().toISOString();
+    item.worker = {stage:'model',progressAt:now,contactAt:now,stale:false,quiet:false};
     await page.reload();
     await page.getByRole('button',{name:'第 1 次修改 · 正在返修',exact:true}).click();
+    await expect(panel.getByText('正在等待 2K 生图服务返回')).toBeVisible();
+    await page.route('**/api/admin/dispatch-reviews?job=a', route => route.abort('internetdisconnected'), {times:1});
+    await expect(panel.getByRole('alert')).toContainText('暂时无法连接网站', {timeout:10000});
+    item.worker.stage = 'reconnecting';
+    await expect(panel.getByText('Codex 连接中断，正在重连')).toBeVisible({timeout:10000});
+    await panel.getByRole('region',{name:'审稿与返修'}).screenshot({path:output + '/reconnecting-' + width + '.png'});
+    item.worker.stale = true;
+    await expect(panel.getByText('画师联系中断 · 等待重新连接')).toBeVisible({timeout:10000});
+    delete item.worker;
     Object.assign(item, { status: 'intervention', reason: '返修生成出错' });
     await page.keyboard.press('Escape');
     await page.reload();
     await page.getByRole('button',{name:'第 1 次修改 · 返修异常',exact:true}).click();
     await expect(panel.getByText('返修异常',{exact:true})).toBeVisible();
-    const feedback = panel.getByRole('region',{name:'内部制作反馈'});
+    const feedback = panel.getByRole('region',{name:'审稿与返修'});
     await expect(feedback.getByText('制作中断 · 待审核员处理')).toBeVisible();
-    await expect(feedback.getByText('恢复足球轮廓')).toBeVisible();
-    await expect(feedback.getByText('返修生成出错')).toBeVisible();
+    await disclosure.click();
+    await expect(history.getByText('恢复足球轮廓')).toBeVisible();
+    await disclosure.click();
+    await expect(feedback.locator('[aria-label=画师状态]').getByText('返修生成出错')).toBeVisible();
     await expect(panel.getByText('上次留存效果图 · 初稿')).toBeVisible();
     Object.assign(item, { status: 'review', version: 5, effectUrl: '/fixture/revised.jpg', psdUrl: '/fixture/revised.psd' });
     addDraft(item,'worker');
@@ -269,6 +281,7 @@ try {
     await disclosure.click();
     await expect(versions.getByRole('listitem')).toHaveCount(3);
     const first = versions.getByRole('listitem').filter({has:page.getByText('初稿',{exact:true})});
+    await expect(first.getByText('山雀 · 返稿')).toBeVisible();
     await first.getByRole('button',{name:'查看大图'}).click();
     const initialPreview = page.getByRole('dialog',{name:'初稿效果图预览'});
     await expect(initialPreview.getByRole('img')).toHaveAttribute('src','/fixture/effect.jpg');
@@ -309,10 +322,10 @@ try {
 
     const intervene = page.getByRole('button', { name:'处理制作异常', exact:true });
     await intervene.click();
-    await expect(panel.getByRole('region',{name:'内部制作反馈'}).getByText('图层文件读取失败')).toBeVisible();
-    await panel.getByRole('region',{name:'内部制作反馈'}).getByRole('button',{name:'回复并补充要求'}).click();
+    await expect(panel.locator('[aria-label=画师状态]').getByText('图层文件读取失败')).toBeVisible();
+    await panel.getByRole('region',{name:'审稿与返修'}).getByRole('button',{name:'回复并补充要求'}).click();
     await expect(panel.getByRole('form', { name: '退回修改工单' })).toBeVisible();
-    const inline = panel.getByRole('region',{name:'内部制作反馈'});
+    const inline = panel.getByRole('region',{name:'审稿与返修'});
     await expect(inline.getByRole('button',{name:'按原要求重试'})).toBeDisabled();
     await expect(inline.getByRole('button',{name:'发送并重新制作'})).toBeDisabled();
     await inline.getByLabel('修改要求').fill('请按 2K 重新输出。');
@@ -345,7 +358,7 @@ try {
     await inline.getByRole('button',{name:'回复并补充要求'}).click();
     await inline.getByLabel('修改要求').fill('保持分层，重新输出 2K。');
     await inline.getByRole('button',{name:'发送并重新制作'}).click();
-    await expect(inline.getByText('等待AI 画师接手')).toBeVisible();
+    await expect(inline.getByText('等待画师接手')).toBeVisible();
     assert.equal(sent.at(-1).action,'revise');
     assert.equal(sent.at(-1).note,'保持分层，重新输出 2K。');
     await page.goto(new URL('/dispatch?view=hall&panel=reviews&job=expired', origin).href);

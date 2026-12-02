@@ -55,6 +55,12 @@ export async function initializeDispatchTicketRecords() {
   await ensureIndex(table, 'dispatch_ticket_number', 'CREATE UNIQUE INDEX dispatch_ticket_number ON dispatch_revision_messages(order_id,ticket_no)');
 }
 
+export async function initializeWorkerProgress() {
+  await ensureColumn('dispatch_automation_settings', 'worker_poll_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN worker_poll_at DATETIME(3) NULL');
+  await ensureColumn('dispatch_automation_jobs', 'worker_stage', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN worker_stage VARCHAR(20) NULL');
+  await ensureColumn('dispatch_automation_jobs', 'worker_progress_at', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN worker_progress_at DATETIME(3) NULL');
+}
+
 export async function initializeArtworkFailureHistory() {
   const db = await getDb();
   await db.execute(sql`
@@ -434,6 +440,7 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await initializeWorkerProgress();
   await initializeArtworkDraftArchive();
   await initializeArtworkFailureHistory();
   await db.execute(sql`

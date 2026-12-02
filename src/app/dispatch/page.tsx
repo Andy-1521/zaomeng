@@ -95,7 +95,7 @@ type DeliveryFile = { name: string; status: "uploading" | "ready" | "error"; val
 type DeliveryDraft = Partial<Record<DeliveryKind, DeliveryFile>>;
 
 type DispatchOrder = {
-  artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; isRevision?: boolean; round?: number | null };
+  artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; connectionWarning?: string | null; isRevision?: boolean; round?: number | null };
   revisionInProgress?: boolean;
   manualRevision?: "queued" | "failed" | "review";
   hasAfterSale?: boolean;
@@ -167,10 +167,10 @@ function DeliveryTimeBadge({ hours }: { hours: number }) {
 }
 
 function HallReviewButton({job, open}: {job: NonNullable<DispatchOrder["artworkReview"]>; open: (id: string) => void}) {
-  const labels = { approved: "查看审稿记录", review: "去审稿", failed: job.isRevision ? "返修异常" : "处理制作异常", queued: "等待返修", processing: "正在返修" };
+  const labels = { approved: "查看审稿记录", review: "去审稿", failed: job.isRevision ? "返修异常" : "处理制作异常", queued: job.isRevision ? "等待返修" : "等待制作", processing: job.isRevision ? "正在返修" : "查看制作进度" };
   return <button type="button" aria-haspopup="dialog" onClick={() => open(job.id)}
     className="rounded-full border border-amber-300/25 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-400/20">
-    {job.round != null && job.round > 0 && job.status !== "approved" ? `第 ${job.round} 次修改 · ` : ""}{labels[job.status]}
+    {job.round != null && job.round > 0 && job.status !== "approved" ? `第 ${job.round} 次修改 · ` : ""}{job.connectionWarning || labels[job.status]}
   </button>;
 }
 

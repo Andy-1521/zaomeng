@@ -11,6 +11,7 @@ import socket
 import subprocess
 import ssl
 import tempfile
+import time
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -84,7 +85,8 @@ class Site:
         self.client = httpx.Client(base_url=origin, headers={"Authorization": "Bearer " + token}, trust_env=False, timeout=120)
 
     def action(self, action, **values):
-        response = self.client.post(ENDPOINT, json={"action": action, **values})
+        response = self.client.post(ENDPOINT, json={"action": action, **values},
+                                    timeout=8 if action == "renew" else self.client.timeout)
         response.raise_for_status()
         return response.json()
 
@@ -107,12 +109,38 @@ class Site:
         return download(url, path, self.origin, self.hosts, limit)
 
 
+def failure_reason(exc, stage):
+    service = {"download":"订单素材下载", "model":"2K 生图服务", "upload":"审稿文件上传"}.get(stage, "制作服务")
+    if isinstance(exc, Manual):
+        return str(exc)[:350]
+    if isinstance(exc, httpx.RequestError) and getattr(exc, "_request", None) is not None and exc.request.url.path == ENDPOINT:
+        service = "画师与网站通信"
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return service + "超时，请核对网络并重试"
+    if isinstance(exc, (httpx.TransportError, ConnectionError, socket.gaierror)):
+        return service + "网络连接中断，请核对网络并重试"
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "本机程序执行超时，请核对制作日志后重试"
+    return "制作步骤异常（" + type(exc).__name__ + "），请检查本机工作目录或重新排队"
+
+
 def run_job(site, job, root):
     ownership = {"jobId": job["jobId"], "lease": job["lease"]}
     label = hashlib.sha256(str(job["jobId"]).encode()).hexdigest()[:16]
     work = Path(tempfile.mkdtemp(prefix=label + "-", dir=root))
     done = threading.Event()
     lost = threading.Event()
+
+    stage = None
+    pending = None
+    # Only the job thread writes stage updates. Background renewals carry no progress.
+    def progress(value):
+        nonlocal stage, pending
+        stage = pending = value
+        try:
+            renew()
+        except httpx.TransportError:
+            pass
 
     def heartbeat():
         while not done.wait(35):
@@ -125,10 +153,22 @@ def run_job(site, job, root):
             except httpx.TransportError:
                 continue
 
-    def check_lease():
+    def renew():
+        nonlocal pending
         if lost.is_set():
             raise Manual("制作租约已失效，请检查网站任务状态")
-        site.action("renew", **ownership)
+        site.action("renew", **ownership, **({"stage": pending} if pending else {}))
+        pending = None
+
+    def check_lease():
+        for attempt in range(3):
+            try:
+                renew()
+                return
+            except httpx.TransportError:
+                if attempt == 2:
+                    raise
+                time.sleep(2 ** attempt)
 
     threading.Thread(target=heartbeat, daemon=True).start()
     try:
@@ -136,6 +176,7 @@ def run_job(site, job, root):
         if order.get("deliveryHours") not in (3,9,24):
             raise Manual("订单交期超出网站支持的 3、9、24 小时选项，请检查接单范围")
         check_lease()
+        progress("download")
         urls = list(dict.fromkeys(order.get("sourceImageUrls") or [order.get("sourceImageUrl")]))
         if not urls or not all(isinstance(u, str) and u for u in urls) or len(urls) > 10:
             raise Manual("请核对原图数量和链接，最多支持 10 张同款原图")
@@ -158,10 +199,14 @@ def run_job(site, job, root):
             raise Manual("返修缺少上一版效果图或分层 PSD，请补全原稿再继续")
         brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","customTemplate","hollow","hollowDetails","note")}
         brief["revision"] = job.get("revisionNote") or ""
+        progress("prepare")
+        options = {}
         make_art = produce
         if os.environ.get("DISPATCH_CODEX_PROJECT"):
             from project_artist import produce as make_art
-        checks = make_art(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images)
+            options["progress"] = progress
+        checks = make_art(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images, **options)
+        progress("upload")
         keys = {}
         for kind, name in (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg")):
             check_lease()
@@ -169,14 +214,22 @@ def run_job(site, job, root):
         site.action("submit", **ownership, **keys, checks=checks)
         print(f"{label} 已提交审稿", flush=True)
     except Exception as exc:
-        reason = str(exc)[:350] if isinstance(exc, Manual) else "制作步骤异常（" + type(exc).__name__ + "），请检查本机工作目录或重新排队"
+        reason = failure_reason(exc, stage)
         (work / "status.txt").write_text(reason)
         print(f"{label} {reason} {work.name}", flush=True)
         if not lost.is_set():
-            try:
-                site.action("fail", **ownership, reason=reason)
-            except (httpx.HTTPError, ValueError):
+            for attempt in range(3):
+                try:
+                    site.action("fail", **ownership, reason=reason)
+                    break
+                except httpx.TransportError:
+                    if attempt < 2:
+                        time.sleep(5)
+                        continue
+                except (httpx.HTTPError, ValueError):
+                    pass
                 print(f"{label} 无法写回失败状态，请核对网络及租约", flush=True)
+                break
     finally:
         done.set()
 

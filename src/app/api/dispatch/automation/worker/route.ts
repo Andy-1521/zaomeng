@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { workerStages } from "@/lib/dispatchWorkerStage";
 import { z } from "zod";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
 import { caseTemplates, standardMaterialTemplate } from "@/lib/dispatchTemplates";
@@ -10,7 +11,7 @@ export const runtime = "nodejs";
 const identity = z.object({ jobId: z.uuid(), lease: z.string().min(16).max(256) });
 const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("claim") }),
-  identity.extend({ action: z.literal("renew") }),
+  identity.extend({ action: z.literal("renew"), stage: z.enum(workerStages).optional() }),
   identity.extend({ action: z.literal("fail"), reason: z.string().trim().min(1).max(2000) }),
   identity.extend({ action: z.literal("submit"), effectKey: z.string(), psdKey: z.string(),
     comparisonKey: z.string().nullish(), checks: z.record(z.string(), z.unknown()).optional() }),
@@ -49,7 +50,7 @@ export async function POST(request: NextRequest) {
         revisionNote: job.revisionNote, revisionAttachments: attachments,
         templateUrl, previousEffectUrl, previousPsdUrl } });
     }
-    if (input.action === "renew") await dispatchAutomation.renew(input.jobId, input.lease);
+    if (input.action === "renew") await dispatchAutomation.renew(input.jobId, input.lease, input.stage);
     if (input.action === "fail") await dispatchAutomation.fail(input.jobId, input.lease, input.reason);
     if (input.action === "submit") {
       const assets = { effect: input.effectKey, psd: input.psdKey, comparison: input.comparisonKey };

@@ -1,3 +1,4 @@
+import type { WorkerStage } from "@/lib/dispatchWorkerStage";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { caseTemplates } from "@/lib/dispatchTemplates";
@@ -93,6 +94,17 @@ class DispatchAutomation {
     return settings;
   }
 
+  async queueContact() {
+    const db = await getDb();
+    const [policy] = await db.select({lastPoll:automationSettings.lastPollAt, ...settingFields,
+      hour:sql<number>`HOUR(UTC_TIMESTAMP() + INTERVAL 8 HOUR)`}).from(automationSettings).where(eq(automationSettings.id,1));
+    const [active] = await db.select({contact:jobs.updatedAt})
+      .from(jobs).where(and(eq(jobs.status,"processing"),eq(jobs.mode,"automation"))).orderBy(desc(jobs.updatedAt)).limit(1);
+    const contactAt = [deliveryIsoTime(policy?.lastPoll ?? null), deliveryIsoTime(active?.contact ?? null)].filter(Boolean).sort().at(-1) ?? null;
+    return {contactAt, paused: !policy?.enabled, onShift: !!policy && inDispatchClaimHours(policy.startHour, policy.endHour, Number(policy.hour)),
+      stale: !!contactAt && Date.now() - Date.parse(contactAt) >= 90000};
+  }
+
   async saveSettings(settings: DispatchClaimSettings, reviewerId: string) {
     const { enabled, startHour, endHour, capacity, urgent9, urgent3 } = settings;
     if (!reviewerId) throw new DispatchAutomationError(403, "缺少管理员身份");
@@ -129,6 +141,7 @@ class DispatchAutomation {
       const [policy] = await tx.select({ ...settingFields, hour: sql<number>`HOUR(UTC_TIMESTAMP() + INTERVAL 8 HOUR)` })
         .from(automationSettings).where(eq(automationSettings.id, 1)).for("update");
       if (!policy) throw new DispatchAutomationError(503, "接单设置尚未初始化");
+      await tx.update(automationSettings).set({lastPollAt:now}).where(eq(automationSettings.id,1));
       if (!policy.enabled || !inDispatchClaimHours(policy.startHour, policy.endHour, Number(policy.hour))) return null;
       const [artist] = await tx.select({ name: users.username }).from(users)
         .where(and(eq(users.id, designerId), eq(users.isActive, true), eq(users.isDesigner, true))).limit(1);
@@ -160,7 +173,7 @@ class DispatchAutomation {
         if (!eligible) return null;
         job = { ...eligible, leaseRound: eligible.status === "processing" ? eligible.leaseRound + 1 : 1, status: "processing", attempt: eligible.attempt + 1, version: eligible.version + 1 };
         await tx.update(jobs).set({ status: job.status, lease, leaseExpiresAt: leaseExpiry,
-          attempt: job.attempt, leaseRound: job.leaseRound, version: job.version, updatedAt: now }).where(eq(jobs.id, job.id));
+          workerStage: null, workerProgressAt: null, attempt: job.attempt, leaseRound: job.leaseRound, version: job.version, updatedAt: now }).where(eq(jobs.id, job.id));
       } else {
         const designerName = getDispatchDesignerName(artist.name);
         const id = randomUUID();
@@ -176,9 +189,10 @@ class DispatchAutomation {
     }, { isolationLevel: "read committed" });
   }
 
-  async renew(jobId: string, lease: string) {
+  async renew(jobId: string, lease: string, stage?: WorkerStage) {
     const db = await getDb();
-    const [result] = await db.update(jobs).set({ leaseExpiresAt: leaseExpiry, updatedAt: now }).where(activeLease(jobId, lease));
+    const [result] = await db.update(jobs).set({ leaseExpiresAt: leaseExpiry, updatedAt: now,
+      ...(stage ? {workerStage: stage, workerProgressAt: now} : {}) }).where(activeLease(jobId, lease));
     if (!result.affectedRows) throw conflict();
     return { status: "processing" as const };
   }
@@ -211,15 +225,18 @@ class DispatchAutomation {
   private async rows(jobId?: string) {
     const db = await getDb();
     await this.expireUnresponsiveJobs();
-    const rows = await db.select({ job: jobs, order: orders, createdEpoch: sql<number>`UNIX_TIMESTAMP(${orders.createdAt})` }).from(jobs).innerJoin(orders, eq(orders.id, jobs.orderId))
+    const rows = await db.select({ job: jobs, order: orders, artistName: users.username, artistAvatar: users.avatar, createdEpoch: sql<number>`UNIX_TIMESTAMP(${orders.createdAt})` }).from(jobs).innerJoin(orders, eq(orders.id, jobs.orderId))
+      .leftJoin(users,eq(users.id,orders.designerUserId))
       .where(jobId ? eq(jobs.id, jobId) : undefined)
       .orderBy(asc(sql`${jobs.status} = 'approved'`), desc(jobs.updatedAt), desc(jobs.id)).limit(jobId ? 1 : 500);
-    return rows.map(({ job, order, createdEpoch }) => ({
+    return rows.map(({ job, order, artistName, artistAvatar, createdEpoch }) => ({
+      artistName: artistName || order.designerName || "画师", artistAvatar,
       jobId: job.id, orderId: order.id, orderStatus: order.status, orderNumber: order.orderNumber, title: order.title, material: order.material,
       customMaterial: order.customMaterial, materialTemplate: order.materialTemplate, sourceImageUrl: order.sourceImageUrl,
       sourceImageUrls: order.sourceImageUrls ?? [order.sourceImageUrl], note: order.note, hollow: order.hollow,
       hollowDetails: order.hollowDetails, hollowAttachments: order.hollowAttachments, noteAttachments: order.noteAttachments,
       status: job.status, mode: job.mode, round: job.round, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote, revisionAttachments: job.revisionAttachments ?? [],
+      workerStage: job.workerStage, workerProgressAt: deliveryIsoTime(job.workerProgressAt),
       error: job.error, checks: job.checks, effectKey: job.effectKey, psdKey: job.psdKey, comparisonKey: job.comparisonKey,
       deadline: new Date((Number(createdEpoch) + order.deliveryHours * 3600) * 1000).toISOString(),
       updatedAt: deliveryIsoTime(job.updatedAt)!, createdAt: new Date(Number(createdEpoch) * 1000).toISOString(), deliveryHours: order.deliveryHours,

@@ -9,6 +9,7 @@ import DispatchReviewPsdPreview from './DispatchReviewPsdPreview';
 import { ArtworkRevisionComposer, type ArtworkRevisionEntry } from './ArtworkRevisionTicket';
 import { DispatchThumbnails } from './DispatchImageField';
 import { dispatchDraftLabel } from '@/lib/dispatchDraftLabel';
+import { workerStageLabel, type WorkerStage } from "@/lib/dispatchWorkerStage";
 import styles from './AdminArtworkReviews.module.css';
 
 const endpoint = '/api/admin/dispatch-reviews';
@@ -32,6 +33,9 @@ type ArtworkReview = ReviewFiles & {
   sourceImageUrl: string; sourceImageUrls?: string[]; material: string;
   round: number | null; currentDraftVersion: number | null; drafts: Draft[];
   notes?: string | null; deadline?: string | null; revisionNote?: string | null;
+  artist?: {name:string; avatar:string|null};
+  queue?: {contactAt:string|null; paused:boolean; onShift:boolean; stale:boolean}|null;
+  worker?: {stage:WorkerStage|null; progressAt:string|null; contactAt:string; stale:boolean; quiet:boolean}|null;
   mode?: 'automation' | 'manual'; updatedAt?: string;
   failureHistory?: {version:number; round:number|null; reason:string; failedAt:string|null; action:'retry'|'revise'|'replace'; handledAt:string|null}[];
   workHistory?: ArtworkRevisionEntry[]; reviewHistory?: ArtworkRevisionEntry[]; reason?: string | null; status: keyof typeof statusLabel;
@@ -106,51 +110,56 @@ const reviewDate = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
 });
 
-const sourcesByType = {worker:'AI 画师返稿', artist:'画师返稿', replacement:'人工替换文件', legacy:'历史存档'};
-
-function ProductionFeedback({item, draft, onPreview, children}: {
-  item:ArtworkReview; draft?:Draft; children?:ReactNode; onPreview:(url:string,name:string)=>void;
-}) {
-  const request = [...(item.reviewHistory ?? []), ...(item.workHistory ?? [])].sort((a,b)=>b.version-a.version)[0];
-  const who = item.mode === 'manual' ? '画师' : 'AI 画师';
-  const stopped = item.status === 'intervention';
-  const current = item.status === 'review' || item.status === 'delivered';
-  const actor = stopped ? '制作端检测' : item.status === 'queued' ? '制作队列' :
-    current && draft ? sourcesByType[draft.source] : who;
-  const outcome = {
-    intervention:'制作中断 · 待审核员处理', queued:`等待${who}接手`,
-    processing:`${who}制作中`, review:'已返稿 · 待审核员核对', delivered:'审核通过 · 已交付',
-  }[item.status];
-  const check = current && draft?.checks?.visualReview;
-  const flagged = current && (draft?.checks?.visualPassed === false || draft?.checks?.requiresVisualAttention === true);
-  const summary = typeof check === 'string' ? check : check && typeof check === 'object' && 'summary' in check && typeof check.summary === 'string' ? check.summary : '';
-  return <section className={styles.feedback} aria-label="内部制作反馈">
-    <div className={styles.feedbackHead}><h3>内部制作反馈</h3><strong data-state={item.status}>{outcome}</strong></div>
-    {(request || item.revisionNote) && <div className={styles.feedbackRow}><span>审核员要求</span><div>
-      {request && <small>{request.reviewerName} · {reviewDate.format(new Date(request.createdAt))}</small>}
-      <p>{request ? request.note || '见标注图' : item.revisionNote}</p>
-      {!!request?.attachments.length && <DispatchThumbnails files={request.attachments} onPreview={onPreview}/>}
-    </div></div>}
-    <div className={styles.feedbackRow}><span>{actor}</span><div>
-      {item.updatedAt && <small><time dateTime={item.updatedAt}>{reviewDate.format(new Date(item.updatedAt))}</time></small>}
-      <p>{stopped ? item.reason || '制作端报告异常' : item.status === 'queued' ? '任务已进入制作队列。' :
-        item.status === 'processing' ? '已接手，等待提交效果图和 PSD。' : item.status === 'delivered' ? '该版本已通过人工审核。' :
-        draft?.source === 'replacement' ? '替换文件已就绪，请核对本轮修改要求。' : '文件已提交，请核对效果图和 PSD 图层。'}</p>
-      {stopped && <small>本轮未生成新稿。</small>}
-      {(summary || flagged) && <details className={flagged ? styles.attention : styles.checkDetails}><summary>{flagged ? '自动核对发现疑点 · 查看待核对项' : '查看本稿自动核对意见'}</summary><p>{summary || '请核对原照、效果图和 PSD 图层。'}</p></details>}
-    </div></div>
-    {children}
-  </section>;
+function ArtistAvatar({artist}: {artist:ArtworkReview['artist']}) {
+  return <img className={styles.artistAvatar} src={artist?.avatar || '/images/avatar.png'} alt="" onError={event=>{
+    if (event.currentTarget.getAttribute('src') !== '/images/avatar.png') event.currentTarget.src='/images/avatar.png';
+  }}/>;
 }
 
-function ReviewTimeline({ item, busy, onPreview }: {
+function ArtistStatus({item, disconnected}: {item:ArtworkReview; disconnected:boolean}) {
+  const {worker, queue} = item;
+  let label = {intervention:'制作中断 · 待审核员处理',queued:'等待画师接手',processing:'正在制作',review:'已返稿 · 待审核',delivered:'已交付'}[item.status];
+  let tone = item.status === 'intervention' ? 'error' : 'neutral';
+  if (queue) {
+    label = queue.paused ? '自动接单已暂停' : !queue.onShift ? '等待接单时段' : !queue.contactAt ? '等待画师首次连接'
+      : queue.stale ? '近期未收到画师联系' : '画师在线，正在排队';
+    tone = queue.paused || queue.stale ? 'waiting' : 'neutral';
+  }
+  if (worker) {
+    label = worker.stale ? '画师联系中断 · 等待重新连接' : worker.stage ? workerStageLabel[worker.stage] : '已接单，等待画师上报制作阶段';
+    tone = worker.stale ? 'error' : worker.stage === 'reconnecting' ? 'waiting' : 'active';
+  }
+  if (disconnected) { label='网站连接中断，画师状态待更新'; tone='waiting'; }
+  const contact = worker?.contactAt ?? queue?.contactAt;
+  return <div className={styles.artistStatus} aria-label="画师状态">
+    <ArtistAvatar artist={item.artist}/>
+    <div><div className={styles.statusLine}><strong>{item.artist?.name || '画师'}</strong><span data-tone={tone} aria-live="polite">{label}</span></div>
+      {contact && <small>最近联系 {reviewDate.format(new Date(contact))}
+        {worker?.progressAt && <>　最近制作进展 {reviewDate.format(new Date(worker.progressAt))}</>}</small>}
+      {worker?.stale && worker.stage && <small>上次上报 · {workerStageLabel[worker.stage]}</small>}
+      {!disconnected && worker?.quiet && !worker.stale && worker.stage !== 'reconnecting' && <small>画师仍在线，已有两分钟以上未上报新进展。</small>}
+      {item.status === 'intervention' && item.reason && <p className={styles.problem}>{item.reason}</p>}
+    </div>
+  </div>;
+}
+
+function DraftChecks({draft}: {draft:Draft}) {
+  const check = draft.checks?.visualReview;
+  const flagged = draft.checks?.visualPassed === false || draft.checks?.requiresVisualAttention === true;
+  const summary = typeof check === 'string' ? check : check && typeof check === 'object' && 'summary' in check && typeof check.summary === 'string' ? check.summary : '';
+  return summary || flagged ? <details className={flagged ? styles.attention : styles.checkDetails}>
+    <summary>{flagged ? '自动核对发现疑点 · 查看待核对项' : '查看本稿自动核对意见'}</summary><p>{summary || '请核对原照、效果图和 PSD 图层。'}</p>
+  </details> : null;
+}
+
+function ReviewTimeline({ item, busy, open, onOpen, children, onPreview }: {
   item: ArtworkReview;
-  busy: boolean; onPreview: (url: string, name: string) => void;
+  open:boolean; onOpen:(open:boolean)=>void; children?:ReactNode; busy: boolean; onPreview: (url: string, name: string) => void;
 }) {
   const drafts = item.drafts ?? [];
   const events: TimelineEvent[] = [];
   for (const draft of drafts) {
-    events.push({kind:'draft', version:draft.version, time:draft.createdAt, title:draft.label, detail:sourcesByType[draft.source], draft});
+    events.push({kind:'draft', version:draft.version, time:draft.createdAt, title:draft.label, detail:draft.source === 'replacement' ? '人工替换文件' : draft.source === 'legacy' ? '历史存档' : '返稿', draft});
     if (draft.status === 'approved') events.push({kind:'approval', version:draft.version, time:draft.decidedAt,
       title:'审核通过并交付', detail:[draft.approvedBy,draft.label].filter(Boolean).join(' · ')});
   }
@@ -171,10 +180,19 @@ function ReviewTimeline({ item, busy, onPreview }: {
   }
   // Job versions order submissions and decisions even for archived files without timestamps.
   events.sort((a,b) => a.version - b.version);
-  if (!events.length) return null;
-  return <details className={styles.versions}>
-    <summary><span>稿件记录</span><small>{events.length} 条记录</small><i aria-hidden="true" /></summary>
-    <ol aria-label="审稿时间线">{events.map(event => {
+  if (item.revisionNote && !(item.workHistory?.length || item.reviewHistory?.length)) {
+    events.unshift({kind:'request',version:0,time:null,title:'修改要求',detail:item.revisionNote});
+  }
+  return <details open={open} className={styles.versions} onToggle={event=>{
+    if (event.target !== event.currentTarget) return;
+    onOpen(event.currentTarget.open);
+    if (!event.currentTarget.open) return;
+    const list=event.currentTarget.querySelector('ol');
+    if (list) list.scrollTop=list.scrollHeight;
+  }}>
+    <summary><span>审核记录</span><small>{events.length} 条记录</small><i aria-hidden="true" /></summary>
+    {!events.length && <p className={styles.muted}>暂无审核记录</p>}
+    <ol aria-label="审稿时间线" tabIndex={0}>{events.map(event => {
       const {draft, ticket} = event;
       const current = !!draft && draft.version === item.currentDraftVersion;
       return <li key={event.kind + event.version} data-current={current}>
@@ -189,16 +207,20 @@ function ReviewTimeline({ item, busy, onPreview }: {
             {draft.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft.version} compact />}
           </div>
         </> : <strong>{event.title}</strong>}
-        {event.detail && <p>{event.detail}</p>}
+        {draft && (draft.source === 'worker' || draft.source === 'artist') ?
+          <p className={styles.byline}><ArtistAvatar artist={item.artist}/>{item.artist?.name || '画师'} · 返稿</p> :
+          event.detail && <p>{event.ticket && <span className={styles.role}>审核员</span>}{event.detail}</p>}
+        {draft && <DraftChecks draft={draft}/>}
         {ticket?.note && <p className={styles.eventNote}>{ticket.note}</p>}
         {!!ticket?.attachments.length && <DispatchThumbnails files={ticket.attachments} onPreview={onPreview}/>}
       </li>;
     })}</ol>
+    {children}
   </details>;
 }
 
-function ReviewDetail({item, locked, busy, submit}: {
-  item: ArtworkReview; locked: boolean; busy: boolean;
+function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistoryOpen, submit}: {
+  item: ArtworkReview; locked: boolean; busy: boolean; disconnected:boolean; historyOpen:boolean; setHistoryOpen:(value:boolean)=>void;
   submit: (item: ArtworkReview, action: Action, payload?: string | FormData) => Promise<void>;
 }) {
   const [mode, setMode] = useState<'revise' | 'replace' | null>(null);
@@ -233,20 +255,6 @@ function ReviewDetail({item, locked, busy, submit}: {
       </div>
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
     </header>
-    <ProductionFeedback item={item} draft={draft} onPreview={(url,name)=>setPreview({url,name})}>
-      {canAct && <div className={styles.actions}>
-        <button className={item.status === 'intervention' ? styles.primary : undefined} type="button"
-          disabled={disabled || mode === 'replace'} aria-expanded={mode === 'revise'}
-          onClick={()=>setMode(mode === 'revise' ? null : 'revise')}>
-          {mode === 'revise' ? '收起回复' : item.status === 'intervention' ? '回复并补充要求' : '退回修改'}
-        </button>
-        {item.status === 'intervention' && <button type="button" disabled={disabled || mode !== null}
-          onClick={()=>void submit(item,'retry')}>按原要求重试</button>}
-      </div>}
-      {canAct && mode === 'revise' && <ArtworkRevisionComposer disabled={disabled}
-        submitLabel={item.status === 'intervention' ? '发送并重新制作' : undefined}
-        submit={data=>submit(item, 'revise', data)} />}
-    </ProductionFeedback>
     {item.notes && <p className={styles.note}><strong>订单备注</strong><span>{item.notes}</span></p>}
     <div className={styles.pair}>
       <figure>
@@ -273,7 +281,26 @@ function ReviewDetail({item, locked, busy, submit}: {
       {files.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft?.version ?? item.version}/>}
       <details className={styles.checkDetails}><summary>文件核验详情</summary><FileChecks value={files.checks}/></details>
     </section>
-    <ReviewTimeline item={item} busy={busy} onPreview={(url,name) => setPreview({url,name})}/>
+    <section aria-label="审稿与返修">
+      <ArtistStatus item={item} disconnected={disconnected}/>
+      <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} onPreview={(url,name) => setPreview({url,name})}>
+      {canAct && mode === 'revise' && <ArtworkRevisionComposer disabled={disabled}
+        submitLabel={item.status === 'intervention' ? '发送并重新制作' : undefined}
+        submit={data=>submit(item, 'revise', data)} />}
+      </ReviewTimeline>
+      {canAct && <div className={styles.actions}>
+        <button className={item.status === 'intervention' ? styles.primary : undefined} type="button"
+          disabled={disabled || mode === 'replace'} aria-expanded={mode === 'revise'}
+          onClick={()=>{
+            setHistoryOpen(true);
+            setMode(mode === 'revise' && historyOpen ? null : 'revise');
+          }}>
+          {mode === 'revise' ? '收起回复' : item.status === 'intervention' ? '回复并补充要求' : '退回修改'}
+        </button>
+        {item.status === 'intervention' && <button type="button" disabled={disabled || mode !== null}
+          onClick={()=>void submit(item,'retry')}>按原要求重试</button>}
+      </div>}
+    </section>
     {ticketOpen && <DispatchAfterSaleDialog readOnly order={{
       id:item.orderId, title:item.title, orderNumber:item.orderNumber, status:item.orderStatus, material:item.material,
       customMaterial:item.customMaterial, deliveryHours:item.deliveryHours, sourceImageUrl:item.sourceImageUrl,
@@ -300,6 +327,8 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [locked, setLocked] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [retryRead, setRetryRead] = useState(false);
   const {items: inbox} = useNotificationInbox();
   // Preserve an open markup or return form while preventing decisions on an older draft.
   const newer = item && inbox.find(event => event.artworkJobId === jobId && event.actionable &&
@@ -310,8 +339,14 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
   const load = useCallback(async () => {
     const seq = ++sequence.current;
     setLoading(true);
+    let retryable = true;
     try {
-      const response = await fetch(endpoint + '?job=' + encodeURIComponent(jobId), {cache:'no-store'});
+      const response = await fetch(endpoint + '?job=' + encodeURIComponent(jobId), {cache:'no-store',signal:AbortSignal.timeout(12000)});
+      retryable = response.ok || response.status >= 500 || response.status === 429;
+      if (response.status === 401 || response.status === 403) {
+        if (seq === sequence.current) { setItem(null); setLoaded(false); }
+        throw new Error('需要审稿权限，请检查当前登录账号。');
+      }
       const body = await response.json();
       if (!response.ok || !Array.isArray(body.items)) throw new Error(body.message || '稿件读取失败，请重试。');
       if (seq !== sequence.current) return;
@@ -323,21 +358,21 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
       if (current?.status === 'intervention' && previousStatus.current !== current.status) setMessage('');
       previousStatus.current = current?.status ?? null;
       setItem(current);
-      setLoaded(true); setError(''); setLocked(false);
+      setLoaded(true); setError(''); setLocked(false); setRetryRead(false);
     } catch (err) {
-      if (seq === sequence.current) {setError(err instanceof Error ? err.message : '稿件读取失败'); setLocked(true);}
+      if (seq === sequence.current) {setRetryRead(retryable); setError(err instanceof TypeError || err instanceof DOMException ? '暂时无法连接网站，正在重试。' : err instanceof Error ? err.message : '稿件读取失败'); setLocked(true);}
     } finally { if (seq === sequence.current) setLoading(false); }
   }, [jobId]);
   useEffect(() => {
-    previousStatus.current = null; setItem(null); setLoaded(false); setMessage('');
+    previousStatus.current = null; setHistoryOpen(false); setItem(null); setLoaded(false); setMessage('');
     void load();
     return () => { ++sequence.current; };
   }, [load]);
   useEffect(() => {
-    if (!item || !['queued','processing'].includes(item.status) || busy || locked) return;
+    if (busy || loading || (!retryRead && (locked || !item || !['queued','processing'].includes(item.status)))) return;
     const timer = window.setInterval(()=>{ if (!document.hidden && !mutating.current) void load(); },5000);
     return ()=>window.clearInterval(timer);
-  }, [busy, item, locked, load]);
+  }, [busy, loading, item, locked, retryRead, load]);
 
   async function submit(item: ArtworkReview, action: Action, payload?: string | FormData) {
     if (mutating.current || loading || locked) return;
@@ -367,6 +402,6 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
     {message && !newer && <p role="status" className={styles.success}>{message}</p>}
     {!loaded && !error && <p role="status" className={styles.empty}>正在加载稿件…</p>}
     {loaded && !item && <p className={styles.empty}>找不到这张稿件。</p>}
-    {item && <ReviewDetail key={item.jobId + ':' + item.version + ':' + item.status} item={item} locked={locked || loading || Boolean(newer)} busy={busy} submit={submit}/>}
+    {item && <ReviewDetail key={item.jobId + ':' + item.version + ':' + item.status} item={item} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} disconnected={retryRead} locked={locked || loading || Boolean(newer)} busy={busy} submit={submit}/>}
   </section>;
 }

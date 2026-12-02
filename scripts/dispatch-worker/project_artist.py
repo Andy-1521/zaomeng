@@ -36,7 +36,34 @@ def local_file(directory, name, limit):
     return path
 
 
-def invoke(cli, project, directory, prompt, work, step, lease):
+def codex_event(line):
+    try:
+        event = json.loads(line)
+    except (ValueError, UnicodeError):
+        return None
+    if not isinstance(event, dict):
+        return None
+    kind = event.get("type")
+    if kind in ("turn.started", "item.started", "item.completed", "turn.completed"):
+        return "active"
+    if kind not in ("error", "turn.failed"):
+        return None
+    detail = event.get("error") or event.get("message")
+    if isinstance(detail, dict):
+        detail = detail.get("message")
+    if not isinstance(detail, str):
+        return None
+    detail = detail.lower()
+    if "reconnecting" in detail:
+        return "reconnecting"
+    if "timeout" in detail or "timed out" in detail:
+        return "timeout"
+    if any(word in detail for word in ("connection reset", "connection refused", "stream disconnected", "error sending request", "failed to connect")):
+        return "network"
+    return None
+
+
+def invoke(cli, project, directory, prompt, work, step, lease, progress, stage):
     env = {key:os.environ[key] for key in ("HOME","USER","LOGNAME","LANG","TMPDIR") if key in os.environ}
     bypass = os.environ.get("DISPATCH_CODEX_NO_PROXY") or os.environ.get("NO_PROXY")
     if bypass:
@@ -46,24 +73,55 @@ def invoke(cli, project, directory, prompt, work, step, lease):
     fs = {":minimal":"read", str(project):"read", str(directory):"write",
           "/Library/Developer/CommandLineTools":"read", "/opt/homebrew":"read"}
     filesystem = "{"+",".join(json.dumps(k,ensure_ascii=False)+"="+json.dumps(v) for k,v in fs.items())+"}"
-    args = [cli, "exec", "--ephemeral", "--skip-git-repo-check",
+    args = [cli, "exec", "--json", "--ephemeral", "--skip-git-repo-check",
             "-C", str(project), "-c",'default_permissions="dispatch"',
             "-c","permissions.dispatch.filesystem="+filesystem, "-c","permissions.dispatch.network.enabled=false",
             "-c",'approval_policy="never"', "-c",'features.apps=false', "-c",'features.plugins=false', "-c",'features.hooks=false',
             "-c","agents.enabled=false","-c","mcp_servers.node_repl.enabled=false",
             "-c","mcp_servers.computer-use.enabled=false","-o",str(message),"-"]
-    with (work / f"codex-{step}.log").open("wb") as log, (work / f"brief-{step}.txt").open("w+") as task:
+    log_path = work / f"codex-{step}.log"
+    last_error = None
+    def drain(events):
+        nonlocal last_error
+        activity = None
+        while True:
+            start = events.tell()
+            line = events.readline(512 * 1024)
+            if not line:
+                break
+            if not line.endswith(b"\n"):
+                if len(line) < 512 * 1024:
+                    events.seek(start)
+                    break
+                while line and not line.endswith(b"\n"):
+                    line = events.readline(512 * 1024)
+                continue
+            signal_type = codex_event(line)
+            if signal_type == "active":
+                last_error = None
+                activity = stage
+            elif signal_type:
+                last_error = signal_type
+                activity = "reconnecting" if signal_type == "reconnecting" else None
+        if activity:
+            progress(activity)
+
+    with log_path.open("wb") as log, log_path.open("rb") as events, (work / f"codex-{step}.stderr").open("wb") as errors, (work / f"brief-{step}.txt").open("w+") as task:
         task.write(prompt); task.seek(0)
-        process = subprocess.Popen(args, stdin=task, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        process = subprocess.Popen(args, stdin=task, stdout=log, stderr=errors, env=env, start_new_session=True)
         deadline = time.monotonic()+1800
         try:
             while process.poll() is None:
                 try:
-                    process.wait(timeout=20)
+                    process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
+                    drain(events)
                     lease()
                     if time.monotonic() >= deadline:
-                        raise Manual("彩绘项目本轮超时，请查看本机制作记录")
+                        if last_error in ("reconnecting", "network", "timeout"):
+                            raise Manual("Codex 网络重连超时，制作已停止，请核对网络后重试")
+                        raise Manual("Codex 单步超过 30 分钟，制作已停止，请审核员核对后重试")
+            drain(events)
         finally:
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -73,6 +131,10 @@ def invoke(cli, project, directory, prompt, work, step, lease):
                     os.killpg(process.pid, signal.SIGKILL)
                     process.wait()
     if process.returncode:
+        if last_error == "timeout":
+            raise Manual("Codex 请求超时，制作已停止，请核对网络后重试")
+        if last_error in ("network", "reconnecting"):
+            raise Manual("Codex 网络连接中断，制作已停止，请核对网络后重试")
         raise Manual("Codex 项目任务未完成，请检查本机 Codex 登录及制作日志")
     lease()
 
@@ -126,7 +188,7 @@ def publish_to_design(source, directory, name):
     os.replace(tmp.name,directory/name)
 
 
-def produce(work, sources, attachments, template, previous, brief, lease, revision_images=()):
+def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None):
     project, cli = configuration()
     directory = work / "design"
     directory.mkdir()
@@ -156,11 +218,13 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
 4. 无法做出可供审核的稿件时写 {{"action":"blocked","reason":"具体阻碍与需要审核员补充的内容"}}。仅人工审核通过后网站才交付。"""
     checks=None
     generations=[]
+    stage="codex"
     state="刚收到订单。"
     for step in range(1,13):
         lease()
         (directory/"action.json").unlink(missing_ok=True)
-        invoke(cli,project,directory,instructions+"\n本轮进展："+state,work,step,lease)
+        progress(stage)
+        invoke(cli,project,directory,instructions+"\n本轮进展："+state,work,step,lease,progress,stage)
         action=json.loads(local_file(directory,"action.json",65536).read_text())
         kind=action["action"]
         if kind=="blocked":
@@ -172,21 +236,25 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             refs=[raster(local_file(directory,n,120*1024*1024)) for n in names]
             size=generation_size(*pair(action["size"],1,16000))
             checks=None
+            progress("model")
             generated=Models().edit(refs,str(action["prompt"])[:12000],size,work,step)
             generations.append({"requested":size,"actual":list(generated.size)})
             generated.save(work/f"generated-{step}.png")
             publish_to_design(work/f"generated-{step}.png",directory,f"generated-{step}.png")
+            stage="layers"
             state=f"已完成 2K 临摹：generated-{step}.png，请查看并继续分层制版。"
         elif kind=="render":
             # Each attempt has a fresh directory so old success markers cannot hide a failed render.
             attempt=work/f"photoshop-{step}"
             attempt.mkdir()
+            progress("photoshop")
             ink,effect,checks=render(directory,attempt,action,template,bool(brief.get("hollow")))
             if brief.get("hollow") and ink.getchannel("A").getextrema() != (0,255):
                 raise Manual("PSD 关底后未检出镂空或实色区域，请核对分版")
             compare(attempt,raster(sources[0]),effect,ink,bool(brief.get("hollow")))
             for source,dest in (("effect.png","proof.png"),("ink.png","ink-proof.png"),("draft.psd","proof.psd")):
                 publish_to_design(attempt/source,directory,dest)
+            stage="verify"
             state="Photoshop 已重开。请检查 proof.psd 的图层和规格，实看 proof.png 和 ink-proof.png。"
         elif kind=="finish" and checks and type(action.get("passed")) is bool and str(action.get("summary") or "").strip():
             for name in ("draft.psd","effect.png","comparison.jpg"):

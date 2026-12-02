@@ -50,6 +50,7 @@ export async function GET(request: NextRequest) {
         reviewerName: users.username, note: afterSaleWork.note, attachments: afterSaleWork.attachments, createdAt: afterSaleWork.createdAt })
         .from(afterSaleWork).leftJoin(users, eq(users.id, afterSaleWork.actorId))
         .where(eq(afterSaleWork.jobId, targeted.jobId)).orderBy(asc(afterSaleWork.jobVersion)) : []]);
+    const queue = targeted?.mode === "automation" && targeted.status === "queued" ? await dispatchAutomation.queueContact() : null;
     const items = await Promise.all(rows.map(async row => {
       const sources = [...new Set([row.sourceImageUrl, ...row.sourceImageUrls].filter(Boolean))];
       const [sourceImages, currentFiles] = await Promise.all([
@@ -85,7 +86,12 @@ export async function GET(request: NextRequest) {
         version:f.version, round:f.round, reason:f.reason, failedAt:deliveryIsoTime(f.failedAt),
         action:f.action, handledAt:deliveryIsoTime(f.handledAt),
       }));
-      return { mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:(row.status === "review" || row.status === "approved") && row.psdKey ? row.version : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
+      const worker = row.mode === "automation" && row.status === "processing" ? {
+        stage: row.workerStage, progressAt: row.workerProgressAt, contactAt: row.updatedAt,
+        quiet: row.workerProgressAt !== null && Date.now() - Date.parse(row.workerProgressAt) >= 120000,
+        stale: Date.now() - Date.parse(row.updatedAt) >= 90000,
+      } : null;
+      return { artist: {name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:(row.status === "review" || row.status === "approved") && row.psdKey ? row.version : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
         sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, revisionNote: row.revisionNote, updatedAt: row.updatedAt };
