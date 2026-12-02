@@ -9,7 +9,7 @@ export type ArtworkRevisionEntry = {
   version: number; ticketNo?: number | null; deliveryVersion?: number; draftVersion?: number | null; round?: number | null; reviewerName: string; note: string; attachments: {name: string; size: number; url: string}[]; createdAt: string;
 };
 
-export function ArtworkRevisionComposer({ disabled, submit }: { disabled: boolean; submit: (data: FormData) => Promise<void> }) {
+export function ArtworkRevisionComposer({ disabled, submit, submitLabel = '提交工单并重新制作' }: { disabled: boolean; submitLabel?: string; submit: (data: FormData) => Promise<void> }) {
   const [note,setNote] = useState('');
   const [files,setFiles] = useState<{ file: File; url: string; name: string }[]>([]);
   const [editing,setEditing] = useState<string | null>(null);
@@ -46,7 +46,7 @@ export function ArtworkRevisionComposer({ disabled, submit }: { disabled: boolea
     <DispatchImageField label="截图" files={files} busy={disabled} limit={maxFiles} onUpload={add}
       onRemove={i=>{release(files[i].url);setFiles(files.filter((_,index)=>i!==index));}}
       onPreview={url=>setEditing(url)}
-      footerAction={<button type="submit" disabled={disabled || (!note.trim() && !files.length)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-40">提交工单并重新制作</button>}>
+      footerAction={<button type="submit" disabled={disabled || (!note.trim() && !files.length)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-40">{submitLabel}</button>}>
       <textarea id="artwork-revision-note" value={note} onChange={e=>setNote(e.target.value)} maxLength={2000} rows={3}
         onPaste={e=>{const pasted=Array.from(e.clipboardData.files);if(pasted.length){e.preventDefault();add(pasted);}}}
         placeholder="写下要改的地方，或粘贴、拖入截图…" disabled={disabled}

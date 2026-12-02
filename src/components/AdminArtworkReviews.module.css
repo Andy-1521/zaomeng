@@ -126,3 +126,5 @@
 .feedbackRow > span, .feedbackRow small { font-size: 12px; color: #b9b2c5; }
 .feedbackRow p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 3px 0; line-height: 1.55; font-size: 13px; }
 @media (max-width: 480px) { .feedbackRow { grid-template-columns: 1fr; gap: 2px; } }
+
+.feedback .actions { margin-top: 12px; padding-top: 10px; }

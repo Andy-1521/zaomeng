@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import OrderImageActions from './OrderImageActions';
 import { useNotificationInbox } from '@/lib/useDispatchChatUnread';
 import DispatchAfterSaleDialog from './DispatchAfterSaleDialog';
@@ -108,8 +108,8 @@ const reviewDate = new Intl.DateTimeFormat('zh-CN', {
 
 const sourcesByType = {worker:'AI 画师返稿', artist:'画师返稿', replacement:'人工替换文件', legacy:'历史存档'};
 
-function ProductionFeedback({item, draft, onPreview}: {
-  item:ArtworkReview; draft?:Draft; onPreview:(url:string,name:string)=>void;
+function ProductionFeedback({item, draft, onPreview, children}: {
+  item:ArtworkReview; draft?:Draft; children?:ReactNode; onPreview:(url:string,name:string)=>void;
 }) {
   const request = [...(item.reviewHistory ?? []), ...(item.workHistory ?? [])].sort((a,b)=>b.version-a.version)[0];
   const who = item.mode === 'manual' ? '画师' : 'AI 画师';
@@ -136,9 +136,10 @@ function ProductionFeedback({item, draft, onPreview}: {
       <p>{stopped ? item.reason || '制作端报告异常' : item.status === 'queued' ? '任务已进入制作队列。' :
         item.status === 'processing' ? '已接手，等待提交效果图和 PSD。' : item.status === 'delivered' ? '该版本已通过人工审核。' :
         draft?.source === 'replacement' ? '替换文件已就绪，请核对本轮修改要求。' : '文件已提交，请核对效果图和 PSD 图层。'}</p>
-      {stopped && <small>本轮未生成新稿。可按原要求重试、补充修改要求，或上传替换文件。</small>}
+      {stopped && <small>本轮未生成新稿。</small>}
       {(summary || flagged) && <details className={flagged ? styles.attention : styles.checkDetails}><summary>{flagged ? '自动核对发现疑点 · 查看待核对项' : '查看本稿自动核对意见'}</summary><p>{summary || '请核对原照、效果图和 PSD 图层。'}</p></details>}
     </div></div>
+    {children}
   </section>;
 }
 
@@ -232,7 +233,20 @@ function ReviewDetail({item, locked, busy, submit}: {
       </div>
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
     </header>
-    <ProductionFeedback item={item} draft={draft} onPreview={(url,name)=>setPreview({url,name})}/>
+    <ProductionFeedback item={item} draft={draft} onPreview={(url,name)=>setPreview({url,name})}>
+      {canAct && <div className={styles.actions}>
+        <button className={item.status === 'intervention' ? styles.primary : undefined} type="button"
+          disabled={disabled || mode === 'replace'} aria-expanded={mode === 'revise'}
+          onClick={()=>setMode(mode === 'revise' ? null : 'revise')}>
+          {mode === 'revise' ? '收起回复' : item.status === 'intervention' ? '回复并补充要求' : '退回修改'}
+        </button>
+        {item.status === 'intervention' && <button type="button" disabled={disabled || mode !== null}
+          onClick={()=>void submit(item,'retry')}>按原要求重试</button>}
+      </div>}
+      {canAct && mode === 'revise' && <ArtworkRevisionComposer disabled={disabled}
+        submitLabel={item.status === 'intervention' ? '发送并重新制作' : undefined}
+        submit={data=>submit(item, 'revise', data)} />}
+    </ProductionFeedback>
     {item.notes && <p className={styles.note}><strong>订单备注</strong><span>{item.notes}</span></p>}
     <div className={styles.pair}>
       <figure>
@@ -267,11 +281,8 @@ function ReviewDetail({item, locked, busy, submit}: {
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
     {canAct && <div className={styles.actions}>
       {item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <button className={styles.primary} type="button" disabled={disabled || !files.effectUrl || !files.psdUrl || mode !== null} onClick={()=>void submit(item,'approve')}>通过并交付</button>}
-      <button type="button" disabled={disabled} aria-expanded={mode === 'revise'} onClick={()=>setMode(mode === 'revise' ? null : 'revise')}>{mode === 'revise' ? '收起工单' : '退回修改'}</button>
-      {item.status === 'intervention' && <button type="button" disabled={disabled || mode !== null} onClick={()=>void submit(item,'retry')}>直接重试</button>}
-      <button type="button" disabled={disabled} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>手工替换文件</button>
+      <button type="button" disabled={disabled || mode === 'revise'} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>手工替换文件</button>
     </div>}
-    {canAct && mode === 'revise' && <ArtworkRevisionComposer disabled={disabled} submit={data=>submit(item, 'revise', data)} />}
     {canAct && mode === 'replace' && <form className={styles.form} onSubmit={saveReplacement}>
       <label>效果图文件<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event=>setEffect(event.target.files?.[0] ?? null)}/></label>
       <label>PSD 文件<input type="file" accept=".psd" onChange={event=>setPsd(event.target.files?.[0] ?? null)}/></label>
