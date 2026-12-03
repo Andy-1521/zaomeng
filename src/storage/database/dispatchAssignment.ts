@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { automationArtistIds } from "@/lib/dispatchAutomationArtists";
 import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "./client";
 import { dispatchOrders, users } from "./shared/schema";
@@ -27,7 +28,7 @@ export async function assignDispatchArtist(actorId:string, input:Assignment) {
     if (artist.id === order.designerUserId) return;
     const jobId = job?.id ?? randomUUID();
     const version = job?.version ?? 0;
-    const mode = artist.id === process.env.DISPATCH_AUTOMATION_DESIGNER_ID?.trim() ? "automation" : "manual";
+    const mode = automationArtistIds().includes(artist.id) ? "automation" : "manual";
     if (job) {
       await preserveLiveDraft(tx,job);
       if (job.status === "failed") await tx.insert(artworkFailures).values({

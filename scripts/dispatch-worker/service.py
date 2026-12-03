@@ -31,8 +31,8 @@ def main():
         return 0
     if not args.site or not args.asset_host:
         parser.error("安装需要 --site 和至少一个 --asset-host")
-    if not 1 <= args.concurrency <= 8:
-        parser.error("并发数须为 1 到 8")
+    if not 1 <= args.concurrency <= 4:
+        parser.error("并发数须为 1 到 4")
     from worker import Site
     Site(args.site, "local-config-check", args.asset_host).client.close()
     os.umask(0o077)
@@ -46,8 +46,8 @@ def main():
     if args.codex_project:
         from shutil import which
         cli = args.codex_bin or which("codex")
-        if not cli or not os.access(cli,os.X_OK) or not (args.codex_project/"AGENTS.md").is_file() or args.concurrency > 2:
-            parser.error("请检查彩绘项目路径、Codex 可执行文件和并发数（1 或 2）")
+        if not cli or not os.access(cli,os.X_OK) or not (args.codex_project/"AGENTS.md").is_file():
+            parser.error("请检查彩绘项目路径和 Codex 可执行文件")
         config["EnvironmentVariables"].update(DISPATCH_CODEX_PROJECT=str(args.codex_project.resolve()),
                                               DISPATCH_CODEX_BIN=str(Path(cli).resolve()))
         if args.codex_no_proxy:

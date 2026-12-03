@@ -283,8 +283,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     capacity = int(os.environ.get("DISPATCH_CONCURRENCY", "1"))
-    if capacity not in range(1, 9):
-        raise ValueError("并发数须为 1 到 8")
+    if capacity not in range(1, 5):
+        raise ValueError("并发数须为 1 到 4")
     root = Path(os.environ.get("DISPATCH_WORK_DIR", "~/Library/Application Support/ZaomengDispatch/jobs")).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     token = os.environ.get("DISPATCH_WORKER_TOKEN") or keychain("zaomeng.dispatch.worker")
@@ -293,8 +293,6 @@ def main():
         from project_artist import configuration
         project, _ = configuration()
         print(f"制作方式：Codex 项目 · {project.name} · 同时制作 {capacity} 单", flush=True)
-        if capacity > 2:
-            raise Manual("彩绘项目支持同时制作 1 或 2 单")
     else:
         Models()
     ps = subprocess.run(["/usr/bin/osascript","-e",'tell application id "com.adobe.Photoshop" to get version'],capture_output=True,timeout=30)
@@ -318,7 +316,7 @@ def main():
             active = {f for f in active if not f.done()}
             if len(active) < capacity:
                 try:
-                    job = site.action("claim", slots=min(capacity, 2)).get("job")
+                    job = site.action("claim", slots=capacity).get("job")
                     if job:
                         active.add(pool.submit(run_job, site, job, root))
                         if not args.once:

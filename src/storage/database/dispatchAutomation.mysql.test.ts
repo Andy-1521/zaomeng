@@ -35,6 +35,8 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     await pool.query("UPDATE dispatch_automation_settings SET enabled=0,start_hour=1,end_hour=2,capacity=1,urgent_9h=0,urgent_3h=0");
     assert.equal(await jobs.claim(),null);
     await pool.query("UPDATE dispatch_automation_settings SET enabled=1 WHERE id=1");
+    assert.equal(await jobs.claim(),null);
+    await pool.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 3 MINUTE WHERE id='order'");
     const claims = await Promise.all([jobs.claim(), jobs.claim(), jobs.claim()]);
     const claim = claims.find(Boolean)!;
     assert.equal(claim.order.id, "order");
@@ -188,16 +190,18 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     const stableKey = randomUUID();
     const [standard, repeated] = await Promise.all([publish(24,490,stableKey),publish(24,490,stableKey)]);
     assert.equal(standard?.id,repeated?.id);
-    assert.equal(standard?.status,"in_progress");
-    assert.equal(standard?.designerUserId,"artist");
+    assert.equal(standard?.status,"pending_assignment");
+    assert.equal(standard?.designerUserId,null);
     const [queued] = await pool.query<mysql.RowDataPacket[]>("SELECT status FROM dispatch_automation_jobs WHERE order_id=?",[standard!.id]);
-    assert.deepEqual(queued.map(row=>row.status),["queued"]);
+    assert.deepEqual(queued,[]);
+    assert.equal(await jobs.claim(4),null);
     const [charges] = await pool.query<mysql.RowDataPacket[]>("SELECT ordinary_cents FROM users WHERE id='buyer'");
     assert.equal(Number(charges[0].ordinary_cents),4510);
     const nine = await publish(9,590);
     const firstThree = await publish(3,690);
     await pool.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 2 HOUR WHERE id=?",[firstThree!.id]);
     const secondThree = await publish(3,690);
+    await pool.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 4 MINUTE WHERE id IN (?,?,?)",[standard!.id,nine!.id,secondThree!.id]);
     const concurrent = (await Promise.all([jobs.claim(2),jobs.claim(2),jobs.claim(2)])).filter(job => job !== null);
     assert.equal(concurrent.length,2);
     assert.deepEqual(concurrent.map(job=>job.order.id).sort(),[firstThree!.id,secondThree!.id].sort());
@@ -220,6 +224,23 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
         psdKey:`dispatch-review/${picked.jobId}/psd-${randomUUID()}.psd`});
     }
     assert.equal(await jobs.claim(),null);
+    await pool.query("UPDATE users SET ordinary_cents=5000 WHERE id='buyer'");
+    const artistIds = ["artist","atelier2","atelier3","atelier4","atelier5"];
+    for (const id of artistIds.slice(1)) await pool.execute("INSERT INTO users(id,username,password,is_designer) VALUES (?,?,'x',1)",[id,id]);
+    process.env.DISPATCH_AUTOMATION_DESIGNER_IDS = artistIds.join(",");
+    const batch = await Promise.all(Array.from({length:5},()=>publish(24,490)));
+    assert.equal(await jobs.claim(4),null);
+    await pool.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 4 MINUTE WHERE id IN (?)",[batch.map(order=>order!.id)]);
+    const active = (await Promise.all(Array.from({length:8},()=>jobs.claim(4)))).filter(job=>job!==null);
+    assert.equal(active.length,4);
+    assert.equal(new Set(active.map(job=>job.order.designerUserId)).size,4);
+    const pending = batch.find(order=>!active.some(job=>job.order.id===order!.id))!;
+    assert.equal((await orders.getById(pending.id))?.status,"pending_assignment");
+    await orders.cancel(pending.id,"buyer");
+    const finished = active[0];
+    await jobs.submit(finished.jobId,finished.lease,{effectKey:`dispatch-review/${finished.jobId}/effect-${randomUUID()}.png`,
+      psdKey:`dispatch-review/${finished.jobId}/psd-${randomUUID()}.psd`});
+    assert.equal(await jobs.claim(4),null);
   } finally {
     await (await getMysqlPool()).end();
     process.env = original;

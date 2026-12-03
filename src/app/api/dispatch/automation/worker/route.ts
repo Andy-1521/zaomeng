@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { maxProductionSlots } from "@/lib/dispatchAutomationArtists";
 import { workerStages } from "@/lib/dispatchWorkerStage";
 import { z } from "zod";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
@@ -10,7 +11,7 @@ import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
 export const runtime = "nodejs";
 const identity = z.object({ jobId: z.uuid(), lease: z.string().min(16).max(256) });
 const schema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("claim"), slots: z.union([z.literal(1),z.literal(2)]).optional() }),
+  z.object({ action: z.literal("claim"), slots: z.number().int().min(1).max(maxProductionSlots).optional() }),
   z.object({ action: z.literal("archivedDeliveries"), jobIds: z.array(z.uuid()).min(1).max(100) }),
   identity.extend({ action: z.literal("brief"), version:z.number().int() }),
   identity.extend({ action: z.literal("renew"), stage: z.enum(workerStages).optional() }),

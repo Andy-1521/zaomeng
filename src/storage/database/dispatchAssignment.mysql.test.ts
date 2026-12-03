@@ -29,6 +29,7 @@ test("admin assignment transfers ownership, suspends an old lease, and requires 
     const pool=await getMysqlPool();
     await pool.query("INSERT INTO users(id,username,password,is_admin,is_designer,is_active) VALUES ('admin','管理','t',1,0,1),('buyer','买家','t',0,0,1),('worker','自动','t',0,1,1),('artist','手工','t',0,1,1),('disabled','停用','t',0,1,0)");
     await pool.query("INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours) VALUES ('o','DPo','buyer','样品','/cover','菲林壳',24)");
+    await pool.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 3 MINUTE WHERE id='o'");
     const pending={orderId:"o",expectedDesignerId:null,expectedVersion:null,expectedStatus:"pending_assignment",designerId:"worker"};
     assert.equal((await autoClaim.PATCH(req("buyer",{enabled:false}))).status,403);
     assert.equal((await autoClaim.PATCH(req("admin",{enabled:false}))).status,200);

@@ -1,6 +1,7 @@
 import type { WorkerStage } from "@/lib/dispatchWorkerStage";
-import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { randomInt, randomUUID } from "node:crypto";
+import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
+import { automationArtistIds, maxProductionSlots } from "@/lib/dispatchAutomationArtists";
 import { caseTemplates } from "@/lib/dispatchTemplates";
 import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHistory";
@@ -90,8 +91,9 @@ class DispatchAutomation {
       .where(and(eq(jobs.status, "processing"), leaseExpired, sql`${jobs.leaseRound} >= 3`));
   }
 
-  async claim(slots: 1 | 2 = 1) {
-    const designerId = process.env.DISPATCH_AUTOMATION_DESIGNER_ID?.trim();
+  async claim(slots = 1) {
+    if (!Number.isInteger(slots) || slots < 1 || slots > maxProductionSlots) throw new DispatchAutomationError(400, "制作并发数无效");
+    const designerIds = automationArtistIds();
     const db = await getDb();
     await this.expireUnresponsiveJobs();
     return db.transaction(async tx => {
@@ -100,19 +102,23 @@ class DispatchAutomation {
       if (!heartbeat.affectedRows) throw new DispatchAutomationError(503, "制作队列尚未初始化");
       const [policy] = await tx.select().from(automationSettings).where(eq(automationSettings.id,1)).for("update");
       if (!policy) throw new DispatchAutomationError(503, "自动接单设置不可用");
-      if (!designerId) throw new DispatchAutomationError(503, "自动接单画师尚未配置");
-      const [artist] = await tx.select({ name: users.username }).from(users)
-        .where(and(eq(users.id, designerId), eq(users.isActive, true), eq(users.isDesigner, true))).limit(1);
-      if (!artist) throw new DispatchAutomationError(503, "自动接单画师账号不可用");
-      const busy = await tx.select({id:jobs.id}).from(jobs).innerJoin(orders, eq(orders.id,jobs.orderId))
-        .where(and(eq(orders.designerUserId,designerId), eq(jobs.mode,"automation"), eq(jobs.status,"processing"),
+      if (!designerIds.length) throw new DispatchAutomationError(503, "自动接单画师尚未配置");
+      const artists = await tx.select({ id: users.id, name: users.username }).from(users)
+        .where(and(inArray(users.id, designerIds), eq(users.isActive, true), eq(users.isDesigner, true)));
+      if (!artists.length) throw new DispatchAutomationError(503, "自动接单画师账号不可用");
+      const availableIds = artists.map(artist => artist.id);
+      const busy = await tx.select({artist:orders.designerUserId}).from(jobs).innerJoin(orders, eq(orders.id,jobs.orderId))
+        .where(and(eq(jobs.mode,"automation"), eq(jobs.status,"processing"),
           sql`${jobs.leaseExpiresAt} > UTC_TIMESTAMP(3)`)).limit(slots);
       if (busy.length >= slots) return null;
 
-      const assigned = and(eq(orders.designerUserId, designerId), inArray(orders.status, ["in_progress", "delivered"]),
+      const assigned = and(inArray(orders.designerUserId, availableIds), inArray(orders.status, ["in_progress", "delivered"]),
         inArray(orders.id, tx.select({orderId:jobs.orderId}).from(jobs).where(and(eq(jobs.mode,"automation"),reclaimable))));
       const unassigned = and(eq(orders.status,"pending_assignment"), inArray(orders.deliveryHours,[3,9,24]),
-        ne(orders.userId,designerId), isNull(orders.designerUserId), isNull(orders.designerName), supportedTemplate,
+        notInArray(orders.userId,designerIds), isNull(orders.designerUserId), isNull(orders.designerName),
+        or(supportedTemplate, sql`JSON_UNQUOTE(JSON_EXTRACT(${orders.materialTemplate}, '$.key')) REGEXP
+          CONCAT('^dispatch-templates/users/', ${orders.userId}, '/[a-f0-9-]{36}[.]psd$')`),
+        sql`${orders.createdAt} <= CURRENT_TIMESTAMP - INTERVAL 3 MINUTE`,
         sql`UNIX_TIMESTAMP(${orders.createdAt}) + ${orders.deliveryHours} * 3600 >= UNIX_TIMESTAMP()`);
       const [order] = await tx.select().from(orders).where(policy.enabled ? or(assigned,unassigned) : assigned)
         .orderBy(asc(orders.deliveryHours),asc(orders.createdAt),asc(orders.id)).limit(1).for("update",{skipLocked:true});
@@ -126,6 +132,10 @@ class DispatchAutomation {
         await tx.update(jobs).set({ status: job.status, lease, leaseExpiresAt: leaseExpiry,
           workerStage: null, workerProgressAt: null, attempt: job.attempt, leaseRound: job.leaseRound, version: job.version, updatedAt: now }).where(eq(jobs.id, job.id));
       } else {
+        const idle = artists.filter(artist => !busy.some(job => job.artist === artist.id));
+        const candidates = idle.length ? idle : artists;
+        const artist = candidates[randomInt(candidates.length)];
+        const designerId = artist.id;
         const designerName = getDispatchDesignerName(artist.name);
         const id = randomUUID();
         await tx.update(orders).set({ status: "in_progress", designerUserId: designerId, designerName, updatedAt: now })

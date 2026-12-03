@@ -72,6 +72,9 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await worker(req(buyer, {action:"claim"}))).status, 401);
     assert.equal((await admin.GET(req(buyer))).status, 403);
     let {job} = await (await worker(req("worker", {action:"claim"}))).json();
+    assert.equal(job,null);
+    await pool.execute("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 3 MINUTE WHERE id=?",[order]);
+    ({job} = await (await worker(req("worker",{action:"claim"}))).json());
     assert.equal(job.order.id, order);
     assert.equal(job.order.templateName,template.name);
     assert.equal(job.order.templateRequired,true);
