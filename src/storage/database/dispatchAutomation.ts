@@ -92,13 +92,15 @@ class DispatchAutomation {
 
   async claim(slots: 1 | 2 = 1) {
     const designerId = process.env.DISPATCH_AUTOMATION_DESIGNER_ID?.trim();
-    if (!designerId) throw new DispatchAutomationError(503, "自动接单画师尚未配置");
     const db = await getDb();
     await this.expireUnresponsiveJobs();
     return db.transaction(async tx => {
       // The heartbeat row serializes claims across concurrent worker polls.
       const [heartbeat] = await tx.update(automationSettings).set({lastPollAt:now}).where(eq(automationSettings.id,1));
       if (!heartbeat.affectedRows) throw new DispatchAutomationError(503, "制作队列尚未初始化");
+      const [policy] = await tx.select().from(automationSettings).where(eq(automationSettings.id,1)).for("update");
+      if (!policy) throw new DispatchAutomationError(503, "自动接单设置不可用");
+      if (!designerId) throw new DispatchAutomationError(503, "自动接单画师尚未配置");
       const [artist] = await tx.select({ name: users.username }).from(users)
         .where(and(eq(users.id, designerId), eq(users.isActive, true), eq(users.isDesigner, true))).limit(1);
       if (!artist) throw new DispatchAutomationError(503, "自动接单画师账号不可用");
@@ -112,7 +114,7 @@ class DispatchAutomation {
       const unassigned = and(eq(orders.status,"pending_assignment"), inArray(orders.deliveryHours,[3,9,24]),
         ne(orders.userId,designerId), isNull(orders.designerUserId), isNull(orders.designerName), supportedTemplate,
         sql`UNIX_TIMESTAMP(${orders.createdAt}) + ${orders.deliveryHours} * 3600 >= UNIX_TIMESTAMP()`);
-      const [order] = await tx.select().from(orders).where(or(assigned,unassigned))
+      const [order] = await tx.select().from(orders).where(policy.enabled ? or(assigned,unassigned) : assigned)
         .orderBy(asc(orders.deliveryHours),asc(orders.createdAt),asc(orders.id)).limit(1).for("update",{skipLocked:true});
       if (!order) return null;
       const lease = randomUUID();
@@ -232,7 +234,7 @@ class DispatchAutomation {
     if (!jobIds.length) return [];
     return db.select({ draft: drafts, returnedAt: messages.createdAt, returnNote: messages.note })
       .from(drafts).innerJoin(jobs, eq(jobs.id,drafts.jobId))
-      .leftJoin(messages, and(eq(messages.jobId,drafts.jobId),eq(messages.version,drafts.version)))
+      .leftJoin(messages, and(eq(messages.jobId,drafts.jobId),eq(messages.version,drafts.version),eq(messages.kind,"revise")))
       .where(inArray(drafts.jobId, jobIds)).orderBy(asc(drafts.version));
   }
 

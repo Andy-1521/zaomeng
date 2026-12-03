@@ -39,7 +39,7 @@ export async function readAfterSaleWork(orderId:string,actor:DispatchActor) {
     const {job,staff,artist,deliveryVersion,reason}=await context(tx,orderId,actor,false);
     return {eligible:staff && !reason,route:job?.mode ?? "manual",deliveryVersion,jobId:job?.id ?? null,reason,
       manualTask:artist && job?.mode==="manual" && job.status!=="approved" ? {
-        jobId:job.id,version:job.version,note:job.revisionNote,attachments:job.revisionAttachments ?? [],
+        jobId:job.id,version:job.version,effectKey:job.effectKey,psdKey:job.psdKey,note:job.revisionNote,attachments:job.revisionAttachments ?? [],
         canSubmit:job.status==="queued" || job.status==="failed",
       }:null};
   });
@@ -88,14 +88,14 @@ export async function submitManualAfterSaleDraft(orderId:string,actor:DispatchAc
     upload:(jobId:string)=>Promise<DraftAssets>) {
   return (await getDb()).transaction(async tx=>{
     const {artist,job,order}=await context(tx,orderId,actor,true);
-    if (!artist || job?.mode!=="manual") throw new DispatchAutomationError(403,"仅原接单画师可上传本单返修稿");
+    if (!artist || job?.mode!=="manual") throw new DispatchAutomationError(403,"仅当前接单画师可提交本单稿件");
     const [prior]=await tx.select({version:drafts.version,fingerprint:drafts.fingerprint}).from(drafts)
       .where(and(eq(drafts.jobId,job.id),eq(drafts.clientId,request.clientId)));
     if (prior) {
       if (prior.fingerprint!==request.fingerprint || prior.version!==version+1) throw conflict("同一提交标识的内容已改变");
       return {status:job.status,version:prior.version};
     }
-    if (order.status!=="delivered" || job.version!==version || !["queued","failed"].includes(job.status))
+    if (!["in_progress","delivered"].includes(order.status) || job.version!==version || !["queued","failed"].includes(job.status))
       throw conflict("修稿任务已更新，请刷新后重试");
     const assets=await upload(job.id);
     await archiveDraft(tx,job,version+1,"artist",assets,request);

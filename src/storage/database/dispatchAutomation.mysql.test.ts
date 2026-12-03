@@ -33,6 +33,8 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     await assert.rejects(jobs.claim());
     process.env.DISPATCH_AUTOMATION_DESIGNER_ID = "artist";
     await pool.query("UPDATE dispatch_automation_settings SET enabled=0,start_hour=1,end_hour=2,capacity=1,urgent_9h=0,urgent_3h=0");
+    assert.equal(await jobs.claim(),null);
+    await pool.query("UPDATE dispatch_automation_settings SET enabled=1 WHERE id=1");
     const claims = await Promise.all([jobs.claim(), jobs.claim(), jobs.claim()]);
     const claim = claims.find(Boolean)!;
     assert.equal(claim.order.id, "order");
@@ -48,7 +50,9 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     await jobs.renew(jobId, claim.lease);
     assert.equal((await jobs.get(jobId))?.workerProgressAt, model.workerProgressAt);
     await pool.query("UPDATE dispatch_automation_jobs SET lease_expires_at=UTC_TIMESTAMP() - INTERVAL 1 SECOND WHERE id=?", [jobId]);
+    await pool.query("UPDATE dispatch_automation_settings SET enabled=0 WHERE id=1");
     const newer = (await jobs.claim())!;
+    await pool.query("UPDATE dispatch_automation_settings SET enabled=1 WHERE id=1");
     assert.ok(newer.lease !== claim.lease);
     await assert.rejects(jobs.renew(jobId, claim.lease, "upload"));
     assert.equal((await jobs.get(jobId))?.workerStage, null);
@@ -169,6 +173,15 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(recoveredArchive[0].draft.effectKey, effectKey);
     assert.equal(recoveredArchive[1].draft.effectKey, draft.effectKey);
     await pool.query("UPDATE users SET ordinary_cents=5000 WHERE id='buyer'");
+    await pool.query("UPDATE dispatch_automation_settings SET enabled=0 WHERE id=1");
+    const pausedPublish = await orders.create("buyer",normalizeDispatchOrderInput({title:"暂停接单订单",material:"磁吸翻盖皮套",
+      deliveryHours:24,sourceImageUrl:"https://example.test/paused.png"},"buyer"),490,randomUUID());
+    assert.equal(pausedPublish?.status,"pending_assignment");
+    assert.equal(pausedPublish?.designerUserId,null);
+    const [pausedJobs] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM dispatch_automation_jobs WHERE order_id=?",[pausedPublish!.id]);
+    assert.equal(pausedJobs.length,0);
+    await orders.cancel(pausedPublish!.id,"buyer");
+    await pool.query("UPDATE dispatch_automation_settings SET enabled=1 WHERE id=1");
     const publish = (hours: number, price: number, key=randomUUID()) => orders.create("buyer",
       normalizeDispatchOrderInput({title:"测试订单",material:"磁吸翻盖皮套",deliveryHours:hours,
         sourceImageUrl:"https://example.test/source.png"}, "buyer"),price,key);

@@ -106,7 +106,7 @@
 .versions li:last-child { border-color: transparent; padding-bottom: 0; }
 .versions li::before { position: absolute; content: ''; left: -4px; top: 4px; height: 7px; width: 7px; border-radius: 50%; background: #80788f; }
 .versions li[data-current=true]::before { background: #d6c2ff; box-shadow: 0 0 0 3px #302b3d; }
-.eventHead { display: flex; align-items: baseline; gap: 10px; font-variant-numeric: tabular-nums; }
+.eventHead { display: flex; align-items: baseline; flex-wrap:wrap; gap: 2px 6px; font-variant-numeric: tabular-nums; }
 .draftLinks { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 15px; }
 .draftLinks > button, .draftLinks > div > button { color: #cbbce4; font-size: 12px; padding-block: 4px; }
 .draftLinks button:hover { text-decoration: underline; }
@@ -133,7 +133,8 @@
 .versions > ol { max-height:min(52dvh,500px); overflow-y:auto; overscroll-behavior:contain; scrollbar-color:#686177 transparent; scrollbar-gutter:stable; }
 .versions .byline { display:flex; align-items:center; gap:6px; margin:4px 0; }
 .byline .artistAvatar { width:20px; height:20px; }
-.role { margin-right:6px; color:#d6c9f2; }
+.role { color:#d6c9f2; }
+.eventHead > span { font-size:12px; }
 
 .deliveryChoice { display:grid; gap:10px; margin:12px 0; padding:12px; border:1px solid var(--line); border-radius:10px; }
 .deliveryChoice label { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }

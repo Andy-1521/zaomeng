@@ -9,16 +9,17 @@ export async function listArtworkNotifications() {
   const db = await getMysqlPool();
   const [active, decisions] = await Promise.all([
     db.query<RowDataPacket[]>(`SELECT j.id AS jobId, d.id AS orderId, d.order_number AS orderNumber, d.title, j.revision_round AS currentRound, snapshot.file_version AS fileVersion,
+      (j.status='failed' AND j.issue_json IS NOT NULL) AS awaitingReply,
       IF(j.status='processing','failed',j.status) AS status, j.version, j.updated_at AS updatedAt,
       DATE_ADD(d.created_at, INTERVAL d.delivery_hours HOUR) AS deadline,
-      (EXISTS(SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id=j.id)
-        OR d.delivered_at IS NOT NULL OR (j.status='review' AND j.lease IS NULL)) AS isRevision
+      (EXISTS(SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id=j.id AND m.message_kind<>'reassign')
+        OR d.delivered_at IS NOT NULL OR (j.status='review' AND j.lease IS NULL AND j.production_mode='automation')) AS isRevision
       FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
       LEFT JOIN dispatch_automation_drafts snapshot ON snapshot.job_id=j.id AND snapshot.review_version=j.version
       WHERE d.status IN ('in_progress','delivered') AND (j.status IN ('review','failed')
         OR (j.status='processing' AND j.lease_round>=3 AND j.lease_expires_at<=UTC_TIMESTAMP(3)))`),
     db.query<RowDataPacket[]>(`SELECT j.id AS jobId,d.id AS orderId,d.title,m.review_version AS version, snapshot.revision_round AS draftRound, snapshot.file_version AS fileVersion,
-        m.created_at AS occurredAt,'returned' AS decision
+        m.created_at AS occurredAt, IF(snapshot.job_id IS NULL,'replied','returned') AS decision
       FROM dispatch_automation_review_messages m JOIN dispatch_automation_jobs j ON j.id=m.job_id
       JOIN dispatch_orders d ON d.id=j.order_id
       LEFT JOIN dispatch_automation_drafts snapshot ON snapshot.job_id=j.id AND snapshot.review_version=m.review_version
@@ -32,14 +33,15 @@ export async function listArtworkNotifications() {
   ]);
   const notices = active[0].flatMap(row => {
     const item = artworkReviewNotification({ jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, title: row.title,
-      version: row.version, round: row.currentRound, fileVersion: row.fileVersion, status: row.status, updatedAt: row.updatedAt.toISOString(), deadline: row.deadline.toISOString(), isRevision: !!row.isRevision });
+      version: row.version, round: row.currentRound, fileVersion: row.fileVersion, status: row.status, awaitingReply:Boolean(row.awaitingReply), updatedAt: row.updatedAt.toISOString(), deadline: row.deadline.toISOString(), isRevision: !!row.isRevision });
     return item ? [item] : [];
   });
   const history = decisions[0].map((row): NotificationItem => {
     const approved = row.decision === 'approved';
-    return { id: `artwork-history-${row.jobId}-${row.decision}-${row.version}`, kind: 'admin-artwork', orderId: row.orderId,
-      orderTitle: row.title, title: approved ? '稿件已审核通过' : '稿件已退回修改', status: approved ? '已交付' : '已退回',
-      description: `${row.title} · ${dispatchDraftLabel(row.draftRound, row.fileVersion)}`, href: dispatchReviewsHref(row.jobId),
+    const replied = row.decision === 'replied';
+    return { id: `artwork-history-${row.jobId}-${replied ? 'returned' : row.decision}-${row.version}`, kind: 'admin-artwork', orderId: row.orderId,
+      orderTitle: row.title, title: approved ? '稿件已审核通过' : replied ? '审核员已回复画师' : '稿件已退回修改', status: approved ? '已交付' : replied ? '已回复' : '已退回',
+      description: replied ? row.title : `${row.title} · ${dispatchDraftLabel(row.draftRound, row.fileVersion)}`, href: dispatchReviewsHref(row.jobId),
       handled: true, actionable: false,
       tone: approved ? 'success' : 'info', createdAt: row.occurredAt.toISOString() };
   });
@@ -49,15 +51,15 @@ export async function listArtworkNotifications() {
 export async function listArtistRevisionTasks(artistId: string): Promise<NotificationItem[]> {
   const db = await getMysqlPool();
   const [rows] = await db.query<RowDataPacket[]>(`
-    SELECT j.id,j.version,j.updated_at,d.id AS orderId,d.title
+    SELECT j.id,j.version,j.updated_at,d.id AS orderId,d.title,d.status AS orderStatus
     FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
-    WHERE j.production_mode='manual' AND j.status IN ('queued','failed') AND d.status='delivered'
+    WHERE j.production_mode='manual' AND j.status IN ('queued','failed') AND d.status IN ('in_progress','delivered')
       AND d.designer_user_id=? AND d.user_id<>?`, [artistId, artistId]);
   return rows.map(row => ({
-    id: `manual-revision-${row.id}-${row.version}`, kind: 'dispatch', title: '收到内部修稿要求',
-    description: row.title, orderTitle: row.title, orderId: row.orderId, status: '待修稿',
+    id: `manual-revision-${row.id}-${row.version}`, kind: 'dispatch', title: row.orderStatus === 'delivered' ? '收到内部修稿要求' : '收到制作任务',
+    description: row.title, orderTitle: row.title, orderId: row.orderId, status: row.orderStatus === 'delivered' ? '待修稿' : '待制作',
     href: '/dispatch?view=accepted&order=' + encodeURIComponent(row.orderId), tone: 'warning',
-    createdAt: row.updated_at.toISOString(), actionable: true, alertType: 'revision-assigned', actionLabel: '查看修稿要求',
+    createdAt: row.updated_at.toISOString(), actionable: true, alertType: 'revision-assigned', actionLabel: row.orderStatus === 'delivered' ? '查看修稿要求' : '查看制作要求',
   }));
 }
 

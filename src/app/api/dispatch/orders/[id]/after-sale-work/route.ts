@@ -2,8 +2,8 @@ import {NextRequest} from "next/server";
 import {z} from "zod";
 import {readAfterSaleWork,requestAfterSaleWork} from "@/storage/database/dispatchAfterSaleWork";
 import {reviewError,reviewJson} from "@/lib/dispatchReviewApi";
-import {signReviewScreenshot,uploadReviewFile,ReviewInputError} from "@/lib/dispatchReviewFiles";
-import {refreshAliyunOSSUrlFromUrl} from "@/lib/aliyunOSS";
+import {signReviewScreenshot,uploadReviewFile,ReviewInputError,validReviewKey} from "@/lib/dispatchReviewFiles";
+import {getAliyunOSSUrl,getAliyunOSSDownloadUrl,refreshAliyunOSSUrlFromUrl} from "@/lib/aliyunOSS";
 import {submissionIdentity,workActor,workFile,versionField} from "./form";
 
 type Context={params:Promise<{id:string}>};
@@ -14,7 +14,13 @@ export async function GET(request:NextRequest,ctx:Context) {
     const task=data.manualTask;
     const attachments=task && await Promise.all(task.attachments.map(async image=>"key" in image
       ? signReviewScreenshot(task.jobId,image) : {...image,url:await refreshAliyunOSSUrlFromUrl(image.url,1800)}));
-    return reviewJson({success:true,data:{...data,manualTask:task && {...task,attachments}}});
+    if (!task) return reviewJson({success:true,data});
+    const {effectKey,psdKey,...brief} = task;
+    const [effectUrl, psdUrl] = await Promise.all([
+      effectKey && validReviewKey(task.jobId,"effect",effectKey) ? getAliyunOSSUrl(effectKey,1800) : null,
+      psdKey && validReviewKey(task.jobId,"psd",psdKey) ? getAliyunOSSDownloadUrl(psdKey,"上一版稿件.psd",1800) : null,
+    ]);
+    return reviewJson({success:true,data:{...data,manualTask:{...brief,attachments,effectUrl,psdUrl}}});
   } catch(e) { return reviewError(e); }
 }
 

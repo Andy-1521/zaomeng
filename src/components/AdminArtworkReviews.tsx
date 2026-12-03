@@ -41,7 +41,7 @@ type ArtworkReview = ReviewFiles & {
   worker?: {stage:WorkerStage|null; progressAt:string|null; contactAt:string; stale:boolean; quiet:boolean}|null;
   mode?: 'automation' | 'manual'; updatedAt?: string;
   issue?: Issue | null;
-  failureHistory?: {issue?:Issue|null; version:number; round:number|null; reason:string; failedAt:string|null; action:'retry'|'revise'|'replace'; handledAt:string|null}[];
+  failureHistory?: {issue?:Issue|null; version:number; round:number|null; reason:string; failedAt:string|null; action:'retry'|'revise'|'replace'|'reassign'; handledAt:string|null}[];
   workHistory?: ArtworkRevisionEntry[]; reviewHistory?: ArtworkRevisionEntry[]; reason?: string | null; status: keyof typeof statusLabel;
 };
 type Action = 'supplement' | 'approve' | 'retry' | 'revise' | 'replace';
@@ -71,6 +71,10 @@ const checkLabels: Record<string,string> = {
   workflowVersion:'开工时彩绘流程版本', previousPsdSha256:'返修依据 PSD SHA-256', templateName:'订单模板', templateSha256:'模板文件 SHA-256',
   visualReview:'视觉核对', notes:'核验备注', layers:'图层', layerCount:'图层数',
 };
+function artistMessage(text: string) {
+  return text.replace(/Codex\s*/gi, '制作端');
+}
+
 function checkText(value: unknown): string {
   if (value == null) return '';
   if (typeof value === 'boolean') return value ? '是' : '否';
@@ -79,7 +83,7 @@ function checkText(value: unknown): string {
     const text = checkText(detail);
     return text ? (checkLabels[key] || key) + ' ' + text : '';
   }).filter(Boolean).join('，');
-  return String(value);
+  return artistMessage(String(value));
 }
 
 function FileChecks({value}: {value?: ArtworkReview['checks']}) {
@@ -155,7 +159,7 @@ function ArtistStatus({item, disconnected, onPreview}: {item:ArtworkReview; disc
         {worker?.progressAt && <>　最近制作进展 {reviewDate.format(new Date(worker.progressAt))}</>}</small>}
       {worker?.stale && worker.stage && <small>上次上报 · {workerStageLabel[worker.stage]}</small>}
       {!disconnected && worker?.quiet && !worker.stale && worker.stage !== 'reconnecting' && <small>画师仍在线，已有两分钟以上未上报新进展。</small>}
-      {item.status === 'intervention' && item.reason && <p className={item.issue ? styles.issueReason : styles.problem}>{item.reason}</p>}
+      {item.status === 'intervention' && item.reason && <p className={item.issue ? styles.issueReason : styles.problem}>{artistMessage(item.reason)}</p>}
       {item.status === 'intervention' && item.issue && <IssueEvidence issue={item.issue} onPreview={onPreview}/>}
     </div>
   </div>;
@@ -166,7 +170,7 @@ function DraftChecks({draft}: {draft:Draft}) {
   const flagged = draft.checks?.visualPassed === false || draft.checks?.requiresVisualAttention === true;
   const summary = typeof check === 'string' ? check : check && typeof check === 'object' && 'summary' in check && typeof check.summary === 'string' ? check.summary : '';
   return summary || flagged ? <details className={flagged ? styles.attention : styles.checkDetails}>
-    <summary>{flagged ? '自动核对发现疑点 · 查看待核对项' : '查看本稿自动核对意见'}</summary><p>{summary || '请核对原照、效果图和 PSD 图层。'}</p>
+    <summary>{flagged ? '自动核对发现疑点 · 查看待核对项' : '查看本稿自动核对意见'}</summary><p>{artistMessage(summary) || '请核对原照、效果图和 PSD 图层。'}</p>
   </details> : null;
 }
 
@@ -188,19 +192,18 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview }: {
     events.push({kind:'approval',version:decision.version,time:decision.at,title:'审核通过并交付',detail:[decision.by,selected?.label].filter(Boolean).join(' · ')});
   }
   for (const f of item.failureHistory ?? []) {
-    events.push({kind:'failure', version:f.version, time:f.failedAt, title:`${dispatchDraftLabel(f.round)} · 制作中断`, detail:f.reason, issue:f.issue});
+    events.push({kind:'failure', version:f.version, time:f.failedAt, title:`${dispatchDraftLabel(f.round)} · ${f.issue ? '等待审核员回复' : '制作中断'}`, detail:artistMessage(f.reason), issue:f.issue});
     if (f.action === 'retry') events.push({kind:'handling',version:f.version,time:f.handledAt,title:'审核员发起重试'});
   }
   if (item.status === 'intervention') events.push({kind:'failure',version:item.version,time:item.updatedAt ?? null,
-    title:`${dispatchDraftLabel(item.round)} · 制作中断`, detail:item.reason || undefined, issue:item.issue});
+    title:`${dispatchDraftLabel(item.round)} · ${item.issue ? '等待审核员回复' : '制作中断'}`, detail:item.reason ? artistMessage(item.reason) : undefined, issue:item.issue});
   for (const ticket of item.reviewHistory ?? []) {
     const target = drafts.find(d => d.version === ticket.draftVersion);
-    events.push({kind:'return', version:ticket.version, time:ticket.createdAt, title:ticket.kind==='supplement' ? '补充制作要求' : '退回修改',
-      detail:[ticket.reviewerName,target?.label].filter(Boolean).join(' · '), ticket});
+    events.push({kind:'return', version:ticket.version, time:ticket.createdAt, title:target && ticket.kind!=='supplement' && ticket.kind!=='reassign' ? `退回修改 · ${target.label}` : '', ticket});
   }
   for (const ticket of item.workHistory ?? []) {
     events.push({kind:'request', version:ticket.version, time:ticket.createdAt, title:ticket.ticketNo ? `工单 #${ticket.ticketNo} 发起修稿` : '发起售后修稿',
-      detail:ticket.reviewerName + ' · ' + (ticket.deliveryVersion ? '第 ' + ticket.deliveryVersion + ' 次公开返稿' : '首次交付'), ticket});
+      detail:(ticket.deliveryVersion ? '第 ' + ticket.deliveryVersion + ' 次公开返稿' : '首次交付'), ticket});
   }
   // Job versions order submissions and decisions even for archived files without timestamps.
   events.sort((a,b) => a.version - b.version);
@@ -227,8 +230,10 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview }: {
     }}>{events.map(event => {
       const {draft, ticket} = event;
       const current = !!draft && draft.version === item.currentDraftVersion;
+      const earlierArtist = !!draft && item.reviewHistory?.some(change => change.kind === 'reassign' && change.version >= draft.version);
       return <li key={event.kind + event.version} data-current={current}>
         <div className={styles.eventHead}>
+          {ticket && <><span className={styles.role}>审核员</span><span>{ticket.reviewerName}</span></>}
           {event.time ? <time dateTime={event.time}>{reviewDate.format(new Date(event.time))}</time> : <small>时间未记录</small>}
           {draft && <small>{draft.version === item.currentDraftVersion && draft.status === 'review' ? '当前待审' : draftStatuses[draft.status]}</small>}
         </div>
@@ -238,10 +243,10 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview }: {
             {draft.effectUrl && <button type="button" disabled={busy} onClick={() => onPreview(draft.effectUrl!, draft.label + '效果图')}>查看大图</button>}
             {draft.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft.version} compact />}
           </div>
-        </> : <strong>{event.title}</strong>}
+        </> : event.title && <strong>{event.title}</strong>}
         {draft && (draft.source === 'worker' || draft.source === 'artist') ?
-          <p className={styles.byline}><ArtistAvatar artist={item.artist}/>{item.artist?.name || '画师'} · 返稿</p> :
-          event.detail && <p>{event.ticket && <span className={styles.role}>审核员</span>}{event.detail}</p>}
+          <p className={styles.byline}><ArtistAvatar artist={earlierArtist ? undefined : item.artist}/>{earlierArtist ? '原接单画师' : item.artist?.name || '画师'} · 返稿</p> :
+          event.detail && <p>{event.detail}</p>}
         {event.issue && <IssueEvidence issue={event.issue} onPreview={onPreview}/>}
         {draft && <DraftChecks draft={draft}/>}
         {ticket?.note && <p className={styles.eventNote}>{ticket.note}</p>}
@@ -272,9 +277,9 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
   const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
   const sources = Array.from(new Set([item.sourceImageUrl, ...(item.sourceImageUrls ?? [])].filter(Boolean)));
   const disabled = busy || locked;
-  const revision = !!(item.round || item.revisionNote || item.reviewHistory?.length);
+  const revision = !!(item.round || item.revisionNote || item.reviewHistory?.some(entry => entry.kind !== "reassign"));
   const repairLabels = { queued: '等待返修', processing: '正在返修', intervention: '返修异常' } as const;
-  const status = revision && item.status in repairLabels ? repairLabels[item.status as keyof typeof repairLabels] : statusLabel[item.status];
+  const status = item.status === 'intervention' && item.issue ? '等待审核员回复' : revision && item.status in repairLabels ? repairLabels[item.status as keyof typeof repairLabels] : statusLabel[item.status];
   function saveReplacement(event: FormEvent) {
     event.preventDefault();
     const form = new FormData();
@@ -426,7 +431,7 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
         if (response.status === 409) setLocked(true);
         throw new Error(result.message || '审稿操作失败，请刷新后重试。');
       }
-      const success = {supplement:'补充要求已保存，画师将在后续制作步骤读取。',approve:'稿件已交付，等待买家确认。', revise:'退回工单已提交，修改稿完成后会回到这里复审。', retry:'已重新加入制作队列。', replace:'新版本已保存，等待审稿。'};
+      const success = {supplement:'补充要求已保存，画师将在后续制作步骤读取。',approve:'稿件已交付，等待买家确认。', revise:item.status==='review' ? '已退回修改，返稿后会通知你。' : '回复已发送，画师将继续制作。', retry:'已重新加入制作队列。', replace:'新版本已保存，等待审稿。'};
       setMessage(success[action]);
       window.dispatchEvent(new Event('dispatchOrdersChanged'));
       await load(); setHistoryOpen(true); return true;

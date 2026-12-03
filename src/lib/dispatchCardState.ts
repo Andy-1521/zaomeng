@@ -7,6 +7,7 @@ const dispatchStatusLabels: Record<string, string> = {
   in_progress: "处理中",
   delivered: "待确认",
   completed: "已完成",
+  cancelled: "已取消",
 };
 
 export function getDispatchStatusLabel(status: string) {

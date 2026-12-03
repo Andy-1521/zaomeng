@@ -86,7 +86,7 @@ function orderDeadline(createdAt: string | Date, hours: number) {
 
 function toDispatchNotification(order: DispatchNotificationSource, designer: boolean, afterSale: boolean, history?: { revisionAwaitingReview: boolean; revisionCount: number }): NotificationItem | null {
   const { id, status } = order;
-  if (!id || !status || status === 'pending_assignment') return null;
+  if (!id || !status || status === 'pending_assignment' || status === 'cancelled') return null;
   const group = getDispatchGroup(status, afterSale, history?.revisionAwaitingReview);
   if (designer && (group === 'review' || group === 'aftersale')) return null;
   const title = order.title?.trim() || '手机壳彩绘派单';
@@ -211,6 +211,13 @@ async function listUserDispatchNotifications(request: NextRequest, userId: strin
         for (const order of active) byId.set(order.id, order);
         if (active.length < 200) break;
       }
+    }
+    // Manual workshop tasks have their own per-version reminder until submitted for review.
+    if (designer && byId.size) {
+      const [managed] = await (await getMysqlPool()).query<RowDataPacket[]>(
+        "SELECT order_id FROM dispatch_automation_jobs WHERE production_mode='manual' AND status<>'approved' AND order_id IN (?)",
+        [[...byId.keys()]]);
+      for (const row of managed) byId.delete(row.order_id);
     }
     const orders = [...byId.values()];
     return await notifications(orders, false, rows => dispatchOrderManager.deliverySummaries(rows));
@@ -450,7 +457,7 @@ async function deliverySignal(request: NextRequest, actor: NonNullable<Awaited<R
         ${claim ? `OR (d.status='pending_assignment' AND d.user_id<>?)
           OR (d.status IN ('in_progress','delivered') AND (d.designer_user_id=? OR (d.designer_user_id IS NULL AND BINARY d.designer_name=BINARY ?)))` : ''}
        ${claim ? `UNION ALL SELECT 'manual',j.id,j.status,j.version FROM dispatch_automation_jobs j
-         JOIN dispatch_orders d ON d.id=j.order_id WHERE j.production_mode='manual' AND d.designer_user_id=? AND d.status='delivered' AND j.status IN ('queued','failed')` : ''}
+         JOIN dispatch_orders d ON d.id=j.order_id WHERE j.production_mode='manual' AND d.designer_user_id=? AND d.status IN ('in_progress','delivered') AND j.status IN ('queued','failed','review')` : ''}
        ${actor.isAdmin || actor.isReviewer ? `UNION ALL SELECT 'artwork',j.id,j.status,j.version FROM dispatch_automation_jobs j
          WHERE j.status IN ('review','failed')` : ''}
        ORDER BY source,id`, [actor.id,...(claim ? [actor.id,actor.id,actor.username,actor.id] : [])]);

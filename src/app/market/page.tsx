@@ -58,6 +58,7 @@ type MarketItem = {
   psdLayers?: MarketLayer[];
   rejectionReason?: string | null;
   purchased?: boolean;
+  purchaseCount?: number;
   orderNumber?: string | null;
   purchasedAt?: string | null;
   createdAt: string;
@@ -921,7 +922,7 @@ function MarketPageContent() {
           setItems(current => current.filter(entry => entry.id !== item.id));
           setSelectedItem(current => current?.id === item.id ? null : current);
         } else {
-          const updated = result.data || { ...item, status: "delisted" as const };
+          const updated = { ...item, ...result.data, status: "delisted" as const };
           setItems(current => current.map(entry => entry.id === item.id ? updated : entry));
           setSelectedItem(current => current?.id === item.id ? { ...current, ...updated } : current);
         }
@@ -1158,7 +1159,7 @@ function MarketPageContent() {
                         return (
                           <article key={item.id} className={styles.card}>
                             <button type="button" onClick={openItemDetail} className={styles.cardOpen}
-                              aria-label={`查看${item.title}，${cardPrice < original ? "VIP 九折，" : ""}${formatDiamonds(cardPrice)} 钻石`}>
+                              aria-label={`查看${item.title}，${cardPrice < original ? "VIP 九折，" : ""}${formatDiamonds(cardPrice)} 钻石${showListingStatus ? `，已售 ${item.purchaseCount ?? 0} 次` : ""}`}>
                               <div className={styles.cardImage} style={{ aspectRatio: `${1 / imageRatio}` }}>
                                 {imageUrl && <img src={imageUrl} alt="" loading="lazy" decoding="async"
                                   onLoad={event => rememberMarketImageRatio(item.id, event.currentTarget)} />}
@@ -1171,7 +1172,7 @@ function MarketPageContent() {
                               <div className={styles.cardInfo}>
                                 <h3>{item.title}</h3>
                                 <div className={styles.cardMeta}>
-                                  <span className={styles.byline}>{item.sellerName || "创作者"}</span>
+                                  <span className={styles.byline}>{showListingStatus ? `已售 ${item.purchaseCount ?? 0} 次` : item.sellerName || "创作者"}</span>
                                   <span className="inline-flex text-xs"><MarketPrice cents={cardPrice} original={original} /></span>
                                 </div>
                               </div>

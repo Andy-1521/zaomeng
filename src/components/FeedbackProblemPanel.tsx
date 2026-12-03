@@ -74,7 +74,7 @@ const pageNameByPath: Record<string, string> = {
   "/plugin": "插件安装",
   "/login": "登录注册",
   "/support": "反馈问题入口",
-  "/dispatch": "派单中心",
+  "/dispatch": "外派图需",
   "/admin/generations": "管理后台",
 };
 

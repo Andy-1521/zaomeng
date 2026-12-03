@@ -13,7 +13,7 @@ import ContactAdminCard from './ContactAdminCard';
 
 type RechargeOrder = { orderNumber: string; description: string; status: string; points: number; diamonds?: number };
 type Entry = { reference_id: string; kind: string; ordinary_delta: number; vip_delta: number; list_cents: number };
-const labels: Record<string, string> = { 'admin-adjust': '管理员调整钻石', redeem: '兑换码充值', exchange: '钻石换积分', dispatch: '派单', 'market-buy': '图市购买', 'market-sale': '图市收益' };
+const labels: Record<string, string> = { 'admin-adjust': '管理员调整钻石', redeem: '兑换码充值', exchange: '钻石换积分', dispatch: '派单', 'dispatch-refund': '派单退款', 'market-buy': '图市购买', 'market-sale': '图市收益' };
 type Wallet = 'diamonds' | 'points';
 
 function WalletIcon({ wallet }: { wallet: Wallet }) {
@@ -149,7 +149,7 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
         <div className={styles.tools}>
           <form onSubmit={e => { e.preventDefault(); void submit('redeem'); }}>
             <label htmlFor="wallet-code">{unit}兑换码</label>
-            <p>{diamonds ? <>选面额前往小铺购买。付款后从订单复制卡密，回到这里兑换。 <a href="https://wzyp.cn/order" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2" title="用下单时的联系方式或订单号查询">查订单取卡 ↗</a></> : '已领取的积分兑换码可在这里使用。'}</p>
+            <p>{diamonds ? <>在链动小铺已付款订单中，点击卡密旁的「复制」。确认当前账号后，每次粘贴一张完整卡密，点击「兑换到账」，再到下方「钻石明细」查看记录。 <a href="https://wzyp.cn/order" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2" title="用下单时的联系方式或订单号查询">查订单取卡 ↗</a></> : '已领取的积分兑换码可在这里使用。'}</p>
             <div className={styles.fields}><input id="wallet-code" value={code} onChange={e => setCode(e.target.value)} placeholder={'粘贴' + unit + '兑换码'} maxLength={64} autoComplete="off" required />
               <button className={'zaomeng-primary-button ' + styles.action} disabled={busy || !code.trim()}>兑换到账</button></div>
           </form>
@@ -157,12 +157,12 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
         </div>
       </div>
     </section>
+    <ContactAdminCard compact />
     <section className={styles.history}>
       <div className={styles.sectionHead}><h2>{diamonds ? '钻石明细' : '积分充值记录'}</h2><button type="button" onClick={() => void loadHistory()}>刷新</button></div>
       {historyError ? <p>记录暂时无法加载，请刷新。</p> : records.length === 0 ? <p>暂无{diamonds ? '钻石交易' : '积分充值'}记录</p> : records.map(row =>
         <div key={row.id} className={styles.row}><span>{row.label}</span><b>{row.value}</b></div>
       )}
     </section>
-    <ContactAdminCard compact />
   </div>;
 }

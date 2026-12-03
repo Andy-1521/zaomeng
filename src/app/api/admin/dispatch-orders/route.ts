@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCookieUserId } from "@/lib/serverAuth";
 import { readDevPreviewUserById, readDevPreviewUsers } from "@/lib/devPreviewUser";
 import { isLocalDispatchPreviewRequest, listPreviewDispatchOrders, previewDeliverySummaries, previewWallet } from "@/lib/localPreviewDispatchOrders";
+import { z } from "zod";
+import { getDispatchActor } from "@/lib/dispatchActor";
+import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
+import { assignDispatchArtist } from "@/storage/database/dispatchAssignment";
 import type { RowDataPacket } from "mysql2/promise";
 import { getMysqlPool } from "@/storage/database/client";
 import { getOrdersWithAfterSale } from "@/lib/dispatchAfterSale";
@@ -28,7 +32,7 @@ async function isAdmin(request: NextRequest) {
 const pageSize = 25;
 
 function validStatus(value: string): value is DispatchStatus | "all" {
-  return ["all", "pending_assignment", "in_progress", "delivered", "completed"].includes(value);
+  return ["all", "pending_assignment", "in_progress", "delivered", "completed", "cancelled"].includes(value);
 }
 
 type Receipt = { paidCents: number; savedCents: number };
@@ -55,6 +59,11 @@ export async function GET(request: NextRequest) {
   try {
     if (!await isAdmin(request)) return NextResponse.json({ message: "无权限访问" }, { status: 403 });
     const params = request.nextUrl.searchParams;
+    if (params.get("view") === "artists") {
+      const [artists] = await (await getMysqlPool()).query<RowDataPacket[]>(
+        "SELECT id,username AS name FROM users WHERE is_designer=1 AND is_active=1 ORDER BY username,id");
+      return reviewJson({artists});
+    }
     const status = params.get("status") || "all";
     const page = Number(params.get("page") || 1);
     const keyword = (params.get("keyword") || "").trim().slice(0, 120);
@@ -65,14 +74,17 @@ export async function GET(request: NextRequest) {
     try {
       const rows = await dispatchOrderManager.list({ keyword, status, limit: pageSize + 1, offset });
       const orders = rows.slice(0, pageSize);
-      const [buyers, payments, summaries, afterSale] = await Promise.all([
+      const [buyers, payments, summaries, afterSale, jobs] = await Promise.all([
         userManager.getUsersByIds(orders.map(order => order.userId)),
         receipts(orders.map(order => order.id)),
         dispatchOrderManager.deliverySummaries(orders),
         getOrdersWithAfterSale(orders),
+        orders.length ? (await getMysqlPool()).query<RowDataPacket[]>("SELECT order_id,version,status FROM dispatch_automation_jobs WHERE order_id IN (?)",[orders.map(o=>o.id)]).then(([rows])=>rows) : [],
       ]);
       const data = orders.map(({ sourceFileKey, ...order }) => ({
-        ...order, hasSourceFile: !!sourceFileKey, buyerName: buyers.get(order.userId)?.username || order.userId,
+        ...order, assignmentVersion: jobs.find(j=>j.order_id===order.id)?.version ?? null,
+        canAssign: ["in_progress","pending_assignment"].includes(order.status) || (order.status==="delivered" && jobs.some(j=>j.order_id===order.id && j.status!=="approved")),
+        hasSourceFile: !!sourceFileKey, buyerName: buyers.get(order.userId)?.username || order.userId,
         payment: payments.get(order.id) ?? null, hasAfterSale: afterSale.has(order.id), ...summaries.get(order.id),
       }));
       return NextResponse.json({ success: true, hasMore: rows.length > pageSize, data });
@@ -106,7 +118,16 @@ export async function GET(request: NextRequest) {
   }
 }
 
+const assignment = z.object({
+  orderId:z.string().min(1).max(36), designerId:z.string().min(1).max(36), expectedDesignerId:z.string().max(36).nullable(),
+  expectedVersion:z.number().int().nonnegative().nullable(), expectedStatus:z.enum(["pending_assignment","in_progress","delivered"]),
+});
+
 export async function PATCH(request: NextRequest) {
-  if (!await isAdmin(request)) return NextResponse.json({ success: false, message: "无权限操作" }, { status: 403 });
-  return NextResponse.json({ success: false, message: "派单由设计师在接单大厅自主接取和提交交付" }, { status: 409 });
+  try {
+    const actor = await getDispatchActor(request);
+    if (!actor?.isAdmin || request.headers.get("sec-fetch-site")==="cross-site") return reviewJson({message:"无权限操作"},403);
+    await assignDispatchArtist(actor.id,assignment.parse(await request.json()));
+    return reviewJson({success:true});
+  } catch(error) {return reviewError(error);}
 }

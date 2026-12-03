@@ -3,6 +3,7 @@ import { join } from "path";
 import { randomUUID } from "crypto";
 import type { NormalizedDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
 import { adjustmentDelta, dispatchPrice, quoteDiamonds, type DiamondAdjustment } from "./diamondWallet";
+import { canCancelPendingOrder } from "./dispatchCancellation";
 import { getDispatchClaimError } from "./dispatchClaim";
 import { isDispatchTransitionAllowed } from "./dispatchTransitions";
 import { DeliveryConflict, deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "./dispatchDeliveryHistory";
@@ -14,7 +15,7 @@ export type PreviewDispatchOrder = NormalizedDispatchOrderInput & {
   id: string;
   orderNumber: string;
   userId: string;
-  status: "pending_assignment" | "in_progress" | "delivered" | "completed";
+  status: "pending_assignment" | "in_progress" | "delivered" | "completed" | "cancelled";
   designerName: string | null;
   designerUserId: string | null;
   comparisonImageUrl: string | null;
@@ -143,6 +144,25 @@ export async function updatePreviewDispatchOrder(
       m.orderId === id && (m.ticketState === "open" || m.ticketState === "working"))) return null;
     Object.assign(order, patch, { updatedAt: new Date().toISOString() });
     return order;
+  });
+}
+
+export function cancelPreviewDispatchOrder(id:string, userId:string) {
+  return mutate(state => {
+    const order = state.orders.find(order => order.id === id && order.userId === userId);
+    const pending = canCancelPendingOrder(order);
+    const charge = state.entries.find(entry => entry.userId === userId && entry.kind === "dispatch" &&
+      (entry.reference_id === order!.orderNumber || "DP" + entry.reference_id === order!.orderNumber));
+    const ordinary = -(charge?.ordinary_delta ?? 0);
+    const vip = -(charge?.vip_delta ?? 0);
+    if (ordinary < 0 || vip < 0) throw new Error("派单扣款记录异常");
+    if (pending && order) {
+      order.status = "cancelled";
+      order.updatedAt = new Date().toISOString();
+      if (charge && (ordinary || vip)) state.entries.push({created_at:order.updatedAt, userId, reference_id:order.orderNumber,
+        kind:"dispatch-refund", ordinary_delta:ordinary, vip_delta:vip, list_cents:charge.list_cents});
+    }
+    return pending ? ordinary + vip : 0;
   });
 }
 

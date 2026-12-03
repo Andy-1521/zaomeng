@@ -49,6 +49,13 @@
   .frame { display: block; }
   .rail { border: 0; border-bottom: 1px solid var(--line); padding: 12px 14px; }
   .railInner { position: static; }
+  .workspace aside[aria-label="订单提醒"] {
+    position: fixed;
+    top: calc(100dvh - 12px - env(safe-area-inset-bottom));
+    right: 12px;
+    margin: 0;
+    transform: translateY(-100%);
+  }
   .railTitle { margin: 0 0 9px; font-size: 12px; }
   .nav { grid-template-columns: repeat(6,minmax(0,1fr)); gap: 3px; }
   .nav button { justify-content: center; padding: 6px; gap: 5px; min-height: 34px; }

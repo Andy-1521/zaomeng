@@ -1,0 +1,22 @@
+.hallActions {
+  display: grid;
+  flex: none;
+  justify-items: stretch;
+  align-items: center;
+  gap: 5px;
+  min-width: 5.5rem;
+  max-width: min(38%, 17rem);
+  text-align: center;
+}
+
+.hallActions > button,
+.hallActions > :first-child {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.75rem;
+  padding: 4px 10px;
+  font-size: 11px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}

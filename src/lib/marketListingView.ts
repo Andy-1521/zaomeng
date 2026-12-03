@@ -11,6 +11,8 @@ export function marketListingView(item: Record<string, unknown>, viewerId: strin
     sellerId: item.sellerId, sellerName: item.sellerName, status: item.status === 'archived' ? 'delisted' : item.status,
     tags: Array.isArray(item.tags) ? item.tags.filter((tag) => typeof tag === 'string') : [],
     priceCents: item.priceCents, pricePoints: item.pricePoints,
+    purchaseCount: viewerId && item.sellerId === viewerId && typeof item.purchaseCount === 'number'
+      ? item.purchaseCount : undefined,
     orderNumber: item.orderNumber, purchasedAt: item.purchasedAt,
     purchased: Boolean(viewerId && item.purchased === true),
     rejectionReason: item.rejectionReason, createdAt: item.createdAt, approvedAt: item.approvedAt,

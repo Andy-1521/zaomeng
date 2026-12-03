@@ -23,30 +23,31 @@ async function buyerNames(orders: {userId: string}[], admin: boolean, preview = 
 }
 
 async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
-  const links = new Map<string, { id: string; status: string; isRevision: boolean; round: number | null; stage: string | null; connectionWarning: string | null }>();
+  const links = new Map<string, { id: string; status: string; isRevision: boolean; awaitingReply:boolean; round: number | null; stage: string | null; connectionWarning: string | null }>();
   if (adminHall && orders.length) {
     const pool = await getMysqlPool();
     const [jobs] = await pool.query<RowDataPacket[]>(
       `SELECT order_id, id, status, revision_round, production_mode, worker_stage,
+        (status='failed' AND issue_json IS NOT NULL) AS awaiting_reply,
         CASE WHEN status='processing' AND production_mode='automation' THEN
           CASE WHEN updated_at <= UTC_TIMESTAMP(3) - INTERVAL 90 SECOND THEN '画师联系中断'
-               WHEN worker_stage='reconnecting' THEN 'Codex 正在重连' END END AS connection_warning,
+               WHEN worker_stage='reconnecting' THEN '制作端正在重新连接' END END AS connection_warning,
         (COALESCE(revision_round, 0) > 0 OR COALESCE(revision_note, '') <> '' OR COALESCE(JSON_LENGTH(revision_attachments),0) > 0 OR EXISTS
-         (SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id = j.id)) AS is_revision
+         (SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id = j.id AND m.message_kind <> 'reassign')) AS is_revision
        FROM dispatch_automation_jobs j WHERE order_id IN (?) AND status IN ('review','failed','queued','processing','approved')`,
       [orders.map(order => order.id)],
     );
     for (const job of jobs) {
       const isRevision = Number(job.is_revision) === 1;
       if (job.production_mode === "automation" || isRevision || job.status === "review" || job.status === "failed" || job.status === "approved")
-        links.set(job.order_id, { id: job.id, status: job.status, isRevision, stage: job.status === "processing" && job.production_mode === "automation" ? job.worker_stage : null, round: job.revision_round ?? null, connectionWarning: job.connection_warning ?? null });
+        links.set(job.order_id, { id: job.id, status: job.status, isRevision, awaitingReply:Boolean(job.awaiting_reply), stage: job.status === "processing" && job.production_mode === "automation" ? job.worker_stage : null, round: job.revision_round ?? null, connectionWarning: job.connection_warning ?? null });
     }
   }
   return links;
 }
 
 async function activeRevisions(orders: {id:string;status:string}[]) {
-  const delivered = orders.filter(order => order.status === "delivered");
+  const delivered = orders.filter(order => order.status === "delivered" || order.status === "in_progress");
   if (!delivered.length) return new Map<string, { manual: boolean; status: string }>();
   const [jobs] = await (await getMysqlPool()).query<RowDataPacket[]>(
     "SELECT order_id, production_mode, status FROM dispatch_automation_jobs WHERE status<>'approved' AND order_id IN (?)",
@@ -109,7 +110,7 @@ export async function GET(request: NextRequest) {
     }
     const [afterSale, names, histories, reviewLinks, revisions] = await Promise.all([getOrdersWithAfterSale(orders), buyerNames(orders, staff), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall), activeRevisions(orders)]);
     return NextResponse.json({ success: true, data: orders.map(order => ({
-      ...hideSourceFileKey(order), artworkReview: reviewLinks.get(order.id), revisionInProgress: revisions.has(order.id),
+      ...hideSourceFileKey(order), artworkReview: reviewLinks.get(order.id), revisionInProgress: order.status === "delivered" && revisions.has(order.id), managedProduction: revisions.has(order.id),
       manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...histories.get(order.id), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
     })), hasMore, serverTime: new Date().toISOString() });
   } catch (error) {

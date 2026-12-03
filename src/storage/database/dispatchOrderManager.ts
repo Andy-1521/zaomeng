@@ -3,7 +3,8 @@ import type { DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
 import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_ATTACHMENT_BYTES } from "@/lib/dispatchPublishImages";
 import { randomUUID } from "crypto";
 import { dispatchPrice } from "@/lib/diamondWallet";
-import { payDiamonds, walletBalance } from "./diamondWallet";
+import { canCancelPendingOrder } from "@/lib/dispatchCancellation";
+import { postDiamonds, payDiamonds, walletBalance } from "./diamondWallet";
 import type { RowDataPacket } from "mysql2/promise";
 import { getDb, getMysqlPool } from "./client";
 import { dispatchDeliveryVersions, dispatchOrders } from "./shared/schema";
@@ -16,7 +17,7 @@ import { getDispatchClaimError } from "@/lib/dispatchClaim";
 import { dispatchMaterials, normalizeMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
 export const DISPATCH_MATERIALS = dispatchMaterials;
 export const DISPATCH_DELIVERY_HOURS = [24, 9, 3] as const;
-export type DispatchStatus = "pending_assignment" | "in_progress" | "delivered" | "completed";
+export type DispatchStatus = "pending_assignment" | "in_progress" | "delivered" | "completed" | "cancelled";
 
 export type DispatchAttachment = { name: string; url: string; size: number };
 export type NormalizedDispatchOrderInput = {
@@ -129,7 +130,10 @@ export class DispatchOrderManager {
       } else {
         await payDiamonds(connection, userId, orderNumber, 'dispatch', dispatchPrice(input.deliveryHours), expectedCents);
         const designerId = process.env.DISPATCH_AUTOMATION_DESIGNER_ID?.trim();
-        const [artists] = designerId && designerId !== userId
+        const [settings] = designerId && designerId !== userId
+          ? await connection.execute<RowDataPacket[]>("SELECT enabled FROM dispatch_automation_settings WHERE id=1 FOR SHARE")
+          : [[]];
+        const [artists] = designerId && Number(settings[0]?.enabled) === 1
           ? await connection.execute<RowDataPacket[]>('SELECT id, username FROM users WHERE id=? AND is_active=1 AND is_designer=1', [designerId])
           : [[]];
         const artist = artists[0];
@@ -154,6 +158,35 @@ export class DispatchOrderManager {
     return this.getById(id);
   }
 
+  async cancel(id: string, userId: string) {
+    const connection = await (await getMysqlPool()).getConnection();
+    try {
+      await connection.beginTransaction();
+      // Publishing takes the buyer wallet lock before the order lock as well.
+      await walletBalance(userId, connection);
+      const [orders] = await connection.execute<(RowDataPacket & {status:string; orderNumber:string; designerName:string|null; designerUserId:string|null})[]>(
+        "SELECT status,order_number AS orderNumber,designer_name AS designerName,designer_user_id AS designerUserId FROM dispatch_orders WHERE id=? AND user_id=? FOR UPDATE", [id,userId]);
+      const order = orders[0];
+      const pending = canCancelPendingOrder(order);
+      const [charges] = await connection.execute<RowDataPacket[]>(
+        "SELECT ordinary_delta,vip_delta,list_cents FROM diamond_entries WHERE user_id=? AND kind='dispatch' AND reference_id IN (?,?)",
+        [userId,order.orderNumber,order.orderNumber.slice(2)]);
+      const charge = charges[0];
+      if (charges.length > 1 || Number(charge?.ordinary_delta) > 0 || Number(charge?.vip_delta) > 0) throw new Error("派单扣款记录异常");
+      const ordinary = -Number(charge?.ordinary_delta ?? 0);
+      const vip = -Number(charge?.vip_delta ?? 0);
+      if (pending) {
+        if (ordinary || vip) await postDiamonds(connection, userId, order.orderNumber, "dispatch-refund", ordinary, vip, Number(charge.list_cents));
+        await connection.execute("UPDATE dispatch_orders SET status='cancelled',updated_at=UTC_TIMESTAMP() WHERE id=?", [id]);
+      }
+      await connection.commit();
+      return pending ? ordinary + vip : 0;
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally { connection.release(); }
+  }
+
   async getById(id: string): Promise<DispatchOrder | null> {
     const db = await getDb();
     const [order] = await db.select().from(dispatchOrders).where(eq(dispatchOrders.id, id)).limit(1);
@@ -176,6 +209,7 @@ export class DispatchOrderManager {
         : eq(dispatchOrders.designerUserId, options.designerUserId));
     }
     if (options.status && options.status !== "all") filters.push(eq(dispatchOrders.status, options.status));
+    if (options.group === "cancelled") filters.push(eq(dispatchOrders.status, "cancelled"));
     if (options.group === "completed") filters.push(eq(dispatchOrders.status, "completed"));
     if (options.group === "processing") filters.push(or(eq(dispatchOrders.status, "in_progress"), eq(dispatchOrders.status, "pending_assignment"))!);
     if (options.group === "review" || options.group === "aftersale") {

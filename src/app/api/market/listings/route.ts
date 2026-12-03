@@ -248,7 +248,10 @@ export async function GET(request: NextRequest) {
     );
     if (previewItems) {
       console.warn('[图市] 本地数据库不可用，使用 .cache/market-preview.json 预览数据:', error);
-      const listings = previewItems.map(item => view({ ...item, purchased: Boolean(userId && (item.buyerId === userId || item.purchasedBy?.includes(userId))) }));
+      const listings = previewItems.map(item => {
+        const buyers = new Set([item.buyerId, ...(item.purchasedBy ?? [])].filter(Boolean));
+        return view({ ...item, purchased: Boolean(userId && buyers.has(userId)), purchaseCount: mode === 'mine' ? buyers.size : undefined });
+      });
       const matches = purchase === 'bought' ? listings.filter(item => item.purchased)
         : purchase === 'unbought' ? listings.filter(item => !item.purchased && item.sellerId !== userId) : listings;
       return NextResponse.json({ success: true, data: matches, preview: true });

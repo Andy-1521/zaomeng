@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto';
 import type { RowDataPacket } from 'mysql2/promise';
 import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { getDb, getMysqlPool } from './client';
-import { marketItems, users } from './shared/schema';
+import { marketItems, marketPurchases, users } from './shared/schema';
 import type { InsertMarketItem, MarketItem } from './shared/schema';
 
 export type MarketItemStatus = 'pending' | 'approved' | 'rejected' | 'delisted';
@@ -191,11 +191,14 @@ export class MarketManager {
   async listUserItems(sellerId: string) {
     const db = await getDb();
     const items = await db
-      .select()
+      .select({
+        item: marketItems,
+        purchaseCount: db.$count(marketPurchases, eq(marketPurchases.itemId, marketItems.id)),
+      })
       .from(marketItems)
       .where(and(eq(marketItems.sellerId, sellerId), ne(marketItems.status, 'archived')))
       .orderBy(desc(marketItems.createdAt));
-    return items.map((item) => sanitizeItem(item));
+    return items.map(({ item, purchaseCount }) => ({ ...sanitizeItem(item), purchaseCount }));
   }
 
   async listByStatus(status: MarketItemStatus, viewerId?: string | null) {

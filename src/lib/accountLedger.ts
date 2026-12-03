@@ -30,7 +30,7 @@ export type PointsRow = {
 
 const diamondLabels: Record<string, string> = {
   'admin-adjust': '管理员调整钻石', redeem: '兑换码充值', exchange: '钻石换积分',
-  dispatch: '派单支付', 'market-buy': '图市购买', 'market-sale': '图市收益',
+  dispatch: '派单支付', 'dispatch-refund': '派单退款', 'market-buy': '图市购买', 'market-sale': '图市收益',
 };
 
 export function diamondEntry(row: DiamondRow): LedgerEntry {
@@ -41,7 +41,7 @@ export function diamondEntry(row: DiamondRow): LedgerEntry {
   return {
     id: createHash('sha256').update(row.kind + ':' + row.reference_id).digest('hex'),
     reference: row.order_number ?? null,
-    orderHref: row.kind === 'dispatch' && row.dispatch_id && row.order_number
+    orderHref: (row.kind === 'dispatch' || row.kind === 'dispatch-refund') && row.dispatch_id && row.order_number
       ? '/dispatch?view=mine&order=' + encodeURIComponent(row.dispatch_id) : undefined,
     description: diamondLabels[row.kind] ?? '钻石变动', status: '成功',
     time: row.created_at ? new Date(row.created_at).toISOString() : null,
@@ -54,7 +54,7 @@ export function diamondEntry(row: DiamondRow): LedgerEntry {
 export function previewDiamondEntries(entries: DiamondRow[], orders: { id: string; userId: string; orderNumber: string; createdAt: string }[], userId: string) {
   const byNumber = new Map(orders.filter(order => order.userId === userId).map(order => [order.orderNumber, order]));
   return entries.map(entry => {
-    if (entry.kind !== 'dispatch') return diamondEntry(entry);
+    if (entry.kind !== 'dispatch' && entry.kind !== 'dispatch-refund') return diamondEntry(entry);
     // Preview payments retain the request ID. Resolve it against the saved order.
     const order = byNumber.get(entry.reference_id) || byNumber.get('DP' + entry.reference_id);
     return diamondEntry({ ...entry, order_number: order?.orderNumber, dispatch_id: order?.id, created_at: entry.created_at ?? order?.createdAt });

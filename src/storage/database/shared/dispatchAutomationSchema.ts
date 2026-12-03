@@ -51,7 +51,7 @@ export const artworkFailures = mysqlTable("dispatch_artwork_failures", {
   round: int("revision_round"), reason: text("reason").notNull(),
   issue: json("issue_json").$type<ArtworkIssue>(),
   failedAt: datetime("failed_at",{mode:"string",fsp:3}).notNull(),
-  action: varchar("action",{length:16}).$type<"retry"|"revise"|"replace">().notNull(),
+  action: varchar("action",{length:16}).$type<"retry"|"revise"|"replace"|"reassign">().notNull(),
   handledAt: datetime("handled_at",{mode:"string",fsp:3}).notNull(),
 }, table => [primaryKey({columns:[table.jobId,table.version]})]);
 
@@ -67,7 +67,7 @@ export const automationApprovals = mysqlTable("dispatch_automation_approvals", {
   uniqueIndex("dispatch_approved_delivery").on(table.orderId, table.deliveryVersion)]);
 
 export const automationReviewMessages = mysqlTable("dispatch_automation_review_messages", {
-  kind: varchar("message_kind",{length:16}).$type<"revise"|"supplement">().default("revise").notNull(),
+  kind: varchar("message_kind",{length:16}).$type<"revise"|"supplement"|"reassign">().default("revise").notNull(),
   jobId: varchar("job_id", { length: 36 }).notNull(),
   version: int("review_version").notNull(),
   reviewerId: varchar("reviewer_id", { length: 36 }).notNull(),

@@ -67,3 +67,11 @@ test("outstanding deadlines cross the warning threshold even after reading; hand
   assert.match(deadlineLabel(soon,now),/2 小时/);
   assert.deepEqual(groupNotifications([future,soon,overdue],now).map(g=>g.primary.id),["late","soon","later"]);
 });
+
+test("a question from the artist asks for a reply without reporting a technical failure", () => {
+  const item = artworkReviewNotification({ jobId:"q", orderNumber:"DP1", title:"画稿", status:"failed",
+    version:3, updatedAt:"2026-12-03T01:00:00Z", awaitingReply:true })!;
+  assert.equal(item.alertType, "artist-question");
+  assert.equal(item.tone, "warning");
+  assert.match(item.actionLabel || "", /回复/);
+});

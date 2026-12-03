@@ -25,7 +25,7 @@ async function readDiamonds(userId: string, filter: LedgerFilter, cursor: string
     `SELECT d.reference_id, d.kind, d.ordinary_delta, d.vip_delta, d.list_cents, d.created_at,
        COALESCE(o.order_number, p.order_number, t.order_number) AS order_number, o.id AS dispatch_id
      FROM diamond_entries d
-     LEFT JOIN dispatch_orders o ON d.kind='dispatch' AND o.user_id=d.user_id COLLATE utf8mb4_unicode_ci
+     LEFT JOIN dispatch_orders o ON d.kind IN ('dispatch','dispatch-refund') AND o.user_id=d.user_id COLLATE utf8mb4_unicode_ci
        AND o.order_number=CASE WHEN d.reference_id LIKE 'DP%' THEN d.reference_id ELSE CONCAT('DP', d.reference_id) END COLLATE utf8mb4_unicode_ci
      LEFT JOIN market_purchases p ON p.order_number=d.reference_id COLLATE utf8mb4_unicode_ci
        AND ((d.kind='market-buy' AND p.buyer_id=d.user_id COLLATE utf8mb4_unicode_ci)

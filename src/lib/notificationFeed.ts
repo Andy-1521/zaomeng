@@ -13,7 +13,7 @@ export type NotificationItem = {
   actionable?: boolean;
   handled?: boolean;
   deadline?: string;
-  alertType?: 'new-claim' | 'design-due' | 'review-ready' | 'revision-ready' | 'review-failed' | 'revision-assigned' | 'delivery-ready' | 'chat';
+  alertType?: 'new-claim' | 'design-due' | 'review-ready' | 'revision-ready' | 'review-failed' | 'artist-question' | 'revision-assigned' | 'delivery-ready' | 'chat';
   actionLabel?: string;
   orderId?: string;
   orderTitle?: string;
@@ -27,22 +27,23 @@ export type NotificationItem = {
 export type InboxItem = NotificationItem & { key: string; read: boolean };
 
 export function artworkReviewNotification(job: {
-  jobId: string; orderId?: string; deadline?: string; isRevision?: boolean; round?: number | null; fileVersion?: number | null; orderNumber: string; title: string; status: string; version: number; updatedAt: string;
+  jobId: string; orderId?: string; deadline?: string; isRevision?: boolean; awaitingReply?:boolean; round?: number | null; fileVersion?: number | null; orderNumber: string; title: string; status: string; version: number; updatedAt: string;
 }): NotificationItem | null {
   if (job.status !== 'review' && job.status !== 'failed') return null;
   const failed = job.status === 'failed';
   const draft = job.round == null && job.fileVersion == null
     ? (job.isRevision ? '修改稿' : '稿件') : dispatchDraftLabel(job.round ?? null, job.fileVersion);
-  const actionLabel = failed ? (job.isRevision ? '处理返修异常' : '处理制作异常') : job.isRevision ? '复审修改稿' : '打开审稿';
+  const question = failed && job.awaitingReply;
+  const actionLabel = question ? '回复画师' : failed ? (job.isRevision ? '处理返修异常' : '处理制作异常') : job.isRevision ? '复审修改稿' : '打开审稿';
   return {
     id: `artwork-${job.jobId}-${job.status}-${job.version}`, kind: 'admin-artwork',
     title: `${job.orderNumber} · ${job.title}`,
     orderId: job.orderId, orderTitle: job.title, deadline: job.deadline, artworkJobId: job.jobId, artworkVersion: job.version,
-    alertType: failed ? 'review-failed' : job.isRevision ? 'revision-ready' : 'review-ready',
-    description: failed ? `${draft}制作中断，请查看原因。` : job.isRevision ? `${draft}已就绪，请核对修改内容。` : `${draft}已就绪，等待审稿。`,
+    alertType: question ? 'artist-question' : failed ? 'review-failed' : job.isRevision ? 'revision-ready' : 'review-ready',
+    description: question ? `${draft}有待确认的问题，请回复画师。` : failed ? `${draft}制作中断，请查看原因。` : job.isRevision ? `${draft}已就绪，请核对修改内容。` : `${draft}已就绪，等待审稿。`,
     href: dispatchReviewsHref(job.jobId),
     actionable: true, actionLabel,
-    tone: failed ? 'danger' : 'warning', createdAt: job.updatedAt,
+    tone: failed && !question ? 'danger' : 'warning', createdAt: job.updatedAt,
   };
 }
 
