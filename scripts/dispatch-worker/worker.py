@@ -289,8 +289,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     capacity = int(os.environ.get("DISPATCH_CONCURRENCY", "1"))
-    if capacity not in range(1, 5):
-        raise ValueError("并发数须为 1 到 4")
+    if not 1 <= capacity <= 10:
+        raise ValueError("并发数须为 1 到 10")
     root = Path(os.environ.get("DISPATCH_WORK_DIR", "~/Library/Application Support/ZaomengDispatch/jobs")).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     token = os.environ.get("DISPATCH_WORKER_TOKEN") or keychain("zaomeng.dispatch.worker")
