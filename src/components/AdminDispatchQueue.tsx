@@ -104,6 +104,7 @@ export default function AdminDispatchQueue() {
         </p>
         <OrderNumber orderNumber={order.orderNumber} onCopy={async value=>{try {await navigator.clipboard.writeText(value); showToast("订单号已复制","success");} catch {showToast("请手动复制订单号","error");}}}/>
         <div className="mt-2 flex flex-wrap items-center gap-4 border-t border-white/10 pt-2 text-xs text-violet-200">
+          {order.canAssign && <AssignArtist order={order} onSaved={()=>setAttempt(n=>n+1)} />}
           <button type="button" onClick={() => setPreview({url:order.sourceImageUrl, name:order.title + " · 需求原图"})}>查看需求原图</button>
           {order.comparisonImageUrl && <button type="button" onClick={() => setPreview({url:order.comparisonImageUrl!, name:order.title + " · 交付图"})}>查看交付图</button>}
         </div>
