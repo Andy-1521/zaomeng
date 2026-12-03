@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCookieUserId } from '@/lib/serverAuth';
+import { isDispatchDeliveryObjectUrl } from '@/lib/aliyunOSS';
 import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
 import { buildAttachmentContentDisposition } from '@/lib/contentDisposition';
 
@@ -27,6 +28,10 @@ export async function GET(request: NextRequest) {
     const imageUrl = request.nextUrl.searchParams.get('url') || '';
     if (!imageUrl) {
       return NextResponse.json({ success: false, message: '缺少图片地址' }, { status: 400 });
+    }
+
+    if (isDispatchDeliveryObjectUrl(imageUrl)) {
+      return NextResponse.json({ success: false, message: '请通过订单下载交付文件' }, { status: 403 });
     }
 
     const image = await downloadSafeRemoteImage(imageUrl, {

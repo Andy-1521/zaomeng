@@ -1,4 +1,5 @@
 import { boolean, datetime, index, int, json, mysqlTable, primaryKey, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import type { ArtistCheckId } from "@/lib/dispatchArtistChecks";
 import type { WorkerStage } from "@/lib/dispatchWorkerStage";
 import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 
@@ -67,6 +68,8 @@ export const automationApprovals = mysqlTable("dispatch_automation_approvals", {
   uniqueIndex("dispatch_approved_delivery").on(table.orderId, table.deliveryVersion)]);
 
 export const automationReviewMessages = mysqlTable("dispatch_automation_review_messages", {
+  checkArtistId: varchar("check_artist_id", { length: 36 }),
+  artistCheck: varchar("artist_check", { length: 32 }).$type<ArtistCheckId>(),
   kind: varchar("message_kind",{length:16}).$type<"revise"|"supplement"|"reassign">().default("revise").notNull(),
   jobId: varchar("job_id", { length: 36 }).notNull(),
   version: int("review_version").notNull(),
@@ -74,7 +77,8 @@ export const automationReviewMessages = mysqlTable("dispatch_automation_review_m
   note: text("note").notNull(),
   attachments: json("attachments").$type<ReviewScreenshot[]>().notNull(),
   createdAt: datetime("created_at", { mode: "string", fsp: 3 }).notNull(),
-}, table => [uniqueIndex("dispatch_review_message_version").on(table.jobId, table.version)]);
+}, table => [uniqueIndex("dispatch_review_message_version").on(table.jobId, table.version),
+  index("dispatch_artist_check").on(table.checkArtistId, table.artistCheck)]);
 
 export const automationDrafts = mysqlTable("dispatch_automation_drafts", {
   jobId: varchar("job_id", { length: 36 }).notNull(),

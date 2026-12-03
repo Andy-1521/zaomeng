@@ -3,6 +3,7 @@ import { getAliyunOSSUrl } from "./aliyunOSS";
 import { MAX_PSD_PARSE_BYTES, renderPsdPixels } from "./marketPsd";
 import { ReviewInputError } from "./dispatchReviewFiles";
 import { readLimitedResponseBuffer } from "./safeRemoteImage";
+import { renderMarketPreviewImage } from "./marketPreviewImage";
 import { z } from "zod";
 
 export type ReviewLayer = {
@@ -36,7 +37,7 @@ export function openReviewPsd(bytes: Buffer) {
   visit(psd.children ?? [], null, true);
   return {
     info: { layers, width: psd.width, height: psd.height },
-    async image(id: number) {
+    async image(id: number, original = false) {
       const selected = id === 0 ? psd : leaves[id - 1];
       if (!selected || (id !== 0 && !leaves[id - 1].canPreview)) throw new ReviewInputError("此图层没有独立像素预览", 404);
       const sampleBytes = Math.max(1, (psd.bitsPerChannel ?? 8) / 8);
@@ -44,7 +45,7 @@ export function openReviewPsd(bytes: Buffer) {
         throw new ReviewInputError("该图层像素尺寸过大，请下载 PSD 查看", 422);
       const pixels = id === 0 ? getCompositeImageData(psd) : getLayerImageData(nodes[id - 1]);
       if (!pixels) throw new ReviewInputError("此图层没有独立像素预览", 404);
-      return renderPsdPixels(pixels.data, pixels.width, pixels.height, 960);
+      return renderPsdPixels(pixels.data, pixels.width, pixels.height, original ? null : 960);
     },
   };
 }
@@ -53,7 +54,7 @@ let cached: { key: string; doc: ReturnType<typeof openReviewPsd> } | undefined;
 let queue: Promise<void> = Promise.resolve();
 let pending = 0;
 
-export async function readReviewPsd(key: string, layer: number | null) {
+export async function readReviewPsd(key: string, layer: number | null | "original") {
   if (pending >= 48) throw new ReviewInputError("正在生成其他图层，请稍后重试", 503);
   pending++;
   const work = queue.then(async () => {
@@ -67,7 +68,8 @@ export async function readReviewPsd(key: string, layer: number | null) {
       const bytes = await readLimitedResponseBuffer(response, MAX_PSD_PARSE_BYTES);
       cached = { key, doc: openReviewPsd(bytes) };
     }
-    return layer === null ? cached.doc.info : cached.doc.image(layer);
+    if (layer === null) return cached.doc.info;
+    return layer === "original" ? cached.doc.image(0, true) : cached.doc.image(layer);
   });
   queue = work.then(() => {}, () => {});
   try { return await work; } finally { pending--; }
@@ -75,9 +77,10 @@ export async function readReviewPsd(key: string, layer: number | null) {
 
 const layerIndex = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative()).nullable();
 
-export async function respondWithPsdPreview(key: string, params: URLSearchParams) {
+export async function respondWithPsdPreview(key: string, params: URLSearchParams, buyerPreview = false) {
   const data = await readReviewPsd(key, layerIndex.parse(params.get("layer")));
   const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
   if (!Buffer.isBuffer(data)) return Response.json(data, { headers });
-  return new Response(new Uint8Array(data), { headers: { ...headers, "Content-Type": "image/webp" } });
+  const bytes = buyerPreview ? await renderMarketPreviewImage(data, "layer", true) : data;
+  return new Response(new Uint8Array(bytes), { headers: { ...headers, "Content-Type": "image/webp" } });
 }

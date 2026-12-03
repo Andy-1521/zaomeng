@@ -17,6 +17,7 @@ import {
 type Thread = { canApply?: boolean; canHandle: boolean; messages: RevisionMessage[]; canSend: boolean; timeline: AfterSaleEvent[] };
 type Props = {
   order: { id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean };
+  messageId?: string | null;
   onMessagesRendered?: (orderId: string, renderedMessageIds: string[]) => void;
   close: () => void;
 } & ({ readOnly: true; onSent?: never; upload?: never } | {
@@ -48,14 +49,14 @@ function CopyMessage({ message }: { message: RevisionMessage }) {
     clearTimeout(timeout.current);
     timeout.current = setTimeout(() => setFeedback(""), 2200);
   }
-  return <span className="inline-flex shrink-0 items-center gap-1 self-center">
+  return <span className="relative mb-0.5 inline-flex shrink-0 items-center">
     <button type="button" onClick={copy} title={label} aria-label={label}
       className="grid size-7 place-items-center rounded-md text-white/60 hover:bg-white/10 hover:text-white focus-visible:outline-indigo-300">
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="size-4">
         <rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>
       </svg>
     </button>
-    <span role="status" className="text-xs text-indigo-200">{feedback}</span>
+    <span role="status" className="pointer-events-none absolute bottom-full right-0 z-10 whitespace-nowrap rounded bg-slate-800 px-1.5 text-xs text-indigo-100 empty:hidden">{feedback}</span>
   </span>;
 }
 
@@ -67,7 +68,7 @@ async function readThread(response: Response) {
   return result.data as Thread;
 }
 
-export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, upload, readOnly }: Props) {
+export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, messageId, upload, readOnly }: Props) {
   const endpoint = `/api/dispatch/orders/${encodeURIComponent(order.id)}/revision`;
   const dialog = useRef<HTMLDialogElement>(null);
   const history = useRef<HTMLDivElement>(null);
@@ -145,10 +146,29 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   function reference(no:number, closing=false) {
     setNewTicket(false);setQuote(no);setResolve(closing ? no : null);field.current?.focus();
   }
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const located = useRef<string | null>(null);
   const latest = thread?.timeline.length;
   useLayoutEffect(() => {
     if (followLatest.current && history.current) history.current.scrollTop = history.current.scrollHeight;
   }, [latest]);
+
+  useLayoutEffect(() => {
+    if (!messageId || !latest || located.current === messageId) return;
+    const row = Array.from(history.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? [])
+      .find(el => el.dataset.messageId === messageId);
+    if (!row) return;
+    located.current = messageId;
+    followLatest.current = false;
+    row.scrollIntoView({block:"center"});
+    row.focus({preventScroll:true});
+    setHighlight(messageId);
+  }, [messageId, latest]);
+  useEffect(() => {
+    if (!highlight) return;
+    const timer = window.setTimeout(() => setHighlight(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [highlight]);
 
   useEffect(() => {
     const root = history.current;
@@ -297,7 +317,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           const own = message.isOwn;
           const roleLabel = roleNames[message.role];
           const origin = tickets.find(m=>m.ticketNo === message.quotedTicket);
-          return <article key={message.id} data-incoming-id={own ? undefined : message.id} id={message.ticketNo ? "dispatch-ticket-"+message.ticketNo : undefined} tabIndex={message.ticketNo ? -1 : undefined} className={`flex items-start gap-2.5 ${own ? "flex-row-reverse" : ""}`}>
+          return <article key={message.id} data-message-id={message.id} data-incoming-id={own ? undefined : message.id} id={message.ticketNo ? "dispatch-ticket-"+message.ticketNo : undefined} tabIndex={-1} className={`flex items-start gap-2.5 ${own ? "flex-row-reverse" : ""}`}>
             <div className="relative mt-0.5 size-8 shrink-0">
               <Image src={message.sender.avatar || "/images/avatar.png"} alt="" width={32} height={32} unoptimized
                 onError={event => {
@@ -311,9 +331,9 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                 <span className="min-w-0 break-all font-medium text-white/90">{message.sender.name}</span>
                 {(own || message.sender.name !== roleLabel) && <span className="shrink-0 whitespace-nowrap">{own ? `我 · ${roleLabel}` : roleLabel}</span>}
                 <EventTime value={message.createdAt} />
-                <CopyMessage message={message} />
               </div>
-              <div className={`min-w-0 max-w-full space-y-2 rounded-xl px-3 py-2 ${own ? "rounded-tr-sm bg-indigo-400/20" : "rounded-tl-sm bg-white/[.08]"}`}>
+              <div className="flex max-w-full items-end gap-1">
+              <div className={`min-w-0 space-y-2 rounded-xl ${highlight === message.id ? "ring-2 ring-indigo-300" : ""} px-3 py-2 ${own ? "rounded-tr-sm bg-indigo-400/20" : "rounded-tl-sm bg-white/[.08]"}`}>
                 {message.id.startsWith("ticket-") && <p className="text-xs font-medium text-indigo-100">历史售后申请</p>}
                 {message.role === "buyer" && event.version !== null && <p className="text-[11px] text-indigo-200/75">{event.version === 0 ? "首次交付反馈" : `第 ${event.version} 次返稿反馈`}</p>}
                 {message.ticketNo && <div className="mb-1 flex flex-wrap items-baseline gap-2 border-b border-white/15 pb-1.5 text-xs">
@@ -334,6 +354,8 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                         <button type="button" disabled={!!action} onClick={()=>{setWorkTicket(message.ticketNo!);setUploadDraft(false);setWorkOpen(true);}}>发起修稿</button></>}
                     <button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</button></>}
                 </div>}
+              </div>
+              <CopyMessage message={message} />
               </div>
             </div>
           </article>;

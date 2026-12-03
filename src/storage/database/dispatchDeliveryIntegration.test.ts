@@ -48,6 +48,18 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
       VALUES ('order','DPTEST','buyer','测试','test','菲林壳',0,24,'artist','画师','delivered','old-image','private-old',UTC_TIMESTAMP())`);
     assert.equal((await group("review"))[0].revisionCount, 0);
     await chat("buyer", "请改色");
+    const chatFixtureImage = "/assets/logo.png";
+    const conversationPath = "/api/dispatch/orders/order/revision";
+    await pool.query("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP())",
+      ["staff-image","order","reviewer","admin","效果示例",JSON.stringify([{name:"效果.png", url:chatFixtureImage, size:1024}])]);
+    const guarded = await (await conversation(request("buyer", conversationPath), context)).json();
+    const protectedUrl = guarded.data.messages.find((m:{id:string}) => m.id === "staff-image").attachments[0].url;
+    assert.equal(protectedUrl, conversationPath + "?attachment=staff-image&index=0");
+    assert.equal(guarded.data.timeline.find((e:{kind:string}) => e.kind === "delivery").image, "/api/dispatch/orders/order/delivery-image?version=0");
+    const publicPreview = await conversation(request("buyer", protectedUrl), context);
+    assert.equal(publicPreview.status,200);
+    assert.equal(publicPreview.headers.get("content-type"),"image/webp");
+    assert.equal((await conversation(request("other",protectedUrl),context)).status,403);
     assert.equal((await group("aftersale")).length, 1);
     const revision = { comparisonImageUrl: "new-image", sourceFileKey: null, clientId: "r1" };
     const write = (submission: typeof revision | { comparisonImageUrl: null; sourceFileKey: string; clientId: string }) =>
@@ -86,7 +98,7 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     const [review] = await group("review");
     assert.equal(review.revisionCount, 1);
     assert.equal(review.revisionAwaitingReview, true);
-    assert.deepEqual(review.deliveryVersions.map((v: {comparisonImageUrl: string}) => v.comparisonImageUrl), ["old-image","/api/dispatch/orders/order/approved-effect?version=1"]);
+    assert.deepEqual(review.deliveryVersions.map((v: {comparisonImageUrl: string}) => v.comparisonImageUrl), ["/api/dispatch/orders/order/delivery-image?version=0","/api/dispatch/orders/order/approved-effect?version=1"]);
     assert.ok(!JSON.stringify(review).includes("private-old"));
     assert.equal((await group("aftersale")).length, 0);
     await chat("reviewer", "修改完成");

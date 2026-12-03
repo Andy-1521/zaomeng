@@ -18,12 +18,12 @@ test("only the buyer can inspect the currently delivered manual or approved PSD"
   const order = { userId: "buyer", status: "delivered", sourceFileKey: manualKey };
   t.mock.method(userManager, "getUserById", async (id: string) => ({ id, isActive: true, isAdmin: id === "staff" }));
   t.mock.method(dispatchOrderManager, "getById", async (id: string) => id === "order" ? order : null);
-  const pixel = { width: 1, height: 1, data: Uint8ClampedArray.of(224, 52, 14, 255) };
+  const pixel = { width: 600, height: 300, data: new Uint8ClampedArray(600 * 300 * 4).fill(255) };
   const reads: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string) => {
     const key = new URL(url).pathname.slice(1);
     reads.push(key);
-    const bytes = writePsdBuffer({ width: 1, height: 1, imageData: pixel, children: [
+    const bytes = writePsdBuffer({ width: pixel.width, height: pixel.height, imageData: pixel, children: [
       { name: key === manualKey ? "人工交付" : "审核通过", imageData: pixel },
     ] });
     return new Response(new Uint8Array(bytes));
@@ -57,7 +57,12 @@ test("only the buyer can inspect the currently delivered manual or approved PSD"
       const image = await preview("buyer", "?layer=" + layer);
       assert.equal(image.headers.get("cache-control"), "private, no-store");
       assert.equal(image.headers.get("content-type"), "image/webp");
-      assert.equal((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).format, "webp");
+      const bitmap = sharp(Buffer.from(await image.arrayBuffer()));
+      const metadata = await bitmap.metadata();
+      assert.equal(metadata.format, "webp");
+      assert.equal(metadata.width, status === "delivered" ? 360 : pixel.width);
+      const channel = (await bitmap.stats()).channels[0];
+      assert.equal(channel.max - channel.min > 20, status === "delivered");
     }
     assert.equal((await preview("buyer", "?layer=-1")).status, 400);
     assert.equal((await preview("buyer", "?layer=999")).status, 404);

@@ -230,6 +230,12 @@ export class DispatchOrderManager {
       .limit(Math.max(1, Math.min(200, options.limit || 80))).offset(options.offset || 0);
   }
 
+  async deliveryImages(id: string) {
+    const db = await getDb();
+    return db.select({ version: dispatchDeliveryVersions.version, comparisonImageUrl: dispatchDeliveryVersions.comparisonImageUrl })
+      .from(dispatchDeliveryVersions).where(eq(dispatchDeliveryVersions.orderId, id));
+  }
+
   async deliverySummaries(orders: DispatchOrder[]) {
     const result = new Map<string, ReturnType<typeof deliverySummary> & {hasOpenTickets?:boolean}>();
     if (!orders.length) return result;

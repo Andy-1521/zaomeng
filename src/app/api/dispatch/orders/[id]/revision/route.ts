@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { deliveryImageUrl, respondWithDispatchEffect, dispatchPreviewResponse } from "@/lib/dispatchDeliveryPreview";
+import { respondWithPsdPreview } from "@/lib/dispatchReviewPsd";
+import { getMarketPreviewImage } from "@/lib/marketPreviewImage";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, isConfiguredAliyunOSSUrl } from "@/lib/aliyunOSS";
 import { DISPATCH_REVISION_PSD_FOLDER, isRevisionPsd, normalizeDispatchRevisionSubmission } from "@/lib/dispatchRevision";
@@ -10,7 +13,7 @@ type Context = { params: Promise<{ id: string }> };
 
 async function refreshExpiredImage(url: string): Promise<string> {
   const key = getAliyunOSSKeyFromUrl(url);
-  if (!key || !/^(?:dispatch-comparisons|uploads\/support-feedback)\/.+\.(?:png|jpe?g|webp|gif)$/i.test(key)) return url;
+  if (!key || !/^uploads\/support-feedback\/.+\.(?:png|jpe?g|webp|gif)$/i.test(key)) return url;
   const expires = Number(new URL(url).searchParams.get("Expires") || 0);
   if (expires > Date.now() / 1000 + 60) return url;
   // Keep the returned URL stable across chat polling until the next hour.
@@ -32,20 +35,38 @@ async function handleConversation(request: NextRequest, context: Context) {
         throw new RevisionAccessError(400, error instanceof Error ? error.message : "提交内容无效");
       }
     }
-    const data = actor.preview
+    const { protectDelivery, ...data } = actor.preview
       ? await previewRevisionConversation(id, actor, submission)
       : await databaseRevisionConversation(id, actor, submission);
-    await Promise.all([
-      ...data.timeline.map(async event => {
-        if (event.kind === "delivery" && event.image) event.image = await refreshExpiredImage(event.image);
-      }),
-      ...data.messages.flatMap(message => message.attachments.map(async image => {
+    const messageId = request.nextUrl.searchParams.get("attachment");
+    if (request.method === "GET" && messageId !== null) {
+      const index = request.nextUrl.searchParams.get("index") ?? "";
+      const message = data.messages.find(row => row.id === messageId && row.role !== "buyer");
+      const file = /^\d{1,2}$/.test(index) && message?.attachments[Number(index)];
+      if (!file) throw new RevisionAccessError(404, "附件不存在");
+      const psd = isRevisionPsd(file);
+      const key = getAliyunOSSKeyFromUrl(file.url, psd);
+      if (psd) {
+        if (!key?.startsWith(DISPATCH_REVISION_PSD_FOLDER + "/")) throw new RevisionAccessError(404, "附件不存在");
+        return await respondWithPsdPreview(key, new URLSearchParams({layer:"0"}), true);
+      }
+      if (key) return await respondWithDispatchEffect(key, false, false, 0);
+      return dispatchPreviewResponse(await getMarketPreviewImage(file.url, "image", messageId, !!actor.preview));
+    }
+    for (const event of data.timeline) {
+      if (event.kind === "delivery" && event.image) event.image = deliveryImageUrl(id, event.version, event.image);
+    }
+    await Promise.all(data.messages.flatMap(message => message.attachments.map(async (image, index) => {
+        if (protectDelivery && message.role !== "buyer") {
+          image.url = "/api/dispatch/orders/" + encodeURIComponent(id) + "/revision?" +
+            new URLSearchParams({ attachment: message.id, index: String(index) });
+          return;
+        }
         const key = isRevisionPsd(image) && getAliyunOSSKeyFromUrl(image.url, true);
         image.url = key && key.startsWith(DISPATCH_REVISION_PSD_FOLDER + "/")
           ? await getAliyunOSSDownloadUrl(key, image.name, 1800)
           : await refreshExpiredImage(image.url);
-      })),
-    ]);
+      })));
     return NextResponse.json({ success: true, data }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof RevisionAccessError) {

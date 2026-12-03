@@ -230,21 +230,30 @@ export function isConfiguredAliyunOSSUrl(url: string) {
   }
 }
 
-export function getAliyunOSSKeyFromUrl(url: string, allowRevisionPsd = false) {
-  if (!isConfiguredAliyunOSSUrl(url)) return null;
-
+function decodedObjectKey(url: string) {
   try {
-    const parsed = new URL(url);
-    const key = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
-    // Review files are signed only after an order or administrator permission check.
-    const normalized = key.replace(/^\/+/, '');
-    if (normalized.startsWith('dispatch-review/') || (!allowRevisionPsd && normalized.startsWith(DISPATCH_REVISION_PSD_FOLDER + '/'))) return null;
-    return key && !key.includes('..') ? key : null;
+    return decodeURIComponent(new URL(url).pathname).replace(/^\/+/, '');
   } catch {
-    return null;
+    return '';
   }
 }
 
+export function isDispatchDeliveryObjectUrl(url: string) {
+  return /^(?:dispatch-review|dispatch-source|dispatch-comparisons)\//.test(decodedObjectKey(url));
+}
+
+export function getDispatchComparisonKey(url: string) {
+  const key = decodedObjectKey(url);
+  if (!isConfiguredAliyunOSSUrl(url) || !key.startsWith('dispatch-comparisons/') || key.includes('..')) return null;
+  return key;
+}
+
+export function getAliyunOSSKeyFromUrl(url: string, allowRevisionPsd = false) {
+  if (!isConfiguredAliyunOSSUrl(url) || isDispatchDeliveryObjectUrl(url)) return null;
+  const key = decodedObjectKey(url);
+  if (!allowRevisionPsd && key.startsWith(DISPATCH_REVISION_PSD_FOLDER + '/')) return null;
+  return key && !key.includes('..') ? key : null;
+}
 
 export async function refreshAliyunOSSUrlFromUrl(
   imageUrl: string | null | undefined,

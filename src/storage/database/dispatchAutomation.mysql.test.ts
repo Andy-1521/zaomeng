@@ -105,7 +105,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(audits.length, 1);
     assert.equal(audits[0].reviewer_id, "admin");
     assert.ok(audits[0].approved_at);
-    assert.deepEqual(await jobs.approvedEffect("order", 0), { userId: "buyer", effectKey });
+    assert.deepEqual(await jobs.approvedEffect("order", 0), { userId: "buyer", status: "delivered", effectKey });
     assert.equal((await orders.getById("order"))!.comparisonImageUrl, "/api/dispatch/orders/order/approved-effect?version=0");
     const buyer = { id:"buyer", username:"买家", isDesigner:false, isAdmin:false };
     const support = {id:"admin",username:"审核员",isAdmin:false,isReviewer:true,isDesigner:false};
@@ -162,8 +162,8 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
       [0,1,2].map(n=>"/api/dispatch/orders/order/approved-effect?version="+n));
     assert.ok(!JSON.stringify(completed).includes("dispatch-review/"));
     await assert.rejects(databaseRevisionConversation("order",{id:"artist",username:"测试画师",isDesigner:true,isAdmin:false}),/没有权限/);
-    assert.deepEqual(await jobs.approvedEffect("order", 1), {userId:"buyer", effectKey:draft.effectKey});
-    assert.deepEqual(await jobs.approvedEffect("order", 0), {userId:"buyer", effectKey});
+    assert.deepEqual(await jobs.approvedEffect("order", 1), {userId:"buyer", status:"completed", effectKey:draft.effectKey});
+    assert.deepEqual(await jobs.approvedEffect("order", 0), {userId:"buyer", status:"completed", effectKey});
     // Simulate an older completed job where only the delivered effect/PSD pairs and the live files survived.
     await pool.execute("DELETE FROM dispatch_automation_drafts WHERE job_id=?", [jobId]);
     await initializeArtworkDraftArchive();

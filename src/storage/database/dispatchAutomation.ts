@@ -1,12 +1,13 @@
 import type { WorkerStage } from "@/lib/dispatchWorkerStage";
 import { randomInt, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
+import { artistCheckIds, artistCheckInstructions, type ArtistCheckId } from "@/lib/dispatchArtistChecks";
 import { automationArtistIds, maxProductionSlots } from "@/lib/dispatchAutomationArtists";
 import { caseTemplates } from "@/lib/dispatchTemplates";
 import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHistory";
 import { getDb } from "./client";
-import { dispatchRevisionMessages as chat, dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
+import { marketItems, dispatchRevisionMessages as chat, dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
 import { artworkFailures, afterSaleWork, automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ArtworkIssue, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
 import { buyerMessages } from "./dispatchOrderManager";
 
@@ -145,7 +146,10 @@ class DispatchAutomation {
         [job] = await tx.select().from(jobs).where(eq(jobs.id, id));
         Object.assign(order, { status: "in_progress", designerUserId: designerId, designerName });
       }
-      return { jobId: job.id, order, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
+      const marked = await tx.selectDistinct({ key: messages.artistCheck }).from(messages)
+        .where(and(eq(messages.checkArtistId, order.designerUserId!), inArray(messages.artistCheck, [...artistCheckIds])));
+      const artistChecks = artistCheckIds.filter(key => marked.some(row => row.key === key)).map(key => artistCheckInstructions[key]);
+      return { jobId: job.id, order, artistChecks, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
         revisionAttachments: job.revisionAttachments ?? [], previousEffectKey: job.effectKey, previousPsdKey: job.psdKey };
     }, { isolationLevel: "read committed" });
   }
@@ -225,14 +229,14 @@ class DispatchAutomation {
   async list() { return this.rows(); }
 
   async reviewHistory(jobIds: string[]) {
-    const byJob = new Map<string, { kind:string; version: number; note: string; attachments: ReviewScreenshot[]; reviewerName: string; createdAt: string }[]>();
+    const byJob = new Map<string, { kind:string; artistCheck?: string; version: number; note: string; attachments: ReviewScreenshot[]; reviewerName: string; createdAt: string }[]>();
     if (!jobIds.length) return byJob;
     const db = await getDb();
     const history = await db.select({ message: messages, username: users.username }).from(messages)
       .leftJoin(users, eq(users.id, messages.reviewerId)).where(inArray(messages.jobId, jobIds)).orderBy(asc(messages.version));
     for (const { message, username } of history) {
       const entries = byJob.get(message.jobId) ?? [];
-      entries.push({ kind:message.kind, version: message.version, note: message.note, attachments: message.attachments,
+      entries.push({ kind:message.kind, artistCheck: message.artistCheck ? artistCheckInstructions[message.artistCheck] : undefined, version: message.version, note: message.note, attachments: message.attachments,
         reviewerName: username || "审稿人", createdAt: deliveryIsoTime(message.createdAt)! });
       byJob.set(message.jobId, entries);
     }
@@ -258,14 +262,14 @@ class DispatchAutomation {
 
   async approvedEffect(orderId: string, deliveryVersion: number) {
     const db = await getDb();
-    const [row] = await db.select({ userId: orders.userId, effectKey: approvals.effectKey }).from(approvals)
+    const [row] = await db.select({ userId: orders.userId, status: orders.status, effectKey: approvals.effectKey }).from(approvals)
       .innerJoin(orders, eq(orders.id, approvals.orderId))
       .where(and(eq(approvals.orderId, orderId), eq(approvals.deliveryVersion, deliveryVersion),
         inArray(orders.status, ["delivered", "completed"])));
     return row ?? null;
   }
 
-  async decide(jobId: string, version: number, action: "approve" | "revise" | "retry" | "replace" | "supplement", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string, screenshots: ReviewScreenshot[] = [], selectedVersion = version) {
+  async decide(jobId: string, version: number, action: "approve" | "revise" | "retry" | "replace" | "supplement", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string, screenshots: ReviewScreenshot[] = [], selectedVersion = version, artistCheck?: ArtistCheckId) {
     const db = await getDb();
     return db.transaction(async tx => {
       const [ref] = await tx.select({ orderId: jobs.orderId }).from(jobs).where(eq(jobs.id, jobId));
@@ -280,10 +284,14 @@ class DispatchAutomation {
       }
       if (job.version !== version || !["in_progress", "delivered"].includes(order.status)) throw conflict();
 
+      if (artistCheck && (!order.designerUserId || job.mode !== "automation" || !["supplement","revise"].includes(action))) {
+        throw new DispatchAutomationError(400, "只有自动接单画师的审核反馈可保存跨单提醒");
+      }
+      const check = artistCheck ? { artistCheck, checkArtistId: order.designerUserId } : {};
       if (action === "supplement") {
         if (!["processing","queued"].includes(job.status) || !reviewerId) throw conflict();
         if (!note?.trim() && !screenshots.length) throw new DispatchAutomationError(400,"请填写补充要求或上传附件");
-        await tx.insert(messages).values({kind:"supplement",jobId,version,reviewerId,note:note?.trim() || "",attachments:screenshots,createdAt:now});
+        await tx.insert(messages).values({...check,kind:"supplement",jobId,version,reviewerId,note:note?.trim() || "",attachments:screenshots,createdAt:now});
         await tx.update(jobs).set({version:version+1,revisionNote:joinNotes(job.revisionNote,note || "请查看补充标注图"),
           revisionAttachments:[...(job.revisionAttachments ?? []),...screenshots]}).where(eq(jobs.id,jobId));
         return {status:job.status,version:version+1,deliveryVersion:null};
@@ -301,7 +309,7 @@ class DispatchAutomation {
         if (revise) {
           if (!reviewerId) throw new DispatchAutomationError(403, "缺少审核人身份");
           if (!note?.trim() && !screenshots.length) throw new DispatchAutomationError(400, "请填写修改要求或添加截图");
-          await tx.insert(messages).values({ jobId, version, reviewerId, note: note?.trim() || "", attachments: screenshots, createdAt: now });
+          await tx.insert(messages).values({ ...check, jobId, version, reviewerId, note: note?.trim() || "", attachments: screenshots, createdAt: now });
         }
         await tx.update(jobs).set({ status: "queued", version: version + 1, lease: null, leaseExpiresAt: null, error: null, issue:null,
           round: revise && job.status === "review" && job.round !== null ? job.round + 1 : job.round,
@@ -342,6 +350,10 @@ class DispatchAutomation {
       if (brief?.ticketNo) {
         await tx.update(chat).set({ticketState:"resolved",ticketDelivery:deliveryVersion})
           .where(and(eq(chat.orderId,order.id),eq(chat.ticketNo,brief.ticketNo),eq(chat.ticketState,"working")));
+      }
+      if (deliveryVersion > 0) {
+        await tx.update(marketItems).set({ status: "rejected", rejectionReason: "买家已收到新版交付，请提交最新稿件", updatedAt: now })
+          .where(and(eq(marketItems.dispatchOrderId, order.id), eq(marketItems.status, "pending")));
       }
       await tx.insert(approvals).values({ orderId: order.id, version, selectedVersion, deliveryVersion, effectKey, reviewerId, approvedAt: now });
       await tx.update(orders).set({ status: "delivered", sourceFileKey: psdKey, comparisonImageUrl: effectUrl,

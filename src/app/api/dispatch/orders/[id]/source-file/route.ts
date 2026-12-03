@@ -64,7 +64,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       return NextResponse.json({ success: false, message: "PSD 文件格式无效" }, { status: 400 });
     }
     const key = `dispatch-source/${actor.id}/${Date.now()}_${randomUUID()}.psd`;
-    await uploadToAliyunOSS(buffer, key, "application/octet-stream");
+    await uploadToAliyunOSS(buffer, key, "application/octet-stream", true);
     return NextResponse.json({ success: true, data: { key, name: file.name, size: file.size } });
   } catch (error) {
     console.error("[Dispatch] 上传设计师源文件失败", error);

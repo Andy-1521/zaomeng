@@ -156,6 +156,8 @@ export const marketItems = mysqlTable(
     id: varchar("id", { length: 36 }).primaryKey().notNull(),
     sellerId: varchar("seller_id", { length: 36 }).notNull(),
     sourceOrderNumber: varchar("source_order_number", { length: 50 }),
+    dispatchOrderId: varchar("dispatch_order_id", { length: 36 }),
+    dispatchDeliveryVersion: int("dispatch_delivery_version"),
     sourceImageUrl: text("source_image_url").notNull(),
     previewImageUrl: text("preview_image_url").notNull(),
     thumbnailUrl: text("thumbnail_url"),
@@ -180,6 +182,7 @@ export const marketItems = mysqlTable(
     updatedAt: timestamp("updated_at", { mode: "string" }),
   },
   (table) => [
+    uniqueIndex("market_dispatch_delivery").on(table.dispatchOrderId, table.dispatchDeliveryVersion),
     index("market_items_status_created_idx").on(table.status, table.createdAt),
     index("market_items_seller_created_idx").on(table.sellerId, table.createdAt),
     index("market_items_source_order_idx").on(table.sourceOrderNumber),

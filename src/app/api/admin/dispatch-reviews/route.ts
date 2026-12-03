@@ -10,6 +10,7 @@ import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, refre
 import { dispatchDraftLabel } from "@/lib/dispatchDraftLabel";
 import { deliveryIsoTime } from "@/lib/dispatchDeliveryHistory";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
+import { artistCheckIds } from "@/lib/dispatchArtistChecks";
 import { MAX_DISPATCH_REVISION_ATTACHMENTS } from "@/lib/dispatchRevision";
 import { signReviewScreenshot, uploadReviewFile, validReviewKey, ReviewInputError } from "@/lib/dispatchReviewFiles";
 
@@ -127,13 +128,14 @@ export async function POST(request: NextRequest) {
         throw new ReviewInputError("稿件已更新，请刷新后重试", 409);
       if (action === "revise" || action === "supplement") {
         const note = z.string().trim().max(2000).parse(data.get("note") ?? "");
+        const artistCheck = z.enum(artistCheckIds).optional().parse(data.get("artistCheck") ?? undefined);
         const files = data.getAll("files");
         if (files.length > MAX_DISPATCH_REVISION_ATTACHMENTS) throw new ReviewInputError(`最多可添加 ${MAX_DISPATCH_REVISION_ATTACHMENTS} 个附件`);
         const screenshots = await Promise.all(files.map(async file => {
           if (!(file instanceof File)) throw new ReviewInputError("附件文件无效");
           return { key: await uploadReviewFile(jobId, "annotation", file), name: file.name.trim().slice(0,255) || "修改附件", size: file.size };
         }));
-        return reviewJson({ success: true, ...await dispatchAutomation.decide(jobId, version, action, note, undefined, actor.id, screenshots) });
+        return reviewJson({ success: true, ...await dispatchAutomation.decide(jobId, version, action, note, undefined, actor.id, screenshots, version, artistCheck) });
       }
       const effect = data.get("effect"), psd = data.get("psd");
       if (!effect && !psd) throw new ReviewInputError("请选择要替换的文件");

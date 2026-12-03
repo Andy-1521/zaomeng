@@ -115,13 +115,20 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await effect(req(buyer,undefined,"?version=0"),context)).status,404);
     assert.equal((await source(req(buyer),context)).status,403);
     const initial = await draft();
-    assert.equal((await admin.POST(req(reviewer,revise(initial.version,"请改标出的字",1)))).status,200);
+    const tagged = revise(initial.version,"请改标出的字",1);
+    tagged.set("artistCheck","客户私有备注");
+    assert.equal((await admin.POST(req(reviewer,tagged))).status,400);
+    tagged.set("artistCheck","lettering");
+    assert.equal((await admin.POST(req(reviewer,tagged))).status,200);
     job = (await (await worker(req("worker", {action:"claim"}))).json()).job;
     assert.match(job.revisionNote,/请改标出的字/);
     assert.equal(job.revisionAttachments.length,1);
     assert.equal(new URL(job.previousPsdUrl).pathname,'/'+psdKey);
+    const reusable = "逐字对照原照，核对文字内容、方向和相对位置。";
+    assert.deepEqual(job.artistChecks,[reusable]);
     const extra=revise(job.version,"请补齐分层后的画布",1);
     extra.set("action","supplement");
+    extra.set("artistCheck","lettering");
     assert.equal((await admin.POST(req(buyer,extra))).status,403);
     assert.equal((await admin.POST(req(reviewer,extra))).status,200);
     const brief=(await (await worker(req("worker",{action:"brief",jobId:job.jobId,lease:job.lease,version:job.version}))).json());
@@ -179,8 +186,9 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await detail()).currentDraftVersion,archived.drafts[0].version);
     assert.equal((await admin.POST(req(reviewer,approve(updated.version)))).status,409);
     const preview = await effect(req(buyer,undefined,"?version=0"),context);
-    assert.equal(preview.status,307);
-    assert.equal(new URL(preview.headers.get("location")!).pathname,new URL(archived.drafts[0].effectUrl).pathname);
+    assert.equal(preview.status,200);
+    assert.equal(preview.headers.get("location"), null);
+    assert.equal(preview.headers.get("content-type"), "image/webp");
     assert.equal((await effect(req(artist,undefined,"?version=0"),context)).status,404);
     assert.equal((await source(req(buyer),context)).status,403);
     assert.equal((await confirm(req(buyer,{}),context)).status,200);
@@ -194,6 +202,19 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal(new URL(deliveredPsd.headers.get("location")!).pathname,"/"+psdKey);
     const [history] = await pool.query<mysql.RowDataPacket[]>("SELECT COUNT(*) AS n FROM dispatch_delivery_versions WHERE order_id=?", [order]);
     assert.equal(history[0].n,1);
+    const otherArtist = randomUUID();
+    await pool.execute("INSERT INTO users(id,username,password,is_designer) VALUES (?,'另一画师','test',1)",[otherArtist]);
+    for (const [index, designer] of [artist,otherArtist].entries()) {
+      process.env.DISPATCH_AUTOMATION_DESIGNER_IDS = designer;
+      const id = randomUUID();
+      await pool.execute(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,created_at)
+        VALUES (?,?,?,'另一测试订单','https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/new.png','磁吸翻盖皮套',24,'pending_assignment',NOW()-INTERVAL 5 MINUTE)`,[id,"DP"+id,buyer]);
+      const next = (await (await worker(req("worker",{action:"claim",slots:2}))).json()).job;
+      assert.equal(next.order.id,id);
+      assert.deepEqual(next.artistChecks,index===0 ? [reusable] : []);
+      assert.equal(next.revisionNote,"");
+      assert.deepEqual(next.revisionAttachments,[]);
+    }
     const manualOrder=randomUUID(), manualContext={params:Promise.resolve({id:manualOrder})};
     await pool.execute(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,designer_name,delivered_at)
       VALUES (?,?,?,'人工单','image','模板',24,'delivered',?,'artist',UTC_TIMESTAMP())`,[manualOrder,"DP"+manualOrder,buyer,artist]);
@@ -223,7 +244,7 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal(manualItem.workHistory.length,1);assert.equal(manualItem.drafts[0].source,"artist");
     assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,404);
     assert.equal((await admin.POST(req(reviewer,{action:"approve",jobId:manualJob,version:manualItem.version}))).status,200);
-    assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,307);
+    assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,200);
     const staffDraft=await import("@/app/api/dispatch/orders/[id]/after-sale-work/staff-draft/route");
     await pool.execute("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,ticket_no,ticket_state,created_at) VALUES (?,?,?,'buyer','请修边','[]',1,'open',UTC_TIMESTAMP())",[randomUUID(),manualOrder,buyer]);
     manualFiles.set("clientId",randomUUID()); manualFiles.set("ticketNo","1"); manualFiles.set("deliveryVersion","1");
@@ -238,9 +259,9 @@ test("worker, reviewer and buyer see the same approved version across the public
     const revised=(await (await admin.GET(req(reviewer,undefined,"?job="+manualJob))).json()).items[0];
     assert.equal(revised.drafts.filter((d:{source:string})=>d.source==="replacement").length,1);
     assert.equal((await effect(req(buyer,undefined,"?version=2"),manualContext)).status,404);
-    assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,307);
+    assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,200);
     assert.equal((await admin.POST(req(reviewer,{action:"approve",jobId:manualJob,version:revised.version}))).status,200);
-    assert.equal((await effect(req(buyer,undefined,"?version=2"),manualContext)).status,307);
+    assert.equal((await effect(req(buyer,undefined,"?version=2"),manualContext)).status,200);
     const [tickets]=await pool.query<mysql.RowDataPacket[]>("SELECT ticket_state,ticket_delivery FROM dispatch_revision_messages WHERE order_id=? AND ticket_no=1",[manualOrder]);
     assert.equal(tickets[0].ticket_state,"resolved"); assert.equal(tickets[0].ticket_delivery,2);
   } finally {

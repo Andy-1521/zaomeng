@@ -206,6 +206,8 @@ def run_job(site, job, root):
         if previous and len(previous) != 2:
             raise Manual("返修缺少上一版效果图或分层 PSD，请补全原稿再继续")
         brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","customTemplate","templateName","hollow","hollowDetails","note")}
+        if job.get("artistChecks"):
+            brief["artistChecks"] = job["artistChecks"]
         brief["revision"] = job.get("revisionNote") or ""
         progress("prepare")
         brief_version = job.get("version")

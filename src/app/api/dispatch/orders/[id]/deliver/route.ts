@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { canClaimDispatchOrders } from "@/lib/dispatchPermissions";
-import { assertAliyunOSSObjectExists, getAliyunOSSKeyFromUrl } from "@/lib/aliyunOSS";
+import { assertAliyunOSSObjectExists, getDispatchComparisonKey } from "@/lib/aliyunOSS";
 import { isValidDispatchDeliverySubmission } from "@/lib/dispatchDelivery";
 import { DeliveryConflict } from "@/lib/dispatchDeliveryHistory";
 import { isDispatchTransitionAllowed } from "@/lib/dispatchTransitions";
@@ -29,8 +29,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     if (!isDispatchTransitionAllowed(current, { status: current.status, designer: actor })) {
       return NextResponse.json({ success: false, message: "只有接单设计师可以提交交付" }, { status: 403 });
     }
-    const comparisonImageKey = comparisonImageUrl ? getAliyunOSSKeyFromUrl(comparisonImageUrl) : null;
-    if (comparisonImageUrl && !comparisonImageKey) return NextResponse.json({ success: false, message: "交付效果图无效" }, { status: 400 });
+    const comparisonImageKey = comparisonImageUrl ? getDispatchComparisonKey(comparisonImageUrl) : null;
+    if (comparisonImageUrl && !comparisonImageKey?.startsWith(`dispatch-comparisons/${actor.id}/`)) return NextResponse.json({ success: false, message: "交付效果图无效" }, { status: 400 });
     const fileKeys = [comparisonImageKey, sourceFileKey].filter((key): key is string => Boolean(key));
     await Promise.all(fileKeys.map(key => assertAliyunOSSObjectExists(key)));
     const delivery = { comparisonImageUrl: comparisonImageUrl || null, sourceFileKey: sourceFileKey || null, clientId };

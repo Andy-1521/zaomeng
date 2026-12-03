@@ -48,7 +48,7 @@ test("routes legacy and new order messages to their recipients while preserving 
     for (const [actor, view, counterpart] of [[buyer, "mine", designer], [reviewer, "hall", buyer]] as const) {
       const inbox = await listDispatchChatNotifications(actor, true);
       assert.equal(inbox.length, 2);
-      assert.equal(inbox[0].href, "/dispatch?view=" + view + "&order=new&chat=1");
+      assert.equal(inbox[0].href, "/dispatch?view=" + view + "&order=new&chat=1&message=" + counterpart.id + "-message");
       assert.deepEqual(inbox.map(item => item.chat), [
         { orderId: "new", messageId: counterpart.id + "-message" },
         { orderId: "legacy", messageId: (actor === buyer ? "note-" : "ticket-") + "legacy" },
@@ -59,7 +59,7 @@ test("routes legacy and new order messages to their recipients while preserving 
       assert.deepEqual(renderedChatKeys(withReceipts, "legacy", []), []);
       assert.deepEqual(renderedChatKeys(withReceipts.map(item => ({ ...item, read: true })), "new", [counterpart.id + "-message"]), []);
       assert.ok(inbox[0].description.includes(counterpart.id + " 新消息"));
-      assert.equal(inbox[1].href, "/dispatch?view=" + view + "&order=legacy&chat=1");
+      assert.equal(inbox[1].href, "/dispatch?view=" + view + "&order=legacy&chat=1&message=" + (actor === buyer ? "note-legacy" : "ticket-legacy"));
     }
     assert.deepEqual(await listDispatchChatNotifications({ ...buyer, id: "other" }, true), []);
     async function feed(actor: typeof buyer) {

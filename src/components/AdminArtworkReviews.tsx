@@ -250,6 +250,7 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview }: {
           event.detail && <p>{event.detail}</p>}
         {event.issue && <IssueEvidence issue={event.issue} onPreview={onPreview}/>}
         {draft && <DraftChecks draft={draft}/>}
+        {ticket?.artistCheck && <p>画师后续接单提醒 · {ticket.artistCheck}</p>}
         {ticket?.note && <p className={styles.eventNote}>{ticket.note}</p>}
         {!!ticket?.attachments.length && <DispatchThumbnails files={ticket.attachments} onPreview={onPreview}/>}
       </li>;
@@ -325,7 +326,7 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
     <section aria-label="审稿与返修">
       <ArtistStatus item={item} disconnected={disconnected} onPreview={(url,name)=>setPreview({url,name})}/>
       <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} onPreview={(url,name) => setPreview({url,name})}/>
-      {item.status !== 'delivered' && <ArtworkRevisionComposer chat disabled={disabled || mode==='replace' || selecting}
+      {item.status !== 'delivered' && <ArtworkRevisionComposer chat artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || mode==='replace' || selecting}
         submitLabel={canAct ? '发送并重新制作' : '发送补充要求'}
         submit={async data=>{
           const sent=await submit(item,canAct ? 'revise' : 'supplement',data);

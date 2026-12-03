@@ -1,3 +1,5 @@
+import { dispatchMarketFileKey } from '@/lib/dispatchMarketFiles';
+import { getAliyunOSSUrl } from '@/lib/aliyunOSS';
 import { hasCompleteLayerList } from '@/lib/marketLayerLimit';
 import { NextRequest, NextResponse } from 'next/server';
 import { marketManager, userManager } from '@/storage/database';
@@ -58,7 +60,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, data: marketListingView(item, userId) });
     }
 
-    const inspected = await inspectMarketPsdFromUrl(item.psdUrl, {
+    const key = dispatchMarketFileKey(item.psdUrl);
+    const inspected = await inspectMarketPsdFromUrl(key ? await getAliyunOSSUrl(key, 120) : item.psdUrl, {
       keyPrefix: `market/psd-preview/${item.id}/${Date.now()}/layers`,
     });
     const updatedItem = await marketManager.updatePsdPreview(item.id, {

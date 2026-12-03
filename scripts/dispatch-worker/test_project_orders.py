@@ -3,13 +3,29 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 import project_artist as artist
+import worker
 
 
 class ProjectOrders(unittest.TestCase):
+    def test_claimed_artist_checks_reach_the_production_brief(self):
+        site = Mock()
+        site.action.return_value = {}
+        order = {"deliveryHours": 24, "sourceImageUrl": "fixture", "note": "本单内容"}
+        job = {"jobId": "fixture", "lease": "fixture", "order": order}
+        with tempfile.TemporaryDirectory() as root, patch.dict("os.environ", {"DISPATCH_CODEX_PROJECT": ""}), patch.object(worker, "produce") as produce:
+            worker.run_job(site, job, root)
+            self.assertNotIn("artistChecks", produce.call_args.args[5])
+            job["artistChecks"] = ["逐字对照原照，核对文字内容、方向和相对位置。"]
+            worker.run_job(site, job, root)
+            brief = produce.call_args.args[5]
+            self.assertEqual(brief["artistChecks"], job["artistChecks"])
+            self.assertEqual(brief["note"], "本单内容")
+            self.assertEqual(brief["revision"], "")
+
     def test_paid_reply_reused_only_for_matching_order_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

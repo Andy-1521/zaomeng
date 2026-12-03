@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
           templateRequired: Boolean(template || preset), templateName: template && "key" in template ? template.name : preset?.filename, hollow: order.hollow, hollowDetails: order.hollowDetails, note: order.note,
           createdAt: order.createdAt, deliveryHours: order.deliveryHours, ...(sources as Pick<typeof order,
             "sourceImageUrl" | "sourceImageUrls" | "noteAttachments" | "hollowAttachments">) },
-        revisionNote: job.revisionNote, revisionAttachments: attachments,
+        artistChecks: job.artistChecks, revisionNote: job.revisionNote, revisionAttachments: attachments,
         templateUrl, previousEffectUrl, previousPsdUrl } });
     }
     if (input.action === "brief") {

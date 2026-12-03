@@ -68,22 +68,23 @@ type PreviewOptions = {
   saveLayer?: (buffer: Buffer, key: string) => Promise<string>;
 };
 
-export function renderPsdPixels(data: Uint8ClampedArray | Uint8Array | Uint16Array | Float32Array, width: number, height: number, edge: number) {
+export function renderPsdPixels(data: Uint8ClampedArray | Uint8Array | Uint16Array | Float32Array, width: number, height: number, edge: number | null) {
   const channelCount = Math.round(data.length / (width * height));
   const channels = channelCount === 1 || channelCount === 2 || channelCount === 3 || channelCount === 4 ? channelCount : 4;
 
   // Photoshop stores all four channels at the document depth, including alpha.
   const pixels = data instanceof Uint16Array ? Uint8Array.from(data, value => Math.round(value / 257))
     : data instanceof Float32Array ? Uint8ClampedArray.from(data, value => value * 255) : data;
-  return sharp(Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength), {
+  const image = sharp(Buffer.from(pixels.buffer, pixels.byteOffset, pixels.byteLength), {
     raw: {
       width,
       height,
       channels,
     },
   })
-    .ensureAlpha()
-    .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true })
+    .ensureAlpha();
+  if (edge === null) return image.png().toBuffer();
+  return image.resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true })
     .webp({ quality: 78 })
     .toBuffer();
 }

@@ -7,6 +7,8 @@ import { getDb, getMysqlPool } from './client';
 import { marketItems, marketPurchases, users } from './shared/schema';
 import type { InsertMarketItem, MarketItem } from './shared/schema';
 
+export class MarketApprovalConflict extends Error {}
+
 export type MarketItemStatus = 'pending' | 'approved' | 'rejected' | 'delisted';
 
 type CreateMarketItemInput = Omit<InsertMarketItem, 'sellerId' | 'status'> & {
@@ -326,9 +328,23 @@ export class MarketManager {
       approvedAt: status === 'approved' ? sql`UTC_TIMESTAMP()` : null,
     };
 
+    const receipt = status === 'approved' ? sql`(
+      dispatch_order_id IS NULL OR EXISTS (
+        SELECT 1 FROM dispatch_orders o WHERE o.id = market_items.dispatch_order_id
+          AND o.status = 'completed'
+          AND (o.designer_user_id = market_items.seller_id OR o.designer_user_id IS NULL)
+          AND market_items.dispatch_delivery_version = COALESCE(
+            (SELECT MAX(v.version) FROM dispatch_delivery_versions v WHERE v.order_id = o.id), 0)
+      )
+    )` : undefined;
     const [result] = await db.update(marketItems).set(updateData)
-      .where(and(eq(marketItems.id, id), ne(marketItems.status, 'archived')));
-    if (!result.affectedRows) return null;
+      .where(and(eq(marketItems.id, id), ne(marketItems.status, 'archived'), receipt));
+    if (!result.affectedRows) {
+      const item = await this.getItemById(id);
+      if (status === 'approved' && item && item.status !== 'archived')
+        throw new MarketApprovalConflict('仅可上架买家已确认收货的最终交付稿');
+      return null;
+    }
     return this.getItemById(id);
   }
 

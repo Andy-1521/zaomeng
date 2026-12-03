@@ -48,6 +48,6 @@ export async function databaseRevisionConversation(orderId: string, actor: Dispa
         ...added, createdAt: added.createdAt.replace("T", " ").replace("Z", ""),
       });
     }
-    return { ...data, timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
+    return { ...data, protectDelivery: role === "buyer" && order.status !== "completed", timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
   });
 }

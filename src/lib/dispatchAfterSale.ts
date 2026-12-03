@@ -47,7 +47,7 @@ function notification(event: Event): NotificationItem {
     chat: { orderId: event.orderId, messageId: event.messageId },
     title: "订单售后新消息",
     description: event.title + " · " + (event.text.slice(0, 100) || "图片消息"),
-    href: "/dispatch?view=" + event.view + "&order=" + encodeURIComponent(event.orderId) + "&chat=1",
+    href: "/dispatch?view=" + event.view + "&order=" + encodeURIComponent(event.orderId) + "&chat=1&message=" + encodeURIComponent(event.messageId),
     tone: "info",
     createdAt: event.createdAt,
     orderId: event.orderId,

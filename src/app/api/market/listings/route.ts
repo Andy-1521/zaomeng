@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { rename, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { marketManager, transactionManager, userManager } from '@/storage/database';
+import { MarketApprovalConflict } from '@/storage/database/marketManager';
 import { marketListingView } from '@/lib/marketListingView';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
@@ -461,6 +462,8 @@ export async function PATCH(request: NextRequest) {
     if (!item) return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
     return NextResponse.json({ success: true, data: marketListingView(item, userId) });
   } catch (error) {
+    if (error instanceof MarketApprovalConflict)
+      return NextResponse.json({ success: false, message: error.message }, { status: 409 });
     if (!isLocalPreviewRequest(request)) throw error;
     const updatedItem = await updatePreviewItem(body.id, (item) => {
       if (!item || item.status === 'archived') {

@@ -1,3 +1,4 @@
+import { dispatchMarketCompositeKey, dispatchMarketFileKey } from './dispatchMarketFiles';
 import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -56,6 +57,20 @@ async function readLocalPreviewImage(pathname: string) {
 }
 
 export async function readMarketPreviewSource(source: string, edge: number | null, localPreview: boolean) {
+  const compositeKey = dispatchMarketCompositeKey(source);
+  if (compositeKey) {
+    const { readReviewPsd } = await import('./dispatchReviewPsd');
+    const image = await readReviewPsd(compositeKey, edge === null ? 'original' : 0);
+    if (!Buffer.isBuffer(image)) throw new Error('交付图像读取失败');
+    return image;
+  }
+  const deliveredKey = dispatchMarketFileKey(source);
+  if (deliveredKey) {
+    const image = await downloadSafeRemoteImage(await getAliyunOSSUrl(deliveredKey, 90), {
+      maxBytes: MAX_SOURCE_BYTES, maxRedirects: 0, timeoutMs: 12_000,
+    });
+    return image.buffer;
+  }
   if (source.startsWith('/') && !source.startsWith('//')) {
     return readLocalPreviewImage(source.split(/[?#]/, 1)[0]);
   }
@@ -135,6 +150,18 @@ export async function renderMarketPreviewImage(source: Buffer, kind: MarketPrevi
 
 export function getMarketPreviewImage(source: string, kind: MarketPreviewKind, version: string, localPreview: boolean, original?: string, mark = kind === 'image') {
   const key = JSON.stringify([source, kind, version, localPreview, original, mark]);
+  return cachedPreviewImage(key, async () => {
+    async function render(url: string) {
+      return renderMarketPreviewImage(await readMarketPreviewSource(url, MAX_EDGE[kind], localPreview), kind, mark);
+    }
+    return render(source).catch((error) => {
+      if (!original || original === source || kind === 'layer') throw error;
+      return render(original);
+    });
+  });
+}
+
+export function cachedPreviewImage(key: string, render: () => Promise<Buffer>) {
   const entry = cached.get(key);
   if (entry) {
     cached.delete(key);
@@ -148,14 +175,7 @@ export function getMarketPreviewImage(source: string, kind: MarketPreviewKind, v
   if (rendering) return rendering;
   if (pending.size >= 48) throw new MarketPreviewBusyError();
 
-  const result = withRenderSlot(async () => {
-    async function render(url: string) {
-      return renderMarketPreviewImage(await readMarketPreviewSource(url, MAX_EDGE[kind], localPreview), kind, mark);
-    }
-    const bytes = await render(source).catch((error) => {
-      if (!original || original === source || kind === 'layer') throw error;
-      return render(original);
-    });
+  const result = withRenderSlot(render).then(bytes => {
     cached.set(key, { bytes, expires: Date.now() + CACHE_TTL });
     cacheBytes += bytes.byteLength;
     while (cacheBytes > MAX_CACHE_BYTES || cached.size > 256) {

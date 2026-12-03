@@ -399,6 +399,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, models
             first_annotation = len(refs) + 1
             refs.extend(annotations)
             prompt += f" 第{first_annotation}张起为返修标注截图：按截图指出的问题修正相关区域，圈线、箭头、批注和界面均不属于印刷图案。"
+        if brief.get("artistChecks"):
+            prompt += " 按本单要求核对适用项：" + " ".join(brief["artistChecks"])
         if brief.get("revision"):
             prompt += " 此次返修意见（最新意见优先）："+str(brief["revision"])[-6000:]
         w,h = crop.size

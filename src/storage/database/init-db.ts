@@ -64,6 +64,10 @@ export async function initializeReviewConversation() {
   if (Number((columns as {width:number}[])[0]?.width) < 96) {
     await pool.query("ALTER TABLE dispatch_automation_review_messages MODIFY reviewer_id VARCHAR(96) NOT NULL");
   }
+  const messages = 'dispatch_automation_review_messages';
+  await ensureColumn(messages, 'check_artist_id', 'ALTER TABLE dispatch_automation_review_messages ADD COLUMN check_artist_id VARCHAR(36) NULL');
+  await ensureColumn(messages, 'artist_check', 'ALTER TABLE dispatch_automation_review_messages ADD COLUMN artist_check VARCHAR(32) NULL');
+  await ensureIndex(messages, 'dispatch_artist_check', 'CREATE INDEX dispatch_artist_check ON dispatch_automation_review_messages(check_artist_id,artist_check)');
   await ensureColumn('dispatch_automation_approvals','selected_version','ALTER TABLE dispatch_automation_approvals ADD COLUMN selected_version INT NULL');
   await ensureColumn('dispatch_automation_review_messages','message_kind',"ALTER TABLE dispatch_automation_review_messages ADD COLUMN message_kind VARCHAR(16) NOT NULL DEFAULT 'revise'");
 }
@@ -324,6 +328,9 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await ensureColumn('market_items', 'dispatch_order_id', 'ALTER TABLE market_items ADD COLUMN dispatch_order_id VARCHAR(36) NULL');
+  await ensureColumn('market_items', 'dispatch_delivery_version', 'ALTER TABLE market_items ADD COLUMN dispatch_delivery_version INT NULL');
+  await ensureIndex('market_items', 'market_dispatch_delivery', 'CREATE UNIQUE INDEX market_dispatch_delivery ON market_items(dispatch_order_id, dispatch_delivery_version)');
   await ensureColumn('market_items', 'price_cents', 'ALTER TABLE market_items ADD COLUMN price_cents INT NULL');
 
   await db.execute(sql`

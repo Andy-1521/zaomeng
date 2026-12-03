@@ -1,3 +1,6 @@
+import { dispatchMarketCompositeKey, dispatchMarketFileKey } from '@/lib/dispatchMarketFiles';
+import { readReviewPsd } from '@/lib/dispatchReviewPsd';
+import { buildAttachmentContentDisposition } from '@/lib/contentDisposition';
 import { NextRequest, NextResponse } from 'next/server';
 import { readFile } from 'fs/promises';
 import { join } from 'path';
@@ -102,8 +105,22 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, message: type === 'psd' ? '该素材不包含 PSD' : '素材文件不存在' }, { status: 404 });
     }
 
-    const key = getAliyunOSSKeyFromUrl(targetUrl);
-    const extension = type === 'psd' ? 'psd' : getExtension(targetUrl, 'png');
+    const compositeKey = dispatchMarketCompositeKey(targetUrl);
+    if (compositeKey) {
+      if (request.nextUrl.searchParams.get('file') !== '1') {
+        const url = new URL(request.nextUrl);
+        url.searchParams.set('file', '1');
+        return NextResponse.json({ success: true, data: { url: url.pathname + url.search } });
+      }
+      const image = await readReviewPsd(compositeKey, 'original');
+      if (!Buffer.isBuffer(image)) throw new Error('交付图像读取失败');
+      return new NextResponse(new Uint8Array(image), { headers: {
+        'Content-Type': 'image/png', 'Cache-Control': 'private, no-store',
+        'Content-Disposition': buildAttachmentContentDisposition(item.title + '.png'),
+      } });
+    }
+    const key = dispatchMarketFileKey(targetUrl) ?? getAliyunOSSKeyFromUrl(targetUrl);
+    const extension = type === 'psd' ? 'psd' : getExtension(key ? 'https://asset/' + key : targetUrl, 'png');
     const fileName = `${item.title || 'market-item'}.${extension}`;
     const downloadUrl = key ? await getAliyunOSSDownloadUrl(key, fileName) : targetUrl;
 

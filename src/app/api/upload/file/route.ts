@@ -1,7 +1,7 @@
 import { MAX_DISPATCH_SOURCE_BYTES, MAX_DISPATCH_ATTACHMENT_BYTES, DISPATCH_SOURCE_FOLDER, DISPATCH_ATTACHMENT_FOLDER } from '@/lib/dispatchPublishImages';
 import { randomUUID } from 'node:crypto';
 import { readDispatchPsd, ReviewInputError } from '@/lib/dispatchReviewFiles';
-import { getAliyunOSSDownloadUrl, uploadToAliyunOSS } from '@/lib/aliyunOSS';
+import { getAliyunOSSDownloadUrl, getAliyunOSSUrl, uploadToAliyunOSS } from '@/lib/aliyunOSS';
 import { NextRequest, NextResponse } from 'next/server';
 import { DISPATCH_REVISION_PSD_FOLDER, isPsdName, DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE } from '@/lib/dispatchRevision';
 import { getCookieUserId } from '@/lib/serverAuth';
@@ -85,7 +85,9 @@ export async function POST(request: NextRequest) {
     const fileName = `${folder}/${userId}/${timestamp}_${random}.${extension}`;
 
     console.log('[文件上传] 开始上传到阿里云OSS:', fileName);
-    const storageUrl = await uploadToCozeStorage(buffer, fileName, imageInfo.contentType);
+    const storageUrl = folder === 'dispatch-comparisons'
+      ? await getAliyunOSSUrl(await uploadToAliyunOSS(buffer, fileName, imageInfo.contentType, true), 1800)
+      : await uploadToCozeStorage(buffer, fileName, imageInfo.contentType);
     console.log('[文件上传] 阿里云OSS上传成功:', storageUrl.substring(0, 80) + '...');
 
     let materialRecord = null;

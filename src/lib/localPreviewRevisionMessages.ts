@@ -51,6 +51,6 @@ export function previewRevisionConversation(orderId: string, actor: DispatchActo
       await writeFile(temp, JSON.stringify({ messages: [...messages, added] }), "utf8");
       await rename(temp, path);
     }
-    return { ...data, timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
+    return { ...data, protectDelivery: role === "buyer" && order.status !== "completed", timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
   });
 }
