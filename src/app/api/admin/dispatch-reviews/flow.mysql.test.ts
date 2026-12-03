@@ -224,6 +224,25 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,404);
     assert.equal((await admin.POST(req(reviewer,{action:"approve",jobId:manualJob,version:manualItem.version}))).status,200);
     assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,307);
+    const staffDraft=await import("@/app/api/dispatch/orders/[id]/after-sale-work/staff-draft/route");
+    await pool.execute("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,ticket_no,ticket_state,created_at) VALUES (?,?,?,'buyer','请修边','[]',1,'open',UTC_TIMESTAMP())",[randomUUID(),manualOrder,buyer]);
+    manualFiles.set("clientId",randomUUID()); manualFiles.set("ticketNo","1"); manualFiles.set("deliveryVersion","1");
+    for (const identity of [buyer,artist]) assert.equal((await staffDraft.POST(req(identity,manualFiles),manualContext)).status,403);
+    manualFiles.set("ticketNo","2");
+    assert.equal((await staffDraft.POST(req(reviewer,manualFiles),manualContext)).status,409);
+    manualFiles.set("ticketNo","1");
+    for (let i=0;i<2;i++) {
+      const result=await staffDraft.POST(req(reviewer,manualFiles),manualContext);
+      assert.equal(result.status,200); assert.equal((await result.json()).status,"review");
+    }
+    const revised=(await (await admin.GET(req(reviewer,undefined,"?job="+manualJob))).json()).items[0];
+    assert.equal(revised.drafts.filter((d:{source:string})=>d.source==="replacement").length,1);
+    assert.equal((await effect(req(buyer,undefined,"?version=2"),manualContext)).status,404);
+    assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,307);
+    assert.equal((await admin.POST(req(reviewer,{action:"approve",jobId:manualJob,version:revised.version}))).status,200);
+    assert.equal((await effect(req(buyer,undefined,"?version=2"),manualContext)).status,307);
+    const [tickets]=await pool.query<mysql.RowDataPacket[]>("SELECT ticket_state,ticket_delivery FROM dispatch_revision_messages WHERE order_id=? AND ticket_no=1",[manualOrder]);
+    assert.equal(tickets[0].ticket_state,"resolved"); assert.equal(tickets[0].ticket_delivery,2);
   } finally {
     await (await getMysqlPool()).end();
     await root.query("DROP DATABASE " + database);

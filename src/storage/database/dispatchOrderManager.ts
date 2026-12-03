@@ -113,6 +113,28 @@ export const buyerMessages = sql<number>`((SELECT COUNT(*) FROM dispatch_revisio
 const outstandingTickets = sql<number>`EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id=dispatch_orders.id AND m.ticket_state IN ('open','working'))`;
 const numberedTickets = sql<number>`EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id=dispatch_orders.id AND m.ticket_no IS NOT NULL)`;
 
+const hasChat = sql`(EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = ${dispatchOrders.id})
+        OR EXISTS (SELECT 1 FROM support_tickets t WHERE t.page_url = '/dispatch'
+          AND t.related_order_number = ${dispatchOrders.orderNumber} AND t.user_id = ${dispatchOrders.userId}))`;
+const revised = sql`EXISTS (SELECT 1 FROM dispatch_delivery_versions v
+        WHERE v.order_id = ${dispatchOrders.id} AND v.version > 0 AND v.buyer_messages = ${buyerMessages}
+        AND v.version = (SELECT MAX(last_v.version) FROM dispatch_delivery_versions last_v WHERE last_v.order_id = v.order_id))`;
+const needsRevision = sql`IF(${numberedTickets},${outstandingTickets},(${hasChat} AND NOT ${revised}))`;
+
+type OrderScope = { userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all" };
+
+function scopeFilters(options: OrderScope) {
+  const filters = [];
+  if (options.userId) filters.push(eq(dispatchOrders.userId, options.userId));
+  if (options.designerUserId) {
+    filters.push(options.designerName
+      ? or(eq(dispatchOrders.designerUserId, options.designerUserId), and(isNull(dispatchOrders.designerUserId), eq(dispatchOrders.designerName, options.designerName)))!
+      : eq(dispatchOrders.designerUserId, options.designerUserId));
+  }
+  if (options.status && options.status !== "all") filters.push(eq(dispatchOrders.status, options.status));
+  return filters;
+}
+
 export class DispatchOrderManager {
   async create(userId: string, input: NormalizedDispatchOrderInput, expectedCents: number, requestId: string) {
     const connection = await (await getMysqlPool()).getConnection();
@@ -178,33 +200,27 @@ export class DispatchOrderManager {
     return order ?? null;
   }
 
-  async list(options: { keyword?: string; userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all"; limit?: number; recentUpdates?: boolean; group?: DispatchOrderGroup; offset?: number } = {}) {
+  async statusCounts(scope: OrderScope) {
     const db = await getDb();
-    const filters = [];
+    const category = sql<DispatchStatus | "aftersale">`CASE WHEN ${dispatchOrders.status} = 'delivered' AND ${needsRevision}
+      THEN 'aftersale' ELSE ${dispatchOrders.status} END`.as("category");
+    return db.select({ category, total: sql<number>`COUNT(*)`.mapWith(Number) }).from(dispatchOrders)
+      .where(and(...scopeFilters(scope))).groupBy(sql`category`);
+  }
+
+  async list(options: OrderScope & { keyword?: string; limit?: number; recentUpdates?: boolean; group?: DispatchOrderGroup; offset?: number } = {}) {
+    const db = await getDb();
+    const filters = scopeFilters(options);
     if (options.keyword) {
       const pattern = `%${options.keyword}%`;
       filters.push(sql`(${dispatchOrders.orderNumber} LIKE ${pattern} OR ${dispatchOrders.title} LIKE ${pattern}
         OR ${dispatchOrders.designerName} LIKE ${pattern} OR ${dispatchOrders.userId} = ${options.keyword}
         OR EXISTS (SELECT 1 FROM users buyer WHERE buyer.id=${dispatchOrders.userId} AND buyer.username LIKE ${pattern}))`);
     }
-    if (options.userId) filters.push(eq(dispatchOrders.userId, options.userId));
-    if (options.designerUserId) {
-      filters.push(options.designerName
-        ? or(eq(dispatchOrders.designerUserId, options.designerUserId), and(isNull(dispatchOrders.designerUserId), eq(dispatchOrders.designerName, options.designerName)))!
-        : eq(dispatchOrders.designerUserId, options.designerUserId));
-    }
-    if (options.status && options.status !== "all") filters.push(eq(dispatchOrders.status, options.status));
     if (options.group === "cancelled") filters.push(eq(dispatchOrders.status, "cancelled"));
     if (options.group === "completed") filters.push(eq(dispatchOrders.status, "completed"));
     if (options.group === "processing") filters.push(or(eq(dispatchOrders.status, "in_progress"), eq(dispatchOrders.status, "pending_assignment"))!);
     if (options.group === "review" || options.group === "aftersale") {
-      const hasChat = sql`(EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = ${dispatchOrders.id})
-        OR EXISTS (SELECT 1 FROM support_tickets t WHERE t.page_url = '/dispatch'
-          AND t.related_order_number = ${dispatchOrders.orderNumber} AND t.user_id = ${dispatchOrders.userId}))`;
-      const revised = sql`EXISTS (SELECT 1 FROM dispatch_delivery_versions v
-        WHERE v.order_id = ${dispatchOrders.id} AND v.version > 0 AND v.buyer_messages = ${buyerMessages}
-        AND v.version = (SELECT MAX(last_v.version) FROM dispatch_delivery_versions last_v WHERE last_v.order_id = v.order_id))`;
-      const needsRevision = sql`IF(${numberedTickets},${outstandingTickets},(${hasChat} AND NOT ${revised}))`;
       filters.push(eq(dispatchOrders.status, "delivered"), options.group === "aftersale" ? needsRevision : sql`NOT ${needsRevision}`);
     }
     if (options.recentUpdates) filters.push(sql`${dispatchOrders.status} <> 'pending_assignment'`);
@@ -233,8 +249,8 @@ export class DispatchOrderManager {
     for (const order of orders) {
       const count = countsById.get(order.id);
       const summary = deliverySummary(order, byOrder.get(order.id) ?? [], Number(count?.count ?? 0));
-      if (count?.numbered && order.status === "delivered") summary.revisionAwaitingReview = summary.revisionCount > 0 && !Number(count.open);
-      result.set(order.id, { ...summary, hasOpenTickets:count?.numbered ? Boolean(Number(count.open)) : undefined });
+      if (Number(count?.numbered) && order.status === "delivered") summary.revisionAwaitingReview = summary.revisionCount > 0 && !Number(count?.open);
+      result.set(order.id, { ...summary, hasOpenTickets:Number(count?.numbered) ? Boolean(Number(count?.open)) : undefined });
     }
     return result;
   }

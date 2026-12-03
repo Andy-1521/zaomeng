@@ -33,6 +33,22 @@ class ProjectOrders(unittest.TestCase):
                 self.assertEqual(reused, n == 1)
                 self.assertEqual(edit.call_count, expected_calls)
 
+    def test_revision_psd_keeps_layers_for_initial_and_supplemental_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            initial, extra = root / "revision-0.psd", root / "revision-1.psd"
+            initial.write_bytes(b"layered initial content")
+            extra.write_bytes(b"layered supplemental content")
+            def inspect(cli, project, directory, *unused):
+                files = json.loads((directory / "order.json").read_text())["inputs"]["annotation"]
+                self.assertEqual([initial.read_bytes(), extra.read_bytes()], [(directory / name).read_bytes() for name in files])
+                self.assertTrue(all(name.endswith(".psd") for name in files))
+                (directory / "action.json").write_text(json.dumps({"action": "blocked", "reason": "附件核验完成"}))
+            with patch.object(artist, "configuration", return_value=(root, "codex")), patch.object(artist, "invoke", inspect):
+                with self.assertRaisesRegex(artist.Manual, "附件核验完成"):
+                    artist.produce(root, [], [], None, {}, {}, lambda: None,
+                                   revision_images=[initial], updates=lambda: ("补充稿", [extra]))
+
     def test_thirteenth_turn_reaches_project_decision(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

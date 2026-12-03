@@ -128,10 +128,10 @@ export async function POST(request: NextRequest) {
       if (action === "revise" || action === "supplement") {
         const note = z.string().trim().max(2000).parse(data.get("note") ?? "");
         const files = data.getAll("files");
-        if (files.length > MAX_DISPATCH_REVISION_ATTACHMENTS) throw new ReviewInputError(`最多可添加 ${MAX_DISPATCH_REVISION_ATTACHMENTS} 张截图`);
+        if (files.length > MAX_DISPATCH_REVISION_ATTACHMENTS) throw new ReviewInputError(`最多可添加 ${MAX_DISPATCH_REVISION_ATTACHMENTS} 个附件`);
         const screenshots = await Promise.all(files.map(async file => {
-          if (!(file instanceof File)) throw new ReviewInputError("截图文件无效");
-          return { key: await uploadReviewFile(jobId, "annotation", file), name: file.name.trim().slice(0,255) || "修改截图", size: file.size };
+          if (!(file instanceof File)) throw new ReviewInputError("附件文件无效");
+          return { key: await uploadReviewFile(jobId, "annotation", file), name: file.name.trim().slice(0,255) || "修改附件", size: file.size };
         }));
         return reviewJson({ success: true, ...await dispatchAutomation.decide(jobId, version, action, note, undefined, actor.id, screenshots) });
       }

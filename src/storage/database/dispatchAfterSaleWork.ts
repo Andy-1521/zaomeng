@@ -46,7 +46,7 @@ export async function readAfterSaleWork(orderId:string,actor:DispatchActor) {
 }
 
 export async function requestAfterSaleWork(orderId:string,actor:DispatchActor,deliveryVersion:number,note:string,request:Identity,
-    upload:(jobId:string)=>Promise<ReviewScreenshot[]>, ticketNo?:number) {
+    upload:(jobId:string)=>Promise<ReviewScreenshot[]>, ticketNo?:number, uploadDraft?:(jobId:string)=>Promise<DraftAssets>) {
   return (await getDb()).transaction(async tx=>{
     const ctx=await context(tx,orderId,actor,true);
     if (!ctx.staff) throw new DispatchAutomationError(403,"需要售后接待权限");
@@ -61,12 +61,16 @@ export async function requestAfterSaleWork(orderId:string,actor:DispatchActor,de
     if (ticketNo) await tx.update(messages).set({ticketState:"working"}).where(and(eq(messages.orderId,orderId),eq(messages.ticketNo,ticketNo)));
     const jobId=ctx.job?.id ?? randomUUID();
     const attachments=await upload(jobId);
-    if (!note.trim() && !attachments.length) throw new DispatchAutomationError(400,"请填写修稿要求或添加标注图");
-    const revisionNote=note.trim() || "请按本轮截图标注修改。";
+    if (!uploadDraft && !note.trim() && !attachments.length) throw new DispatchAutomationError(400,"请填写修稿要求或添加标注图");
+    const revisionNote=note.trim() || "请查看本轮修改附件。";
+    const assets = uploadDraft ? await uploadDraft(jobId) : null;
+    const status = assets ? "review" : "queued";
+    const round = ctx.job ? (ctx.job.round === null ? null : ctx.job.round + 1) : deliveryVersion + 1;
+    const newDraft = assets ? {...assets, comparisonKey:null, checks:null} : {};
     const version=(ctx.job?.version ?? 0)+1;
     if (ctx.job) {
       await preserveLiveDraft(tx,ctx.job);
-      await tx.update(jobs).set({status:"queued",round:ctx.job.round===null?null:ctx.job.round+1, version,revisionNote,
+      await tx.update(jobs).set({...newDraft,status,round,version,revisionNote,issue:null,
         revisionAttachments:attachments,error:null,lease:null,leaseExpiresAt:null,updatedAt:now}).where(eq(jobs.id,jobId));
     } else {
       if (!ctx.order.designerUserId) {
@@ -75,12 +79,13 @@ export async function requestAfterSaleWork(orderId:string,actor:DispatchActor,de
         if (owners.length !== 1) throw conflict("无法确认原接单画师");
         await tx.update(orders).set({designerUserId:owners[0].id}).where(eq(orders.id,orderId));
       }
-      await tx.insert(jobs).values({id:jobId,orderId,mode:"manual",round:deliveryVersion+1,status:"queued",version,attempt:0,leaseRound:1,
+      await tx.insert(jobs).values({id:jobId,orderId,mode:"manual",...newDraft,round,status,version,attempt:0,leaseRound:1,
         revisionNote,revisionAttachments:attachments,updatedAt:now});
     }
+    if (assets) await archiveDraft(tx,{id:jobId,round},version,"replacement",assets,request);
     await tx.insert(afterSaleWork).values({orderId,jobId,actorId:actor.id,ticketNo,deliveryVersion,jobVersion:version,buyerMessages:ctx.count,
       note,attachments,...request,createdAt:now});
-    return {jobId,status:"queued",route:ctx.job?.mode ?? "manual"};
+    return {jobId,status,route:ctx.job?.mode ?? "manual"};
   });
 }
 

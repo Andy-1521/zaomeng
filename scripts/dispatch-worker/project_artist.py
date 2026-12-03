@@ -398,7 +398,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             shutil.copyfile(path,directory/name)
         return name
     for label, paths in (("photo",sources),("attachment",attachments),("annotation",revision_images)):
-        files[label]=[material(f"{label}-{i}",p,".png") for i,p in enumerate(paths)]
+        files[label] = [material(f"{label}-{i}", p, ".psd" if label == "annotation" and p.suffix == ".psd" else ".png")
+                        for i, p in enumerate(paths)]
     if template:
         files["template"]=material("template",template,template_format(template)[0])
     for label,path in previous.items():
@@ -432,9 +433,12 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             recovered = None
             brief["revision"], images = update
             for path in images:
-                name=f"annotation-{len(files['annotation'])}.png"
-                raster(path).save(work/name)
-                publish_to_design(work/name,directory,name)
+                psd = path.suffix == ".psd"
+                name = f"annotation-{len(files['annotation'])}" + (".psd" if psd else ".png")
+                source = path if psd else work/name
+                if not psd:
+                    raster(path).save(source)
+                publish_to_design(source,directory,name)
                 files["annotation"].append(name)
             refreshed = work/"updated-order.json"
             refreshed.write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))

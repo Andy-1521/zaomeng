@@ -1,5 +1,5 @@
 import { assertAliyunOSSObjectExists } from "@/lib/aliyunOSS";
-import { getDispatchGroup, parseDispatchGroup } from "@/lib/dispatchOrderGroup";
+import { getDispatchCounts, getDispatchGroup, parseDispatchGroup } from "@/lib/dispatchOrderGroup";
 import { NextRequest, NextResponse } from "next/server";
 import { getOrdersWithAfterSale } from "@/lib/dispatchAfterSale";
 import { getDispatchActor } from "@/lib/dispatchActor";
@@ -93,26 +93,36 @@ export async function GET(request: NextRequest) {
   const adminHall = dispatchView === "hall" && staff;
   const hallStatus = getHallStatus(adminHall, request.nextUrl.searchParams.get("status"));
   const pageSize = 100;
-  const paging = { limit: pageSize + 1, offset: (page - 1) * pageSize, group };
+  const paging = { limit: pageSize + 1, offset: (page - 1) * pageSize };
+  const scope = dispatchView === "mine" ? { userId: actor.id }
+    : dispatchView === "accepted" ? { designerUserId: actor.id, designerName: actor.username }
+    : adminHall ? {} : { status: "pending_assignment" as const };
+  const filter = dispatchView !== "hall" ? { group }
+    : hallStatus === "delivered" ? { group: "review" as const }
+    : hallStatus === "aftersale" ? { group: hallStatus }
+    : { status: hallStatus };
   try {
-    const orders = await dispatchOrderManager.list(dispatchView === "hall"
-      ? { status: hallStatus, limit: paging.limit, offset: paging.offset }
-      : dispatchView === "accepted"
-        ? { designerUserId: actor.id, designerName: actor.username, ...paging }
-        : { userId: actor.id, ...paging });
+    const [orders, countRows] = await Promise.all([
+      dispatchOrderManager.list({ ...scope, ...filter, ...paging }),
+      dispatchOrderManager.statusCounts(scope),
+    ]);
     const hasMore = orders.length > pageSize;
     if (hasMore) orders.pop();
     const target = request.nextUrl.searchParams.get("order");
+    let detailOnlyId: string | undefined;
     if (target && !orders.some(order => order.id === target)) {
       const extra = await dispatchOrderManager.getById(target);
       if (extra && (dispatchView === "hall" ? isDispatchHallOrder(extra, adminHall) : dispatchView === "mine" ? extra.userId === actor.id :
-        (extra.designerUserId === actor.id || (!extra.designerUserId && extra.designerName === actor.username)))) orders.push(extra);
+        (extra.designerUserId === actor.id || (!extra.designerUserId && extra.designerName === actor.username)))) {
+        detailOnlyId = extra.id;
+        orders.push(extra);
+      }
     }
     const [afterSale, names, histories, reviewLinks, revisions] = await Promise.all([getOrdersWithAfterSale(orders), buyerNames(orders, staff), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall), activeRevisions(orders)]);
     return NextResponse.json({ success: true, data: orders.map(order => ({
       ...hideSourceFileKey(order), artworkReview: reviewLinks.get(order.id), revisionInProgress: order.status === "delivered" && revisions.has(order.id), managedProduction: revisions.has(order.id),
       manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...histories.get(order.id), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
-    })), hasMore, serverTime: new Date().toISOString() });
+    })), counts: getDispatchCounts(countRows), detailOnlyId, hasMore, serverTime: new Date().toISOString() });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
       const orders = dispatchView === "hall"
@@ -121,11 +131,20 @@ export async function GET(request: NextRequest) {
           ? await listPreviewDispatchOrders(undefined, undefined, { userId: actor.id, username: actor.username }) || []
           : await listPreviewDispatchOrders(actor.id) || [];
       const [afterSale, names, histories] = await Promise.all([getOrdersWithAfterSale(orders, true), buyerNames(orders, staff, true), previewDeliverySummaries(orders)]);
-      const matching = orders.filter(order => dispatchView === "hall" ? hallStatus === "all" || order.status === hallStatus : group === "all" || getDispatchGroup(order.status, histories.get(order.id)?.hasOpenTickets ?? afterSale.has(order.id), histories.get(order.id)?.revisionAwaitingReview) === group);
+      const categories = orders.map(order => {
+        const history = histories.get(order.id);
+        const personalGroup = getDispatchGroup(order.status, history?.hasOpenTickets ?? afterSale.has(order.id), history?.revisionAwaitingReview);
+        const category = personalGroup === "aftersale" ? personalGroup : order.status;
+        return { order, personalGroup, category, total: 1 } as const;
+      });
+      const matching = categories.filter(row => dispatchView === "hall"
+        ? hallStatus === "all" || row.category === hallStatus
+        : group === "all" || row.personalGroup === group).map(row => row.order);
       const batch = matching.slice(paging.offset, paging.offset + pageSize);
       const linked = orders.find(order => order.id === request.nextUrl.searchParams.get("order"));
-      if (linked && !batch.includes(linked)) batch.push(linked);
-      return NextResponse.json({ success: true, hasMore: matching.length > paging.offset + pageSize, data: batch.map(order => ({
+      const detailOnlyId = linked && !batch.includes(linked) ? linked.id : undefined;
+      if (detailOnlyId && linked) batch.push(linked);
+      return NextResponse.json({ success: true, counts: getDispatchCounts(categories), detailOnlyId, hasMore: matching.length > paging.offset + pageSize, data: batch.map(order => ({
         ...hideSourceFileKey(order), ...histories.get(order.id), buyerName: names.get(order.userId), hasAfterSale: afterSale.has(order.id),
       })), preview: true, serverTime: new Date().toISOString() });
     }

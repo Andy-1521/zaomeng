@@ -190,9 +190,12 @@ def run_job(site, job, root):
         for category in ("hollowAttachments", "noteAttachments"):
             for i, item in enumerate((order.get(category) or [])[:3]):
                 attachments.append(site.fetch(item["url"], work / f"{category}-{i}", 35*MIB))
-        revision_images = []
-        for i, item in enumerate(job.get("revisionAttachments") or []):
-            revision_images.append(site.fetch(item["url"], work / f"revision-{i}", 35*MIB))
+        def fetch_revision(item, index):
+            psd = urlsplit(item["url"]).path.lower().endswith(".psd")
+            filename = f"revision-{index}.psd" if psd else f"revision-{index}"
+            return site.fetch(item["url"], work / filename, (120 if psd else 35) * MIB)
+
+        revision_images = [fetch_revision(item, i) for i, item in enumerate(job.get("revisionAttachments") or [])]
         template = site.fetch(job["templateUrl"], work / "template", 120*MIB) if job.get("templateUrl") else None
         if (order.get("templateRequired") or order.get("customTemplate") or order.get("materialTemplate")) and not template:
             raise Manual("订单模板链接缺失，请重新关联模板")
@@ -221,7 +224,7 @@ def run_job(site, job, root):
                 return None
             new_images = []
             for i, image in enumerate(result["attachments"][len(revision_images):], start=len(revision_images)):
-                new_images.append(site.fetch(image["url"],work/f"revision-{i}",35*MIB))
+                new_images.append(fetch_revision(image, i))
             revision_images.extend(new_images)
             brief_version = result["version"]
             return result["note"], new_images

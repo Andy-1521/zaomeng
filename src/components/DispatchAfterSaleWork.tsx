@@ -1,11 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import DispatchDraftFiles from "./DispatchDraftFiles";
 import { ArtworkRevisionComposer } from "./ArtworkRevisionTicket";
 
 type WorkStatus = { eligible: boolean; deliveryVersion: number; route: "manual" | "automation"; reason: string | null };
 
-export default function DispatchAfterSaleWork({ orderId, ticketNo, onClose, onSent }: { orderId: string; ticketNo?:number; onClose: () => void; onSent: () => void }) {
+export default function DispatchAfterSaleWork({ orderId, ticketNo, initialUpload = false, onClose, onSent }: { initialUpload?: boolean; orderId: string; ticketNo?:number; onClose: () => void; onSent: () => void }) {
+  const [direct, setDirect] = useState(initialUpload);
+  const [effect, setEffect] = useState<File | null>(null);
+  const [psd, setPsd] = useState<File | null>(null);
+  const [reviewJob,setReviewJob] = useState("");
   const [retry, setRetry] = useState(0);
   const [status, setStatus] = useState<WorkStatus | null>(null);
   const [error, setError] = useState("");
@@ -39,19 +44,20 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, onClose, onSe
     if (inFlight.current || !status?.eligible) return;
     inFlight.current = true; setSending(true); setError("");
     try {
-      const files = data.getAll("files").filter((entry): entry is File => entry instanceof File);
-      const payload = JSON.stringify([status.deliveryVersion, data.get("note"), files.map(f => [f.name, f.size, f.lastModified])]);
+      const files = Array.from(data.values()).filter((entry): entry is File => entry instanceof File);
+      const payload = JSON.stringify([direct, ticketNo, status.deliveryVersion, data.get("note"), files.map(f => [f.name, f.size, f.lastModified])]);
       if (attempt.current?.payload !== payload) attempt.current = { payload, id: crypto.randomUUID() };
       if (ticketNo) data.set("ticketNo",String(ticketNo));
       data.set("clientId", attempt.current.id);
       data.set("deliveryVersion", String(status.deliveryVersion));
-      const response = await fetch(endpoint, { method: "POST", body: data });
+      const response = await fetch(direct ? endpoint + "/staff-draft" : endpoint, { method: "POST", body: data });
       const result = await response.json();
       if (!response.ok || !result.success) {
         if (response.status === 409) { setStatus(null); setRetry(value => value + 1); }
         throw new Error(result.message || "提交修稿失败，请重试");
       }
-      setSuccess(result.route === "manual" ? "修稿任务已发给原画师。" : "修稿任务已提交至制作队列。");
+      if (direct) setReviewJob(result.jobId);
+      setSuccess(direct ? "手改稿已上传，等待审核。" : result.route === "manual" ? "修稿任务已发给原画师。" : "修稿任务已提交至制作队列。");
       onSent();
     } catch (err) { setError(err instanceof Error ? err.message : "连接失败，请重试"); }
     finally { inFlight.current = false; setSending(false); }
@@ -61,10 +67,21 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, onClose, onSe
     onDragEnter={e => e.stopPropagation()} onDragOver={e => e.stopPropagation()} onDrop={e => e.stopPropagation()}>
     <header className="mb-3 flex items-center justify-between gap-2"><h3 className="font-medium">内部修稿工单{ticketNo && ` · #${ticketNo}`}</h3>
       <button type="button" aria-label="关闭内部修稿" disabled={sending} onClick={onClose} className="rounded-lg px-2 py-1 text-sm text-white/65">关闭</button></header>
-    {success ? <p role="status" className="text-sm text-emerald-200">{success}</p> : <>
+    {success ? <p role="status" className="text-sm text-emerald-200">{success} {reviewJob && <a className="underline" href={"/dispatch?view=hall&panel=reviews&job="+encodeURIComponent(reviewJob)}>打开审稿</a>}</p> : <>
       {status ? status.eligible ? <>
-        <p className="text-xs text-white/65">{status.deliveryVersion ? `第 ${status.deliveryVersion} 次返稿` : "首次交付"} · 接收方为{status.route === "manual" ? "原画师" : "彩绘制作端"}</p>
-        <ArtworkRevisionComposer disabled={sending} submit={submit} />
+        <div className="mb-3 flex gap-2 text-xs" role="group" aria-label="修稿方式">
+          {([true,false] as const).map(upload => <button key={String(upload)} type="button" aria-pressed={direct===upload} disabled={sending}
+            className="rounded-full border border-white/20 px-3 py-1.5 aria-pressed:border-indigo-300 aria-pressed:bg-indigo-300/15"
+            onClick={()=>{setDirect(upload);setError("");}}>{upload ? "上传手改稿" : "交给画师修改"}</button>)}
+        </div>
+        {direct ? <form onSubmit={e => {
+          e.preventDefault(); if (!effect || !psd) return;
+          const form = new FormData(); form.set("effect",effect); form.set("psd",psd); void submit(form);
+        }}>
+          <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={sending}/>
+          <button type="submit" disabled={sending || !effect || !psd} className="zaomeng-primary-button mt-3 rounded-full px-4 py-2 text-xs disabled:opacity-40">{sending ? "正在上传…" : "提交审核"}</button>
+        </form> : <ArtworkRevisionComposer disabled={sending} submit={submit} />}
+
       </> : <p className="text-sm text-white/70">{status.reason || "当前订单无法发起修稿"}</p>
         : !error && <p role="status" className="text-sm text-white/60">正在读取工单…</p>}
       {error && <div role="alert" className="mt-2 text-xs text-rose-200">{error} {!status && <button type="button" onClick={() => setRetry(value => value + 1)}>重试</button>}</div>}

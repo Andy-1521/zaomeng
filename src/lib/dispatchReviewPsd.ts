@@ -3,6 +3,7 @@ import { getAliyunOSSUrl } from "./aliyunOSS";
 import { MAX_PSD_PARSE_BYTES, renderPsdPixels } from "./marketPsd";
 import { ReviewInputError } from "./dispatchReviewFiles";
 import { readLimitedResponseBuffer } from "./safeRemoteImage";
+import { z } from "zod";
 
 export type ReviewLayer = {
   id: number; name: string; parentId: number | null; isGroup: boolean; left: number; top: number; width: number; height: number; visible: boolean; canPreview: boolean;
@@ -70,4 +71,13 @@ export async function readReviewPsd(key: string, layer: number | null) {
   });
   queue = work.then(() => {}, () => {});
   try { return await work; } finally { pending--; }
+}
+
+const layerIndex = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative()).nullable();
+
+export async function respondWithPsdPreview(key: string, params: URLSearchParams) {
+  const data = await readReviewPsd(key, layerIndex.parse(params.get("layer")));
+  const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
+  if (!Buffer.isBuffer(data)) return Response.json(data, { headers });
+  return new Response(new Uint8Array(data), { headers: { ...headers, "Content-Type": "image/webp" } });
 }

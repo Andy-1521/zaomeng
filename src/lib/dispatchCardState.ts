@@ -6,6 +6,7 @@ const dispatchStatusLabels: Record<string, string> = {
   pending_assignment: "待接单",
   in_progress: "处理中",
   delivered: "待确认",
+  aftersale: "售后中",
   completed: "已完成",
   cancelled: "已取消",
 };

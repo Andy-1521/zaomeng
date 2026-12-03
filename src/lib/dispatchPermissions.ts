@@ -12,7 +12,7 @@ export function canClaimDispatchOrders(role: DispatchRole) {
   return role.isAdmin || role.isDesigner;
 }
 
-export const hallStatuses = ["all", "pending_assignment", "in_progress", "delivered", "completed"] as const;
+export const hallStatuses = ["all", "pending_assignment", "in_progress", "delivered", "aftersale", "completed", "cancelled"] as const;
 export type HallStatus = typeof hallStatuses[number];
 
 export function getHallStatus(admin: boolean, value: string | null): HallStatus {

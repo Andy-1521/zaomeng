@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDispatchActor } from "@/lib/dispatchActor";
-import { getAliyunOSSKeyFromUrl, getAliyunOSSUrl, isConfiguredAliyunOSSUrl } from "@/lib/aliyunOSS";
-import { normalizeDispatchRevisionSubmission } from "@/lib/dispatchRevision";
+import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, isConfiguredAliyunOSSUrl } from "@/lib/aliyunOSS";
+import { DISPATCH_REVISION_PSD_FOLDER, isRevisionPsd, normalizeDispatchRevisionSubmission } from "@/lib/dispatchRevision";
 import { RevisionAccessError } from "@/lib/dispatchRevisionConversation";
 import { previewRevisionConversation } from "@/lib/localPreviewRevisionMessages";
 import { databaseRevisionConversation } from "@/storage/database/dispatchRevisionManager";
@@ -40,7 +40,10 @@ async function handleConversation(request: NextRequest, context: Context) {
         if (event.kind === "delivery" && event.image) event.image = await refreshExpiredImage(event.image);
       }),
       ...data.messages.flatMap(message => message.attachments.map(async image => {
-        image.url = await refreshExpiredImage(image.url);
+        const key = isRevisionPsd(image) && getAliyunOSSKeyFromUrl(image.url, true);
+        image.url = key && key.startsWith(DISPATCH_REVISION_PSD_FOLDER + "/")
+          ? await getAliyunOSSDownloadUrl(key, image.name, 1800)
+          : await refreshExpiredImage(image.url);
       })),
     ]);
     return NextResponse.json({ success: true, data }, { headers: { "Cache-Control": "private, no-store" } });

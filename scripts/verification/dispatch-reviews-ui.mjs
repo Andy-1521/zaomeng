@@ -96,7 +96,7 @@ async function createFixtures(context, page, account = reviewer) {
           const note = data.get('note');
           sent.push({ action, jobId: row.jobId, version: row.version, note, files: files.map(file => file.name) });
           row.reviewHistory.push({ version: row.version, draftVersion:row.currentDraftVersion, round:row.round, note, createdAt: new Date().toISOString(), reviewerName: reviewer.username,
-            attachments: files.map(file => ({ name: file.name, size: file.size, url: '/fixture/annotation.jpg' })) });
+            attachments: files.map(file => ({ name: file.name, size: file.size, url: file.name.endsWith('.psd') ? '/fixture/design.psd' : '/fixture/annotation.jpg' })) });
           if (row.currentDraftVersion != null) row.drafts.at(-1).status = 'returned';
           row.currentDraftVersion = null; row.round++;
           row.status = 'queued';
@@ -208,7 +208,19 @@ try {
     await expect(panel.getByRole('button', { name: '通过并交付', exact:true })).toBeEnabled();
     const ticket = panel.getByRole('form', { name: '画师对话' });
     await ticket.getByLabel('修改要求').fill('恢复足球轮廓');
-    await ticket.getByLabel('选择截图文件').setInputFiles(photo);
+    await expect(ticket.getByLabel('选择附件文件')).toHaveAttribute('accept', /\.psd/);
+    await ticket.getByLabel('修改要求').evaluate(async el => {
+      const screenshot = await (await fetch('/fixture/source.jpg')).blob();
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([screenshot], 'phone-case-demo.jpg', {type:'image/jpeg'}));
+      el.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles:true, cancelable:true}));
+    });
+    await ticket.getByLabel('修改要求').evaluate(el => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(['8BPS fixture'], '原始稿.psd', {type:'application/octet-stream'}));
+      el.dispatchEvent(new DragEvent('drop', {dataTransfer, bubbles:true, cancelable:true}));
+    });
+    await expect(ticket.getByRole('link', {name:'下载 PSD 原始稿.psd'})).toBeVisible();
     await ticket.getByRole('img', { name: 'phone-case-demo.jpg' }).locator('..').click();
     const editor = page.getByRole('dialog', { name: '标注截图' });
     const canvas = editor.locator('canvas');
@@ -223,7 +235,8 @@ try {
     await expect(versions).toBeVisible();
     await expect(history.getByText('恢复足球轮廓')).toBeVisible();
     await expect(history.getByRole('img', { name: /标注.webp/ })).toHaveCount(1);
-    assert.deepEqual(sent.at(-1), { action:'revise', jobId:'a', version:2, note:'恢复足球轮廓', files:['phone-case-demo-标注.webp'] });
+    await expect(history.getByRole('link', {name:'下载 PSD 原始稿.psd'})).toHaveAttribute('href','/fixture/design.psd');
+    assert.deepEqual(sent.at(-1), { action:'revise', jobId:'a', version:2, note:'恢复足球轮廓', files:['phone-case-demo-标注.webp','原始稿.psd'] });
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
     await expect(page.getByRole('button',{name:'第 1 次修改 · 等待返修',exact:true})).toBeVisible();

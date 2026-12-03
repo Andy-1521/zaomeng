@@ -47,7 +47,7 @@ function verifyAssets(jobId: string, assets: Partial<DraftAssets>) {
   return { effectKey: assets.effectKey, psdKey: assets.psdKey, comparisonKey: assets.comparisonKey ?? null, checks: assets.checks ?? null };
 }
 
-export async function archiveDraft(tx: Transaction, job: Job, version: number, source: "worker" | "replacement" | "artist", assets: DraftAssets, request?:{clientId:string; fingerprint:string}) {
+export async function archiveDraft(tx: Transaction, job: Pick<Job, "id" | "round">, version: number, source: "worker" | "replacement" | "artist", assets: DraftAssets, request?:{clientId:string; fingerprint:string}) {
   const [previous] = job.round === null ? [] : await tx.select({ fileVersion: drafts.fileVersion }).from(drafts)
     .where(and(eq(drafts.jobId, job.id), eq(drafts.round, job.round))).orderBy(desc(drafts.fileVersion)).limit(1);
   await tx.insert(drafts).values({ ...assets, ...request, jobId: job.id, version, round: job.round,

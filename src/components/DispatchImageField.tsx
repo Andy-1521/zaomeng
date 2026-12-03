@@ -1,7 +1,15 @@
+import { isRevisionPsd, REVISION_FILE_ACCEPT } from "@/lib/dispatchRevision";
 import Image from "next/image";
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 
 type Attachment = { url: string; name: string };
+
+export function PsdAttachment({ file }: { file: Attachment }) {
+  return <a href={file.url} download={file.name} aria-label={`下载 PSD ${file.name}`} title={file.name}
+    className="flex min-h-16 w-36 max-w-full flex-col justify-center gap-1 rounded-lg border border-indigo-300/25 bg-indigo-300/10 px-2.5 text-xs text-indigo-100">
+    <span className="font-semibold">下载 PSD</span><span className="truncate">{file.name}</span>
+  </a>;
+}
 
 export function DispatchThumbnails({ files, onPreview, onRemove, onMove, cover = false, disabled = false }: {
   files: Attachment[];
@@ -25,7 +33,8 @@ export function DispatchThumbnails({ files, onPreview, onRemove, onMove, cover =
   if (!files.length) return null;
   return <div ref={grid} className="flex flex-wrap gap-2">
     {files.map((file, index) => <div key={file.url + ":" + files.slice(0, index).filter(item => item.url === file.url).length}
-      data-image-position={index} className="relative h-16 w-16">
+      data-image-position={index} className={isRevisionPsd(file) ? "relative max-w-full" : "relative h-16 w-16"}>
+      {isRevisionPsd(file) ? <PsdAttachment file={file} /> :
       <button type="button" aria-label={`放大查看${file.name}`}
         aria-description={sortable ? `主图 ${index + 1}，共 ${files.length} 张。用左右方向键调整顺序，Home 键设为封面。` : undefined}
         title={sortable ? `${file.name} · 拖动排序，点击放大` : file.name}
@@ -71,14 +80,14 @@ export function DispatchThumbnails({ files, onPreview, onRemove, onMove, cover =
         className={`relative block h-full w-full select-none overflow-hidden rounded-lg border border-white/15 bg-black/25 focus-visible:ring-2 focus-visible:ring-violet-300 ${sortable ? "touch-none cursor-grab active:cursor-grabbing" : "cursor-zoom-in"} ${target === index ? "ring-2 ring-cyan-300" : ""}`}>
         <Image src={file.url} alt={file.name} fill sizes="64px" unoptimized draggable={false} className="pointer-events-none object-contain" />
         {cover && index === 0 && <span className="absolute bottom-0 inset-x-0 bg-black/65 text-[10px] text-white">封面</span>}
-      </button>
+      </button>}
       {onRemove && <button type="button" aria-label={`移除${file.name}`} onClick={() => onRemove(index)} disabled={disabled}
         className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full border border-white/25 bg-[#28303c] text-xs text-white hover:bg-[#444e60] disabled:opacity-50">×</button>}
     </div>)}
   </div>;
 }
 
-export default function DispatchImageField({ label, files, limit, busy, onUpload, onPreview, onRemove, onMove, children, counter, footerAction }: {
+export default function DispatchImageField({ label, files, limit, busy, onUpload, onPreview, onRemove, onMove, children, counter, footerAction, revisionFiles = false }: {
   label: string;
   files: Attachment[];
   limit: number;
@@ -90,6 +99,7 @@ export default function DispatchImageField({ label, files, limit, busy, onUpload
   children?: ReactNode;
   counter?: string;
   footerAction?: ReactNode;
+  revisionFiles?: boolean;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -108,6 +118,16 @@ export default function DispatchImageField({ label, files, limit, busy, onUpload
   );
   return <>
   <div className={`rounded-xl border px-3 py-2.5 transition focus-within:border-violet-300/45 ${dragging ? "border-violet-300 bg-violet-400/10" : "border-white/12 bg-white/[0.03]"}`}
+    onPaste={event => {
+      if (!revisionFiles) return;
+      const data = event.clipboardData;
+      const pasted = data.files.length ? Array.from(data.files) :
+        Array.from(data.items).filter(item => item.kind === "file").map(item => item.getAsFile()).filter((file): file is File => file !== null);
+      if (pasted.length) {
+        event.preventDefault();
+        if (!busy) onUpload(pasted);
+      }
+    }}
     onDragOver={event => {
       if (!event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
@@ -127,7 +147,7 @@ export default function DispatchImageField({ label, files, limit, busy, onUpload
     {!footerAction && toolbar}
   </div>
   {footerAction && toolbar}
-    <input ref={picker} type="file" multiple accept="image/*" aria-label={`选择${label}文件`} disabled={disabled} className="hidden"
+    <input ref={picker} type="file" multiple accept={revisionFiles ? REVISION_FILE_ACCEPT : "image/*"} aria-label={`选择${label}文件`} disabled={disabled} className="hidden"
       onChange={event => { const files = Array.from(event.target.files || []); event.target.value = ""; onUpload(files); }} />
   </>;
 }

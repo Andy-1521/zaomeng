@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DispatchThumbnails } from "./DispatchImageField";
+import DispatchDraftFiles from "./DispatchDraftFiles";
 import FeedbackImagePreview from "./FeedbackImagePreview";
 
 type ManualTask = {
@@ -81,15 +82,8 @@ export default function DispatchManualRevision({orderId, status, onSubmitted}: {
       </div>}
       <DispatchThumbnails files={task.attachments} onPreview={(url,name) => setPreview({url,name})} />
       {task.canSubmit ? <form aria-label="提交稿件审核" onSubmit={submit} className="mt-3 space-y-3">
-        <div className="grid gap-3 sm:grid-cols-2">
-          {(["effect","psd"] as const).map(kind => <label key={kind} className="block min-w-0 text-xs text-white/65">{kind === "effect" ? "效果图" : "分层 PSD"}
-            <input type="file" required disabled={busy} accept={kind === "effect" ? "image/png,image/jpeg,image/webp" : ".psd"}
-              className="mt-1 block w-full min-w-0 rounded-lg border border-white/10 p-2 file:mr-2 file:text-violet-200" onChange={e => {
-                clientId.current = "";
-                (kind === "effect" ? setEffect : setPsd)(e.target.files?.[0] ?? null);
-              }} />
-          </label>)}
-        </div>
+        <DispatchDraftFiles effect={effect} psd={psd} disabled={busy}
+          setEffect={file => {clientId.current=""; setEffect(file);}} setPsd={file => {clientId.current=""; setPsd(file);}}/>
         <button type="submit" disabled={busy || !effect || !psd} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-40">{busy ? "正在提交…" : "提交稿件审核"}</button>
       </form> : <p role="status" className="mt-3 text-xs text-violet-200">稿件已提交，等待审核。</p>}
     </>}

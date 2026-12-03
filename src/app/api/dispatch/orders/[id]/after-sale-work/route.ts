@@ -4,6 +4,7 @@ import {readAfterSaleWork,requestAfterSaleWork} from "@/storage/database/dispatc
 import {reviewError,reviewJson} from "@/lib/dispatchReviewApi";
 import {signReviewScreenshot,uploadReviewFile,ReviewInputError,validReviewKey} from "@/lib/dispatchReviewFiles";
 import {getAliyunOSSUrl,getAliyunOSSDownloadUrl,refreshAliyunOSSUrlFromUrl} from "@/lib/aliyunOSS";
+import {isPsdName, MAX_DISPATCH_REVISION_ATTACHMENTS, MAX_DISPATCH_REVISION_PSD_SIZE, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE} from "@/lib/dispatchRevision";
 import {submissionIdentity,workActor,workFile,versionField} from "./form";
 
 type Context={params:Promise<{id:string}>};
@@ -31,8 +32,11 @@ export async function POST(request:NextRequest,ctx:Context) {
     const data=await request.formData();
     const version=versionField.parse(data.get("deliveryVersion")), note=z.string().trim().max(2000).parse(data.get("note") ?? "");
     const items=data.getAll("files");
-    if (items.length>3) throw new ReviewInputError("最多上传 3 张标注图");
-    const files=items.map(f=>workFile(f,8,"截图"));
+    if (items.length > MAX_DISPATCH_REVISION_ATTACHMENTS) throw new ReviewInputError("最多上传 3 个附件");
+    const files = items.map(item => {
+      const psd = item instanceof File && isPsdName(item.name);
+      return workFile(item, (psd ? MAX_DISPATCH_REVISION_PSD_SIZE : MAX_DISPATCH_REVISION_ATTACHMENT_SIZE) / 1024 / 1024, psd ? "PSD" : "截图");
+    });
     const ticketNo=data.has("ticketNo") ? z.coerce.number().int().positive().parse(data.get("ticketNo")) : undefined;
     const identity=await submissionIdentity(data,version,ticketNo ? JSON.stringify([ticketNo,note]) : note,files);
     const result=await requestAfterSaleWork((await ctx.params).id,actor,version,note,identity,jobId=>Promise.all(files.map(async f=>({

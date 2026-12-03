@@ -4,7 +4,7 @@ import { z } from "zod";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { reviewError, reviewJson } from "@/lib/dispatchReviewApi";
 import { validReviewKey } from "@/lib/dispatchReviewFiles";
-import { readReviewPsd } from "@/lib/dispatchReviewPsd";
+import { respondWithPsdPreview } from "@/lib/dispatchReviewPsd";
 import { getDb } from "@/storage/database/client";
 import { automationDrafts, automationJobs } from "@/storage/database/shared/dispatchAutomationSchema";
 
@@ -16,7 +16,6 @@ export async function GET(request: NextRequest) {
     const params = request.nextUrl.searchParams;
     const jobId = z.uuid().parse(params.get("jobId"));
     const version = integer.parse(params.get("version"));
-    const layer = integer.nullable().parse(params.get("layer"));
     const db = await getDb();
     const [draft] = await db.select({ key: automationDrafts.psdKey }).from(automationDrafts)
       .where(and(eq(automationDrafts.jobId, jobId),eq(automationDrafts.version, version))).limit(1);
@@ -30,10 +29,6 @@ export async function GET(request: NextRequest) {
       key = job.key;
     }
     if (!validReviewKey(jobId,"psd",key)) return reviewJson({ message: "稿件文件无效" }, 404);
-    const data = await readReviewPsd(key, layer);
-    if (!Buffer.isBuffer(data)) return reviewJson(data);
-    return new Response(new Uint8Array(data), { headers: {
-      "Content-Type": "image/webp", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-    } });
+    return await respondWithPsdPreview(key, params);
   } catch (error) { return reviewError(error); }
 }

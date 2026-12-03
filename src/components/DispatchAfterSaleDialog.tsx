@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import DispatchAfterSaleWork from "./DispatchAfterSaleWork";
-import DispatchImageField from "./DispatchImageField";
+import DispatchImageField, { PsdAttachment } from "./DispatchImageField";
 import FeedbackImagePreview from "./FeedbackImagePreview";
 import VipAvatarBadge from "@/components/VipAvatarBadge";
 import type { AfterSaleEvent } from "@/lib/dispatchAfterSaleTimeline";
@@ -10,7 +10,7 @@ import type { RevisionMessage } from "@/lib/dispatchRevisionConversation";
 import { getDispatchStatusLabel } from "@/lib/dispatchCardState";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENTS, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE,
+  DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENTS, DISPATCH_REVISION_PSD_FOLDER, isPsdName, isRevisionPsd, revisionFileError,
   type DispatchRevisionAttachment as Attachment,
 } from "@/lib/dispatchRevision";
 
@@ -60,6 +60,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   const [resolve, setResolve] = useState<number | null>(null);
   const [workTicket, setWorkTicket] = useState<number>();
   const field = useRef<HTMLTextAreaElement>(null);
+  const [uploadDraft,setUploadDraft] = useState(false);
   const [workOpen, setWorkOpen] = useState(false);
   const [text, setText] = useState("");
   const [files, setFiles] = useState<Attachment[]>([]);
@@ -142,20 +143,19 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   async function addFiles(selection: File[]) {
     if (readOnly || busy.current || !selection.length) return;
     if (files.length + selection.length > MAX_DISPATCH_REVISION_ATTACHMENTS) {
-      setActionError("每条消息最多添加 3 张图片"); return;
+      setActionError("每条消息最多添加 3 个附件"); return;
     }
-    if (selection.some(f => !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(f.type) || !f.size || f.size > MAX_DISPATCH_REVISION_ATTACHMENT_SIZE)) {
-      setActionError("请选择 8MB 内的 JPG、PNG、WebP 或 GIF 图片"); return;
-    }
+    const invalid = selection.map(revisionFileError).find(Boolean);
+    if (invalid) { setActionError(invalid); return; }
     busy.current = true;
     setAction("upload");
     setActionError("");
     try {
       for (const file of selection) {
-        const attachment = await upload(file, DISPATCH_REVISION_UPLOAD_FOLDER);
+        const attachment = await upload(file, isPsdName(file.name) ? DISPATCH_REVISION_PSD_FOLDER : DISPATCH_REVISION_UPLOAD_FOLDER);
         setFiles(previous => [...previous, attachment]);
       }
-    } catch { setActionError("图片上传失败，请重新添加"); }
+    } catch (error) { setActionError(error instanceof Error ? error.message : "附件上传失败，请重新添加"); }
     finally { busy.current = false; setAction(""); }
   }
 
@@ -216,7 +216,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
     className="fixed inset-0 m-auto max-h-[90dvh] w-[calc(100%_-_1.5rem)] max-w-[34rem] overflow-hidden rounded-2xl border border-white/15 bg-[#101522] p-0 text-white shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm">
     {draggingFiles && canSend && !action &&
       <div className="pointer-events-none absolute inset-1 z-10 grid place-items-center rounded-xl border-2 border-dashed border-indigo-300 bg-[#101522]/90 text-sm font-medium text-indigo-100">
-        松开即可添加图片
+        松开即可添加图片或 PSD
       </div>}
     <div className="flex max-h-[90dvh] flex-col">
       <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-5 py-4">
@@ -229,7 +229,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
             <p className="mt-1.5 select-all break-all">订单号 {order.orderNumber}</p>
           </details>
         </div>
-        {!readOnly && thread?.canHandle && !tickets.length && <button type="button" onClick={() => setWorkOpen(true)} className="shrink-0 rounded-lg border border-violet-200/25 px-2.5 py-1.5 text-xs text-violet-200">发起修稿</button>}
+        {!readOnly && thread?.canHandle && !tickets.length && <button type="button" onClick={() => {setUploadDraft(false); setWorkOpen(true);}} className="shrink-0 rounded-lg border border-violet-200/25 px-2.5 py-1.5 text-xs text-violet-200">发起修稿</button>}
         <button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" className="grid size-9 shrink-0 place-items-center rounded-full border border-white/10 text-white/65 hover:bg-white/10 focus-visible:outline-indigo-300"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m4 4 8 8m0-8-8 8" /></svg></button>
       </header>
       {(tickets.length > 0 || (!readOnly && thread?.canApply && inChat)) && <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 px-4 py-2 text-xs">
@@ -284,7 +284,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                 {origin && <button type="button" className="block max-w-full truncate border-l-2 border-indigo-300/65 pl-2 text-xs text-indigo-200" onClick={()=>jump(origin.ticketNo!)}>引用 #{origin.ticketNo} · {summary(origin)}</button>}
                 {message.resolvesTicket && <p className="text-xs text-emerald-200">已解决工单 #{message.resolvesTicket}</p>}
                 {message.text && <p className="whitespace-pre-wrap break-words text-sm leading-6">{message.text}</p>}
-                {!!message.attachments?.length && <div className="flex flex-wrap gap-2">{message.attachments.map((item, i) =>
+                {!!message.attachments?.length && <div className="flex flex-wrap gap-2">{message.attachments.map((item, i) => isRevisionPsd(item) ? <PsdAttachment key={i} file={item} /> :
                   <button key={i} type="button" onClick={() => setPreview(item)} aria-label={`查看图片 ${item.name}`}>
                     <Image src={item.url} alt={item.name} width={104} height={96} unoptimized className="h-24 w-24 rounded-lg object-contain" />
                   </button>)}</div>}
@@ -292,7 +292,9 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                   <button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!)}>引用工单</button>
                   {thread?.canHandle && message.ticketState === "open" && <>
                     {working || order.revisionInProgress ? <span className="text-white/55">等待当前修稿交付</span> :
-                      <button type="button" disabled={!!action} onClick={()=>{setWorkTicket(message.ticketNo!);setWorkOpen(true);}}>发起修稿</button>}
+                      <>
+                        <button type="button" disabled={!!action} onClick={()=>{setWorkTicket(message.ticketNo!);setUploadDraft(true);setWorkOpen(true);}}>上传手改稿</button>
+                        <button type="button" disabled={!!action} onClick={()=>{setWorkTicket(message.ticketNo!);setUploadDraft(false);setWorkOpen(true);}}>发起修稿</button></>}
                     <button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</button></>}
                 </div>}
               </div>
@@ -305,9 +307,8 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       {canSend && <form onSubmit={e => { e.preventDefault(); void send(); }} className="shrink-0 space-y-2 overflow-y-auto border-t border-white/[.07] px-4 py-3 sm:px-5">
         {(newTicket || quoted) && <div className="flex items-center gap-2 text-xs text-indigo-200"><span className="min-w-0 flex-1 truncate">{newTicket ? "申请新工单" : resolve ? `填写 #${resolve} 的解决说明` : `引用 #${quote} · ${summary(quoted!)}`}</span>
           <button type="button" disabled={!!action} onClick={()=>{setNewTicket(false);setQuote(null);setResolve(null);}}>取消</button></div>}
-        {!applying && !resolve && tickets.length > 0 && <select aria-label="选择引用工单" disabled={!!action} value={quote ?? ""} className="w-full rounded-md border border-white/15 bg-[#151b28] px-2 py-1 text-xs" onChange={e=>{if(e.target.value) reference(Number(e.target.value));else {setQuote(null);setResolve(null);}}}><option value="">引用工单…</option>{tickets.map(m=><option key={m.id} value={m.ticketNo!}>#{m.ticketNo} · {summary(m).slice(0,60)}</option>)}</select>}
-        <label htmlFor="dispatch-message-text" className={inChat ? "sr-only" : "text-xs text-white/70"}>{inChat ? "消息" : "问题描述"}</label>
-        <DispatchImageField label="附件" files={files} limit={MAX_DISPATCH_REVISION_ATTACHMENTS}
+        <label htmlFor="dispatch-message-text" className="sr-only">{inChat ? "消息" : "问题描述"}</label>
+        <DispatchImageField revisionFiles label="附件" files={files} limit={MAX_DISPATCH_REVISION_ATTACHMENTS}
           busy={!!action} onUpload={selection => void addFiles(selection)}
           onPreview={(url, name) => setPreview({url, name})}
           onRemove={index => setFiles(current => current.filter((_, i) => i !== index))}
@@ -320,8 +321,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
             if (!e.repeat) void send();
           }}
           title={inChat ? "回车发送，Shift + 回车换行" : undefined}
-          onPaste={e => { const images = Array.from(e.clipboardData.files); if (images.length) { e.preventDefault(); void addFiles(images); } }}
-          maxLength={3000} placeholder={applying ? "描述这次申请的问题，可附上截图…" : resolve ? "填写解决说明给买家…" : inChat ? "写消息，或拖入、粘贴图片…" : "描述需要处理的地方，可拖入或粘贴图片…"}
+          maxLength={3000} placeholder={applying ? "描述这次申请的问题，可粘贴截图或拖入 PSD…" : resolve ? "填写解决说明给买家…" : inChat ? "写消息，粘贴截图或拖入图片、PSD…" : "描述需要处理的地方，可粘贴截图或拖入 PSD…"}
           className="block w-full resize-none rounded-xl border-0 bg-transparent text-sm leading-6 outline-none" />
         </DispatchImageField>
         {actionError && <p role="alert" className="text-xs text-rose-200">{actionError}</p>}
@@ -329,7 +329,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       {readOnly && thread && !thread.messages.length && <p className="px-5 py-5 text-center text-sm text-white/65">这张订单还没有买家工单消息</p>}
       {thread && !readOnly && !thread.canSend && <p className="border-t border-white/10 px-5 py-3 text-center text-xs text-white/55">当前会话仅供查看</p>}
     </div>
-    {!readOnly && workOpen && <DispatchAfterSaleWork orderId={order.id} ticketNo={workTicket} onClose={() => setWorkOpen(false)} onSent={() => {
+    {!readOnly && workOpen && <DispatchAfterSaleWork initialUpload={uploadDraft} orderId={order.id} ticketNo={workTicket} onClose={() => setWorkOpen(false)} onSent={() => {
       window.dispatchEvent(new Event("dispatchOrdersChanged")); void refresh();
     }} />}
     {preview && <FeedbackImagePreview zoomable image={preview} close={() => setPreview(null)} />}

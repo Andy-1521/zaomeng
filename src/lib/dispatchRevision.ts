@@ -8,13 +8,37 @@ export const DISPATCH_REVISION_UPLOAD_FOLDER = "uploads/support-feedback";
 export const MAX_DISPATCH_REVISION_ATTACHMENTS = 3;
 export const MAX_DISPATCH_REVISION_ATTACHMENT_SIZE = 8 * 1024 * 1024;
 
-function isRevisionUpload(url: string, userId: string, isConfiguredAsset: (url: string) => boolean) {
-  if (!URL.canParse(url)) return false;
+export const DISPATCH_REVISION_PSD_FOLDER = "uploads/dispatch-revision-psd";
+export const MAX_DISPATCH_REVISION_PSD_SIZE = 120 * 1024 * 1024;
+export const REVISION_FILE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,.psd";
+
+export function isPsdName(name: string) {
+  return /\.psd$/i.test(name);
+}
+
+export function isRevisionPsd(attachment: { url: string; name: string }) {
+  if (attachment.url.startsWith("blob:")) return isPsdName(attachment.name);
+  return isPsdName(attachment.url.split(/[?#]/, 1)[0]);
+}
+
+export function revisionFileError(file: File) {
+  if (isPsdName(file.name)) return file.size > 0 && file.size <= MAX_DISPATCH_REVISION_PSD_SIZE ? "" : "请选择 120MB 内的 PSD 文件";
+  if (!["image/png","image/jpeg","image/webp","image/gif"].includes(file.type) || !file.size || file.size > MAX_DISPATCH_REVISION_ATTACHMENT_SIZE)
+    return "请选择 8MB 内的 PNG、JPG、WebP、GIF 图片或 120MB 内的 PSD";
+  return "";
+}
+
+function uploadType(url: string, userId: string, isConfiguredAsset: (url: string) => boolean, allowPsd: boolean) {
+  if (!URL.canParse(url)) return null;
   const parsed = new URL(url);
-  const prefix = `/${DISPATCH_REVISION_UPLOAD_FOLDER}/${encodeURIComponent(userId)}/`;
-  return parsed.protocol === "https:" && !parsed.username && !parsed.password && !parsed.port
-    && isConfiguredAsset(url) && parsed.pathname.startsWith(prefix)
-    && /^[0-9]+_[0-9]+\.(?:jpg|png|webp|gif)$/.test(parsed.pathname.slice(prefix.length));
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || !isConfiguredAsset(url)) return null;
+  const segments = parsed.pathname.split("/");
+  const filename = segments.pop()!;
+  if (segments.pop() !== encodeURIComponent(userId)) return null;
+  const folder = segments.slice(1).join("/");
+  if (folder === DISPATCH_REVISION_UPLOAD_FOLDER && /^[0-9]+_[0-9]+\.(?:jpg|png|webp|gif)$/.test(filename)) return "image";
+  if (allowPsd && folder === DISPATCH_REVISION_PSD_FOLDER && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.psd$/.test(filename)) return "psd";
+  return null;
 }
 
 export function normalizeFeedbackAttachments(
@@ -22,10 +46,11 @@ export function normalizeFeedbackAttachments(
   userId: string,
   isAllowedAssetUrl: (url: string) => boolean,
   limit: number,
+  allowPsd = false,
 ) {
   const rawAttachments = value === undefined ? [] : value;
   if (!Array.isArray(rawAttachments) || rawAttachments.length > limit) {
-    throw new Error(`最多上传 ${limit} 张图片`);
+    throw new Error(`最多上传 ${limit} ${allowPsd ? "个附件" : "张图片"}`);
   }
 
   return rawAttachments.map((value): DispatchRevisionAttachment => {
@@ -34,10 +59,13 @@ export function normalizeFeedbackAttachments(
     const name = typeof attachment.name === "string" ? attachment.name.trim().slice(0, 255) : "";
     const url = typeof attachment.url === "string" ? attachment.url.trim() : "";
     const size = attachment.size;
-    if (!name || typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 || size > MAX_DISPATCH_REVISION_ATTACHMENT_SIZE) {
-      throw new Error("仅支持 8MB 以内的图片附件");
+    const kind = uploadType(url, userId, isAllowedAssetUrl, allowPsd);
+    if (!kind) throw new Error("附件地址无效");
+    const max = kind === "psd" ? MAX_DISPATCH_REVISION_PSD_SIZE : MAX_DISPATCH_REVISION_ATTACHMENT_SIZE;
+    if (kind === "psd" && !isPsdName(name)) throw new Error("PSD 附件名称无效");
+    if (!name || typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 || size > max) {
+      throw new Error(kind === "psd" ? "仅支持 120MB 以内的 PSD" : "仅支持 8MB 以内的图片附件");
     }
-    if (!isRevisionUpload(url, userId, isAllowedAssetUrl)) throw new Error("附件地址无效");
     return { name, url, size };
   });
 }
@@ -56,7 +84,7 @@ export function normalizeDispatchRevisionSubmission(
     throw new Error("消息标识无效");
   }
 
-  const attachments = normalizeFeedbackAttachments(body.attachments, userId, isAllowedAssetUrl, MAX_DISPATCH_REVISION_ATTACHMENTS);
+  const attachments = normalizeFeedbackAttachments(body.attachments, userId, isAllowedAssetUrl, MAX_DISPATCH_REVISION_ATTACHMENTS, true);
 
   if (!description && !attachments.length) throw new Error("请填写修改内容");
   if (body.newTicket !== undefined && typeof body.newTicket !== "boolean") throw new Error("工单类型无效");

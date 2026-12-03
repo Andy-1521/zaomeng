@@ -48,3 +48,8 @@ test("reviewers can supervise the hall without receiving designer privileges", (
   assert.equal(canAccessDispatchView(reviewer, "accepted"), false);
   assert.equal(canClaimDispatchOrders(reviewer), false);
 });
+
+test("the after-sale filter is available only to hall supervisors", () => {
+  assert.equal(getHallStatus(true, "aftersale"), "aftersale");
+  assert.equal(getHallStatus(false, "aftersale"), "pending_assignment");
+});

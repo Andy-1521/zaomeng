@@ -4,6 +4,8 @@
  */
 
 import OSS from 'ali-oss';
+import { DISPATCH_REVISION_PSD_FOLDER } from './dispatchRevision';
+import { buildAttachmentContentDisposition } from './contentDisposition';
 import { createHmac } from 'crypto';
 
 function getErrorMessage(error: unknown) {
@@ -228,14 +230,15 @@ export function isConfiguredAliyunOSSUrl(url: string) {
   }
 }
 
-export function getAliyunOSSKeyFromUrl(url: string) {
+export function getAliyunOSSKeyFromUrl(url: string, allowRevisionPsd = false) {
   if (!isConfiguredAliyunOSSUrl(url)) return null;
 
   try {
     const parsed = new URL(url);
     const key = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
     // Review files are signed only after an order or administrator permission check.
-    if (key.replace(/^\/+/, '').startsWith('dispatch-review/')) return null;
+    const normalized = key.replace(/^\/+/, '');
+    if (normalized.startsWith('dispatch-review/') || (!allowRevisionPsd && normalized.startsWith(DISPATCH_REVISION_PSD_FOLDER + '/'))) return null;
     return key && !key.includes('..') ? key : null;
   } catch {
     return null;
@@ -349,7 +352,7 @@ export async function getAliyunOSSDownloadUrl(
         expires: expireSeconds,
         method: 'GET',
         response: {
-          'content-disposition': `attachment; filename="${safeFileName.replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(safeFileName)}`,
+          'content-disposition': buildAttachmentContentDisposition(safeFileName),
         },
       } as Parameters<OSS['signatureUrl']>[1] & { response: Record<string, string> }
     );

@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { NextRequest } from "next/server";
+import { writePsdBuffer } from "market-ag-psd";
+import sharp from "sharp";
+import { createAuthCookieValue } from "@/lib/serverAuth";
+
+test("only the buyer can inspect the currently delivered manual or approved PSD", async t => {
+  Object.assign(process.env, {
+    ALIYUN_OSS_ACCESS_KEY_ID: "fixture", ALIYUN_OSS_ACCESS_KEY_SECRET: "fixture",
+    ALIYUN_OSS_REGION: "oss-cn-hangzhou", ALIYUN_OSS_BUCKET: "dispatch-fixture",
+  });
+  const { GET } = await import("./route");
+  const { dispatchOrderManager } = await import("@/storage/database/dispatchOrderManager");
+  const { userManager } = await import("@/storage/database/userManager");
+  const manualKey = "dispatch-source/designer/final.psd";
+  const approvedKey = "dispatch-review/2b5dbcda-e148-491d-9803-c6b319666912/psd-fdfd4e90-fac5-4b5d-bf66-b99c1b354cdc.psd";
+  const order = { userId: "buyer", status: "delivered", sourceFileKey: manualKey };
+  t.mock.method(userManager, "getUserById", async (id: string) => ({ id, isActive: true, isAdmin: id === "staff" }));
+  t.mock.method(dispatchOrderManager, "getById", async (id: string) => id === "order" ? order : null);
+  const pixel = { width: 1, height: 1, data: Uint8ClampedArray.of(224, 52, 14, 255) };
+  const reads: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const key = new URL(url).pathname.slice(1);
+    reads.push(key);
+    const bytes = writePsdBuffer({ width: 1, height: 1, imageData: pixel, children: [
+      { name: key === manualKey ? "人工交付" : "审核通过", imageData: pixel },
+    ] });
+    return new Response(new Uint8Array(bytes));
+  });
+  function preview(id: string, query = "", orderId = "order") {
+    const req = new NextRequest("https://example.test/test" + query);
+    if (id) req.cookies.set("user", createAuthCookieValue({ id }));
+    return GET(req, { params: Promise.resolve({ id: orderId }) });
+  }
+  assert.equal((await preview("")).status, 401);
+  assert.equal((await preview("buyer", "", "missing")).status, 404);
+  for (const id of ["other", "staff", "designer"]) {
+    assert.equal((await preview(id, "?layer=0")).status, 404);
+  }
+  for (const status of ["pending_assignment", "in_progress", "cancelled"]) {
+    order.status = status;
+    assert.equal((await preview("buyer")).status, 404);
+  }
+  order.status = "delivered";
+  order.sourceFileKey = "";
+  assert.equal((await preview("buyer")).status, 404);
+  assert.deepEqual(reads, []);
+  for (const [status, key, name] of [["delivered", manualKey, "人工交付"], ["completed", approvedKey, "审核通过"]]) {
+    Object.assign(order, { status, sourceFileKey: key });
+    const info = await preview("buyer", "?version=0&key=private-old.psd");
+    assert.equal(info.status, 200);
+    const body = await info.json();
+    assert.equal(body.layers[0].name, name);
+    assert.doesNotMatch(JSON.stringify(body), /dispatch-source|dispatch-review|Signature=/);
+    for (const layer of [0, body.layers[0].id]) {
+      const image = await preview("buyer", "?layer=" + layer);
+      assert.equal(image.headers.get("cache-control"), "private, no-store");
+      assert.equal(image.headers.get("content-type"), "image/webp");
+      assert.equal((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).format, "webp");
+    }
+    assert.equal((await preview("buyer", "?layer=-1")).status, 400);
+    assert.equal((await preview("buyer", "?layer=999")).status, 404);
+  }
+  assert.deepEqual(reads, [manualKey, approvedKey]);
+});

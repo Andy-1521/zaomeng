@@ -1,5 +1,6 @@
 'use client';
 
+import DispatchDraftFiles from "./DispatchDraftFiles";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import OrderImageActions from './OrderImageActions';
 import { useNotificationInbox } from '@/lib/useDispatchChatUnread';
@@ -355,8 +356,7 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
         <button className={styles.primary} type="button" disabled={disabled} onClick={()=>void submit(item,'approve',selected.version)}>确认交付 · {selected.label}</button></div>
     </section>}
     {canAct && mode === 'replace' && <form className={styles.form} onSubmit={saveReplacement}>
-      <label>效果图文件<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event=>setEffect(event.target.files?.[0] ?? null)}/></label>
-      <label>PSD 文件<input type="file" accept=".psd" onChange={event=>setPsd(event.target.files?.[0] ?? null)}/></label>
+      <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={disabled}/>
       <p className={styles.muted}>{item.status === 'intervention' ? '请上传效果图和 PSD，保存后可审阅新版本。' : '可单独替换一个文件，保存后需审阅新版本。'}</p>
       <button type="submit" disabled={disabled || (!effect && !psd) || (item.status === 'intervention' && (!effect || !psd))}>保存为新版本</button>
     </form>}

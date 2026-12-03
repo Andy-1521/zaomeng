@@ -1,6 +1,9 @@
 import { MAX_DISPATCH_SOURCE_BYTES, MAX_DISPATCH_ATTACHMENT_BYTES, DISPATCH_SOURCE_FOLDER, DISPATCH_ATTACHMENT_FOLDER } from '@/lib/dispatchPublishImages';
+import { randomUUID } from 'node:crypto';
+import { readDispatchPsd, ReviewInputError } from '@/lib/dispatchReviewFiles';
+import { getAliyunOSSDownloadUrl, uploadToAliyunOSS } from '@/lib/aliyunOSS';
 import { NextRequest, NextResponse } from 'next/server';
-import { DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE } from '@/lib/dispatchRevision';
+import { DISPATCH_REVISION_PSD_FOLDER, isPsdName, DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE } from '@/lib/dispatchRevision';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
 import { capturedImageManager, materialFolderManager } from '@/storage/database';
@@ -49,11 +52,20 @@ export async function POST(request: NextRequest) {
     const originalFileName = (formData.get('originalFileName') as string | null)?.trim();
 
     // 参数验证
-    if (!file) {
+    if (!(file instanceof File)) {
       return NextResponse.json(
         { success: false, message: '缺少文件' },
         { status: 400 }
       );
+    }
+
+    if (folder === DISPATCH_REVISION_PSD_FOLDER) {
+      if (createMaterial || !isPsdName(file.name)) throw new ReviewInputError("请选择 PSD 附件");
+      const bytes = await readDispatchPsd(file);
+      const key = `${folder}/${userId}/${randomUUID()}.psd`;
+      await uploadToAliyunOSS(bytes, key, "application/octet-stream", true);
+      const url = await getAliyunOSSDownloadUrl(key, file.name, 1800);
+      return NextResponse.json({ success: true, data: { key, url, material: null } });
     }
 
     const maxBytes = folderLimits.get(folder) ?? MAX_UPLOAD_IMAGE_BYTES;
@@ -105,7 +117,7 @@ export async function POST(request: NextRequest) {
     });
 
   } catch (error: unknown) {
-    if (isImageValidationError(error)) {
+    if (isImageValidationError(error) || error instanceof ReviewInputError) {
       return NextResponse.json(
         { success: false, message: error.message },
         { status: 400 }

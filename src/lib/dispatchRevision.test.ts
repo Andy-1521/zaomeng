@@ -26,7 +26,7 @@ test("preserves short descriptions, extensionless display names and up to three 
 
 test("requires non-empty text and validates attachment count and size", () => {
   assert.throws(() => submit({ description: "  " }), /请填写修改内容/);
-  assert.throws(() => submit({ description: "改", attachments: Array(4).fill(attachment) }), /最多上传 3 张/);
+  assert.throws(() => submit({ description: "改", attachments: Array(4).fill(attachment) }), /最多上传 3 个附件/);
   assert.throws(() => submit({ description: "改", attachments: [{ ...attachment, size: MAX_DISPATCH_REVISION_ATTACHMENT_SIZE + 1 }] }), /8MB/);
 });
 
@@ -58,4 +58,23 @@ test("support image uploads reject oversized files before reading the buffer", a
   assert.equal(response.status, 400);
   assert.match((await response.json()).message, /8MB/);
   assert.equal(bufferRead, false);
+});
+
+test("revision PSD attachments can accompany images and must belong to their sender", () => {
+  const url = 'https://' + hostname + '/uploads/dispatch-revision-psd/' + userId + '/c9d8f920-29cf-4e3c-92ab-da40452f3de2.psd';
+  const psd = { name: '返修.PSD', size: 90 * 1024 * 1024, url };
+  assert.deepEqual(submit({ attachments: [attachment, psd] }).attachments, [attachment, psd]);
+  assert.throws(() => submit({ attachments: [{ ...psd, url: url.replace(userId, 'other') }] }), /附件地址/);
+  assert.throws(() => submit({ attachments: [{ ...psd, size: 120 * 1024 * 1024 + 1 }] }), /120MB/);
+});
+
+test("revision PSD upload rejects a renamed non-PSD before object storage", async () => {
+  const data = new FormData();
+  data.set('folder', 'uploads/dispatch-revision-psd');
+  data.set('file', new File(['not a PSD'], 'source.psd'));
+  const request = new NextRequest("https://example.test/api/upload/file", { method: 'POST', body: data });
+  request.cookies.set('user', createAuthCookieValue({ id: userId }));
+  const response = await uploadFile(request);
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).message, /PSD/);
 });

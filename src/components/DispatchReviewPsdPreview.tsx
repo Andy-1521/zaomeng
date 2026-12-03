@@ -13,7 +13,7 @@ function PreviewImage({ url, layer, doc }: { url: string; layer: ReviewLayer; do
   const [attempt, setAttempt] = useState(0);
   const ratio = doc.width / doc.height;
   return <div className={styles.stage}>
-    {failed ? <div className="p-3 text-center text-xs text-white/70"><p>无法显示此预览，可下载完整 PSD 核对。</p>
+    {failed ? <div className="p-3 text-center text-xs text-white/70"><p>此图层预览暂时无法显示。</p>
       <button type="button" className="mt-2 underline" onClick={() => { setFailed(false); setAttempt(attempt + 1); }}>重试</button></div>
       : <div className={styles.canvas + " " + market.checker} style={{width: `min(100cqw, ${ratio * 100}cqh)`, aspectRatio: ratio}}>
         <img src={attempt ? url + "&attempt=" + attempt : url} alt={layer.name + "预览图"} onError={() => setFailed(true)}
@@ -49,7 +49,7 @@ function LayerInspector({ endpoint }: { endpoint: string }) {
   if (!doc) return <p role="status" className="py-3 text-xs text-white/60">正在读取 PSD 图层…</p>;
   const composite: ReviewLayer = { id: 0, left: 0, top: 0, isGroup: false, parentId: null, name: "整图预览", width: doc.width, height: doc.height, visible: true, canPreview: true };
   const current = doc.layers.find(layer => layer.id === selected) ?? composite;
-  const imageUrl = (id: number) => endpoint + "&layer=" + id;
+  const imageUrl = (id: number) => endpoint + (endpoint.includes("?") ? "&" : "?") + "layer=" + id;
   const children = new Map<number | null, ReviewLayer[]>();
   for (const layer of doc.layers) {
     const parentId = layer.parentId ?? null;
@@ -83,10 +83,13 @@ function LayerInspector({ endpoint }: { endpoint: string }) {
   </div>;
 }
 
-export default function DispatchReviewPsdPreview({ jobId, version, compact = false }: { jobId: string; version: number; compact?: boolean }) {
+export default function DispatchReviewPsdPreview({ jobId, version, compact }: { jobId: string; version: number; compact?: boolean }) {
+  return <DispatchPsdPreview endpoint={`/api/dispatch/reviews/psd-preview?jobId=${encodeURIComponent(jobId)}&version=${version}`} compact={compact} />;
+}
+
+export function DispatchPsdPreview({ endpoint, compact = false }: { endpoint: string; compact?: boolean }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  const endpoint = `/api/dispatch/reviews/psd-preview?jobId=${encodeURIComponent(jobId)}&version=${version}`;
   return <div className={compact ? "contents" : "my-3"}>
     <button type="button" className={compact ? undefined : market.button} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id}>
       {open ? "收起 PSD 图层" : compact ? "PSD 图层" : "查看 PSD 图层"}

@@ -19,3 +19,18 @@ export function getDispatchGroup(status: string, hasAfterSale: boolean, revision
   if (status === "delivered") return hasAfterSale && !revisionAwaitingReview ? "aftersale" : "review";
   return "processing";
 }
+
+type OrderCategory = "pending_assignment" | "in_progress" | "delivered" | "aftersale" | "completed" | "cancelled";
+
+export function getDispatchCounts(rows: { category: OrderCategory; total: number }[]) {
+  const counts = { all: 0, pending_assignment: 0, in_progress: 0, delivered: 0, aftersale: 0, completed: 0, cancelled: 0, processing: 0, review: 0 };
+  for (const { category, total } of rows) {
+    counts[category] += total;
+    counts.all += total;
+  }
+  counts.processing = counts.pending_assignment + counts.in_progress;
+  counts.review = counts.delivered;
+  return counts;
+}
+
+export type DispatchCounts = ReturnType<typeof getDispatchCounts>;

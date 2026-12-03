@@ -84,7 +84,7 @@ def archive_version(project, work, record):
                 image.convert("RGBA").getchannel("A").point(lambda a:255-a).save(temp/"镂空蒙版_白色露壳.png")
         # Keep original inputs and the generation choices alongside this revision.
         for path in (work/"design").iterdir():
-            if (re.fullmatch(r"(photo-\d+|attachment-\d+|annotation-\d+|generated-\d+)\.png|template\.(psd|tif)|order\.json", path.name)
+            if (re.fullmatch(r"(photo-\d+|attachment-\d+|annotation-\d+|generated-\d+)\.png|annotation-\d+\.psd|template\.(psd|tif)|order\.json", path.name)
                     and path.is_file() and not path.is_symlink()):
                 shutil.copyfile(path,temp/path.name)
         os.rename(temp,version)
