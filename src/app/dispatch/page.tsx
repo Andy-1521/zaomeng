@@ -205,6 +205,30 @@ function ImagePreview({ image, close }: { image: { url: string; title: string };
   </dialog>;
 }
 
+function DeliveryDownload({ order, close, downloadImage }: {
+  order: DispatchOrder; close: () => void; downloadImage: (url: string, name: string) => Promise<void>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  return <dialog ref={dialog} aria-labelledby="delivery-download-title" onCancel={event => { event.preventDefault(); close(); }}
+    className={`${modal.panel} fixed inset-0 m-auto w-[min(400px,calc(100%-2rem))] p-0 backdrop:bg-black/65`}>
+    <header className={modal.header}><h2 id="delivery-download-title">下载交付文件</h2>
+      <button type="button" className={modal.close} onClick={close} aria-label="关闭下载窗口">×</button>
+    </header>
+    <div className="px-6 pb-4 text-sm text-white/70">{order.title}</div>
+    <div className={`${modal.footer} flex-wrap`}>
+      {order.hasSourceFile && <a className={`${modal.primary} zaomeng-primary-button`} href={`/api/dispatch/orders/${order.id}/source`}>下载 PSD 源文件</a>}
+      {order.comparisonImageUrl && <button type="button" className={`${modal.primary} zaomeng-ghost-button`}
+        onClick={() => void downloadImage(order.comparisonImageUrl!, `dispatch-${order.orderNumber}-delivery`)}>下载效果图</button>}
+      {!order.hasSourceFile && !order.comparisonImageUrl && <p className="text-sm text-white/65">这笔订单暂无可下载文件。</p>}
+    </div>
+  </dialog>;
+}
+
 function ArtworkReviewDialog({ jobId, close }: { jobId: string; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -270,6 +294,7 @@ function DispatchPageContent() {
   const [noteAttachments, setNoteAttachments] = useState<DispatchAttachment[]>([]);
   const [revisionFor, setRevisionFor] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [downloadOrder, setDownloadOrder] = useState<DispatchOrder | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [deliveryOrderId, setDeliveryOrderId] = useState<string | null>(null);
   const [comparisonSelection, setComparisonSelection] = useState<{orderId: string; version: number} | null>(null);
@@ -569,7 +594,8 @@ function DispatchPageContent() {
     }
   };
 
-  const confirmDelivery = async (orderId: string) => {
+  const confirmDelivery = async (order: DispatchOrder) => {
+    const orderId = order.id;
     if (confirmingId) return;
     setConfirmingId(orderId);
     try {
@@ -579,7 +605,8 @@ function DispatchPageContent() {
       setOrders(current => current.map(order => order.id === orderId ? { ...order, status: "completed" } : order));
       refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
-      showToast("已确认收货", "success");
+      setSelectedOrderId(null);
+      setDownloadOrder(order);
     } catch (error) {
       showToast(error instanceof Error ? error.message : "确认失败，请稍后重试", "error");
     } finally {
@@ -875,7 +902,8 @@ function DispatchPageContent() {
                 </button> : <span className="text-xs text-white/42">PSD 源文件已交付</span>}
                 <div className="ml-auto flex shrink-0 items-center gap-2">
                   {chatAction(order)}
-                  {order.status === "delivered" && <button type="button" disabled={Boolean(confirmingId) || order.revisionInProgress || order.hasOpenTickets} onClick={() => void confirmDelivery(order.id)} className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold disabled:opacity-55">{order.revisionInProgress ? "修稿处理中" : order.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
+                  {order.status === "completed" && <button type="button" className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold" onClick={() => setDownloadOrder(order)}>下载文件</button>}
+                  {order.status === "delivered" && <button type="button" disabled={Boolean(confirmingId) || order.revisionInProgress || order.hasOpenTickets} onClick={() => void confirmDelivery(order)} className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold disabled:opacity-55">{order.revisionInProgress ? "修稿处理中" : order.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
                 </div>
               </div> : null}
             </article>)}
@@ -924,6 +952,7 @@ function DispatchPageContent() {
 
         {reviewJob && <ArtworkReviewDialog key={reviewJob} jobId={reviewJob} close={() => setReviewJob(null)} />}
 
+        {downloadOrder && <DeliveryDownload order={downloadOrder} close={() => setDownloadOrder(null)} downloadImage={downloadOrderImage} />}
         {!reviewJob && selectedOrder && !revisionFor ? <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedOrderId(null); }}>
           <section id={`dispatch-order-details-${selectedOrder.id}`} role="dialog" aria-modal="true" aria-labelledby="dispatch-order-detail-title" className="zaomeng-glass-panel max-h-[min(92vh,820px)] w-full max-w-4xl overflow-y-auto rounded-2xl p-4 sm:p-6">
             <header className="mb-4 flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
@@ -1001,7 +1030,7 @@ function DispatchPageContent() {
                 <div className="ml-auto flex gap-2">
                   {chatAction(selectedOrder)}
                   {selectedOrderIsMine && selectedOrder.status === "delivered" &&
-                    <button type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => void confirmDelivery(selectedOrder.id)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
+                    <button type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => void confirmDelivery(selectedOrder)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
                 </div>
                 {selectedOrderIsMine && selectedOrder.status === "completed" && selectedOrder.hasSourceFile &&
                   <a href={`/api/dispatch/orders/${selectedOrder.id}/source`} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"><Icon name="download" />下载 PSD 源文件</a>}

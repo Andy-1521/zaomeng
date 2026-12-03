@@ -105,7 +105,13 @@ class Site:
         return response.json()["key"]
 
     def fetch(self, url, path, limit):
-        return download(url, path, self.origin, self.hosts, limit)
+        for attempt in range(3):
+            try:
+                return download(url, path, self.origin, self.hosts, limit)
+            except (socket.timeout, TimeoutError, ConnectionResetError, http.client.IncompleteRead):
+                if attempt == 2:
+                    raise
+                time.sleep(2 ** attempt)
 
 
 def failure_reason(exc, stage):
@@ -114,7 +120,7 @@ def failure_reason(exc, stage):
         return str(exc)[:350]
     if isinstance(exc, httpx.RequestError) and getattr(exc, "_request", None) is not None and exc.request.url.path == ENDPOINT:
         service = "画师与网站通信"
-    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+    if isinstance(exc, (httpx.TimeoutException, socket.timeout, TimeoutError)):
         return service + "超时，请核对网络并重试"
     if isinstance(exc, (httpx.TransportError, ConnectionError, socket.gaierror)):
         return service + "网络连接中断，请核对网络并重试"

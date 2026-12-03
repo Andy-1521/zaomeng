@@ -614,7 +614,7 @@ function SafeImage({ alt, ...props }: Omit<ImageProps, "loader">) {
 
 const adminTabs: { key: TabType; label: string; icon: string }[] = [
   { key: "generations", label: "生图记录", icon: "M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h2" },
-  { key: "dispatch", label: "外派图需", icon: "M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h4" },
+  { key: "dispatch", label: "外派订单", icon: "M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h4" },
   { key: "market-stats", label: "图市统计", icon: "M4 4v16h16 M8 16v-5 M13 16V6 M18 16v-8" },
   { key: "users", label: "用户管理", icon: "M14 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M4 19v-1a7 7 0 0 1 14 0v1 M17 6a3 3 0 0 1 0 5 M19 14a5 5 0 0 1 2 4" },
   { key: "recharge-codes", label: "兑换码", icon: "M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4z M15 8v1 M15 12v1 M15 16v1" },

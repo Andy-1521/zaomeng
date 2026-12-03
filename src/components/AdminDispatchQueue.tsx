@@ -85,7 +85,7 @@ export default function AdminDispatchQueue() {
     void load();
     return () => controller.abort();
   }, [status, page, search, attempt]);
-  return <section aria-label="外派图需" className="min-h-0 overflow-y-auto">
+  return <section aria-label="外派订单" className="min-h-0 overflow-y-auto">
     <form className="mb-3 flex flex-wrap gap-2 rounded-xl border border-white/10 bg-white/[.025] p-3" onSubmit={e => { e.preventDefault(); setSearch(keyword.trim()); setPage(1); }}>
       <input type="search" aria-label="搜索派单" placeholder="订单号、图案名称、买家或画师" value={keyword} onChange={e => setKeyword(e.target.value)} className="zaomeng-input min-w-44 flex-1 rounded-lg px-3 py-2 text-sm" />
       <button className="zaomeng-ghost-button rounded-lg px-3 text-sm">搜索</button>
