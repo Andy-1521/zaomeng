@@ -27,7 +27,7 @@ test("old initial delivery is preserved; retries and equal-time buyer replies st
 test("preview keeps chronological deliveries through concurrent retries and accepts follow-up requests", async () => {
   const { mkdir, mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { join } = await import("node:path");
-  const { deliverPreviewDispatchOrder, listPreviewDispatchOrders, previewDeliverySummaries } = await import("./localPreviewDispatchOrders");
+  const { deliverPreviewDispatchOrder, listPreviewDispatchOrders, previewDeliverySummaries, updatePreviewDispatchOrder } = await import("./localPreviewDispatchOrders");
   const { previewRevisionConversation } = await import("./localPreviewRevisionMessages");
   const cwd = process.cwd();
   const dir = await mkdtemp(join(cwd, ".delivery-history-test-"));
@@ -52,6 +52,13 @@ test("preview keeps chronological deliveries through concurrent retries and acce
     assert.equal(after.revisionAwaitingReview, false);
     assert.deepEqual(after.deliveryVersions.map(v => v.comparisonImageUrl), ["image-a"]);
     assert.ok(!JSON.stringify(after).includes("private"));
+    const [delivered] = (await listPreviewDispatchOrders())!;
+    const versions = nextDeliveryVersions(delivered, [], artist, update, 2).map(version => ({...version, orderId: "order"}));
+    await writeFile(".cache/dispatch-orders-preview.json", JSON.stringify({orders:[delivered], versions}));
+    const confirm = (deliveryVersion: number) => updatePreviewDispatchOrder("order", {status:"completed"}, true,
+      {status:"delivered",userId:buyer.id,deliveryVersion});
+    assert.equal(await confirm(0), null);
+    assert.equal((await confirm(1))?.status, "completed");
   } finally {
     process.chdir(cwd);
     await rm(dir, {recursive:true, force:true});

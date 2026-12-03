@@ -17,6 +17,7 @@ import FeedbackProblemPanel from "@/components/FeedbackProblemPanel";
 
 interface NavbarProps {
   showUserMenu?: boolean;
+  mobileAlertHost?: HTMLElement | null;
 }
 
 const passthroughImageLoader = ({ src }: ImageLoaderProps) => src;
@@ -48,7 +49,7 @@ function scheduleIdleTask(callback: () => void, timeout = 900) {
   };
 }
 
-export default function Navbar({ showUserMenu = true }: NavbarProps) {
+export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { user, logout } = useUser();
@@ -244,7 +245,7 @@ export default function Navbar({ showUserMenu = true }: NavbarProps) {
 
           {user && (
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
-              <NotificationBell key={user.id} onOpen={() => setAccountMenuOpen(false)} />
+              <NotificationBell mobileAlertHost={mobileAlertHost} key={user.id} onOpen={() => setAccountMenuOpen(false)} />
 
               {showUserMenu && <div ref={accountMenuRef} className={`group relative ${accountMenuOpen ? "account-menu-open" : ""}`}>
                 <button

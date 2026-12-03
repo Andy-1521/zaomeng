@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { getNotificationPanelClassName } from '@/lib/notificationPanelClassName';
 import { useUser } from '@/contexts/UserContext';
@@ -45,10 +46,19 @@ function readDismissed(storageKey: string): Set<string> {
   } catch { return new Set(); }
 }
 
-export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
+export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: () => void; mobileAlertHost?: HTMLElement | null }) {
   const { user } = useUser();
   const { items, loaded, now, warning, refresh, ignore, markRead: persist } = useNotificationInbox();
   const [open, setOpen] = useState(false);
+  const [inlineAlert, setInlineAlert] = useState(false);
+  useEffect(() => {
+    if (!mobileAlertHost) return;
+    const media = window.matchMedia('(max-width: 639px)');
+    const sync = () => setInlineAlert(media.matches);
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, [mobileAlertHost]);
   const [filter, setFilter] = useState<Filter>('all');
   const [saving, setSaving] = useState(false);
   const storageKey = 'dispatch-alerts:' + user?.id;
@@ -103,16 +113,7 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
     setOpen(false);
     if (!item.read && !item.chat) void markRead([item]);
   }
-  return <div className="relative" ref={root}>
-    <button type="button" ref={trigger} aria-label={['通知', ...counts, unread.length && unread.length + ' 条未读'].filter(Boolean).join('，')} aria-expanded={open}
-      onClick={() => { if (!open) { onOpen(); setFilter(tasks.length ? 'todo' : 'all'); } setOpen(!open); }}
-      className={'relative inline-flex h-9 items-center justify-center gap-1 rounded-full border ' + (label
-        ? 'border-amber-300/45 bg-amber-300/10 px-2.5 text-amber-200' : 'w-9 border-white/10 bg-white/[0.05] text-white/75 hover:bg-white/10')}>
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 4-1 5-3 8h18c-2-3-3-4-3-8ZM10 20a2.1 2.1 0 0 0 4 0"/></svg>
-      {label && <span className="whitespace-nowrap text-xs font-semibold">{label}</span>}
-      <UnreadBadge count={unread.length} className="absolute -right-1 -top-1 ring-2 ring-[#101722]" />
-    </button>
-    {!open && alert && <aside aria-label="订单提醒" className={getNotificationPanelClassName()}>
+  const alertCard = !open && alert && <aside aria-label="订单提醒" className={inlineAlert && mobileAlertHost ? 'mb-4 rounded-xl border border-white/15 bg-[#101923] text-white' : getNotificationPanelClassName()}>
       <div className="flex items-start justify-between gap-2 p-3.5">
         <Link className="min-w-0 flex-1 rounded-md focus-visible:outline-cyan-300" href={alert.item.href}
           prefetch={false} onClick={() => openEvent(alert.item)}>
@@ -128,7 +129,17 @@ export default function NotificationBell({ onOpen }: { onOpen: () => void }) {
         <button type="button" aria-label="收起这条提醒" onClick={() => dismiss(alert.key)}
           className="grid size-8 shrink-0 place-items-center rounded-full text-lg text-white/60 hover:bg-white/10">×</button>
       </div>
-    </aside>}
+    </aside>;
+  return <div className="relative" ref={root}>
+    <button type="button" ref={trigger} aria-label={['通知', ...counts, unread.length && unread.length + ' 条未读'].filter(Boolean).join('，')} aria-expanded={open}
+      onClick={() => { if (!open) { onOpen(); setFilter(tasks.length ? 'todo' : 'all'); } setOpen(!open); }}
+      className={'relative inline-flex h-9 items-center justify-center gap-1 rounded-full border ' + (label
+        ? 'border-amber-300/45 bg-amber-300/10 px-2.5 text-amber-200' : 'w-9 border-white/10 bg-white/[0.05] text-white/75 hover:bg-white/10')}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 4-1 5-3 8h18c-2-3-3-4-3-8ZM10 20a2.1 2.1 0 0 0 4 0"/></svg>
+      {label && <span className="whitespace-nowrap text-xs font-semibold">{label}</span>}
+      <UnreadBadge count={unread.length} className="absolute -right-1 -top-1 ring-2 ring-[#101722]" />
+    </button>
+    {mobileAlertHost && inlineAlert ? createPortal(alertCard, mobileAlertHost) : alertCard}
     {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
       <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</button></header>
       <div className="mt-3 flex gap-1 border-b border-white/10 px-3 pb-2">

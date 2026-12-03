@@ -281,13 +281,16 @@ export class DispatchOrderManager {
     });
   }
 
-  async confirm(id: string, userId: string) {
+  async confirm(id: string, userId: string, deliveryVersion: number) {
     const db = await getDb();
     return db.transaction(async tx => {
       const [order] = await tx.select().from(dispatchOrders).where(and(
         eq(dispatchOrders.id, id), eq(dispatchOrders.userId, userId), eq(dispatchOrders.status, "delivered"),
       )).for("update");
       if (!order) return null;
+      const [latest] = await tx.select({ version: dispatchDeliveryVersions.version }).from(dispatchDeliveryVersions)
+        .where(eq(dispatchDeliveryVersions.orderId, id)).orderBy(desc(dispatchDeliveryVersions.version)).limit(1);
+      if ((latest?.version ?? 0) !== deliveryVersion) return null;
       const [pending] = await tx.select({ open:outstandingTickets }).from(dispatchOrders).where(eq(dispatchOrders.id,id));
       if (Number(pending.open)) return null;
       const [job] = await tx.select({ status: automationJobs.status }).from(automationJobs).where(eq(automationJobs.orderId, id));

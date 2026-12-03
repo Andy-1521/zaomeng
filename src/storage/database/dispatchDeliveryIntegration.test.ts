@@ -13,6 +13,7 @@ import { GET as orders } from "@/app/api/dispatch/orders/route";
 import { GET as notifications, PATCH as markRead } from "@/app/api/notifications/route";
 import { GET as conversation, POST as message } from "@/app/api/dispatch/orders/[id]/revision/route";
 import { POST as deliver } from "@/app/api/dispatch/orders/[id]/deliver/route";
+import { POST as confirm } from "@/app/api/dispatch/orders/[id]/confirm/route";
 import { GET as source } from "@/app/api/dispatch/orders/[id]/source/route";
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
@@ -66,7 +67,7 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
       const [one,two]=await Promise.all([post(),post()]);
       assert.equal(one.jobId,two.jobId); assert.equal(one.route,"manual");
       await assert.rejects(requestAfterSaleWork("order",staff,base,"其他提交",identity(),async()=>[]),/已有内部制作/);
-      assert.equal(await dispatchOrderManager.confirm("order","buyer"),null);
+      assert.equal(await dispatchOrderManager.confirm("order","buyer",base),null);
       const detail=await readAfterSaleWork("order",artist);
       assert.equal(detail.manualTask?.note,"接待已确认要求");
       const old=(await dispatchOrderManager.getById("order"))!.comparisonImageUrl;
@@ -110,7 +111,7 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     const seen = (await (await notifications(request("buyer", "/api/notifications"))).json()).data.items;
     assert.equal(seen.find((n: {key:string}) => n.key === revisionNotices[0].key).read, true);
     assert.equal(seen.find((n: {key:string}) => n.key === revisionNotices[1].key).read, false);
-    await dispatchOrderManager.confirm("order", "buyer");
+    await dispatchOrderManager.confirm("order", "buyer", 2);
     assert.equal((await group("completed"))[0].revisionAwaitingReview, false);
     for (const role of ["buyer","reviewer"]) {
       const record = await conversation(request(role,"/api/dispatch/orders/order/revision"),context);
@@ -139,7 +140,13 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     assert.equal((await post("buyer",{...application,description:"重复标识"})).status,409);
     assert.equal((await post("reviewer",{...application,clientId:randomUUID()})).status,403);
     assert.equal((await post("artist",{description:"回复"})).status,403);
+    assert.equal(await dispatchOrderManager.confirm(caseId,"buyer",0),null);
+    await assert.rejects(requestAfterSaleWork(caseId,staff,0,"",identity(),async()=>[],1,async()=>{
+      throw new Error("模拟稿件上传失败");
+    }),/模拟稿件上传失败/);
+    assert.equal((await readAfterSaleWork(caseId,staff)).eligible,true);
     const first = await requestAfterSaleWork(caseId,staff,0,"第一张工单的内部说明",identity(),async()=>[],1);
+    assert.equal(await dispatchOrderManager.confirm(caseId,"buyer",0),null);
     const more = await Promise.all(["调整边缘","咨询格式"].map(description=>post("buyer",{description,newTicket:true,clientId:randomUUID()})));
     assert.deepEqual(more.map(r=>r.status),[200,200]);
     assert.equal((await post("buyer",{description:"补充要求",quotedTicket:99})).status,400);
@@ -153,10 +160,12 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
       const draft = await submitManualAfterSaleDraft(caseId,artist,manualTask!.version,identity(),async jobId=>({
         effectKey:`dispatch-review/${jobId}/effect-${randomUUID()}.png`,psdKey:`dispatch-review/${jobId}/psd-${randomUUID()}.psd`,
       }));
-      return dispatchAutomation.decide(first.jobId,draft.version,"approve",undefined,undefined,staff.id);
+      const approve = () => dispatchAutomation.decide(first.jobId,draft.version,"approve",undefined,undefined,staff.id);
+      const [released, replayed] = await Promise.all([approve(),approve()]);
+      assert.deepEqual(released,replayed);
     }
     await approveNumbered();
-    assert.equal(await dispatchOrderManager.confirm(caseId,"buyer"),null);
+    assert.equal(await dispatchOrderManager.confirm(caseId,"buyer",1),null);
     assert.ok((await group("aftersale")).some((o:{id:string;hasOpenTickets:boolean})=>o.id===caseId && o.hasOpenTickets));
     const staffFeed = await notifications(request("reviewer","/api/notifications"));
     assert.ok((await staffFeed.json()).data.items.some((n:{orderId:string;title:string})=>n.orderId===caseId && n.title.includes("2 张")));
@@ -167,7 +176,13 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     assert.equal((await post("buyer",{description:"谢谢",quotedTicket:1})).status,200);
     assert.equal((await readAfterSaleWork(caseId,staff)).eligible,false);
     await assert.rejects(requestAfterSaleWork(caseId,staff,2,"不应产生修稿",identity(),async()=>[]),/没有待处理工单/);
-    assert.ok(await dispatchOrderManager.confirm(caseId,"buyer"));
+    const confirmPath = "/api/dispatch/orders/numbered/confirm";
+    const confirmVersion = (deliveryVersion:number) => confirm(request("buyer",confirmPath,{deliveryVersion}),caseContext);
+    assert.equal((await confirm(request("buyer",confirmPath,{}),caseContext)).status,409);
+    assert.equal((await confirmVersion(-1)).status,400);
+    assert.equal((await confirmVersion(1)).status,409);
+    assert.equal((await dispatchOrderManager.getById(caseId))?.status,"delivered");
+    assert.equal((await confirmVersion(2)).status,200);
     for (const sender of ["buyer","reviewer"]) {
       const record = await conversation(request(sender,path),caseContext);
       const {data} = await record.json();

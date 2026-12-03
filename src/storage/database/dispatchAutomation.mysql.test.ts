@@ -133,7 +133,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(continuation.previousPsdKey,draft.psdKey);
     await assert.rejects(jobs.workerBrief(jobId,afterSale.lease));
     await jobs.submit(jobId,continuation.lease,draft,continuation.version);
-    assert.equal(await orders.confirm("order", "buyer"), null);
+    assert.equal(await orders.confirm("order", "buyer", 0), null);
     assert.equal(await jobs.approvedEffect("order", 1), null);
     const prior = await thread();
     assert.deepEqual(prior.timeline.map(e => e.kind),["delivery","message","message","message"]);
@@ -153,7 +153,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     const nextReview = (await jobs.get(jobId))!;
     await jobs.decide(jobId,nextReview.version,"approve",undefined,undefined,"admin");
     await jobs.decide(jobId,nextReview.version,"approve",undefined,undefined,"admin");
-    assert.equal((await orders.confirm("order", "buyer"))!.status, "completed");
+    assert.equal((await orders.confirm("order", "buyer", 2))!.status, "completed");
     const completed = await thread();
     assert.equal(completed.canSend,false);
     assert.deepEqual(completed.timeline.map(event=>event.kind),["delivery","message","message","message","delivery","message","delivery","receipt"]);

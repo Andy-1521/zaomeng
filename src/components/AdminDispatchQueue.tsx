@@ -9,7 +9,7 @@ import { showToast } from "@/lib/toast";
 
 const labels: Record<string, string> = { all: "全部", pending_assignment: "待接单", in_progress: "制作中", delivered: "待确认", completed: "已完成", cancelled: "已取消" };
 type Artist = { id:string; name:string };
-type Order = { userId:string; designerUserId:string|null; assignmentVersion:number|null; canAssign?:boolean; payment: { paidCents: number; savedCents: number } | null; hasAfterSale: boolean; revisionAwaitingReview: boolean; revisionCount: number; id: string; title: string; orderNumber: string; buyerName: string; designerName: string | null; status: string; deliveryHours: number; sourceImageUrl: string; comparisonImageUrl: string | null; createdAt: string };
+type Order = { userId:string; designerUserId:string|null; assignmentVersion:number|null; canAssign?:boolean; payment: { paidCents: number; savedCents: number } | null; hasAfterSale: boolean; hasOpenTickets?:boolean; revisionAwaitingReview: boolean; revisionCount: number; id: string; title: string; orderNumber: string; buyerName: string; designerName: string | null; status: string; deliveryHours: number; sourceImageUrl: string; comparisonImageUrl: string | null; createdAt: string };
 
 function AssignArtist({order,onSaved}: {order:Order;onSaved:()=>void}) {
   const [open,setOpen] = useState(false);
@@ -95,7 +95,7 @@ export default function AdminDispatchQueue() {
     {state === "error" ? <button onClick={()=>setAttempt(n=>n+1)}>订单加载失败，点此重试</button> : state === "loading" ? <p role="status">正在加载订单…</p> : <>
       {!rows.length && <p className="p-5 text-center text-sm text-white/60">没有符合条件的订单</p>}
       {rows.map(order => <article key={order.id} className="mb-2 rounded-xl border border-white/10 bg-[#181820] p-4 text-sm">
-        <div className="flex items-baseline justify-between gap-2"><h3 className="break-all font-semibold">{order.title}</h3><span className="shrink-0 rounded-md bg-violet-300/10 px-2 py-1 text-xs text-violet-200">{order.status === "delivered" && order.hasAfterSale ? (order.revisionAwaitingReview ? "修改稿待确认" : "售后中") : labels[order.status]}</span></div>
+        <div className="flex items-baseline justify-between gap-2"><h3 className="break-all font-semibold">{order.title}</h3><span className="shrink-0 rounded-md bg-violet-300/10 px-2 py-1 text-xs text-violet-200">{order.status === "delivered" && order.revisionAwaitingReview ? "修改稿待确认" : order.status === "delivered" && (order.hasOpenTickets ?? order.hasAfterSale) ? "售后中" : labels[order.status]}</span></div>
         <p className="my-1 flex flex-wrap gap-x-4 text-xs leading-6 text-white/65"><span>买家 · {order.buyerName}</span><span>画师 · {order.designerName || (order.status === "cancelled" ? "未接单" : "待接单")}</span><span>{order.deliveryHours} 小时</span><time>{new Date(order.createdAt).toLocaleString("zh-CN")}</time></p>
         <p className="mb-2 flex flex-wrap gap-x-3 text-xs text-white/70">
           {order.payment ? <><span>{order.status === "cancelled" ? "已退" : "实付"} {formatDiamonds(order.payment.paidCents)} 钻</span>

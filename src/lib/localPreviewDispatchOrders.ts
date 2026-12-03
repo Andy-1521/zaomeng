@@ -133,13 +133,17 @@ export async function updatePreviewDispatchOrder(
   id: string,
   patch: Partial<PreviewDispatchOrder>,
   allow = LOCAL_PREVIEW_DEFAULT,
-  expected?: { status: PreviewDispatchOrder["status"]; userId?: string; designer?: { id: string; username: string } },
+  expected?: { status: PreviewDispatchOrder["status"]; userId?: string; designer?: { id: string; username: string }; deliveryVersion?: number },
 ) {
   if (!isAllowed(allow)) return null;
   return mutate(async state => {
     const order = state.orders.find(item => item.id === id);
     if (!order) return null;
     if (expected && !isDispatchTransitionAllowed(order, expected)) return null;
+    if (expected?.deliveryVersion !== undefined) {
+      const latest = state.versions.reduce((version, row) => row.orderId === id ? Math.max(version, row.version) : version, 0);
+      if (latest !== expected.deliveryVersion) return null;
+    }
     if (patch.status === "completed" && (await listPreviewRevisionMessages()).some(m =>
       m.orderId === id && (m.ticketState === "open" || m.ticketState === "working"))) return null;
     Object.assign(order, patch, { updatedAt: new Date().toISOString() });

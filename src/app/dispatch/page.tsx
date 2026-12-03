@@ -273,6 +273,7 @@ function DispatchPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, isLoading, refreshUser } = useUser();
+  const [mobileAlertHost,setMobileAlertHost] = useState<HTMLDivElement | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
   const [orders, setOrders] = useState<DispatchOrder[]>([]);
   const view = getDispatchView(searchParams.get("view"));
@@ -436,7 +437,8 @@ function DispatchPageContent() {
       }
       const requestStartedAt = Date.now();
       try {
-        const orderQuery = linkedOrder ? "&order=" + encodeURIComponent(linkedOrder) : "";
+        const activeOrder = revisionFor || linkedOrder;
+        const orderQuery = activeOrder ? "&order=" + encodeURIComponent(activeOrder) : "";
         const filterQuery = view === "hall" ? `&status=${hallStatus}&page=${page}` : `&group=${group}&page=${page}`;
         const response = await fetch(`/api/dispatch/orders?view=${view}${filterQuery}${orderQuery}`, { credentials: "include", signal: controller.signal });
         const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: DispatchOrder[]; counts: DispatchCounts; detailOnlyId?: string; hasMore?: boolean; serverTime?: string };
@@ -474,7 +476,7 @@ function DispatchPageContent() {
       window.removeEventListener("dispatchDeliveriesChanged", refreshVisibleOrders);
       document.removeEventListener("visibilitychange", refreshVisibleOrders);
     };
-  }, [isLoading, router, user?.id, isAdmin, isDesigner, isReviewer, view, linkedOrder, listRevision, group, hallStatus, page, unreadOrderIds, countsScope]);
+  }, [isLoading, router, user?.id, isAdmin, isDesigner, isReviewer, view, linkedOrder, revisionFor, listRevision, group, hallStatus, page, unreadOrderIds, countsScope]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(Date.now() + serverClockOffsetRef.current), 30_000);
@@ -606,8 +608,12 @@ function DispatchPageContent() {
     if (confirmingId) return;
     setConfirmingId(orderId);
     try {
-      const response = await fetch(`/api/dispatch/orders/${orderId}/confirm`, { method: "POST", credentials: "include" });
+      const response = await fetch(`/api/dispatch/orders/${orderId}/confirm`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deliveryVersion: order.revisionCount ?? 0 }),
+      });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
+      if (response.status === 409) refreshOrders();
       if (!response.ok || !result.success) throw new Error(result.message || "确认失败");
       setOrders(current => current.map(order => order.id === orderId ? { ...order, status: "completed" } : order));
       refreshOrders();
@@ -839,7 +845,7 @@ function DispatchPageContent() {
 
   return (
     <>
-      <Navbar />
+      <Navbar mobileAlertHost={mobileAlertHost} />
       <main className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-9">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -850,6 +856,7 @@ function DispatchPageContent() {
           </button> : null}
         </div>
 
+        <div ref={setMobileAlertHost} />
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex rounded-full border border-white/[0.08] bg-white/[0.035] p-1" role="tablist" aria-label="派单视图">
             {([

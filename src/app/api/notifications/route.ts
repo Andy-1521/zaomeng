@@ -84,10 +84,12 @@ function orderDeadline(createdAt: string | Date, hours: number) {
   return Number.isFinite(start) && hours > 0 ? new Date(start + hours * 3600000).toISOString() : undefined;
 }
 
-function toDispatchNotification(order: DispatchNotificationSource, designer: boolean, afterSale: boolean, history?: { revisionAwaitingReview: boolean; revisionCount: number }): NotificationItem | null {
+type DispatchNotificationHistory = { revisionAwaitingReview: boolean; revisionCount: number; hasOpenTickets?: boolean };
+
+function toDispatchNotification(order: DispatchNotificationSource, designer: boolean, afterSale: boolean, history?: DispatchNotificationHistory): NotificationItem | null {
   const { id, status } = order;
   if (!id || !status || status === 'pending_assignment' || status === 'cancelled') return null;
-  const group = getDispatchGroup(status, afterSale, history?.revisionAwaitingReview);
+  const group = getDispatchGroup(status, history?.hasOpenTickets ?? afterSale, history?.revisionAwaitingReview);
   if (designer && (group === 'review' || group === 'aftersale')) return null;
   const title = order.title?.trim() || '手机壳彩绘派单';
   const label = group === 'aftersale' ? '售后中' : dispatchStatusLabel(status);
@@ -193,7 +195,7 @@ async function listUserMarketNotifications(request: NextRequest, userId: string)
 async function listUserDispatchNotifications(request: NextRequest, userId: string, designerName?: string) {
   const designer = designerName !== undefined;
   async function notifications<T extends DispatchNotificationSource>(rows: T[], preview: boolean,
-    summaries: (orders: T[]) => Promise<Map<string, { revisionAwaitingReview: boolean; revisionCount: number }>>) {
+    summaries: (orders: T[]) => Promise<Map<string, DispatchNotificationHistory>>) {
     const orders = designer ? rows.filter(order => order.userId !== userId) : rows;
     const delivered = orders.filter(order => order.status === 'delivered');
     const [afterSale, histories] = await Promise.all([getOrdersWithAfterSale(delivered, preview), summaries(delivered)]);

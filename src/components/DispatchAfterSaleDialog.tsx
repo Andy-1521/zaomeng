@@ -35,6 +35,30 @@ function EventTime({ value }: { value: string }) {
   return <time dateTime={value}>{new Date(value).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</time>;
 }
 
+function CopyMessage({ message }: { message: RevisionMessage }) {
+  const [feedback, setFeedback] = useState("");
+  const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timeout.current), []);
+  const label = message.text ? "复制消息" : "复制附件名称";
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(message.text || message.attachments.map(file => file.name).join("\n"));
+      setFeedback("已复制");
+    } catch { setFeedback("复制失败，请手动复制"); }
+    clearTimeout(timeout.current);
+    timeout.current = setTimeout(() => setFeedback(""), 2200);
+  }
+  return <span className="inline-flex shrink-0 items-center gap-1 self-center">
+    <button type="button" onClick={copy} title={label} aria-label={label}
+      className="grid size-7 place-items-center rounded-md text-white/60 hover:bg-white/10 hover:text-white focus-visible:outline-indigo-300">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="size-4">
+        <rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>
+      </svg>
+    </button>
+    <span role="status" className="text-xs text-indigo-200">{feedback}</span>
+  </span>;
+}
+
 async function readThread(response: Response) {
   const result = await response.json().catch(() => null);
   if (!response.ok || !result?.success || !Array.isArray(result.data?.messages) || !Array.isArray(result.data?.timeline)) {
@@ -127,18 +151,30 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   }, [latest]);
 
   useEffect(() => {
-    if (!onMessagesRendered || !thread?.messages.length) return;
-    const incoming = thread.messages.filter(message => !message.isOwn).map(message => message.id);
-    if (!incoming.length) return;
+    const root = history.current;
+    if (!root || !onMessagesRendered || workOpen || preview) return;
+    const visible = new Set<string>();
     const markVisible = () => {
-      if (document.visibilityState === "visible" && dialog.current?.open && history.current) {
-        onMessagesRendered(order.id, incoming);
-      }
+      if (visible.size && !document.hidden && document.hasFocus() && dialog.current?.open)
+        onMessagesRendered(order.id, Array.from(visible));
     };
-    markVisible();
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.incomingId!;
+        if (entry.isIntersecting && entry.intersectionRect.height > 0) visible.add(id);
+        else visible.delete(id);
+      }
+      markVisible();
+    }, {root});
+    root.querySelectorAll("[data-incoming-id]").forEach(el => observer.observe(el));
     document.addEventListener("visibilitychange", markVisible);
-    return () => document.removeEventListener("visibilitychange", markVisible);
-  }, [thread, order.id, onMessagesRendered]);
+    window.addEventListener("focus", markVisible);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", markVisible);
+      window.removeEventListener("focus", markVisible);
+    };
+  }, [thread, order.id, onMessagesRendered, workOpen, preview]);
 
   async function addFiles(selection: File[]) {
     if (readOnly || busy.current || !selection.length) return;
@@ -261,7 +297,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           const own = message.isOwn;
           const roleLabel = roleNames[message.role];
           const origin = tickets.find(m=>m.ticketNo === message.quotedTicket);
-          return <article key={message.id} id={message.ticketNo ? "dispatch-ticket-"+message.ticketNo : undefined} tabIndex={message.ticketNo ? -1 : undefined} className={`flex items-start gap-2.5 ${own ? "flex-row-reverse" : ""}`}>
+          return <article key={message.id} data-incoming-id={own ? undefined : message.id} id={message.ticketNo ? "dispatch-ticket-"+message.ticketNo : undefined} tabIndex={message.ticketNo ? -1 : undefined} className={`flex items-start gap-2.5 ${own ? "flex-row-reverse" : ""}`}>
             <div className="relative mt-0.5 size-8 shrink-0">
               <Image src={message.sender.avatar || "/images/avatar.png"} alt="" width={32} height={32} unoptimized
                 onError={event => {
@@ -275,6 +311,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                 <span className="min-w-0 break-all font-medium text-white/90">{message.sender.name}</span>
                 {(own || message.sender.name !== roleLabel) && <span className="shrink-0 whitespace-nowrap">{own ? `我 · ${roleLabel}` : roleLabel}</span>}
                 <EventTime value={message.createdAt} />
+                <CopyMessage message={message} />
               </div>
               <div className={`min-w-0 max-w-full space-y-2 rounded-xl px-3 py-2 ${own ? "rounded-tr-sm bg-indigo-400/20" : "rounded-tl-sm bg-white/[.08]"}`}>
                 {message.id.startsWith("ticket-") && <p className="text-xs font-medium text-indigo-100">历史售后申请</p>}
@@ -291,7 +328,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                 {message.ticketNo && canSend && <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-indigo-200">
                   <button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!)}>引用工单</button>
                   {thread?.canHandle && message.ticketState === "open" && <>
-                    {working || order.revisionInProgress ? <span className="text-white/55">等待当前修稿交付</span> :
+                    {working?.ticketNo ? <button type="button" onClick={()=>jump(working.ticketNo!)}>等待工单 #{working.ticketNo} 返稿</button> : order.revisionInProgress ? <span className="text-white/55">等待当前修稿交付</span> :
                       <>
                         <button type="button" disabled={!!action} onClick={()=>{setWorkTicket(message.ticketNo!);setUploadDraft(true);setWorkOpen(true);}}>上传手改稿</button>
                         <button type="button" disabled={!!action} onClick={()=>{setWorkTicket(message.ticketNo!);setUploadDraft(false);setWorkOpen(true);}}>发起修稿</button></>}

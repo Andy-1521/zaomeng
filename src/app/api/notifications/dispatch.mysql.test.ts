@@ -8,6 +8,8 @@ import type { InboxItem } from "@/lib/notificationFeed";
 import { getMysqlPool } from "@/storage/database/client";
 import { initializeDatabase } from "@/storage/database/init-db";
 import { GET, PATCH } from "./route";
+import { POST as sendRevision } from "@/app/api/dispatch/orders/[id]/revision/route";
+import { dispatchOrderManager } from "@/storage/database/dispatchOrderManager";
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
 test("dispatch inbox preserves active tasks, review decisions and unread chat for their recipients", {skip: !socketPath}, async () => {
@@ -93,6 +95,37 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.ok(history.every(item => item.handled && item.read && !item.actionable));
     assert.ok(colleague.some(item => item.chat?.messageId === 'question' && !item.read));
     assert.ok((await inbox('buyer')).some(item=>item.alertType==='delivery-ready' && item.orderId==='work' && item.actionable));
+    const context = { params: Promise.resolve({id:"work"}) };
+    async function send(actor: string, body: object) {
+      const req = new NextRequest("http://localhost/api/dispatch/orders/work/revision", {
+        method: "POST", body: JSON.stringify({clientId:randomUUID(), ...body}),
+      });
+      req.cookies.set("user", createAuthCookieValue({id:actor}));
+      assert.equal((await sendRevision(req, context)).status, 200);
+    }
+    const intakeForWork = async () => (await inbox("staff")).find(item => item.orderId === "work" && item.status === "待接待");
+    const buyerActions = async () => (await inbox("buyer")).filter(item => item.orderId === "work" && item.actionable);
+    await send("buyer", {newTicket:true, description:"第一张工单"});
+    const firstTicket = await intakeForWork();
+    assert.ok(firstTicket?.actionable && !firstTicket.read && firstTicket.title.includes("1 张"));
+    assert.equal((await PATCH(request("staff",[firstTicket.key]))).status,200);
+    assert.ok((await intakeForWork())?.read);
+    assert.deepEqual(await buyerActions(), []);
+    await send("buyer", {newTicket:true, description:"第二张工单"});
+    const secondTicket = await intakeForWork();
+    assert.ok(secondTicket?.actionable && !secondTicket.read && secondTicket.title.includes("2 张"));
+    await send("staff", {resolvesTicket:2, quotedTicket:2, description:"第二个问题已说明"});
+    assert.match((await intakeForWork())!.title, /1 张/);
+    assert.deepEqual(await buyerActions(), []);
+    await send("staff", {resolvesTicket:1, quotedTicket:1, description:"第一个问题已说明"});
+    assert.equal(await intakeForWork(), undefined);
+    const ready = await buyerActions();
+    assert.deepEqual(ready.map(item => item.actionLabel), ["确认交付"]);
+    assert.equal((await PATCH(request("buyer",[ready[0].key]))).status,200);
+    assert.ok((await buyerActions())[0].read);
+    assert.ok(await dispatchOrderManager.confirm("work", "buyer", 0));
+    assert.deepEqual(await buyerActions(), []);
+
   } finally {
     await (await getMysqlPool()).end();
     if (original===undefined) delete process.env.MYSQL_URL; else process.env.MYSQL_URL=original;
