@@ -119,7 +119,7 @@ export async function GET(request: NextRequest) {
 }
 
 const assignment = z.object({
-  orderId:z.string().min(1).max(36), designerId:z.string().min(1).max(36), expectedDesignerId:z.string().max(36).nullable(),
+  orderId:z.string().min(1).max(36), designerId:z.string().min(1).max(96), expectedDesignerId:z.string().max(96).nullable(),
   expectedVersion:z.number().int().nonnegative().nullable(), expectedStatus:z.enum(["pending_assignment","in_progress","delivered"]),
 });
 

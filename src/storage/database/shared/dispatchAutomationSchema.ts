@@ -70,7 +70,7 @@ export const automationReviewMessages = mysqlTable("dispatch_automation_review_m
   kind: varchar("message_kind",{length:16}).$type<"revise"|"supplement"|"reassign">().default("revise").notNull(),
   jobId: varchar("job_id", { length: 36 }).notNull(),
   version: int("review_version").notNull(),
-  reviewerId: varchar("reviewer_id", { length: 36 }).notNull(),
+  reviewerId: varchar("reviewer_id", { length: 96 }).notNull(),
   note: text("note").notNull(),
   attachments: json("attachments").$type<ReviewScreenshot[]>().notNull(),
   createdAt: datetime("created_at", { mode: "string", fsp: 3 }).notNull(),

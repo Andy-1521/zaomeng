@@ -56,6 +56,14 @@ export async function initializeDispatchTicketRecords() {
 }
 
 export async function initializeReviewConversation() {
+  // Imported preview users may have longer identifiers than the original UUID-only tables.
+  const pool = await getMysqlPool();
+  const [columns] = await pool.query(
+    "SELECT character_maximum_length AS width FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='dispatch_automation_review_messages' AND column_name='reviewer_id'"
+  );
+  if (Number((columns as {width:number}[])[0]?.width) < 96) {
+    await pool.query("ALTER TABLE dispatch_automation_review_messages MODIFY reviewer_id VARCHAR(96) NOT NULL");
+  }
   await ensureColumn('dispatch_automation_approvals','selected_version','ALTER TABLE dispatch_automation_approvals ADD COLUMN selected_version INT NULL');
   await ensureColumn('dispatch_automation_review_messages','message_kind',"ALTER TABLE dispatch_automation_review_messages ADD COLUMN message_kind VARCHAR(16) NOT NULL DEFAULT 'revise'");
 }
