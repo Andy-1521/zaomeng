@@ -3,4 +3,4 @@ export function automationArtistIds() {
   return [...new Set(configured.split(",").map(id => id.trim()).filter(Boolean))];
 }
 
-export const maxProductionSlots = 4;
+export const maxProductionSlots = 10;

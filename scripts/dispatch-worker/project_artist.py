@@ -421,6 +421,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         (work/"workflow-version.txt").write_text(workflow)
     recovered = recover_render(work, directory, files, brief, workflow, modified)
     first_turn = True
+    render_repairs = 0
     used_checkpoint = False
     restarted = False
     for step in itertools.count(1):
@@ -503,16 +504,24 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             try:
                 ink,effect,checks=render(directory,attempt,action,template,bool(brief.get("hollow")),progress)
             except Manual as error:
-                if not (used_checkpoint and first_turn):
+                checks = None
+                if render_repairs >= 2:
                     raise
+                render_repairs += 1
+                detail = attempt / "ps-error.txt"
+                diagnostic = detail.read_text(errors="replace")[:260] if detail.is_file() else str(error)
                 stage = "layers"
-                state = f"已恢复上次分层文件，重试 Photoshop 时遇到：{error}。请核对现有文件，修正方案后重新制版。"
+                state = (f"本单制版校验失败：{diagnostic}。请沿用现有回图和分层，修正 action.json 或图层后再核验。"
+                         "若 Photoshop 打不开外部写出的 PSD，请用现有图层素材提交 render，由 Photoshop 原生组装。")
                 continue
             compare(attempt,raster(sources[0]),effect,ink,bool(brief.get("hollow")))
             for source,dest in (("effect.png","proof.png"),("ink.png","ink-proof.png"),("draft.psd","proof.psd")):
                 publish_to_design(attempt/source,directory,dest)
             stage="verify"
-            state="Photoshop 已重开。请检查 proof.psd 的图层和规格，实看 proof.png 和 ink-proof.png。"
+            state=("Photoshop 已重开。打开本轮 proof.png、ink-proof.png 与原照及最新标注逐区比对，"
+                   "单看合成图无法确认分层是否完整时，在 proof.psd 中检查独立图层。按本款要求核查主图边缘、"
+                   "遮挡处补全、镜头区是否漏图、底图铺满范围和支架分层，区分印刷素材与刀模裁切效果。"
+                   "能从原图、模板和反馈确定的问题先修正再重开；finish 的 summary 写实际核对的区域和剩余疑点。")
         elif kind=="finish" and checks and type(action.get("passed")) is bool and str(action.get("summary") or "").strip():
             for name in ("draft.psd","effect.png","comparison.jpg"):
                 shutil.copyfile(attempt/name,work/name)

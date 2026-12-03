@@ -224,23 +224,23 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
         psdKey:`dispatch-review/${picked.jobId}/psd-${randomUUID()}.psd`});
     }
     assert.equal(await jobs.claim(),null);
-    await pool.query("UPDATE users SET ordinary_cents=5000 WHERE id='buyer'");
-    const artistIds = ["artist","atelier2","atelier3","atelier4","atelier5"];
+    await pool.query("UPDATE users SET ordinary_cents=6000 WHERE id='buyer'");
+    const artistIds = ["artist", ...Array.from({length:9}, (_,i) => "atelier" + (i+2))];
     for (const id of artistIds.slice(1)) await pool.execute("INSERT INTO users(id,username,password,is_designer) VALUES (?,?,'x',1)",[id,id]);
     process.env.DISPATCH_AUTOMATION_DESIGNER_IDS = artistIds.join(",");
-    const batch = await Promise.all(Array.from({length:5},()=>publish(24,490)));
-    assert.equal(await jobs.claim(4),null);
+    const batch = await Promise.all(Array.from({length:11},()=>publish(24,490)));
+    assert.equal(await jobs.claim(10),null);
     await pool.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 4 MINUTE WHERE id IN (?)",[batch.map(order=>order!.id)]);
-    const active = (await Promise.all(Array.from({length:8},()=>jobs.claim(4)))).filter(job=>job!==null);
-    assert.equal(active.length,4);
-    assert.equal(new Set(active.map(job=>job.order.designerUserId)).size,4);
+    const active = (await Promise.all(Array.from({length:15},()=>jobs.claim(10)))).filter(job=>job!==null);
+    assert.equal(active.length,10);
+    assert.equal(new Set(active.map(job=>job.order.designerUserId)).size,10);
     const pending = batch.find(order=>!active.some(job=>job.order.id===order!.id))!;
     assert.equal((await orders.getById(pending.id))?.status,"pending_assignment");
     await orders.cancel(pending.id,"buyer");
     const finished = active[0];
     await jobs.submit(finished.jobId,finished.lease,{effectKey:`dispatch-review/${finished.jobId}/effect-${randomUUID()}.png`,
       psdKey:`dispatch-review/${finished.jobId}/psd-${randomUUID()}.psd`});
-    assert.equal(await jobs.claim(4),null);
+    assert.equal(await jobs.claim(10),null);
   } finally {
     await (await getMysqlPool()).end();
     process.env = original;
