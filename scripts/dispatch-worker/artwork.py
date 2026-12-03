@@ -25,6 +25,13 @@ Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 class Manual(Exception):
     """Actionable operator message; no exception from a remote client is exposed."""
 
+class ArtworkQuestion(Manual):
+    def __init__(self, reason, next_step, images):
+        super().__init__(reason)
+        self.next_step = next_step
+        self.images = images
+
+
 
 def keychain(service):
     lookup = subprocess.run(["/usr/bin/security","find-generic-password","-a",os.environ.get("DISPATCH_KEYCHAIN_ACCOUNT",getpass.getuser()),"-s",service,"-w"], capture_output=True, timeout=12)

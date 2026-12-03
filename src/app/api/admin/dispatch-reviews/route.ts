@@ -34,6 +34,13 @@ async function signedDraft(jobId: string, title: string, files: { effectKey: str
   return { effectUrl, effectDownload, psdUrl, comparisonUrl };
 }
 
+async function signIssue(jobId: string, issue?: import("@/storage/database/shared/dispatchAutomationSchema").ArtworkIssue | null) {
+  if (!issue) return null;
+  const images = await Promise.all(issue.images.filter(image => validReviewKey(jobId, "comparison", image.key))
+    .map(async image => ({ name: image.name, url: await getAliyunOSSUrl(image.key, 1800) })));
+  return { nextStep: issue.nextStep, images };
+}
+
 export async function GET(request: NextRequest) {
   try {
     const actor = await getDispatchActor(request);
@@ -85,10 +92,11 @@ export async function GET(request: NextRequest) {
         note: entry.note, createdAt: deliveryIsoTime(entry.createdAt),
         attachments: await Promise.all(entry.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
-      const failureHistory = failures.filter(f => f.version < row.version).map(f => ({
+      const failureHistory = await Promise.all(failures.filter(f => f.version < row.version).map(async f => ({
+        issue:await signIssue(row.jobId, f.issue),
         version:f.version, round:f.round, reason:f.reason, failedAt:deliveryIsoTime(f.failedAt),
         action:f.action, handledAt:deliveryIsoTime(f.handledAt),
-      }));
+      })));
       const worker = row.mode === "automation" && row.status === "processing" ? {
         stage: row.workerStage, progressAt: row.workerProgressAt, contactAt: row.updatedAt,
         quiet: row.workerProgressAt !== null && Date.now() - Date.parse(row.workerProgressAt) >= 120000,
@@ -99,7 +107,7 @@ export async function GET(request: NextRequest) {
       return { decisions:decisions.filter(d=>d.version<=row.version).map(d=>({version:d.version,selected:d.selected??d.version,by:d.by,at:deliveryIsoTime(d.at)})), artist: {name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:row.psdKey ? currentDraftVersion : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
         sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
-        version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, revisionNote: row.revisionNote, updatedAt: row.updatedAt };
+        version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, issue: targeted ? await signIssue(row.jobId, row.issue) : null, revisionNote: row.revisionNote, updatedAt: row.updatedAt };
     }));
     return reviewJson({ items });
   } catch (error) { return reviewError(error); }

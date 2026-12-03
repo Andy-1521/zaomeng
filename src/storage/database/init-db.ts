@@ -77,6 +77,12 @@ export async function initializeArtworkFailureHistory() {
   `);
 }
 
+export async function initializeArtworkIssueColumns() {
+  for (const table of ['dispatch_automation_jobs', 'dispatch_artwork_failures']) {
+    await ensureColumn(table, 'issue_json', `ALTER TABLE ${table} ADD COLUMN issue_json JSON NULL`);
+  }
+}
+
 export async function initializeArtworkDraftArchive() {
   const db = await getDb();
   await ensureColumn('dispatch_automation_jobs', 'production_mode', "ALTER TABLE dispatch_automation_jobs ADD COLUMN production_mode VARCHAR(16) NOT NULL DEFAULT 'automation'");
@@ -450,6 +456,7 @@ export async function initializeDatabase() {
   await initializeWorkerProgress();
   await initializeArtworkDraftArchive();
   await initializeArtworkFailureHistory();
+  await initializeArtworkIssueColumns();
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_revision_messages (
       id VARCHAR(36) PRIMARY KEY NOT NULL,

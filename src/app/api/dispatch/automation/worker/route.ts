@@ -14,7 +14,10 @@ const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("archivedDeliveries"), jobIds: z.array(z.uuid()).min(1).max(100) }),
   identity.extend({ action: z.literal("brief"), version:z.number().int() }),
   identity.extend({ action: z.literal("renew"), stage: z.enum(workerStages).optional() }),
-  identity.extend({ action: z.literal("fail"), reason: z.string().trim().min(1).max(2000) }),
+  identity.extend({ action: z.literal("fail"), reason: z.string().trim().min(1).max(2000),
+    issue: z.object({nextStep:z.string().trim().min(1).max(500), images:z.array(z.object({
+      name:z.string().trim().min(1).max(120), key:z.string().max(200),
+    })).max(4)}).optional() }),
   identity.extend({ action: z.literal("submit"), briefVersion:z.number().int().optional(), effectKey: z.string(), psdKey: z.string(),
     comparisonKey: z.string().nullish(), checks: z.record(z.string(), z.unknown()).optional() }),
 ]);
@@ -64,7 +67,13 @@ export async function POST(request: NextRequest) {
       return reviewJson({version:brief.version,note:brief.note,attachments});
     }
     if (input.action === "renew") await dispatchAutomation.renew(input.jobId, input.lease, input.stage);
-    if (input.action === "fail") await dispatchAutomation.fail(input.jobId, input.lease, input.reason);
+    if (input.action === "fail") {
+      for (const image of input.issue?.images ?? []) {
+        if (!validReviewKey(input.jobId, "comparison", image.key)) throw new ReviewInputError("问题截图与本单不匹配");
+        await assertAliyunOSSObjectExists(image.key);
+      }
+      await dispatchAutomation.fail(input.jobId, input.lease, input.reason, input.issue);
+    }
     if (input.action === "submit") {
       const assets = { effect: input.effectKey, psd: input.psdKey, comparison: input.comparisonKey };
       if (JSON.stringify(input.checks || {}).length > 32000) throw new ReviewInputError("检查记录过长");

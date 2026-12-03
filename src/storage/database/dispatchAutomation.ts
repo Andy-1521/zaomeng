@@ -6,7 +6,7 @@ import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHistory";
 import { getDb } from "./client";
 import { dispatchRevisionMessages as chat, dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
-import { artworkFailures, afterSaleWork, automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
+import { artworkFailures, afterSaleWork, automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ArtworkIssue, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
 import { buyerMessages } from "./dispatchOrderManager";
 
 type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
@@ -180,10 +180,10 @@ class DispatchAutomation {
     });
   }
 
-  async fail(jobId: string, lease: string, reason: string) {
+  async fail(jobId: string, lease: string, reason: string, issue?: ArtworkIssue) {
     const db = await getDb();
     const [result] = await db.update(jobs).set({ status: "failed", version: sql`${jobs.version} + 1`, lease: null,
-      leaseExpiresAt: null, error: reason.trim().slice(0, 1000) || "制作失败", updatedAt: now }).where(activeLease(jobId, lease));
+      leaseExpiresAt: null, issue: issue ?? null, error: reason.trim().slice(0, 1000) || "制作失败", updatedAt: now }).where(activeLease(jobId, lease));
     if (!result.affectedRows) throw conflict();
     return { status: "failed" as const };
   }
@@ -203,7 +203,7 @@ class DispatchAutomation {
       hollowDetails: order.hollowDetails, hollowAttachments: order.hollowAttachments, noteAttachments: order.noteAttachments,
       status: job.status, mode: job.mode, round: job.round, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote, revisionAttachments: job.revisionAttachments ?? [],
       workerStage: job.workerStage, workerProgressAt: deliveryIsoTime(job.workerProgressAt),
-      error: job.error, checks: job.checks, effectKey: job.effectKey, psdKey: job.psdKey, comparisonKey: job.comparisonKey,
+      error: job.error, issue: job.status === "failed" ? job.issue : null, checks: job.checks, effectKey: job.effectKey, psdKey: job.psdKey, comparisonKey: job.comparisonKey,
       deadline: new Date((Number(createdEpoch) + order.deliveryHours * 3600) * 1000).toISOString(),
       updatedAt: deliveryIsoTime(job.updatedAt)!, createdAt: new Date(Number(createdEpoch) * 1000).toISOString(), deliveryHours: order.deliveryHours,
     }));
@@ -279,7 +279,7 @@ class DispatchAutomation {
       // Keep the failure and its disposition in the same transaction that clears the live error.
       if (job.status === "failed" && action !== "approve") {
         await tx.insert(artworkFailures).values({jobId, version, round:job.round,
-          reason:job.error || "制作失败", failedAt:job.updatedAt, action, handledAt:now});
+          reason:job.error || "制作失败", issue:job.issue, failedAt:job.updatedAt, action, handledAt:now});
       }
       await preserveLiveDraft(tx, job);
 
@@ -291,7 +291,7 @@ class DispatchAutomation {
           if (!note?.trim() && !screenshots.length) throw new DispatchAutomationError(400, "请填写修改要求或添加截图");
           await tx.insert(messages).values({ jobId, version, reviewerId, note: note?.trim() || "", attachments: screenshots, createdAt: now });
         }
-        await tx.update(jobs).set({ status: "queued", version: version + 1, lease: null, leaseExpiresAt: null, error: null,
+        await tx.update(jobs).set({ status: "queued", version: version + 1, lease: null, leaseExpiresAt: null, error: null, issue:null,
           round: revise && job.status === "review" && job.round !== null ? job.round + 1 : job.round,
           revisionNote: joinNotes(job.revisionNote, note || (screenshots.length ? "请按本轮截图标注修改。" : "")),
           // A failed attempt produced no new draft, so its outstanding annotations still apply.

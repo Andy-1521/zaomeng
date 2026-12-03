@@ -21,7 +21,7 @@ import httpx
 from PIL import Image, ImageOps
 
 from project_files import sync_archives, write_json
-from artwork import Manual, Models, keychain, produce
+from artwork import ArtworkQuestion, Manual, Models, keychain, produce
 
 MIB = 1024 * 1024
 ENDPOINT = "/api/dispatch/automation/worker"
@@ -250,10 +250,19 @@ def run_job(site, job, root):
         reason = failure_reason(exc, stage)
         (work / "status.txt").write_text(reason)
         print(f"{label} {reason} {work.name}", flush=True)
+        details = {}
+        if isinstance(exc, ArtworkQuestion) and not lost.is_set():
+            images = []
+            for name, path in exc.images:
+                try:
+                    images.append({"name":name, "key":site.upload("comparison", path, ownership)})
+                except (httpx.HTTPError, Manual, OSError, ValueError):
+                    print(f"{label} 问题截图上传失败，保留文字反馈", flush=True)
+            details["issue"] = {"nextStep":exc.next_step, "images":images}
         if not lost.is_set():
             for attempt in range(3):
                 try:
-                    site.action("fail", **ownership, reason=reason)
+                    site.action("fail", **ownership, reason=reason, **details)
                     break
                 except httpx.TransportError:
                     if attempt < 2:

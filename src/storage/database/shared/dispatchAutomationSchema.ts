@@ -4,6 +4,8 @@ import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 
 export type ReviewScreenshot = { name: string; size: number; key: string };
 
+export type ArtworkIssue = { nextStep: string; images: { name: string; key: string }[] };
+
 export type AutomationStatus = "queued" | "processing" | "review" | "approved" | "failed";
 
 export const automationSettings = mysqlTable("dispatch_automation_settings", {
@@ -35,6 +37,7 @@ export const automationJobs = mysqlTable("dispatch_automation_jobs", {
   revisionNote: text("revision_note").notNull(),
   revisionAttachments: json("revision_attachments").$type<(DispatchRevisionAttachment | ReviewScreenshot)[]>(),
   error: text("error"),
+  issue: json("issue_json").$type<ArtworkIssue>(),
   effectKey: varchar("effect_key", { length: 500 }),
   psdKey: varchar("psd_key", { length: 500 }),
   comparisonKey: varchar("comparison_key", { length: 500 }),
@@ -46,6 +49,7 @@ export const automationJobs = mysqlTable("dispatch_automation_jobs", {
 export const artworkFailures = mysqlTable("dispatch_artwork_failures", {
   jobId: varchar("job_id", {length:36}).notNull(), version: int("review_version").notNull(),
   round: int("revision_round"), reason: text("reason").notNull(),
+  issue: json("issue_json").$type<ArtworkIssue>(),
   failedAt: datetime("failed_at",{mode:"string",fsp:3}).notNull(),
   action: varchar("action",{length:16}).$type<"retry"|"revise"|"replace">().notNull(),
   handledAt: datetime("handled_at",{mode:"string",fsp:3}).notNull(),

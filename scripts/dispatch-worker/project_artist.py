@@ -17,7 +17,7 @@ import tempfile
 from PIL import Image
 from psd_tools import PSDImage
 
-from artwork import Manual, Models, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
+from artwork import ArtworkQuestion, Manual, Models, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
 
 def configuration():
     project = Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve(strict=True)
@@ -406,7 +406,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     (directory/"order.json").write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
     instructions = (f"使用本机彩绘提取项目的 .agents/skills/phone-case-print-extraction/references/订单制作入口.md。"
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。"
-                    "优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请直接说明。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
+                    "优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请在 blocked 的 reason 写一句具体的问题，nextStep 写审核员要补充或决定什么；需要看图时，images 提供本单问题局部图数组，每项含 name（说明看哪里）和 file（复制到本轮目录根部的 PNG 或 JPG 简单文件名）。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
     checks=None
     generations=[]
     stage="codex"
@@ -462,7 +462,20 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             action=json.loads(local_file(directory,"action.json",65536).read_text())
         kind=action["action"]
         if kind=="blocked":
-            raise Manual(str(action["reason"])[:350])
+            reason = str(action["reason"])[:350]
+            next_step = str(action.get("nextStep") or "").strip()[:500]
+            if next_step:
+                images = []
+                for entry in (action.get("images") or [])[:4]:
+                    if not isinstance(entry, dict):
+                        continue
+                    try:
+                        path = local_file(directory, entry.get("file"), 15*1024*1024, ("jpg", "png", "jpeg", "webp"))
+                    except (Manual, OSError):
+                        continue
+                    images.append((str(entry.get("name") or "问题局部")[:120], path))
+                raise ArtworkQuestion(reason, next_step, images)
+            raise Manual(reason)
         if kind=="generate":
             names=action["references"]
             if not isinstance(names,list) or not 1 <= len(names) <= 8:

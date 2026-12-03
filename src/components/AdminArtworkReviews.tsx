@@ -16,6 +16,7 @@ import market from '@/app/market/Market.module.css';
 const endpoint = '/api/admin/dispatch-reviews';
 const statusLabel = { review: '待审稿', intervention: '需人工介入', processing: '制作中', queued: '待制作', delivered: '已交付' };
 type ImageDownload = { url: string; name: string };
+type Issue = { nextStep:string; images:ImageDownload[] };
 type ReviewFiles = {
   effectUrl?: string | null; effectDownload?: ImageDownload | null; psdUrl?: string | null;
   comparisonUrl?: string | null; checks?: Record<string, unknown> | null;
@@ -39,7 +40,8 @@ type ArtworkReview = ReviewFiles & {
   queue?: {contactAt:string|null; stale:boolean}|null;
   worker?: {stage:WorkerStage|null; progressAt:string|null; contactAt:string; stale:boolean; quiet:boolean}|null;
   mode?: 'automation' | 'manual'; updatedAt?: string;
-  failureHistory?: {version:number; round:number|null; reason:string; failedAt:string|null; action:'retry'|'revise'|'replace'; handledAt:string|null}[];
+  issue?: Issue | null;
+  failureHistory?: {issue?:Issue|null; version:number; round:number|null; reason:string; failedAt:string|null; action:'retry'|'revise'|'replace'; handledAt:string|null}[];
   workHistory?: ArtworkRevisionEntry[]; reviewHistory?: ArtworkRevisionEntry[]; reason?: string | null; status: keyof typeof statusLabel;
 };
 type Action = 'supplement' | 'approve' | 'retry' | 'revise' | 'replace';
@@ -108,7 +110,7 @@ function FileChecks({value}: {value?: ArtworkReview['checks']}) {
 
 type TimelineEvent = {
   kind: 'draft' | 'return' | 'request' | 'approval' | 'failure' | 'handling';
-  version: number; time: string | null; title: string; detail?: string; draft?: Draft; ticket?: ArtworkRevisionEntry;
+  version: number; time: string | null; title: string; detail?: string; issue?:Issue|null; draft?: Draft; ticket?: ArtworkRevisionEntry;
 };
 const reviewDate = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -120,10 +122,21 @@ function ArtistAvatar({artist}: {artist:ArtworkReview['artist']}) {
   }}/>;
 }
 
-function ArtistStatus({item, disconnected}: {item:ArtworkReview; disconnected:boolean}) {
+function IssueEvidence({issue, onPreview}: {issue:Issue; onPreview:(url:string,name:string)=>void}) {
+  return <>
+    {!!issue.images.length && <div className={styles.issueImages}>{issue.images.map(image =>
+      <button type="button" key={image.url.split('?')[0]} onClick={()=>onPreview(image.url,image.name)} aria-label={'放大查看' + image.name}>
+        <img src={image.url} alt="" /><span>{image.name}</span>
+      </button>)}</div>}
+    <p className={styles.nextStep}><strong>需要你处理</strong>{issue.nextStep}</p>
+  </>;
+}
+
+function ArtistStatus({item, disconnected, onPreview}: {item:ArtworkReview; disconnected:boolean; onPreview:(url:string,name:string)=>void}) {
   const {worker, queue} = item;
   let label = {intervention:'制作中断 · 待审核员处理',queued:'等待画师接手',processing:'正在制作',review:'已返稿 · 待审核',delivered:'已交付'}[item.status];
   let tone = {intervention:'error', review:'review', processing:'active', queued:'neutral', delivered:'done'}[item.status];
+  if (item.status === 'intervention' && item.issue) { label = '等待审核员回复'; tone = 'review'; }
   if (queue) {
     label = !queue.contactAt ? '等待画师首次连接'
       : queue.stale ? '近期未收到画师联系' : '画师在线，正在排队';
@@ -142,7 +155,8 @@ function ArtistStatus({item, disconnected}: {item:ArtworkReview; disconnected:bo
         {worker?.progressAt && <>　最近制作进展 {reviewDate.format(new Date(worker.progressAt))}</>}</small>}
       {worker?.stale && worker.stage && <small>上次上报 · {workerStageLabel[worker.stage]}</small>}
       {!disconnected && worker?.quiet && !worker.stale && worker.stage !== 'reconnecting' && <small>画师仍在线，已有两分钟以上未上报新进展。</small>}
-      {item.status === 'intervention' && item.reason && <p className={styles.problem}>{item.reason}</p>}
+      {item.status === 'intervention' && item.reason && <p className={item.issue ? styles.issueReason : styles.problem}>{item.reason}</p>}
+      {item.status === 'intervention' && item.issue && <IssueEvidence issue={item.issue} onPreview={onPreview}/>}
     </div>
   </div>;
 }
@@ -174,11 +188,11 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview }: {
     events.push({kind:'approval',version:decision.version,time:decision.at,title:'审核通过并交付',detail:[decision.by,selected?.label].filter(Boolean).join(' · ')});
   }
   for (const f of item.failureHistory ?? []) {
-    events.push({kind:'failure', version:f.version, time:f.failedAt, title:`${dispatchDraftLabel(f.round)} · 制作中断`, detail:f.reason});
+    events.push({kind:'failure', version:f.version, time:f.failedAt, title:`${dispatchDraftLabel(f.round)} · 制作中断`, detail:f.reason, issue:f.issue});
     if (f.action === 'retry') events.push({kind:'handling',version:f.version,time:f.handledAt,title:'审核员发起重试'});
   }
   if (item.status === 'intervention') events.push({kind:'failure',version:item.version,time:item.updatedAt ?? null,
-    title:`${dispatchDraftLabel(item.round)} · 制作中断`, detail:item.reason || undefined});
+    title:`${dispatchDraftLabel(item.round)} · 制作中断`, detail:item.reason || undefined, issue:item.issue});
   for (const ticket of item.reviewHistory ?? []) {
     const target = drafts.find(d => d.version === ticket.draftVersion);
     events.push({kind:'return', version:ticket.version, time:ticket.createdAt, title:ticket.kind==='supplement' ? '补充制作要求' : '退回修改',
@@ -228,6 +242,7 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview }: {
         {draft && (draft.source === 'worker' || draft.source === 'artist') ?
           <p className={styles.byline}><ArtistAvatar artist={item.artist}/>{item.artist?.name || '画师'} · 返稿</p> :
           event.detail && <p>{event.ticket && <span className={styles.role}>审核员</span>}{event.detail}</p>}
+        {event.issue && <IssueEvidence issue={event.issue} onPreview={onPreview}/>}
         {draft && <DraftChecks draft={draft}/>}
         {ticket?.note && <p className={styles.eventNote}>{ticket.note}</p>}
         {!!ticket?.attachments.length && <DispatchThumbnails files={ticket.attachments} onPreview={onPreview}/>}
@@ -302,7 +317,7 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
       <details className={styles.checkDetails}><summary>文件核验详情</summary><FileChecks value={files.checks}/></details>
     </section>
     <section aria-label="审稿与返修">
-      <ArtistStatus item={item} disconnected={disconnected}/>
+      <ArtistStatus item={item} disconnected={disconnected} onPreview={(url,name)=>setPreview({url,name})}/>
       <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} onPreview={(url,name) => setPreview({url,name})}/>
       {item.status !== 'delivered' && <ArtworkRevisionComposer chat disabled={disabled || mode==='replace' || selecting}
         submitLabel={canAct ? '发送并重新制作' : '发送补充要求'}
