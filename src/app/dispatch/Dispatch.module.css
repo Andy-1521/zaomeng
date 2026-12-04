@@ -21,3 +21,30 @@
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
+
+.recordNav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin-bottom: .75rem;
+}
+.recordNav:empty { display: none; }
+.recordNav > button {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-height: 32px;
+  padding: .35rem .75rem;
+  color: #d3d9e5;
+  background: #ffffff09;
+  border: 1px solid #ffffff1f;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.recordNav > button:hover, .recordNav > button[aria-expanded="true"] {
+  color: #eeeaff;
+  border-color: #b6a9f366;
+  background: #b6a9f31a;
+}
+.recordNav > button > span { font-variant-numeric: tabular-nums; }

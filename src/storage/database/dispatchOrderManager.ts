@@ -121,10 +121,10 @@ const revised = sql`EXISTS (SELECT 1 FROM dispatch_delivery_versions v
         AND v.version = (SELECT MAX(last_v.version) FROM dispatch_delivery_versions last_v WHERE last_v.order_id = v.order_id))`;
 const needsRevision = sql`IF(${numberedTickets},${outstandingTickets},(${hasChat} AND NOT ${revised}))`;
 
-const inAfterSale = sql`((${dispatchOrders.status} = 'delivered' AND ${needsRevision})
+export const inAfterSale = sql<number>`((${dispatchOrders.status} = 'delivered' AND ${needsRevision})
   OR (${dispatchOrders.status} = 'completed' AND ${outstandingTickets}))`;
 
-type OrderScope = { userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all" };
+type OrderScope = { keyword?: string; userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all" };
 
 function scopeFilters(options: OrderScope) {
   const filters = [];
@@ -135,6 +135,14 @@ function scopeFilters(options: OrderScope) {
       : eq(dispatchOrders.designerUserId, options.designerUserId));
   }
   if (options.status && options.status !== "all") filters.push(eq(dispatchOrders.status, options.status));
+  if (options.keyword) {
+    const pattern = `%${options.keyword}%`;
+    filters.push(sql`(${dispatchOrders.orderNumber} LIKE ${pattern} OR ${dispatchOrders.title} LIKE ${pattern}
+      OR ${dispatchOrders.designerName} LIKE ${pattern} OR ${dispatchOrders.userId} = ${options.keyword}
+      OR EXISTS (SELECT 1 FROM users buyer WHERE buyer.id=${dispatchOrders.userId} AND buyer.username LIKE ${pattern})
+      OR EXISTS (SELECT 1 FROM dispatch_automation_jobs j JOIN users artist ON artist.id=j.production_artist_id
+        WHERE j.order_id=${dispatchOrders.id} AND artist.username LIKE ${pattern}))`);
+  }
   return filters;
 }
 
@@ -211,15 +219,9 @@ export class DispatchOrderManager {
       .where(and(...scopeFilters(scope))).groupBy(sql`category`);
   }
 
-  async list(options: OrderScope & { keyword?: string; limit?: number; recentUpdates?: boolean; group?: DispatchOrderGroup; offset?: number } = {}) {
+  async list(options: OrderScope & { limit?: number; recentUpdates?: boolean; group?: DispatchOrderGroup; offset?: number } = {}) {
     const db = await getDb();
     const filters = scopeFilters(options);
-    if (options.keyword) {
-      const pattern = `%${options.keyword}%`;
-      filters.push(sql`(${dispatchOrders.orderNumber} LIKE ${pattern} OR ${dispatchOrders.title} LIKE ${pattern}
-        OR ${dispatchOrders.designerName} LIKE ${pattern} OR ${dispatchOrders.userId} = ${options.keyword}
-        OR EXISTS (SELECT 1 FROM users buyer WHERE buyer.id=${dispatchOrders.userId} AND buyer.username LIKE ${pattern}))`);
-    }
     if (options.group === "cancelled") filters.push(eq(dispatchOrders.status, "cancelled"));
     if (options.group === "completed") filters.push(eq(dispatchOrders.status, "completed"), sql`NOT ${outstandingTickets}`);
     if (options.group === "processing") filters.push(or(eq(dispatchOrders.status, "in_progress"), eq(dispatchOrders.status, "pending_assignment"))!);

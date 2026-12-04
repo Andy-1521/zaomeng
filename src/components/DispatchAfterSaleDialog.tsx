@@ -8,7 +8,7 @@ import VipAvatarBadge from "@/components/VipAvatarBadge";
 import type { AfterSaleEvent } from "@/lib/dispatchAfterSaleTimeline";
 import type { RevisionMessage } from "@/lib/dispatchRevisionConversation";
 import { getDispatchStatusLabel } from "@/lib/dispatchCardState";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENTS, DISPATCH_REVISION_PSD_FOLDER, isPsdName, isRevisionPsd, revisionFileError,
   type DispatchRevisionAttachment as Attachment,
@@ -19,6 +19,7 @@ type Thread = { workingTask?: WorkingTask | null; canApply?: boolean; canHandle:
 type Props = {
   order: { id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean };
   messageId?: string | null;
+  onReview?: (id: string) => void;
   onMessagesRendered?: (orderId: string, renderedMessageIds: string[]) => void;
   close: () => void;
 } & ({ readOnly: true; onSent?: never; upload?: never } | {
@@ -31,6 +32,12 @@ function ticketStatus(message: RevisionMessage) {
   if (message.ticketState === "working") return "修稿中";
   if (message.ticketState === "resolved") return message.ticketDelivery ? `已交付 · 第 ${message.ticketDelivery} 次返稿` : "已解决";
   return "待处理";
+}
+
+function TicketStatus({ message }: { message: RevisionMessage }) {
+  const tone = message.ticketState === "resolved" ? "bg-emerald-300/10 text-emerald-200"
+    : message.ticketState === "working" ? "bg-indigo-300/15 text-indigo-200" : "bg-amber-300/10 text-amber-200";
+  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${tone}`}>{ticketStatus(message)}</span>;
 }
 
 function EventTime({ value }: { value: string }) {
@@ -69,7 +76,10 @@ async function readThread(response: Response) {
   return result.data as Thread;
 }
 
-export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, messageId, upload, readOnly }: Props) {
+export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, messageId, upload, readOnly, onReview }: Props) {
+  const dialogId = useId();
+  const titleId = dialogId + "-title";
+  const messageFieldId = dialogId + "-message";
   const endpoint = `/api/dispatch/orders/${encodeURIComponent(order.id)}/revision`;
   const dialog = useRef<HTMLDialogElement>(null);
   const history = useRef<HTMLDivElement>(null);
@@ -143,7 +153,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   const quoted = tickets.find(m=>m.ticketNo===quote);
   const summary = (m:RevisionMessage) => m.text || m.attachments[0]?.name || "图片问题";
   const jump = (no:number) => {
-    const card = document.getElementById("dispatch-ticket-" + no);
+    const card = document.getElementById(dialogId + "-ticket-" + no);
     card?.focus({preventScroll:true});
     card?.scrollIntoView({block:"center"});
   };
@@ -250,7 +260,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
     } finally { busy.current = false; setAction(""); }
   }
 
-  return <dialog ref={dialog} aria-labelledby="dispatch-after-sale-title"
+  return <dialog ref={dialog} aria-labelledby={titleId}
     onDragEnter={event => {
       if (!event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
@@ -287,21 +297,21 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-5 py-4">
         <Image src={order.sourceImageUrl} alt="" width={44} height={44} unoptimized className="h-11 w-11 rounded-lg border border-white/10 object-cover" />
         <div className="min-w-0 grow">
-          <h2 id="dispatch-after-sale-title" className="text-base font-semibold">{readOnly ? "买家工单记录" : inChat ? "订单售后" : "申请售后工单"}</h2>
+          <h2 id={titleId} className="text-base font-semibold">{readOnly ? "买家工单记录" : inChat ? "订单售后" : "申请售后工单"}</h2>
           <p className="mt-0.5 truncate text-sm text-white/85">{order.title}</p>
           <details className="mt-1 text-xs text-white/55">
             <summary className="cursor-pointer">{headerStatus} · {order.material === "自定义" ? order.customMaterial : order.material} · {order.deliveryHours} 小时内交付</summary>
             <p className="mt-1.5 select-all break-all">订单号 {order.orderNumber}</p>
           </details>
         </div>
-        {readOnly && thread?.canHandle && <a href={"/dispatch?view=hall&chat=1&order="+encodeURIComponent(order.id)}
+        {readOnly && thread?.canHandle && ["delivered", "completed"].includes(order.status) && <a href={"/dispatch?view=hall&chat=1&order="+encodeURIComponent(order.id)}
           className="shrink-0 rounded-lg border border-indigo-300/30 px-3 py-1.5 text-xs text-indigo-200">处理工单</a>}
         {!readOnly && thread?.canHandle && !tickets.length && <button type="button" onClick={() => openWork(undefined,"artist")} className="shrink-0 rounded-lg border border-violet-200/25 px-2.5 py-1.5 text-xs text-violet-200">发起修稿</button>}
         <button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" className="grid size-9 shrink-0 place-items-center rounded-full border border-white/10 text-white/65 hover:bg-white/10 focus-visible:outline-indigo-300"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m4 4 8 8m0-8-8 8" /></svg></button>
       </header>
       {(tickets.length > 0 || (!readOnly && thread?.canApply && inChat)) && <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 px-4 py-2 text-xs">
         {tickets.length > 0 && <details className="min-w-0 grow"><summary className="cursor-pointer py-1.5">工单记录 · {tickets.length}{outstanding > 0 && <span className="ml-2 text-amber-200">{outstanding} 张未结</span>}</summary>
-          <ol className="max-h-36 space-y-1 overflow-y-auto">{tickets.map(m=><li key={m.id}><button type="button" className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-white/5" onClick={e=>{e.currentTarget.closest("details")?.removeAttribute("open");jump(m.ticketNo!);}}><span className="min-w-0 flex-1 truncate">#{m.ticketNo} · {summary(m)}</span><span className="shrink-0 text-white/65">{ticketStatus(m)}</span></button></li>)}</ol></details>}
+          <ol className="max-h-36 space-y-1 overflow-y-auto">{tickets.map(m=><li key={m.id}><button type="button" className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-white/5" onClick={e=>{e.currentTarget.closest("details")?.removeAttribute("open");jump(m.ticketNo!);}}><span className="min-w-0 flex-1 truncate">#{m.ticketNo} · {summary(m)}</span><TicketStatus message={m}/></button></li>)}</ol></details>}
         {!readOnly && thread?.canApply && inChat && <button type="button" disabled={!!action} className="ml-auto rounded-lg border border-indigo-300/30 px-3 py-1.5 text-indigo-200" onClick={()=>{setNewTicket(true);setQuote(null);setResolve(null);field.current?.focus();}}>申请新工单</button>}
       </div>}
       {!!thread?.timeline.length && <div ref={history} role="log" tabIndex={0} aria-label="交付与售后时间线" aria-live="polite"
@@ -314,13 +324,12 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           if (event.kind === "delivery") {
             const title = event.version === 0 ? "首次交付" : `第 ${event.version} 次返稿`;
             return <article key={"delivery-" + event.version} className="flex items-center gap-3 rounded-xl border border-indigo-300/20 bg-indigo-200/[.045] p-3">
-              {event.image && <button type="button" aria-label={"查看" + title + "效果图"} className="shrink-0" onClick={() => setPreview({ url: event.image!, name: title + "效果图" })}>
-                <img src={event.image} alt="" className="size-14 rounded-lg bg-black/20 object-contain" />
+              {event.image && <button type="button" aria-label={"查看" + title + "效果图"} className="grid shrink-0 justify-items-center gap-1 rounded-lg text-xs text-indigo-200" onClick={() => setPreview({ url: event.image!, name: title + "效果图" })}>
+                <img src={event.image} alt="" className="size-14 rounded-lg bg-black/20 object-contain" /><span>查看效果图</span>
               </button>}
               <div className="min-w-0 grow"><h3 className="text-sm font-medium text-indigo-100">{title}</h3>{tickets.filter(ticket => ticket.ticketDelivery === event.version).map(ticket => <button key={ticket.id} type="button" onClick={() => jump(ticket.ticketNo!)} className="mt-1 text-xs text-indigo-200">查看工单 #{ticket.ticketNo}</button>)}
                 <p className="mt-1 flex flex-wrap gap-x-2 text-xs text-white/60">{event.designer && <span>{event.designer} 交付</span>}{event.at && <EventTime value={event.at} />}</p>
               </div>
-              {event.image && <button type="button" className="shrink-0 text-xs text-indigo-200" onClick={() => setPreview({ url: event.image!, name: title + "效果图" })}>查看效果图</button>}
             </article>;
           }
           const message = messages.get(event.id);
@@ -328,7 +337,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           const own = message.isOwn;
           const roleLabel = roleNames[message.role];
           const origin = tickets.find(m=>m.ticketNo === message.quotedTicket);
-          return <article key={message.id} data-message-id={message.id} data-incoming-id={own ? undefined : message.id} id={message.ticketNo ? "dispatch-ticket-"+message.ticketNo : undefined} tabIndex={-1} className={`flex items-start gap-2.5 ${own ? "flex-row-reverse" : ""}`}>
+          return <article key={message.id} data-message-id={message.id} data-incoming-id={own ? undefined : message.id} id={message.ticketNo ? dialogId + "-ticket-" + message.ticketNo : undefined} tabIndex={-1} className={`flex items-start gap-2.5 ${own ? "flex-row-reverse" : ""}`}>
             <div className="relative mt-0.5 size-8 shrink-0">
               <Image src={message.sender.avatar || "/images/avatar.png"} alt="" width={32} height={32} unoptimized
                 onError={event => {
@@ -348,7 +357,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                 {message.id.startsWith("ticket-") && <p className="text-xs font-medium text-indigo-100">历史售后申请</p>}
                 {message.role === "buyer" && event.version !== null && <p className="text-[11px] text-indigo-200/75">{event.version === 0 ? "首次交付反馈" : `第 ${event.version} 次返稿反馈`}</p>}
                 {message.ticketNo && <div className="mb-1 flex flex-wrap items-baseline gap-2 border-b border-white/15 pb-1.5 text-xs">
-                  <strong>售后工单 #{message.ticketNo}</strong><span>{ticketStatus(message)}</span></div>}
+                  <strong>售后工单 #{message.ticketNo}</strong><TicketStatus message={message}/></div>}
                 {origin && <button type="button" className="block max-w-full truncate border-l-2 border-indigo-300/65 pl-2 text-xs text-indigo-200" onClick={()=>jump(origin.ticketNo!)}>引用 #{origin.ticketNo} · {summary(origin)}</button>}
                 {message.resolvesTicket && <p className="text-xs text-emerald-200">已解决工单 #{message.resolvesTicket}</p>}
                 {message.text && <p className="whitespace-pre-wrap break-words text-sm leading-6">{message.text}</p>}
@@ -364,14 +373,13 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                       {task.status === "queued" && <button type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"automation")}>转交自动画师</button>}
                       <button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</button>
                     </>}
-                    {task.status === "review" ? <a href={"/dispatch?view=hall&panel=reviews&job="+encodeURIComponent(task.jobId)}>审核并交付</a>
-                      : task.mode === "automation" && <a href={"/dispatch?view=hall&panel=reviews&job="+encodeURIComponent(task.jobId)}>查看画师进度</a>}
+                    {task.status === "review" ? <button type="button" onClick={()=>onReview?.(task.jobId)}>审核并交付</button>
+                      : task.mode === "automation" && <button type="button" onClick={()=>onReview?.(task.jobId)}>查看画师进度</button>}
                   </>}
                   {thread?.canHandle && message.ticketState === "open" && <>
                     {working?.ticketNo ? <button type="button" onClick={()=>jump(working.ticketNo!)}>等待工单 #{working.ticketNo} 返稿</button> : order.revisionInProgress ? <span className="text-white/55">等待当前修稿交付</span> :
                       <>
-                        <button type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"upload")}>上传手改稿</button>
-                        <button type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"artist")}>发起修稿</button></>}
+                        <button type="button" className="font-semibold" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"artist")}>处理修稿</button></>}
                     <button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</button></>}
                 </div>}
               </div>
@@ -386,14 +394,14 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       {canSend && <form onSubmit={e => { e.preventDefault(); void send(); }} className="shrink-0 space-y-2 overflow-y-auto border-t border-white/[.07] px-4 py-3 sm:px-5">
         {(newTicket || quoted) && <div className="flex items-center gap-2 text-xs text-indigo-200"><span className="min-w-0 flex-1 truncate">{newTicket ? "申请新工单" : resolve ? `填写 #${resolve} 的解决说明` : `引用 #${quote} · ${summary(quoted!)}`}</span>
           <button type="button" disabled={!!action} onClick={()=>{setNewTicket(false);setQuote(null);setResolve(null);}}>取消</button></div>}
-        <label htmlFor="dispatch-message-text" className="sr-only">{inChat ? "消息" : "问题描述"}</label>
+        <label htmlFor={messageFieldId} className="sr-only">{inChat ? "消息" : "问题描述"}</label>
         <DispatchImageField revisionFiles label="附件" files={files} limit={MAX_DISPATCH_REVISION_ATTACHMENTS}
           busy={!!action} onUpload={selection => void addFiles(selection)}
           onPreview={(url, name) => setPreview({url, name})}
           onRemove={index => setFiles(current => current.filter((_, i) => i !== index))}
           counter={`${text.length}/3000`}
           footerAction={<button type="submit" disabled={!!action || (!text.trim() && !files.length)} className="zaomeng-primary-button rounded-full px-5 py-2 text-xs font-semibold disabled:opacity-40">{action === "send" ? "发送中…" : (applying ? "提交工单" : resolve ? "确认解决" : "发送")}</button>}>
-        <textarea ref={field} id="dispatch-message-text" value={text} disabled={action === "send"} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
+        <textarea ref={field} id={messageFieldId} value={text} disabled={action === "send"} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
           onKeyDown={e => {
             if (applying || resolve || !inChat || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
             e.preventDefault();
@@ -408,7 +416,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       {readOnly && thread && !thread.messages.length && <p className="px-5 py-5 text-center text-sm text-white/65">这张订单还没有买家工单消息</p>}
       {thread && !readOnly && !thread.canSend && <p className="border-t border-white/10 px-5 py-3 text-center text-xs text-white/55">当前会话仅供查看</p>}
     </div>
-    {!readOnly && workOpen && <DispatchAfterSaleWork initialMode={workMode} activeTask={workSnapshot} orderId={order.id} ticketNo={workTicket} onClose={() => setWorkOpen(false)} onSent={() => {
+    {!readOnly && workOpen && <DispatchAfterSaleWork onReview={id=>{setWorkOpen(false); onReview?.(id);}} initialMode={workMode} activeTask={workSnapshot} orderId={order.id} ticketNo={workTicket} onClose={() => setWorkOpen(false)} onSent={() => {
       window.dispatchEvent(new Event("dispatchOrdersChanged")); void refresh();
     }} />}
     {preview && <FeedbackImagePreview zoomable image={preview} close={() => setPreview(null)} />}

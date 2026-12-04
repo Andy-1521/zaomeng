@@ -61,6 +61,12 @@ export async function preserveLiveDraft(tx: Transaction, job: Job) {
   if (!["approved","review"].includes(job.status) || !job.effectKey || !job.psdKey) return;
   const [existing] = await tx.select({ version: drafts.version }).from(drafts)
     .where(and(eq(drafts.jobId, job.id), eq(drafts.version, job.version))).limit(1);
+  if (!existing && job.status === "approved") {
+    // Reassigning an open after-sale ticket can advance the job version without producing a draft.
+    const [archived] = await tx.select({ version: drafts.version }).from(drafts)
+      .where(and(eq(drafts.jobId, job.id), eq(drafts.effectKey, job.effectKey), eq(drafts.psdKey, job.psdKey))).limit(1);
+    if (archived) return;
+  }
   if (!existing) await tx.insert(drafts).values({ jobId:job.id, version:job.version, round:job.round, fileVersion:null,
     source:"legacy", effectKey:job.effectKey, psdKey:job.psdKey, checks:job.checks, comparisonKey:job.comparisonKey,
     createdAt: job.status === "review" ? job.updatedAt : null });

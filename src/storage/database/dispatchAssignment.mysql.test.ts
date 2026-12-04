@@ -8,8 +8,9 @@ import { GET, PATCH } from "@/app/api/admin/dispatch-orders/route";
 import * as autoClaim from "@/app/api/admin/dispatch-orders/auto-claim/route";
 import { getMysqlPool } from "./client";
 import { initializeDatabase } from "./init-db";
+import { assignmentStates } from "./dispatchAssignment";
 import { dispatchAutomation } from "./dispatchAutomation";
-import { readAfterSaleWork,submitManualAfterSaleDraft } from "./dispatchAfterSaleWork";
+import { readAfterSaleWork,requestAfterSaleWork,submitManualAfterSaleDraft } from "./dispatchAfterSaleWork";
 
 const socketPath=process.env.DISPATCH_TEST_MYSQL_SOCKET;
 test("admin assignment transfers ownership, suspends an old lease, and requires review for a manual first draft", {skip:!socketPath}, async()=>{
@@ -67,11 +68,36 @@ test("admin assignment transfers ownership, suspends an old lease, and requires 
     await pool.query("UPDATE dispatch_orders SET status='completed', confirmed_at=UTC_TIMESTAMP() WHERE id='o'");
     const received={...move,expectedStatus:"completed",expectedVersion:draft.version,expectedDesignerId:"artist",designerId:"worker"};
     assert.equal((await PATCH(req("admin",received))).status,409);
-    await pool.query("UPDATE dispatch_automation_jobs SET status='queued',version=version+1 WHERE order_id='o'");
-    assert.equal((await PATCH(req("admin",{...received,expectedVersion:draft.version+1}))).status,200);
+    await pool.query("INSERT INTO dispatch_revision_messages (id,order_id,sender_id,sender_role,message_text,attachments,ticket_no,ticket_state,created_at) VALUES ('ticket-1','o','buyer','buyer','边缘需调整','[]',1,'open',UTC_TIMESTAMP())");
+    assert.equal((await PATCH(req("admin",received))).status,200);
+    assert.equal((await PATCH(req("admin",received))).status,409);
+    assert.equal(await dispatchAutomation.claim(), null);
+    const [unchanged] = await pool.query<mysql.RowDataPacket[]>("SELECT o.status,j.status job,j.production_mode,m.ticket_state FROM dispatch_orders o JOIN dispatch_automation_jobs j ON j.order_id=o.id JOIN dispatch_revision_messages m ON m.order_id=o.id WHERE o.id='o'");
+    assert.deepEqual([unchanged[0].status,unchanged[0].job,unchanged[0].production_mode,unchanged[0].ticket_state], ["completed","approved","automation","open"]);
+    const staff = {id:"admin",username:"管理",isAdmin:true,isDesigner:false};
+    await requestAfterSaleWork("o",staff,0,"修正边缘",{clientId:randomUUID(),fingerprint:randomUUID()},async()=>[],1);
+    const [published] = await pool.query<mysql.RowDataPacket[]>("SELECT version, designer_id FROM dispatch_delivery_versions WHERE order_id='o'");
+    assert.deepEqual(published.map(v=>[v.version,v.designer_id]),[[0,"artist"]]);
+    const [revisions] = await pool.query<mysql.RowDataPacket[]>("SELECT COUNT(*) drafts FROM dispatch_automation_drafts WHERE job_id=?",[job.jobId]);
+    assert.equal(revisions[0].drafts,1);
+    const [current] = await pool.query<mysql.RowDataPacket[]>("SELECT version FROM dispatch_automation_jobs WHERE order_id='o'");
+    assert.equal((await PATCH(req("admin",{...received,designerId:"artist",expectedDesignerId:"worker",expectedVersion:current[0].version}))).status,200);
+    assert.equal((await PATCH(req("admin",{...received,expectedVersion:current[0].version+1}))).status,200);
     const [receipt]=await pool.query<mysql.RowDataPacket[]>("SELECT status,confirmed_at FROM dispatch_orders WHERE id='o'");
     assert.equal(receipt[0].status,"completed"); assert.ok(receipt[0].confirmed_at);
     assert.ok(await dispatchAutomation.claim());
+
+    // Old hand-deliveries have an order-level chat and may have neither a job nor a version archive.
+    await pool.query("INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,designer_name,comparison_image_url,source_file_key) VALUES ('old','DPold','buyer','旧手工单','/cover','菲林壳',24,'delivered','artist','手工','/old-cover','old.psd')");
+    await pool.query("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES ('old-note','old','buyer','buyer','修改颜色','[]',UTC_TIMESTAMP())");
+    assert.equal((await assignmentStates(["old"])).get("old")?.canAssign,true);
+    const legacy = {orderId:"old",designerId:"worker",expectedStatus:"delivered",expectedDesignerId:"artist",expectedVersion:null};
+    assert.equal((await PATCH(req("admin",legacy))).status,200);
+    const [owner] = await pool.query<mysql.RowDataPacket[]>("SELECT designer_id,source_file_key FROM dispatch_delivery_versions WHERE order_id='old' AND version=0");
+    assert.deepEqual([owner[0].designer_id,owner[0].source_file_key],["artist","old.psd"]);
+    const [idle] = await pool.query<mysql.RowDataPacket[]>("SELECT status,production_mode FROM dispatch_automation_jobs WHERE order_id='old'");
+    assert.deepEqual([idle[0].status,idle[0].production_mode],["closed","automation"]);
+    assert.equal((await readAfterSaleWork("old",staff)).eligible,true);
   } finally {
     await (await getMysqlPool()).end();
     if(oldUrl===undefined) delete process.env.MYSQL_URL; else process.env.MYSQL_URL=oldUrl;

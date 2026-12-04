@@ -7,12 +7,11 @@ import { ArtworkRevisionComposer } from "./ArtworkRevisionTicket";
 type Method = "upload" | "artist" | "automation";
 type WorkStatus = { jobId:string|null; automationHandoff?: {jobVersion:number|null; ticketNo:number|null; queued:boolean} | null; eligible: boolean; deliveryVersion: number; route: "manual" | "automation"; reason: string | null };
 
-export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode = "artist", activeTask, onClose, onSent }: {
-  initialMode?:Method; activeTask?:{jobVersion:number;mode:string;status:string}|null;
+export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode = "artist", activeTask, onClose, onSent, onReview }: {
+  onReview:(id:string)=>void; initialMode?:Method; activeTask?:{jobVersion:number;mode:string;status:string}|null;
   orderId:string; ticketNo?:number; onClose:()=>void; onSent:()=>void;
 }) {
-  const [method,setMethod] = useState<Method>(initialMode);
-  const direct = method === "upload";
+  const [preferredMethod, setMethod] = useState<Method>(initialMode);
   const [effect, setEffect] = useState<File | null>(null);
   const [psd, setPsd] = useState<File | null>(null);
   const [reviewJob,setReviewJob] = useState("");
@@ -53,6 +52,8 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
   if (status?.eligible || resumeManual) available.push("upload");
   if (status?.eligible) available.push("artist");
   if (handoff && (!handoff.queued || queuedHandoff)) available.push("automation");
+  const method = available.includes(preferredMethod) ? preferredMethod : available[0];
+  const direct = method === "upload";
   async function submit(data: FormData) {
     if (inFlight.current || !status || !available.includes(method)) return;
     inFlight.current = true; setSending(true); setError("");
@@ -79,7 +80,7 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
         throw new Error(result.message || "提交修稿失败，请重试");
       }
       if (direct) setReviewJob(result.jobId ?? status.jobId);
-      setSuccess(direct ? "手改稿已上传，等待审核。" : result.route === "manual" ? "修稿任务已发给原画师。" : "修稿任务已提交至制作队列。");
+      setSuccess(direct ? "手改稿已上传，等待审核。" : result.route === "manual" ? "修稿任务已发给接单画师。" : "修稿任务已提交至制作队列。");
       onSent();
     } catch (err) { setError(err instanceof Error ? err.message : "连接失败，请重试"); }
     finally { inFlight.current = false; setSending(false); }
@@ -89,12 +90,12 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
     onDragEnter={e => e.stopPropagation()} onDragOver={e => e.stopPropagation()} onDrop={e => e.stopPropagation()}>
     <header className="mb-3 flex items-center justify-between gap-2"><h3 className="font-medium">内部修稿工单{ticketNo && ` · #${ticketNo}`}</h3>
       <button type="button" aria-label="关闭内部修稿" disabled={sending} onClick={onClose} className="rounded-lg px-2 py-1 text-sm text-white/65">关闭</button></header>
-    {success ? <p role="status" className="text-sm text-emerald-200">{success} {reviewJob && <a className="underline" href={"/dispatch?view=hall&panel=reviews&job="+encodeURIComponent(reviewJob)}>打开审稿</a>}</p> : <>
+    {success ? <p role="status" className="text-sm text-emerald-200">{success} {reviewJob && <button type="button" className="underline" onClick={()=>onReview(reviewJob)}>打开审稿</button>}</p> : <>
       {conflict ? <button type="button" className="text-sm underline" onClick={onClose}>返回工单查看最新状态</button> : status ? available.length > 0 ? <>
-        <div className="mb-3 flex gap-2 text-xs" role="group" aria-label="修稿方式">
+        <div className="mb-3 flex flex-wrap gap-2 text-xs" role="group" aria-label="修稿方式">
           {available.map(choice => <button key={choice} type="button" aria-pressed={method === choice} disabled={sending}
             className="rounded-full border border-white/20 px-3 py-1.5 aria-pressed:border-indigo-300 aria-pressed:bg-indigo-300/15"
-            onClick={()=>{setMethod(choice);setError("");}}>{{upload:"上传手改稿",artist:status.route === "automation" ? "交给画师修改" : "交给原画师",automation:"转交自动画师"}[choice]}</button>)}
+            onClick={()=>{setMethod(choice);setError("");}}>{{upload:"上传手改稿",artist:status.route === "automation" ? "交给画师修改" : "交给接单画师",automation:"转交自动画师"}[choice]}</button>)}
         </div>
         {method === "automation" && queuedHandoff ? <div>
           <p className="text-sm text-white/70">接手画师会收到上版交付文件和本轮修改要求，返稿后由你审核。</p>

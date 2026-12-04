@@ -259,14 +259,20 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview }: {
   </details>;
 }
 
-function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistoryOpen, submit}: {
-  item: ArtworkReview; locked: boolean; busy: boolean; disconnected:boolean; historyOpen:boolean; setHistoryOpen:(value:boolean)=>void;
+type TicketUpload = (file:File, folder:string)=>Promise<{name:string; url:string; size:number}>;
+
+function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, setHistoryOpen, reload, submit}: {
+  reload: () => void; upload?:TicketUpload; item: ArtworkReview; locked: boolean; busy: boolean; disconnected:boolean; historyOpen:boolean; setHistoryOpen:(value:boolean)=>void;
   submit: (item: ArtworkReview, action: Action, payload?: number | FormData) => Promise<boolean>;
 }) {
   const [mode, setMode] = useState<'replace' | null>(null);
 
   const [choice,setChoice]=useState<{review:number; selected:number}|null>(null);
   const [ticketOpen, setTicketOpen] = useState(false);
+  function returnToReview() {
+    setTicketOpen(false);
+    reload();
+  }
   const drafts = item.drafts ?? [];
   const draft = drafts.at(-1);
   const files: ReviewFiles = draft ?? item;
@@ -337,10 +343,11 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
       {item.status==='intervention' && <div className={styles.actions}><button type="button" disabled={disabled || mode!==null}
         onClick={()=>void submit(item,'retry')}>按原要求重试</button></div>}
     </section>
-    {ticketOpen && <DispatchAfterSaleDialog readOnly order={{
+    {ticketOpen && <DispatchAfterSaleDialog {...(upload && ["delivered","completed"].includes(item.orderStatus) ?
+      { readOnly:false as const, upload, onSent:()=>window.dispatchEvent(new Event("dispatchOrdersChanged")), onReview:returnToReview } : {readOnly:true as const})} order={{
       id:item.orderId, title:item.title, orderNumber:item.orderNumber, status:item.orderStatus, material:item.material,
       customMaterial:item.customMaterial, deliveryHours:item.deliveryHours, sourceImageUrl:item.sourceImageUrl,
-    }} close={() => setTicketOpen(false)}/>}
+    }} close={returnToReview}/>}
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
     {canAct && <div className={styles.actions}>
       {mode !== 'replace' && item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <button className={styles.primary} type="button" disabled={disabled || !files.effectUrl || !files.psdUrl} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>通过并交付</button>}
@@ -365,7 +372,7 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
   </article>;
 }
 
-export default function AdminArtworkReviews({jobId}: {jobId: string}) {
+export default function AdminArtworkReviews({jobId, upload}: {jobId: string; upload?:TicketUpload}) {
   const [item, setItem] = useState<ArtworkReview | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -443,7 +450,7 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
   return <section aria-label="彩绘审稿" className={styles.root}>
     {!loaded && !error && <p role="status" className={styles.empty}>正在加载稿件…</p>}
     {loaded && !item && <p className={styles.empty}>找不到这张稿件。</p>}
-    {item && <ReviewDetail key={item.jobId} item={item} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} disconnected={retryRead} locked={locked || Boolean(newer)} busy={busy} submit={submit}/>}
+    {item && <ReviewDetail key={item.jobId} item={item} upload={upload} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} disconnected={retryRead} locked={locked || Boolean(newer)} busy={busy} reload={() => { setLocked(true); void load(); }} submit={submit}/>}
     {error && <div role="alert" className={styles.warning}>{error} <button type="button" disabled={busy || loading} onClick={()=>void load()}>重新加载</button></div>}
     {newer && <div role="status" className={styles.warning}>
       有新的稿件状态，请刷新后审阅。 <button type="button" disabled={busy || loading} onClick={()=>void load()}>查看最新稿件</button>

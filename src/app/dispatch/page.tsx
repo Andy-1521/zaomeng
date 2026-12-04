@@ -2,6 +2,7 @@
 
 import { workerStageLabel, type WorkerStage } from "@/lib/dispatchWorkerStage";
 import dynamic from "next/dynamic";
+import DispatchArtistPicker from "@/components/DispatchArtistPicker";
 import DispatchAutoClaimSwitch from "@/components/DispatchAutoClaimSwitch";
 import DispatchMarketSubmission from "@/components/DispatchMarketSubmission";
 import DispatchManualRevision from "@/components/DispatchManualRevision";
@@ -9,7 +10,7 @@ import { DispatchPsdPreview } from "@/components/DispatchReviewPsdPreview";
 import modal from "@/components/FormDialog.module.css";
 import dispatchStyle from "./Dispatch.module.css";
 
-import { Suspense, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { Suspense, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -102,6 +103,8 @@ type DeliveryFile = { name: string; status: "uploading" | "ready" | "error"; val
 type DeliveryDraft = Partial<Record<DeliveryKind, DeliveryFile>>;
 
 type DispatchOrder = {
+  assignmentArtist?: {name:string; avatar:string | null; isVip:boolean} | null;
+  canAssign?: boolean; assignmentVersion?: number | null; productionArtistId?: string | null;
   artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; connectionWarning?: string | null; stage?: WorkerStage | null; isRevision?: boolean; awaitingReply?:boolean; round?: number | null };
   revisionInProgress?: boolean;
   managedProduction?: boolean;
@@ -171,14 +174,14 @@ const deliveryTiers = [
 ];
 
 function DesignerBadge({order}: {order:DispatchOrder}) {
-  const profile = order.designerAccount;
-  if (!profile && !order.designerName) return order.status === "cancelled" ? "未接单" : "等待画师接单";
-  return <span data-vip={!!profile?.isVip} className={accountStyles.account+" inline-flex max-w-full items-center gap-2 rounded-full border border-white/10 bg-white/[.06] py-0.5 pl-0.5 pr-2 align-middle"}>
+  const profile = order.assignmentArtist ?? order.designerAccount;
+  const badge = !profile && !order.designerName ? (order.canAssign ? "待指派" : order.status === "cancelled" ? "未接单" : "等待画师接单") : <span data-vip={!!profile?.isVip} className={accountStyles.account+" inline-flex max-w-full items-center gap-2 rounded-full border border-white/10 bg-white/[.06] py-0.5 pl-0.5 pr-2 align-middle"}>
     <span className="relative size-5 shrink-0"><img alt="" src={profile?.avatar || "/images/avatar.png"}
       className="size-full rounded-full object-cover" onError={e=>{if(e.currentTarget.getAttribute("src")!=="/images/avatar.png") e.currentTarget.src="/images/avatar.png";}}/>
       <VipAvatarBadge isVip={profile?.isVip}/></span>
     <span className="truncate text-xs text-white/85">{profile?.name || getDispatchDesignerName(order.designerName)}</span>
   </span>;
+  return order.canAssign ? <DispatchArtistPicker order={order}>{badge}</DispatchArtistPicker> : badge;
 }
 
 function DeliveryTimeBadge({ hours }: { hours: number }) {
@@ -186,11 +189,12 @@ function DeliveryTimeBadge({ hours }: { hours: number }) {
   return <span className={`inline-flex items-center whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-semibold ${tier.color}`} title={`${hours} 小时内交付`}>{tier.name} · {hours} 小时</span>;
 }
 
-function HallReviewButton({job, open}: {job: NonNullable<DispatchOrder["artworkReview"]>; open: (id: string) => void}) {
+function HallReviewButton({job, open, records = false}: {records?: boolean; job: NonNullable<DispatchOrder["artworkReview"]>; open: (id: string) => void}) {
   const labels = { approved: "查看审稿记录", review: "待审核", failed: job.awaitingReply ? "等待审核员回复" : job.isRevision ? "返修异常" : "处理制作异常", queued: job.isRevision ? "等待返修" : "等待制作", processing: job.isRevision ? "正在返修" : "查看制作进度" };
   return <button type="button" aria-haspopup="dialog" onClick={() => open(job.id)}
-    className="rounded-full border border-amber-300/25 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-400/20">
-    {job.round != null && job.round > 0 && job.status !== "approved" && job.status !== "review" ? `第 ${job.round} 次修改 · ` : ""}{job.connectionWarning || (job.stage && workerStageLabel[job.stage]) || labels[job.status]}
+    className="zaomeng-ghost-button rounded-full px-3 py-1.5 text-xs">
+    {records ? "内部审稿与画师对接" : <>
+    {job.round != null && job.round > 0 && job.status !== "approved" && job.status !== "review" ? `第 ${job.round} 次修改 · ` : ""}{job.connectionWarning || (job.stage && workerStageLabel[job.stage]) || labels[job.status]}</>}
   </button>;
 }
 
@@ -221,36 +225,55 @@ function ImagePreview({ image, close }: { image: { url: string; title: string };
   </dialog>;
 }
 
-function ArtworkReviewDialog({ jobId, close }: { jobId: string; close: () => void }) {
+function DispatchDialog({ id, titleId, className, children, close }: {
+  id?: string; titleId: string; className: string; children: ReactNode; close: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
+    const element = dialog.current!;
     const trigger = document.activeElement;
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     element.showModal();
     return () => {
-      document.body.style.overflow = overflow;
       element.close();
       if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
     };
   }, []);
-  return <dialog ref={dialog} aria-labelledby="artwork-review-title" onCancel={event => { event.preventDefault(); close(); }}
+  return <dialog id={id} ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); close(); }}
     onClick={event => {
       if (event.target !== event.currentTarget) return;
       const bounds = event.currentTarget.getBoundingClientRect();
       if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();
     }}
-    className={`${modal.panel} fixed inset-0 m-auto w-[min(940px,calc(100%-1.5rem))] max-w-none p-0 [--line:#323745] [--surface:#181d28] backdrop:bg-black/70 backdrop:backdrop-blur-sm`}>
+    className={className + " fixed inset-0 m-auto text-white backdrop:bg-black/75 backdrop:backdrop-blur-sm"}>
+    {children}
+  </dialog>;
+}
+
+function cycleDialogFocus(event: ReactKeyboardEvent<HTMLElement>) {
+  if (event.key !== "Tab" || event.defaultPrevented || !(event.target instanceof HTMLElement)) return;
+  const dialog = event.target.closest("dialog[open]");
+  if (!dialog) return;
+  const controls = Array.from(dialog.querySelectorAll<HTMLElement>("button, a[href], input, select, textarea, summary, [tabindex]"))
+    .filter(element => element.tabIndex >= 0 && !element.matches(":disabled") && element.checkVisibility() &&
+      element.closest("dialog") === dialog);
+  const first = controls[0], last = controls.at(-1);
+  if (first && last && ((event.shiftKey && event.target === first) || (!event.shiftKey && event.target === last))) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}
+
+function ArtworkReviewDialog({ jobId, close, upload }: { jobId: string; close: () => void; upload: (file: File, folder: string) => Promise<DispatchAttachment> }) {
+  return <DispatchDialog titleId="artwork-review-title" close={close}
+    className={modal.panel + " w-[min(940px,calc(100%-1.5rem))] max-w-none p-0 [--line:#323745] [--surface:#181d28]"}>
     <div className="flex max-h-[inherit] min-h-0 flex-col">
       <header className={`${modal.header} border-b border-white/10`}>
         <h2 id="artwork-review-title">彩绘审稿</h2>
         <button type="button" aria-label="关闭审稿" onClick={close} className={modal.close}>×</button>
       </header>
-      <div className={`${modal.body} px-4 py-4 sm:px-6`}><ArtworkReviews jobId={jobId} /></div>
+      <div className={`${modal.body} px-4 py-4 sm:px-6`}><ArtworkReviews jobId={jobId} upload={upload} /></div>
     </div>
-  </dialog>;
+  </DispatchDialog>;
 }
 
 function DispatchStatusBadge({ status, afterSale = false, revisionAwaitingReview }: { status: string; afterSale?: boolean; revisionAwaitingReview?: boolean }) {
@@ -265,13 +288,13 @@ function DispatchPageContent() {
   const searchParams = useSearchParams();
   const { user, isLoading, refreshUser } = useUser();
   const [mobileAlertHost,setMobileAlertHost] = useState<HTMLDivElement | null>(null);
-  const [publishOpen, setPublishOpen] = useState(false);
+  const publishOpen = (!user?.isDesigner || !!user.isAdmin) && (searchParams.get("compose") === "1" || !!searchParams.get("image"));
   const [orders, setOrders] = useState<DispatchOrder[]>([]);
   const view = getDispatchView(searchParams.get("view"));
   const isAdmin = Number(user?.isAdmin) === 1;
   const isReviewer = Number(user?.isReviewer) === 1;
   const reviewStaff = isAdmin || isReviewer;
-  const reviewJob = view === "hall" && reviewStaff && searchParams.get("panel") === "reviews" ? searchParams.get("job") : null;
+  const reviewJob = reviewStaff && searchParams.get("panel") === "reviews" ? searchParams.get("job") : null;
   const hallStatus = getHallStatus(reviewStaff, searchParams.get("status"));
   const group = parseDispatchGroup(searchParams.get("group"));
   const page = Math.max(1, Number(searchParams.get("page")) || 1);
@@ -289,10 +312,13 @@ function DispatchPageContent() {
   const [materialTemplate, setMaterialTemplate] = useState<MaterialTemplate | null>(null);
   const [hollowAttachments, setHollowAttachments] = useState<DispatchAttachment[]>([]);
   const [noteAttachments, setNoteAttachments] = useState<DispatchAttachment[]>([]);
-  const [revisionFor, setRevisionFor] = useState<string | null>(null);
+  const linkedOrder = searchParams.get("order");
+  const linkedChat = searchParams.get("chat") === "1";
+  const revisionFor = linkedChat ? linkedOrder : null;
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
-  const [deliveryOrderId, setDeliveryOrderId] = useState<string | null>(null);
+  const showDeliveryHistory = searchParams.get("files") === "1";
+  const selectedOrderId = !linkedChat || searchParams.get("detail") === "1" ? linkedOrder : null;
+  const deliveryOrderId = searchParams.get("delivery");
   const [comparisonSelection, setComparisonSelection] = useState<{orderId: string; version: number} | null>(null);
   const [imagePreview, setImagePreview] = useState<{ url: string; title: string } | null>(null);
   const [sourceSelection, setSourceSelection] = useState<{ orderId: string; url: string } | null>(null);
@@ -323,13 +349,8 @@ function DispatchPageContent() {
   const [mainImages, setMainImages] = useState<DispatchAttachment[]>([]);
   const uploadInFlight = useRef(false);
   const selectedOrder = orders.find((order) => order.id === selectedOrderId) || null;
-  const linkedOrder = searchParams.get("order");
-  const linkedChat = searchParams.get("chat") === "1";
-  useEffect(() => {
-    setSelectedOrderId(linkedChat ? null : linkedOrder);
-    setRevisionFor(linkedChat ? linkedOrder : null);
-  }, [linkedOrder, linkedChat]);
-  const deliveryOrder = orders.find((order) => order.id === deliveryOrderId) || null;
+  const deliveryOrder = orders.find(order => view === "accepted" && order.id === deliveryOrderId && order.status === "in_progress" &&
+    !order.managedProduction && (order.designerUserId ? order.designerUserId === user?.id : order.designerName === user?.username)) || null;
   const revisionOrder = orders.find(order => order.id === revisionFor && (reviewStaff || order.userId === user?.id) &&
     (order.status === "delivered" || order.status === "completed"));
   const reviewDelivery = selectedOrder?.status === "delivered" || selectedOrder?.status === "completed";
@@ -359,7 +380,7 @@ function DispatchPageContent() {
 
   const deliveryFilesButton = (order: DispatchOrder) => {
     if (!user || !(order.hasSourceFile || order.comparisonImageUrl) || !dispatchDeliveryAccess(order, user)) return null;
-    return <button type="button" onClick={() => setSelectedOrderId(order.id)}
+    return <button type="button" onClick={() => openOverlay("order", { order: order.id, files: "1" })}
       className="zaomeng-ghost-button shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold">查看交付文件</button>;
   };
 
@@ -408,6 +429,7 @@ function DispatchPageContent() {
     }
   };
 
+  const loadedScope = useRef("");
   const [listRevision, setListRevision] = useState(0);
   const refreshOrders = () => setListRevision(revision => revision + 1);
   const isDesigner = Number(user?.isDesigner) === 1;
@@ -424,6 +446,7 @@ function DispatchPageContent() {
       return;
     }
     const controller = new AbortController();
+    const listScope = [countsScope, group, hallStatus, page].join("/");
     let fetching = false;
     async function fetchOrders(quiet = false) {
       if (fetching) return;
@@ -434,7 +457,7 @@ function DispatchPageContent() {
       }
       const requestStartedAt = Date.now();
       try {
-        const activeOrder = revisionFor || linkedOrder;
+        const activeOrder = linkedOrder || deliveryOrderId;
         const orderQuery = activeOrder ? "&order=" + encodeURIComponent(activeOrder) : "";
         const filterQuery = view === "hall" ? `&status=${hallStatus}&page=${page}` : `&group=${group}&page=${page}`;
         const response = await fetch(`/api/dispatch/orders?view=${view}${filterQuery}${orderQuery}`, { credentials: "include", signal: controller.signal });
@@ -443,6 +466,8 @@ function DispatchPageContent() {
         if (!response.ok || !result.success) throw new Error(result.message || "加载派单失败");
         const responseReceivedAt = Date.now();
         serverClockOffsetRef.current = estimateServerClockOffset(result.serverTime || "", requestStartedAt, responseReceivedAt);
+        loadedScope.current = listScope;
+        setLoadingOrders(false);
         setClockNow(responseReceivedAt + serverClockOffsetRef.current);
         setOrdersError(null);
         setHasMore(result.hasMore === true);
@@ -450,7 +475,7 @@ function DispatchPageContent() {
         setCountsResult({ scope: countsScope, counts: result.counts });
         setOrders(Array.isArray(result.data) ? result.data : []);
       } catch (error) {
-        if (controller.signal.aborted || quiet) return;
+        if (controller.signal.aborted || (quiet && loadedScope.current === listScope)) return;
         setOrdersError(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单列表加载失败，请稍后重试"));
         showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单列表加载失败，请稍后重试"), "error");
       } finally {
@@ -458,7 +483,7 @@ function DispatchPageContent() {
         if (!controller.signal.aborted && !quiet) setLoadingOrders(false);
       }
     }
-    void fetchOrders();
+    void fetchOrders(loadedScope.current === listScope);
     const refreshVisibleOrders = () => {
       if (document.visibilityState === "visible") void fetchOrders(true);
     };
@@ -473,47 +498,26 @@ function DispatchPageContent() {
       window.removeEventListener("dispatchDeliveriesChanged", refreshVisibleOrders);
       document.removeEventListener("visibilitychange", refreshVisibleOrders);
     };
-  }, [isLoading, router, user?.id, isAdmin, isDesigner, isReviewer, view, linkedOrder, revisionFor, listRevision, group, hallStatus, page, unreadOrderIds, countsScope]);
+  }, [isLoading, router, user?.id, isAdmin, isDesigner, isReviewer, view, linkedOrder, deliveryOrderId, listRevision, group, hallStatus, page, unreadOrderIds, countsScope]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(Date.now() + serverClockOffsetRef.current), 30_000);
     return () => window.clearInterval(timer);
   }, []);
 
+  const overlayVisible = !!(selectedOrder || revisionOrder || deliveryOrder || publishOpen || reviewJob);
   useEffect(() => {
-    if (!selectedOrderId || revisionFor || imagePreview || reviewJob) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !document.querySelector("dialog[open]")) setSelectedOrderId(null);
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [selectedOrderId, revisionFor, imagePreview, reviewJob]);
+    if (!overlayVisible) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = previous; };
+  }, [overlayVisible]);
 
+  const initialImage = searchParams.get("image");
+  const initialImageName = searchParams.get("name");
   useEffect(() => {
-    if (!deliveryOrderId || busyOrderId === deliveryOrderId) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setDeliveryOrderId(null);
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [busyOrderId, deliveryOrderId]);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const imageUrl = params.get("image");
-    if (!imageUrl) return;
-    setMainImages([{ url: imageUrl, name: params.get("name") || "图库素材", size: 0 }]);
-    setPublishOpen(true);
-  }, []);
-
-  useEffect(() => {
-    if (!publishOpen || imagePreview) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !submitting && !uploading) setPublishOpen(false);
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [publishOpen, submitting, uploading, imagePreview]);
+    if (initialImage) setMainImages([{ url: initialImage, name: initialImageName || "图库素材", size: 0 }]);
+  }, [initialImage, initialImageName]);
 
   const uploadImage = async (file: File, folder: string) => {
     const body = new FormData();
@@ -591,7 +595,7 @@ function DispatchPageContent() {
       setNoteAttachments([]);
       refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
-      setPublishOpen(false);
+      closePublish();
       showToast("需求已提交", "success");
     } catch (error) {
       showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单提交失败，请稍后重试"), "error");
@@ -619,8 +623,11 @@ function DispatchPageContent() {
       url.searchParams.set("order", orderId);
       if (view === "mine") url.searchParams.set("group", "completed");
       url.searchParams.delete("page");
-      window.history.replaceState(null, "", url);
-      setSelectedOrderId(orderId);
+      if (window.location.pathname === "/dispatch" && new URLSearchParams(window.location.search).get("order") === orderId) {
+        window.history.replaceState({ dispatchOverlay: window.history.state?.dispatchOverlay }, "", url);
+      } else {
+        window.history.pushState({ dispatchOverlay: "order" }, "", url);
+      }
     } catch (error) {
       showToast(error instanceof Error ? error.message : "确认失败，请稍后重试", "error");
     } finally {
@@ -628,23 +635,47 @@ function DispatchPageContent() {
     }
   };
 
-  function closeTicket() {
-    setRevisionFor(null);
-    if (linkedChat) {
-      const url = new URL(window.location.href);
-      url.searchParams.delete("chat");
-      url.searchParams.delete("message");
-      url.searchParams.delete("order");
-      window.history.replaceState(null, "", url.pathname + url.search);
-    }
+  function openOverlay(kind: string, values: Record<string, string>) {
+    const url = new URL(window.location.href);
+    for (const [name, value] of Object.entries(values)) url.searchParams.set(name, value);
+    if (url.href !== window.location.href) window.history.pushState({ dispatchOverlay: kind }, "", url);
   }
 
-  function chatAction(order: DispatchOrder, inCard = false) {
+  function closeOverlay(kind: string, keys: string[]) {
+    // An in-app entry can go back to the exact source, including its page and filter.
+    // A shared or bookmarked URL has no matching list entry in this tab.
+    if (window.history.state?.dispatchOverlay === kind) {
+      window.history.back();
+      return;
+    }
+    const url = new URL(window.location.href);
+    for (const key of keys) url.searchParams.delete(key);
+    window.history.replaceState(null, "", url);
+  }
+
+  const openOrder = (id: string) => openOverlay("order", { order: id });
+  const closeOrderDetail = () => closeOverlay("order", ["order", "files"]);
+  const closeTicket = () => closeOverlay("ticket", selectedOrderId ? ["chat", "message", "detail"] : ["order", "chat", "message"]);
+  const closePublish = () => closeOverlay("publish", ["compose", "image", "name"]);
+  const closeDelivery = () => closeOverlay("delivery", ["delivery"]);
+
+  const ticketTrigger = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (revisionFor || !ticketTrigger.current) return;
+    const trigger = ticketTrigger.current;
+    ticketTrigger.current = null;
+    if (trigger.isConnected) trigger.focus({ preventScroll: true });
+  }, [revisionFor]);
+
+  function chatAction(order: DispatchOrder, inCard = false, label?: string) {
     if (order.userId !== user?.id && !reviewStaff) return null;
     const unread = unreadByOrder[order.id] || 0;
-    return <button type="button" onClick={() => setRevisionFor(order.id)}
+    return <button type="button" onClick={event => {
+      ticketTrigger.current = event.currentTarget;
+      openOverlay("ticket", selectedOrderId === order.id ? { order: order.id, chat: "1", detail: "1" } : { order: order.id, chat: "1" });
+    }}
       className={`zaomeng-ghost-button ${inCard ? getDispatchCardDeliveryActionClassName() : "rounded-full px-3 py-2 text-xs"}`}>
-      {unread ? <span className="inline-flex items-center gap-1.5">售后新消息<UnreadBadge count={unread} /></span> : order.hasAfterSale ? "售后工单" : reviewStaff && order.userId !== user?.id ? "订单工单" : "申请售后工单"}
+      {unread ? <span className="inline-flex items-center gap-1.5">售后新消息<UnreadBadge count={unread} /></span> : label ?? (order.hasAfterSale ? "售后工单" : reviewStaff && order.userId !== user?.id ? "订单工单" : "申请售后工单")}
     </button>;
   }
 
@@ -663,7 +694,6 @@ function DispatchPageContent() {
       if (!response.ok || !result.success) throw new Error(result.message || "接单失败");
       refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
-      setDeliveryOrderId(null);
       showToast("已成功接单", "success");
     } catch (error) {
       showToast(error instanceof Error ? error.message : "接单失败，请稍后重试", "error");
@@ -749,7 +779,7 @@ function DispatchPageContent() {
       });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
       if (!response.ok || !result.success) throw new Error(result.message || "提交交付失败");
-      setDeliveryOrderId(null);
+      if (new URLSearchParams(window.location.search).get("delivery") === order.id) closeDelivery();
       deliveryClientIds.current.delete(order.id);
       setDeliveryDrafts(current => {
         const next = { ...current };
@@ -794,7 +824,7 @@ function DispatchPageContent() {
       </div>
       {deliveryErrors[order.id] && <p role="alert" className="mt-3 text-xs text-rose-200">{deliveryErrors[order.id]}</p>}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
-        {showCancel && <button type="button" disabled={busy} onClick={() => setDeliveryOrderId(null)} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">取消</button>}
+        {showCancel && <button type="button" disabled={busy} onClick={() => closeDelivery()} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">取消</button>}
         <button type="button" disabled={busy || !ready} onClick={() => void submitHallDelivery(order)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40">{sendingDelivery && busyOrderId === order.id ? "提交中…" : order.status === "delivered" ? "提交修改稿" : "提交交付"}</button>
       </div>
     </>;
@@ -815,16 +845,17 @@ function DispatchPageContent() {
   const personalOrders = listedOrders.filter(order => group === "all" || getDispatchGroup(order.status, order.hasOpenTickets ?? !!order.hasAfterSale, order.revisionAwaitingReview) === group)
     .sort((left, right) => Number(!!unreadByOrder[right.id]) - Number(!!unreadByOrder[left.id]));
   const setReviewJob = (jobId: string | null) => {
-    const url = new URL(window.location.href);
-    if (jobId) {
-      url.searchParams.set("panel", "reviews");
-      url.searchParams.set("job", jobId);
-    } else {
-      url.searchParams.delete("panel");
-      url.searchParams.delete("job");
-    }
-    window.history.replaceState(null, "", url);
+    if (jobId) openOverlay("review", { panel: "reviews", job: jobId });
+    else closeOverlay("review", ["panel", "job"]);
   };
+  function hallAction(order: DispatchOrder) {
+    const job = order.artworkReview;
+    if (job && (job.status === "review" || job.status === "failed")) return <HallReviewButton job={job} open={setReviewJob}/>;
+    if (unreadByOrder[order.id] || order.hasOpenTickets || (order.hasOpenTickets == null && order.hasAfterSale && !order.revisionAwaitingReview))
+      return chatAction(order, false, "处理工单");
+    if (job && job.status !== "approved") return <HallReviewButton job={job} open={setReviewJob}/>;
+    return deliveryFilesButton(order);
+  }
   const changeView = (nextView: DispatchView) => {
     const params = new URLSearchParams(window.location.search);
     params.set("view", nextView);
@@ -837,8 +868,6 @@ function DispatchPageContent() {
     params.delete("order");
     params.delete("chat");
     params.delete("message");
-    setSelectedOrderId(null);
-    setRevisionFor(null);
     setLoadingOrders(true);
     window.history.replaceState(null, "", `/dispatch?${params.toString()}`);
   };
@@ -850,12 +879,12 @@ function DispatchPageContent() {
   return (
     <>
       <Navbar mobileAlertHost={mobileAlertHost} />
-      <main className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-9">
+      <main onKeyDown={cycleDialogFocus} className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-9">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="mt-1 text-2xl font-semibold text-white">{user.isDesigner && !user.isAdmin ? "接单大厅" : "手机壳彩绘派单"}</h1>
           </div>
-          {(!user.isDesigner || user.isAdmin) ? <button type="button" onClick={() => setPublishOpen(true)} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold">
+          {(!user.isDesigner || user.isAdmin) ? <button type="button" onClick={() => openOverlay("publish", { compose: "1" })} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold">
             <Icon name="plus" /> 发布需求
           </button> : null}
         </div>
@@ -894,8 +923,8 @@ function DispatchPageContent() {
               tabIndex={0}
               aria-expanded={selectedOrderId === order.id}
               aria-controls={`dispatch-order-details-${order.id}`}
-              onClick={(event) => { if ((event.target as HTMLElement).closest("a,button,input,textarea,select,label")) return; setSelectedOrderId(order.id); }}
-              onKeyDown={(event) => { if ((event.key === "Enter" || event.key === " ") && !(event.target as HTMLElement).closest("a,button,input,textarea,select,label")) { event.preventDefault(); setSelectedOrderId(order.id); } }}
+              onClick={(event) => { if ((event.target as HTMLElement).closest("a,button,input,textarea,select,label")) return; openOrder(order.id); }}
+              onKeyDown={(event) => { if ((event.key === "Enter" || event.key === " ") && !(event.target as HTMLElement).closest("a,button,input,textarea,select,label")) { event.preventDefault(); openOrder(order.id); } }}
               className="zaomeng-glass-panel relative cursor-pointer overflow-hidden rounded-2xl p-2.5 outline-none transition hover:border-cyan-200/20 hover:bg-white/[0.055] focus-visible:ring-2 focus-visible:ring-cyan-200/35 sm:p-3"
             >
               <div className={getDispatchCardContentClassName()}>
@@ -911,19 +940,19 @@ function DispatchPageContent() {
                   {view !== "accepted" && order.designerName ? <p className="mt-0.5 text-[11px] text-white/68">接单设计师：<DesignerBadge order={order}/></p> : order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : null}
                 </div>
               </div>
-              {view === "accepted" && order.manualRevision && <button type="button" onClick={() => setSelectedOrderId(order.id)} className={`zaomeng-ghost-button ${getDispatchCardDeliveryActionClassName()}`}>{order.manualRevision === "review" ? "稿件待审" : "查看制作任务"}</button>}
+              {view === "accepted" && order.manualRevision && <button type="button" onClick={() => openOrder(order.id)} className={`zaomeng-ghost-button ${getDispatchCardDeliveryActionClassName()}`}>{order.manualRevision === "review" ? "稿件待审" : "查看制作任务"}</button>}
               {view === "accepted" && !order.manualRevision && (order.status === "completed" || order.status === "delivered") && chatAction(order, true)}
-              {view === "accepted" && !order.managedProduction && order.status === "in_progress" && (order.designerUserId ? order.designerUserId === user.id : order.designerName === user.username) ? <button type="button" title="提交交付" aria-label={`提交交付 ${order.orderNumber}`} onClick={(event) => { event.stopPropagation(); setDeliveryOrderId(order.id); }} className={`zaomeng-primary-button ${getDispatchCardDeliveryActionClassName()}`}>交付</button> : null}
+              {view === "accepted" && !order.managedProduction && order.status === "in_progress" && (order.designerUserId ? order.designerUserId === user.id : order.designerName === user.username) ? <button type="button" title="提交交付" aria-label={`提交交付 ${order.orderNumber}`} onClick={(event) => { event.stopPropagation(); openOverlay("delivery", { delivery: order.id }); }} className={`zaomeng-primary-button ${getDispatchCardDeliveryActionClassName()}`}>交付</button> : null}
               {view === "accepted" && (order.hasSourceFile || order.comparisonImageUrl) &&
                 <div className="mt-2">{deliveryFilesButton(order)}</div>}
               {view === "mine" && order.userId === user.id && (order.status === "delivered" || order.status === "completed") ? <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.07] pt-3">
-                {order.comparisonImageUrl ? <button type="button" onClick={(event) => { event.stopPropagation(); setSelectedOrderId(order.id); }} className="group flex min-w-0 items-center gap-2 text-left" aria-label="查看交付效果图和原图对比">
+                {order.comparisonImageUrl ? <button type="button" onClick={(event) => { event.stopPropagation(); openOrder(order.id); }} className="group flex min-w-0 items-center gap-2 text-left" aria-label="查看交付效果图和原图对比">
                   <span className="relative h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black/25"><Image src={order.comparisonImageUrl} alt={`${order.title}交付效果图缩略图`} fill unoptimized sizes="64px" className="object-cover transition group-hover:scale-105" /></span>
                   <span className="text-xs text-white/55">{order.revisionAwaitingReview ? "查看修改稿" : "查看交付效果"}</span>
                 </button> : <span className="text-xs text-white/42">PSD 源文件已交付</span>}
                 <div className="ml-auto flex shrink-0 items-center gap-2">
                   {chatAction(order)}
-                  {order.status === "completed" && <button type="button" className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold" onClick={() => setSelectedOrderId(order.id)}>下载文件</button>}
+                  {order.status === "completed" && <button type="button" className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold" onClick={() => openOrder(order.id)}>下载文件</button>}
                   {order.status === "delivered" && <button type="button" disabled={Boolean(confirmingId) || order.revisionInProgress || order.hasOpenTickets} onClick={() => void confirmDelivery(order)} className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold disabled:opacity-55">{order.revisionInProgress ? "修稿处理中" : order.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
                 </div>
               </div> : null}
@@ -946,8 +975,8 @@ function DispatchPageContent() {
               tabIndex={0}
               aria-expanded={selectedOrderId === order.id}
               aria-controls={`dispatch-order-details-${order.id}`}
-              onClick={(event) => { if ((event.target as HTMLElement).closest("a,button,input,textarea,select,label")) return; setSelectedOrderId(order.id); }}
-              onKeyDown={(event) => { if ((event.key === "Enter" || event.key === " ") && !(event.target as HTMLElement).closest("a,button,input,textarea,select,label")) { event.preventDefault(); setSelectedOrderId(order.id); } }}
+              onClick={(event) => { if ((event.target as HTMLElement).closest("a,button,input,textarea,select,label")) return; openOrder(order.id); }}
+              onKeyDown={(event) => { if ((event.key === "Enter" || event.key === " ") && !(event.target as HTMLElement).closest("a,button,input,textarea,select,label")) { event.preventDefault(); openOrder(order.id); } }}
               className="zaomeng-glass-panel cursor-pointer overflow-hidden rounded-2xl p-2.5 outline-none transition hover:border-cyan-200/20 hover:bg-white/[0.055] focus-visible:ring-2 focus-visible:ring-cyan-200/35 sm:p-3"
             >
               <div className={getDispatchCardContentClassName()}>
@@ -955,11 +984,14 @@ function DispatchPageContent() {
                   <Image src={order.sourceImageUrl} alt={`${order.title}主图`} fill unoptimized sizes="112px" className="object-cover" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-1 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<DeliveryTimeBadge hours={order.deliveryHours} /></div>
-                  <div className="flex min-w-0 flex-col items-start gap-0.5 text-[11px]"><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">{reviewStaff && <span className="mr-2">下单用户 · {order.buyerName || order.userId}</span>}发布于 {formatDate(order.createdAt)}</span></div>
-                  {order.designerName ? <p className="mt-1 text-xs text-white/68">接单设计师：<DesignerBadge order={order}/></p> : order.userId === user.id ? <p className="mt-1 text-xs text-white/48">你发布的需求</p> : null}
+                  <h2 className="break-words text-sm font-semibold leading-snug text-white sm:text-base">{order.title}</h2>
+                  <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-white/65"><span>{order.material === "自定义" ? order.customMaterial : order.material}{order.hollow && " · 镂空"}</span><span className={order.deliveryHours < 24 ? "text-amber-200" : ""}>{order.deliveryHours} 小时</span></p>
+                  <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-white/55">{reviewStaff && <span>买家 {order.buyerName || order.userId}</span>}<time>{formatDate(order.createdAt)}</time></p>
+                  {(order.designerName || order.canAssign) && <div className="mt-1 flex items-center gap-1.5 text-xs text-white/60"><span>画师</span><DesignerBadge order={order}/></div>}
                 </div>
-                <div className={dispatchStyle.hallActions}><DispatchStatusBadge status={order.status} afterSale={order.hasOpenTickets ?? order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />{reviewStaff && deliveryFilesButton(order)}{reviewStaff && order.artworkReview && <HallReviewButton job={order.artworkReview} open={setReviewJob} />}{reviewStaff && (order.status === "delivered" || order.status === "completed") && chatAction(order)}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}
+                <div className={dispatchStyle.hallActions}><DispatchStatusBadge status={order.status} afterSale={order.hasOpenTickets ?? order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />
+                  {reviewStaff && order.status !== "pending_assignment" && hallAction(order)}
+                  {order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}
                   {(isAdmin || isDesigner) && order.status === "pending_assignment" && order.userId !== user.id ? <button type="button" disabled={claimingOrderId === order.id} onClick={(event) => { event.stopPropagation(); void claimHallOrder(order); }} className={`zaomeng-primary-button disabled:cursor-not-allowed disabled:opacity-50 ${getDispatchCardHallClaimActionClassName()}`}>{claimingOrderId === order.id ? "接单中…" : "我要接单"}</button> : null}
                 </div>
               </div>
@@ -971,21 +1003,29 @@ function DispatchPageContent() {
             <span>第 {page} 页</span><button disabled={!hasMore} className="disabled:opacity-30" onClick={() => changeGroup(view === "hall" ? hallStatus : group, page + 1)}>下一页</button>
           </nav>}
 
-        {reviewJob && <ArtworkReviewDialog key={reviewJob} jobId={reviewJob} close={() => setReviewJob(null)} />}
-
-        {!reviewJob && selectedOrder && !revisionFor ? <div className="fixed inset-0 z-[160] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedOrderId(null); }}>
-          <section id={`dispatch-order-details-${selectedOrder.id}`} role="dialog" aria-modal="true" aria-labelledby="dispatch-order-detail-title" className="zaomeng-glass-panel max-h-[min(92vh,820px)] w-full max-w-4xl overflow-y-auto rounded-2xl p-4 sm:p-6">
+        {selectedOrder && <DispatchDialog id={`dispatch-order-details-${selectedOrder.id}`} titleId="dispatch-order-detail-title" close={closeOrderDetail}
+          className="zaomeng-glass-panel max-h-[min(92dvh,820px)] w-[calc(100%-1.5rem)] max-w-4xl overflow-y-auto overscroll-contain rounded-2xl p-4 sm:p-6">
             <header className="mb-4 flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2"><DispatchStatusBadge status={selectedOrder.status} revisionAwaitingReview={selectedOrder.revisionAwaitingReview} afterSale={selectedOrder.hasOpenTickets ?? !!(selectedOrder.hasAfterSale || unreadByOrder[selectedOrder.id])} />{reviewStaff && view === "hall" && selectedOrder.artworkReview && <HallReviewButton job={selectedOrder.artworkReview} open={setReviewJob} />}</div>
+                <div className="flex flex-wrap items-center gap-2"><DispatchStatusBadge status={selectedOrder.status} revisionAwaitingReview={selectedOrder.revisionAwaitingReview} afterSale={selectedOrder.hasOpenTickets ?? !!(selectedOrder.hasAfterSale || unreadByOrder[selectedOrder.id])} /></div>
                 <h2 id="dispatch-order-detail-title" className="mt-2 truncate text-lg font-semibold text-white sm:text-xl">{selectedOrder.title}</h2>
                 <div className="mt-1 text-xs text-white/55">{selectedOrder.confirmedAt ? `收货于 ${formatDate(selectedOrder.confirmedAt)}` : selectedOrder.deliveredAt ? `交付于 ${formatDate(selectedOrder.deliveredAt)}` : `发布于 ${formatDate(selectedOrder.createdAt)}`}</div>
               </div>
-              <button type="button" aria-label="关闭订单详情" onClick={() => setSelectedOrderId(null)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 transition hover:bg-white/[0.1] hover:text-white">×</button>
+              <button type="button" aria-label="关闭订单详情" onClick={closeOrderDetail} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 transition hover:bg-white/[0.1] hover:text-white">×</button>
             </header>
 
-            {fileAccess && !!selectedOrder.deliveryVersions?.length && <section aria-label="交付版本记录" className="mb-3 rounded-xl border border-white/10 px-3 py-2.5">
-              <h3 className="mb-1 text-sm font-semibold">交付记录 <span className="ml-1 text-xs font-normal text-white/55">共 {selectedOrder.deliveryVersions.length} 版</span></h3>
+            <nav aria-label="本单操作与记录" className={dispatchStyle.recordNav}>
+              {fileAccess && !!selectedOrder.deliveryVersions?.length && <button type="button" aria-expanded={showDeliveryHistory}
+                onClick={() => {
+                  const url = new URL(window.location.href);
+                  if (showDeliveryHistory) url.searchParams.delete("files");
+                  else url.searchParams.set("files", "1");
+                  window.history.replaceState({ dispatchOverlay: window.history.state?.dispatchOverlay }, "", url);
+                }}>交付记录 <span>{selectedOrder.deliveryVersions.length} 版</span></button>}
+              {reviewDelivery && chatAction(selectedOrder, false, selectedOrder.hasAfterSale ? "买家工单" : undefined)}
+              {reviewStaff && view === "hall" && selectedOrder.artworkReview && <HallReviewButton records job={selectedOrder.artworkReview} open={setReviewJob}/>}
+            </nav>
+            {showDeliveryHistory && fileAccess && !!selectedOrder.deliveryVersions?.length && <section aria-label="交付版本记录" className="mb-3 rounded-xl border border-white/10 px-3 py-2">
               <ol className="max-h-64 divide-y divide-white/10 overflow-y-auto">{[...selectedOrder.deliveryVersions].reverse().map(row => {
                 const title = row.version === 0 ? "首次交付" : "第 " + row.version + " 次返稿";
                 const base = "/api/dispatch/orders/" + encodeURIComponent(selectedOrder.id);
@@ -1069,7 +1109,6 @@ function DispatchPageContent() {
                     (selectedOrderIsClaimedByMe && selectedOrder.status === "delivered" ? "等待买家确认收货" : "已交付效果图")}
                 </p>
                 <div className="ml-auto flex gap-2">
-                  {chatAction(selectedOrder)}
                   {selectedOrderIsMine && selectedOrder.status === "delivered" &&
                     <button type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => void confirmDelivery(selectedOrder)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
                 </div>
@@ -1079,10 +1118,9 @@ function DispatchPageContent() {
             )}
 
             {(isAdmin || isDesigner) && view === "hall" && selectedOrder.status === "pending_assignment" && !selectedOrderIsMine ? <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4"><div><p className="text-sm font-medium text-white/82">自由接单</p><p className="mt-1 text-xs text-white/42">接单后即可开始制作，用户会看到你的画师用户名。</p></div><button type="button" disabled={claimingOrderId === selectedOrder.id} onClick={() => void claimHallOrder(selectedOrder)} className="zaomeng-primary-button shrink-0 rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50">{claimingOrderId === selectedOrder.id ? "接单中…" : "我要接单"}</button></div> : null}
-          </section>
-        </div> : null}
+          </DispatchDialog>}
 
-        {!reviewJob && revisionOrder && <DispatchAfterSaleDialog key={revisionOrder.id} order={revisionOrder}
+        {revisionOrder && <DispatchAfterSaleDialog onReview={setReviewJob} key={revisionOrder.id} order={revisionOrder}
           messageId={linkedChat && linkedOrder === revisionOrder.id ? searchParams.get("message") : null}
           onMessagesRendered={markRendered} close={closeTicket} upload={uploadImage}
           onSent={() => {
@@ -1090,21 +1128,21 @@ function DispatchPageContent() {
             window.dispatchEvent(new Event("dispatchOrdersChanged"));
           }} />}
 
-        {deliveryOrder ? <div className="fixed inset-0 z-[175] flex items-center justify-center bg-black/75 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget && busyOrderId !== deliveryOrder.id) setDeliveryOrderId(null); }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="dispatch-delivery-title" className="zaomeng-glass-panel w-full max-w-lg rounded-2xl p-4 sm:p-5">
-            <div className="flex items-start justify-between gap-4"><div className="min-w-0"><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">{deliveryOrder.status === "delivered" ? "提交修改稿" : "提交交付"} · {deliveryOrder.title}</h2></div><button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => setDeliveryOrderId(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button></div>
+        {deliveryOrder && <DispatchDialog titleId="dispatch-delivery-title" close={() => { if (busyOrderId !== deliveryOrder.id) closeDelivery(); }}
+          className="zaomeng-glass-panel max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto rounded-2xl p-4 sm:p-5">
+            <div className="flex items-start justify-between gap-4"><div className="min-w-0"><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">{deliveryOrder.status === "delivered" ? "提交修改稿" : "提交交付"} · {deliveryOrder.title}</h2></div><button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => closeDelivery()} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button></div>
             {deliveryControls(deliveryOrder, true)}
-          </section>
-        </div> : null}
+          </DispatchDialog>}
 
+        {reviewJob && (!linkedOrder || !loadingOrders) && <ArtworkReviewDialog key={reviewJob} jobId={reviewJob} upload={uploadImage} close={() => setReviewJob(null)} />}
         {imagePreview && <ImagePreview image={imagePreview} close={() => setImagePreview(null)} />}
 
-        {publishOpen ? <div className="fixed inset-0 z-[170] flex items-center justify-center bg-black/72 px-3 py-4 backdrop-blur-sm sm:px-5" onMouseDown={(event) => { if (event.target === event.currentTarget && !submitting && !uploading) setPublishOpen(false); }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="dispatch-publish-title" aria-label="发布手机壳彩绘需求" className={modal.panel + " flex w-full max-w-2xl flex-col"}>
+        {publishOpen && <DispatchDialog titleId="dispatch-publish-title" close={() => { if (!submitting && !uploading) closePublish(); }}
+          className={modal.panel + " flex w-[calc(100%-1.5rem)] max-w-2xl flex-col"}>
             <header className={modal.header + " border-b border-white/10"}>
               <span className={modal.icon} aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m14 5 5 5M4 20l4.5-1 12-12a2.1 2.1 0 0 0-4.5-4.5l-12 12z"/></svg></span>
               <h2 id="dispatch-publish-title">发布彩绘需求</h2>
-              <button type="button" aria-label="关闭发布需求窗口" onClick={() => setPublishOpen(false)} disabled={submitting || uploading} className={modal.close + " disabled:opacity-40"}>×</button>
+              <button type="button" aria-label="关闭发布需求窗口" onClick={() => closePublish()} disabled={submitting || uploading} className={modal.close + " disabled:opacity-40"}>×</button>
             </header>
 
             <div className={modal.body + " px-[var(--dialog-inset)] py-4"}>
@@ -1176,12 +1214,11 @@ function DispatchPageContent() {
             </div>
 
             <div className={modal.footer + " justify-end"}>
-              <button type="button" onClick={() => setPublishOpen(false)} disabled={submitting || uploading} className="zaomeng-ghost-button rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</button>
+              <button type="button" onClick={() => closePublish()} disabled={submitting || uploading} className="zaomeng-ghost-button rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</button>
               <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel}
                 pendingLabel={submitting ? "提交中…" : undefined} disabled={uploading} onClick={() => void submitOrder()} />
             </div>
-          </section>
-        </div> : null}
+          </DispatchDialog>}
         <div className="mt-5 text-center"><Link href="/profile" className="text-xs text-white/32 transition hover:text-white/62">返回个人中心</Link></div>
       </main>
     </>

@@ -13,7 +13,7 @@ export type DeliveryVersion = {
 };
 export class DeliveryConflict extends Error {}
 
-function previousDelivery(order: DeliveryOrder): DeliveryVersion {
+export function previousDelivery(order: DeliveryOrder): DeliveryVersion {
   return { version: 0, comparisonImageUrl: order.comparisonImageUrl, sourceFileKey: order.sourceFileKey, deliveredAt: order.deliveredAt,
     designerId: order.designerUserId, designerName: order.designerName, buyerMessages: 0, clientId: null, fingerprint: null };
 }

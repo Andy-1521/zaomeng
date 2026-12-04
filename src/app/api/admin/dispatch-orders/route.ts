@@ -3,13 +3,15 @@ import { getCookieUserId } from "@/lib/serverAuth";
 import { readDevPreviewUserById, readDevPreviewUsers } from "@/lib/devPreviewUser";
 import { isLocalDispatchPreviewRequest, listPreviewDispatchOrders, previewDeliverySummaries, previewWallet } from "@/lib/localPreviewDispatchOrders";
 import { z } from "zod";
+import { getDispatchCounts, getDispatchGroup } from "@/lib/dispatchOrderGroup";
+import { hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
-import { assignDispatchArtist } from "@/storage/database/dispatchAssignment";
+import { assignDispatchArtist, assignmentStates } from "@/storage/database/dispatchAssignment";
 import type { RowDataPacket } from "mysql2/promise";
 import { getMysqlPool } from "@/storage/database/client";
 import { getOrdersWithAfterSale } from "@/lib/dispatchAfterSale";
-import { dispatchOrderManager, type DispatchStatus } from "@/storage/database/dispatchOrderManager";
+import { dispatchOrderManager } from "@/storage/database/dispatchOrderManager";
 import { userManager } from "@/storage/database";
 
 
@@ -31,8 +33,8 @@ async function isAdmin(request: NextRequest) {
 
 const pageSize = 25;
 
-function validStatus(value: string): value is DispatchStatus | "all" {
-  return ["all", "pending_assignment", "in_progress", "delivered", "completed", "cancelled"].includes(value);
+function validStatus(value: string): value is HallStatus {
+  return hallStatuses.some(status => status === value);
 }
 
 type Receipt = { paidCents: number; savedCents: number };
@@ -72,37 +74,46 @@ export async function GET(request: NextRequest) {
     }
     const offset = (page - 1) * pageSize;
     try {
-      const rows = await dispatchOrderManager.list({ keyword, status, limit: pageSize + 1, offset });
+      const filter = status === "delivered" ? { group: "review" as const }
+        : status === "aftersale" || status === "completed" ? { group: status } : { status };
+      const [rows, countRows] = await Promise.all([
+        dispatchOrderManager.list({ keyword, ...filter, limit: pageSize + 1, offset }),
+        dispatchOrderManager.statusCounts({ keyword }),
+      ]);
       const orders = rows.slice(0, pageSize);
-      const [buyers, payments, summaries, afterSale, jobs] = await Promise.all([
+      const [buyers, payments, summaries, afterSale, assignments] = await Promise.all([
         userManager.getUsersByIds(orders.map(order => order.userId)),
         receipts(orders.map(order => order.id)),
         dispatchOrderManager.deliverySummaries(orders),
         getOrdersWithAfterSale(orders),
-        orders.length ? (await getMysqlPool()).query<RowDataPacket[]>("SELECT order_id,version,status FROM dispatch_automation_jobs WHERE order_id IN (?)",[orders.map(o=>o.id)]).then(([rows])=>rows) : [],
+        assignmentStates(orders.map(order => order.id)),
       ]);
       const data = orders.map(({ sourceFileKey, ...order }) => ({
-        ...order, assignmentVersion: jobs.find(j=>j.order_id===order.id)?.version ?? null,
-        canAssign: ["in_progress","pending_assignment"].includes(order.status) || (["delivered","completed"].includes(order.status) && jobs.some(j=>j.order_id===order.id && !["approved","closed"].includes(j.status))),
+        ...order, ...assignments.get(order.id),
         hasSourceFile: !!sourceFileKey, buyerName: buyers.get(order.userId)?.username || order.userId,
         payment: payments.get(order.id) ?? null, hasAfterSale: afterSale.has(order.id), ...summaries.get(order.id),
       }));
-      return NextResponse.json({ success: true, hasMore: rows.length > pageSize, data });
+      return NextResponse.json({ success: true, counts: getDispatchCounts(countRows), hasMore: rows.length > pageSize, data });
     } catch (error) {
       if (!isDatabaseUnavailable(error) || !isLocalDispatchPreviewRequest(request.nextUrl)) throw error;
       const [orders, users] = await Promise.all([listPreviewDispatchOrders(), readDevPreviewUsers(true)]);
       const names = new Map(users.map(user => [user.id, user.username]));
       const term = keyword.toLowerCase();
-      const rows = (orders || []).filter(order =>
-        (status === "all" || order.status === status) &&
+      const matching = (orders || []).filter(order =>
         [order.title, order.orderNumber, order.userId, order.designerName, names.get(order.userId)]
           .some(value => value?.toLowerCase().includes(term)));
-      const batch = rows.slice(offset, offset + pageSize);
-      const userIds = [...new Set(batch.map(order => order.userId))];
-      const [summaries, afterSale, wallets] = await Promise.all([
-        previewDeliverySummaries(batch), getOrdersWithAfterSale(batch, true),
-        Promise.all(userIds.map(async id => [id, (await previewWallet(id, Infinity)).entries] as const)),
+      const [summaries, afterSale] = await Promise.all([
+        previewDeliverySummaries(matching), getOrdersWithAfterSale(matching, true),
       ]);
+      const categories = matching.map(order => {
+        const history = summaries.get(order.id);
+        const group = getDispatchGroup(order.status, history?.hasOpenTickets ?? afterSale.has(order.id), history?.revisionAwaitingReview);
+        return { order, category: group === "aftersale" ? group : order.status, total: 1 } as const;
+      });
+      const rows = categories.filter(row => status === "all" || row.category === status);
+      const batch = rows.slice(offset, offset + pageSize).map(row => row.order);
+      const userIds = [...new Set(batch.map(order => order.userId))];
+      const wallets = await Promise.all(userIds.map(async id => [id, (await previewWallet(id, Infinity)).entries] as const));
       const byUser = new Map(wallets);
       const data = batch.map(({ sourceFileKey, ...order }) => {
         const charge = byUser.get(order.userId)?.find(entry => entry.kind === "dispatch" &&
@@ -110,7 +121,7 @@ export async function GET(request: NextRequest) {
         return { ...order, hasSourceFile: !!sourceFileKey, buyerName: names.get(order.userId) || order.userId,
           payment: charge ? receipt(charge) : null, hasAfterSale: afterSale.has(order.id), ...summaries.get(order.id) };
       });
-      return NextResponse.json({ success: true, preview: true, hasMore: rows.length > offset + pageSize, data });
+      return NextResponse.json({ success: true, preview: true, counts: getDispatchCounts(categories), hasMore: rows.length > offset + pageSize, data });
     }
   } catch (error) {
     console.error("[Dispatch] 管理后台读取派单失败", error);
