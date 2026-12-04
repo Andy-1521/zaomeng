@@ -268,12 +268,12 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
   const [choice,setChoice]=useState<{review:number; selected:number}|null>(null);
   const [ticketOpen, setTicketOpen] = useState(false);
   const drafts = item.drafts ?? [];
-  const draft = drafts.find(row => row.version === item.currentDraftVersion) ?? drafts.at(-1);
+  const draft = drafts.at(-1);
   const files: ReviewFiles = draft ?? item;
   const selecting = choice?.review===item.version && item.status==='review';
   const selected = selecting ? drafts.find(d=>d.version===choice.selected) : null;
   const canAct = isActionable(item);
-  const round = item.status==='delivered' && draft ? draft.label : item.round == null ? null : dispatchDraftLabel(item.round);
+  const round = item.round == null ? null : dispatchDraftLabel(item.round);
   const [effect, setEffect] = useState<File | null>(null);
   const [psd, setPsd] = useState<File | null>(null);
   const [sourceIndex, setSourceIndex] = useState(0);
@@ -308,7 +308,7 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
         </div> : <p>暂无原照</p>}
       </figure>
       <figure>
-        <figcaption>{item.status === 'delivered' ? '最终交付效果图' : item.currentDraftVersion != null ? '本轮效果图' : files.effectUrl ? `上次留存效果图${draft ? ' · ' + draft.label : ''}` : '本轮效果图'}</figcaption>
+        <figcaption>最新效果图{draft && " · V"+draft.version}{item.status === 'delivered' && item.currentDraftVersion != null && item.currentDraftVersion !== draft?.version && "（已交付 V"+item.currentDraftVersion+"）"}</figcaption>
         {files.effectUrl ? <div className={`group relative ${styles.imageFrame}`}>
           <img className={market.checker} src={files.effectUrl} alt="独立效果图" />
           <OrderImageActions label="独立效果图" download={files.effectDownload ?? null} onView={() => setPreview({ url: files.effectUrl!, name: '独立效果图' })} />
@@ -317,7 +317,7 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
     </div>
     {sources.length > 1 && <div className={styles.sourceTabs} aria-label="切换原照">{sources.map((url,i) => <button type="button" key={url} aria-pressed={sourceIndex === i} onClick={()=>setSourceIndex(i)}>原照 {i+1}</button>)}</div>}
     <section className={styles.files} aria-label="文件核验">
-      <div className={styles.filesHead}><h3>文件核验{!item.currentDraftVersion && draft && ` · ${draft.label}`}</h3><div>
+      <div className={styles.filesHead}><h3>文件核验{draft && " · V"+draft.version}</h3><div>
         {files.comparisonUrl && <button type="button" className={styles.comparisonLink} onClick={() => setPreview({ url: files.comparisonUrl!, name: '内部对比图' })}>内部对比图</button>}
         {files.psdUrl && <a href={files.psdUrl} download>下载完整 PSD</a>}
       </div></div>
@@ -343,8 +343,8 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
     }} close={() => setTicketOpen(false)}/>}
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
     {canAct && <div className={styles.actions}>
-      {item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <button className={styles.primary} type="button" disabled={disabled || !files.effectUrl || !files.psdUrl || mode !== null} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>通过并交付</button>}
-      <button type="button" disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>手工替换文件</button>
+      {mode !== 'replace' && item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <button className={styles.primary} type="button" disabled={disabled || !files.effectUrl || !files.psdUrl} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>通过并交付</button>}
+      <button type="button" disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>{mode === 'replace' ? '取消替换' : '手工替换文件'}</button>
     </div>}
     {selected && <section className={styles.deliveryChoice} aria-label="选择交付稿件">
       <label>交付版本<select autoFocus value={selected.version} disabled={disabled}
@@ -360,7 +360,7 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
     {canAct && mode === 'replace' && <form className={styles.form} onSubmit={saveReplacement}>
       <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={disabled}/>
       <p className={styles.muted}>{item.status === 'intervention' ? '请上传效果图和 PSD，保存后可审阅新版本。' : '可单独替换一个文件，保存后需审阅新版本。'}</p>
-      <button type="submit" disabled={disabled || (!effect && !psd) || (item.status === 'intervention' && (!effect || !psd))}>保存为新版本</button>
+      <button type="submit" className={styles.primary} disabled={disabled || (!effect && !psd) || (item.status === 'intervention' && (!effect || !psd))}>{busy ? '正在上传并保存…' : '保存为新版本'}</button>
     </form>}
   </article>;
 }
@@ -428,12 +428,12 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
     try {
       const response = await fetch(endpoint, {method:'POST', headers:multipart ? undefined : {'Content-Type':'application/json'},
         body:multipart ? payload : JSON.stringify({jobId:item.jobId,version:item.version,action,selectedVersion:payload})});
-      const result = await response.json();
-      if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.success) {
         if (response.status === 409) setLocked(true);
-        throw new Error(result.message || '审稿操作失败，请刷新后重试。');
+        throw new Error(result?.message || (response.status === 413 ? '上传文件合计超过服务器限制，本次未保存。' : '未收到保存确认，请重新加载并核对稿件版本。'));
       }
-      const success = {supplement:'补充要求已保存，画师将在后续制作步骤读取。',approve:'稿件已交付，等待买家确认。', revise:item.status==='review' ? '已退回修改，返稿后会通知你。' : '回复已发送，画师将继续制作。', retry:'已重新加入制作队列。', replace:'新版本已保存，等待审稿。'};
+      const success = {supplement:'补充要求已保存，画师将在后续制作步骤读取。',approve:'稿件已交付，等待买家确认。', revise:item.status==='review' ? '已退回修改，返稿后会通知你。' : '回复已发送，画师将继续制作。', retry:'已重新加入制作队列。', replace:'已保存 V'+result.version+'。请核对最新稿件，再点「通过并交付」。'};
       setMessage(success[action]);
       window.dispatchEvent(new Event('dispatchOrdersChanged'));
       await load(); setHistoryOpen(true); return true;
@@ -441,13 +441,13 @@ export default function AdminArtworkReviews({jobId}: {jobId: string}) {
     finally {mutating.current = false; setBusy(false);}
   }
   return <section aria-label="彩绘审稿" className={styles.root}>
+    {!loaded && !error && <p role="status" className={styles.empty}>正在加载稿件…</p>}
+    {loaded && !item && <p className={styles.empty}>找不到这张稿件。</p>}
+    {item && <ReviewDetail key={item.jobId} item={item} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} disconnected={retryRead} locked={locked || Boolean(newer)} busy={busy} submit={submit}/>}
     {error && <div role="alert" className={styles.warning}>{error} <button type="button" disabled={busy || loading} onClick={()=>void load()}>重新加载</button></div>}
     {newer && <div role="status" className={styles.warning}>
       有新的稿件状态，请刷新后审阅。 <button type="button" disabled={busy || loading} onClick={()=>void load()}>查看最新稿件</button>
     </div>}
     {message && !newer && <p role="status" className={styles.success}>{message}</p>}
-    {!loaded && !error && <p role="status" className={styles.empty}>正在加载稿件…</p>}
-    {loaded && !item && <p className={styles.empty}>找不到这张稿件。</p>}
-    {item && <ReviewDetail key={item.jobId} item={item} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} disconnected={retryRead} locked={locked || Boolean(newer)} busy={busy} submit={submit}/>}
   </section>;
 }

@@ -57,7 +57,7 @@
 .checks dt { white-space: nowrap; color: #aaa3b7; }
 .checks dd { color: #ded9e7; overflow-wrap: anywhere; }
 .actions { border-top: 1px solid var(--line); padding-top: 14px; }
-.actions .primary { background: #daceff; border-color: #daceff; color: #211b30; font-weight: 650; }
+.actions .primary, .form .primary { background: #daceff; border-color: #daceff; color: #211b30; font-weight: 650; }
 .form { display: grid; gap: 12px; margin-top: 12px; padding: 12px; background: #211f28; border-radius: 8px; }
 .form label { display: grid; gap: 5px; font-size: 13px; color: #e0dbe9; }
 .form textarea, .form input { width: 100%; min-width: 0; }
