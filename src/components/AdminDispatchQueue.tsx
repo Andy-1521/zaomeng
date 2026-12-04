@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { getDispatchGroup, type DispatchCounts } from "@/lib/dispatchOrderGroup";
 import { hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
+import DispatchAccount, { type DispatchProfile } from "./DispatchAccount";
 import DispatchArtistPicker from "./DispatchArtistPicker";
 import { formatDiamonds } from "@/lib/diamondWallet";
 import WorkspaceSelect from "./WorkspaceSelect";
@@ -11,7 +12,7 @@ import OrderNumber from "./OrderNumber";
 import { showToast } from "@/lib/toast";
 
 const labels: Record<HallStatus, string> = { all: "全部", pending_assignment: "待接单", in_progress: "制作中", delivered: "待确认", aftersale: "售后中", completed: "已完成", cancelled: "已取消" };
-type Order = { assignmentArtist?: { name: string } | null; userId:string; designerUserId:string|null; assignmentVersion:number|null; canAssign?:boolean; payment: { paidCents: number; savedCents: number } | null; hasAfterSale: boolean; hasOpenTickets?:boolean; revisionAwaitingReview: boolean; revisionCount: number; id: string; title: string; orderNumber: string; buyerName: string; designerName: string | null; status: Exclude<HallStatus, "all" | "aftersale">; deliveryHours: number; sourceImageUrl: string; comparisonImageUrl: string | null; createdAt: string };
+type Order = { assignmentArtist?: DispatchProfile | null; buyerAccount?: DispatchProfile; designerAccount?: DispatchProfile; userId:string; designerUserId:string|null; assignmentVersion:number|null; canAssign?:boolean; payment: { paidCents: number; savedCents: number } | null; hasAfterSale: boolean; hasOpenTickets?:boolean; revisionAwaitingReview: boolean; revisionCount: number; id: string; title: string; orderNumber: string; buyerName: string; designerName: string | null; status: Exclude<HallStatus, "all" | "aftersale">; deliveryHours: number; sourceImageUrl: string; comparisonImageUrl: string | null; createdAt: string };
 
 export default function AdminDispatchQueue() {
   const [preview, setPreview] = useState<{url:string; name:string} | null>(null);
@@ -56,7 +57,7 @@ export default function AdminDispatchQueue() {
       {!rows.length && <p className="p-5 text-center text-sm text-white/60">没有符合条件的订单</p>}
       {rows.map(order => <article key={order.id} className="mb-2 rounded-xl border border-white/10 bg-[#181820] p-4 text-sm">
         <div className="flex items-baseline justify-between gap-2"><h3 className="break-all font-semibold">{order.title}</h3><span className="shrink-0 rounded-md bg-violet-300/10 px-2 py-1 text-xs text-violet-200">{order.status === "delivered" && order.revisionAwaitingReview ? "修改稿待确认" : getDispatchGroup(order.status, order.hasOpenTickets ?? order.hasAfterSale, order.revisionAwaitingReview) === "aftersale" ? labels.aftersale : labels[order.status]}</span></div>
-        <p className="my-1 flex flex-wrap gap-x-4 text-xs leading-6 text-white/65"><span>买家 · {order.buyerName}</span><span>画师 · {order.canAssign ? <DispatchArtistPicker order={order} onSaved={()=>setAttempt(n=>n+1)}>{order.assignmentArtist?.name ?? order.designerName ?? "待指派"}</DispatchArtistPicker> : order.assignmentArtist?.name ?? order.designerName ?? "未接单"}</span><span>{order.deliveryHours} 小时</span><time>{new Date(order.createdAt).toLocaleString("zh-CN")}</time></p>
+        <p className="my-1 flex flex-wrap gap-x-4 text-xs leading-6 text-white/65"><span>买家 <DispatchAccount profile={order.buyerAccount ?? {name:order.buyerName}}/></span><span>画师 {order.canAssign ? <DispatchArtistPicker order={order} onSaved={()=>setAttempt(n=>n+1)}/> : order.designerName ? <DispatchAccount profile={order.assignmentArtist ?? order.designerAccount ?? {name:order.designerName}}/> : "未接单"}</span><span>{order.deliveryHours} 小时</span><time>{new Date(order.createdAt).toLocaleString("zh-CN")}</time></p>
         <p className="mb-2 flex flex-wrap gap-x-3 text-xs text-white/70">
           {order.payment ? <><span>{order.status === "cancelled" ? "已退" : "实付"} {formatDiamonds(order.payment.paidCents)} 钻</span>
             {order.payment.savedCents > 0 && <span className="text-amber-200">VIP 已省 {formatDiamonds(order.payment.savedCents)} 钻</span>}</> : <span>暂无扣款记录</span>}

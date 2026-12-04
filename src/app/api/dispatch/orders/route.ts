@@ -10,24 +10,9 @@ import { isAllowedDispatchAssetUrl } from "@/lib/dispatchAccess";
 import { dispatchOrderManager, normalizeDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
 import { createPreviewDispatchOrder, previewPublishedVersions, previewDeliverySummaries, isLocalDispatchPreviewRequest, listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
 
-import { readDevPreviewUsers } from "@/lib/devPreviewUser";
+import { accountBadges } from "@/lib/dispatchAccountBadges";
 import { getMysqlPool } from "@/storage/database/client";
 import type { RowDataPacket } from "mysql2/promise";
-
-async function accountBadges(orders: {userId:string; designerUserId?:string|null}[], staff:boolean, preview = false) {
-  const ids = new Set<string>();
-  for (const order of orders) {
-    if (staff) ids.add(order.userId);
-    if (order.designerUserId) ids.add(order.designerUserId);
-  }
-  const badges = new Map<string, {name:string; avatar:string|null; isVip:boolean}>();
-  if (!ids.size) return badges;
-  const users = preview ? (await readDevPreviewUsers(true)).map(user=>({...user,isVip:false})) :
-    (await (await getMysqlPool()).query<RowDataPacket[]>("SELECT id,username,avatar,(vip_cents>0) AS isVip FROM users WHERE id IN (?)", [[...ids]]))[0];
-  for (const user of users) if (ids.has(user.id))
-    badges.set(user.id,{name:user.username, avatar:user.avatar || null, isVip:Boolean(user.isVip)});
-  return badges;
-}
 
 async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
   const links = new Map<string, { id: string; status: string; isRevision: boolean; awaitingReply:boolean; round: number | null; stage: string | null; connectionWarning: string | null }>();
@@ -128,7 +113,7 @@ export async function GET(request: NextRequest) {
     const [afterSale, names, histories, reviewLinks, revisions, assignments] = await Promise.all([getOrdersWithAfterSale(orders), accountBadges(orders, staff), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall), activeRevisions(orders), actor.isAdmin ? assignmentStates(orders.map(order => order.id)) : undefined]);
     return NextResponse.json({ success: true, data: orders.map(order => ({
       ...hideSourceFileKey(order), ...assignments?.get(order.id), artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
-      manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...deliveryPreviewFields(order, histories.get(order.id)), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
+      manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...deliveryPreviewFields(order, histories.get(order.id)), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
     })), counts: getDispatchCounts(countRows), detailOnlyId, hasMore, serverTime: new Date().toISOString() });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
@@ -152,7 +137,7 @@ export async function GET(request: NextRequest) {
       const detailOnlyId = linked && !batch.includes(linked) ? linked.id : undefined;
       if (detailOnlyId && linked) batch.push(linked);
       return NextResponse.json({ success: true, counts: getDispatchCounts(categories), detailOnlyId, hasMore: matching.length > paging.offset + pageSize, data: batch.map(order => ({
-        ...hideSourceFileKey(order), ...deliveryPreviewFields(order, histories.get(order.id)), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
+        ...hideSourceFileKey(order), ...deliveryPreviewFields(order, histories.get(order.id)), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
       })), preview: true, serverTime: new Date().toISOString() });
     }
     console.error("[Dispatch] 查询用户派单失败", error);

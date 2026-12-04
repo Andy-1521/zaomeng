@@ -33,8 +33,7 @@ import { useDispatchChatUnread } from "@/lib/useDispatchChatUnread";
 import { DISPATCH_HALL_HINT, getDispatchView, type DispatchView } from "@/lib/dispatchView";
 import { canAccessDispatchView, dispatchDeliveryAccess, getHallStatus, hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
 import { dispatchTimestamp, estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel } from "@/lib/dispatchCardState";
-import VipAvatarBadge from "@/components/VipAvatarBadge";
-import accountStyles from "@/components/VipAvatarBadge.module.css";
+import DispatchAccount, { type DispatchProfile } from "@/components/DispatchAccount";
 import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { getDispatchCardContentClassName, getDispatchCardDeliveryActionClassName, getDispatchCardHallClaimActionClassName, getDispatchOrderListClassName } from "@/lib/dispatchCardDeliveryActionClassName";
 type DispatchAttachment = { name: string; url: string; size: number };
@@ -114,7 +113,7 @@ type DispatchOrder = {
   revisionAwaitingReview?: boolean;
   hasOpenTickets?: boolean;
   deliveryVersions?: { version:number; hasSourceFile:boolean; comparisonImageUrl: string | null; deliveredAt: string | null }[];
-  buyerName?: string;
+  buyerAccount?: DispatchProfile; buyerName?: string;
   id: string;
   orderNumber: string;
   title: string;
@@ -175,13 +174,13 @@ const deliveryTiers = [
 
 function DesignerBadge({order}: {order:DispatchOrder}) {
   const profile = order.assignmentArtist ?? order.designerAccount;
-  const badge = !profile && !order.designerName ? (order.canAssign ? "待指派" : order.status === "cancelled" ? "未接单" : "等待画师接单") : <span data-vip={!!profile?.isVip} className={accountStyles.account+" inline-flex max-w-full items-center gap-2 rounded-full border border-white/10 bg-white/[.06] py-0.5 pl-0.5 pr-2 align-middle"}>
-    <span className="relative size-5 shrink-0"><img alt="" src={profile?.avatar || "/images/avatar.png"}
-      className="size-full rounded-full object-cover" onError={e=>{if(e.currentTarget.getAttribute("src")!=="/images/avatar.png") e.currentTarget.src="/images/avatar.png";}}/>
-      <VipAvatarBadge isVip={profile?.isVip}/></span>
-    <span className="truncate text-xs text-white/85">{profile?.name || getDispatchDesignerName(order.designerName)}</span>
-  </span>;
-  return order.canAssign ? <DispatchArtistPicker order={order}>{badge}</DispatchArtistPicker> : badge;
+  if (order.canAssign) return <DispatchArtistPicker order={order}/>;
+  if (!profile && !order.designerName) return order.status === "cancelled" ? "未接单" : "等待画师接单";
+  return <DispatchAccount profile={profile ?? {name:getDispatchDesignerName(order.designerName)}}/>;
+}
+
+function BuyerBadge({order}: {order:DispatchOrder}) {
+  return <DispatchAccount profile={order.buyerAccount ?? {name:order.buyerName || order.userId || "买家"}}/>;
 }
 
 function DeliveryTimeBadge({ hours }: { hours: number }) {
@@ -936,7 +935,7 @@ function DispatchPageContent() {
                     <div className="min-w-0"><div className="flex min-w-0 flex-wrap items-center gap-1.5"><h2 className="max-w-full truncate text-sm font-semibold text-white sm:text-base">{order.title}</h2><span className="shrink-0 rounded-md bg-white/[0.07] px-2 py-1 text-[10px] text-white/55">{order.material === "自定义" ? order.customMaterial : order.material}</span></div><div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">{order.hollow ? <span className="rounded-md bg-white/[0.07] px-2 py-1 text-white/55">镂空</span> : null}<DeliveryTimeBadge hours={order.deliveryHours} /></div></div>
                     <div className="flex shrink-0 flex-col items-end gap-1.5"><DispatchStatusBadge status={order.status} revisionAwaitingReview={order.revisionAwaitingReview} afterSale={order.hasOpenTickets ?? !!(order.hasAfterSale || unreadByOrder[order.id])} />{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}</div>
                   </div>
-                  <p className={`mt-2 truncate text-[11px] text-white/50 ${view === "accepted" && (order.manualRevision || order.status === "in_progress") ? "pr-20" : ""}`}>{reviewStaff && <span className="mr-2" title={order.buyerName || order.userId}>下单用户 · {order.buyerName || order.userId}</span>}{order.confirmedAt ? `收货于 ${formatDate(order.confirmedAt)}` : order.deliveredAt ? `交付于 ${formatDate(order.deliveredAt)}` : `发布于 ${formatDate(order.createdAt)}`}</p>
+                  <p className={`mt-2 truncate text-[11px] text-white/50 ${view === "accepted" && (order.manualRevision || order.status === "in_progress") ? "pr-20" : ""}`}>{reviewStaff && <span className="mr-2" title={order.buyerName || order.userId}>下单用户 <BuyerBadge order={order}/></span>}{order.confirmedAt ? `收货于 ${formatDate(order.confirmedAt)}` : order.deliveredAt ? `交付于 ${formatDate(order.deliveredAt)}` : `发布于 ${formatDate(order.createdAt)}`}</p>
                   {view !== "accepted" && order.designerName ? <p className="mt-0.5 text-[11px] text-white/68">接单设计师：<DesignerBadge order={order}/></p> : order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : null}
                 </div>
               </div>
@@ -986,7 +985,7 @@ function DispatchPageContent() {
                 <div className="min-w-0 flex-1">
                   <h2 className="break-words text-sm font-semibold leading-snug text-white sm:text-base">{order.title}</h2>
                   <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-white/65"><span>{order.material === "自定义" ? order.customMaterial : order.material}{order.hollow && " · 镂空"}</span><span className={order.deliveryHours < 24 ? "text-amber-200" : ""}>{order.deliveryHours} 小时</span></p>
-                  <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-white/55">{reviewStaff && <span>买家 {order.buyerName || order.userId}</span>}<time>{formatDate(order.createdAt)}</time></p>
+                  <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-white/55">{reviewStaff && <span>买家 <BuyerBadge order={order}/></span>}<time>{formatDate(order.createdAt)}</time></p>
                   {(order.designerName || order.canAssign) && <div className="mt-1 flex items-center gap-1.5 text-xs text-white/60"><span>画师</span><DesignerBadge order={order}/></div>}
                 </div>
                 <div className={dispatchStyle.hallActions}><DispatchStatusBadge status={order.status} afterSale={order.hasOpenTickets ?? order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />
@@ -1066,7 +1065,7 @@ function DispatchPageContent() {
                 <div className="space-y-2">
                   <OrderNumber orderNumber={selectedOrder.orderNumber} onCopy={(value) => void copyOrderNumber(value)} />
                 <dl className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3.5 divide-y divide-white/[0.06] [&>div]:grid [&>div]:grid-cols-[5rem_minmax(0,1fr)] [&>div]:items-center [&>div]:gap-3 [&>div]:py-2 [&_dt]:text-xs [&_dt]:text-white/50 [&_dd]:text-sm [&_dd]:text-white/85 [&_dd]:break-words">
-                  {reviewStaff && <div><dt>下单用户</dt><dd>{selectedOrder.buyerName || selectedOrder.userId}</dd></div>}
+                  {reviewStaff && <div><dt>下单用户</dt><dd><BuyerBadge order={selectedOrder}/></dd></div>}
                   <div><dt>接单设计师</dt><dd><DesignerBadge order={selectedOrder}/></dd></div>
                   <div><dt>手机壳材质</dt><dd>{selectedOrder.material === "自定义" ? selectedOrder.customMaterial : selectedOrder.material}</dd></div>
                   <div><dt>期望交付</dt><dd><DeliveryTimeBadge hours={selectedOrder.deliveryHours} /></dd></div>

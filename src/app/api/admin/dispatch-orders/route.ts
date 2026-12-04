@@ -1,3 +1,4 @@
+import { accountBadges } from "@/lib/dispatchAccountBadges";
 import { NextRequest, NextResponse } from "next/server";
 import { getCookieUserId } from "@/lib/serverAuth";
 import { readDevPreviewUserById, readDevPreviewUsers } from "@/lib/devPreviewUser";
@@ -63,8 +64,8 @@ export async function GET(request: NextRequest) {
     const params = request.nextUrl.searchParams;
     if (params.get("view") === "artists") {
       const [artists] = await (await getMysqlPool()).query<RowDataPacket[]>(
-        "SELECT id,username AS name FROM users WHERE is_designer=1 AND is_active=1 ORDER BY username,id");
-      return reviewJson({artists});
+        "SELECT id,username AS name,avatar,(vip_cents>0) AS isVip FROM users WHERE is_designer=1 AND is_active=1 ORDER BY username,id");
+      return reviewJson({ artists: artists.map(artist=>({...artist, isVip:Boolean(artist.isVip)})) });
     }
     const status = params.get("status") || "all";
     const page = Number(params.get("page") || 1);
@@ -81,8 +82,8 @@ export async function GET(request: NextRequest) {
         dispatchOrderManager.statusCounts({ keyword }),
       ]);
       const orders = rows.slice(0, pageSize);
-      const [buyers, payments, summaries, afterSale, assignments] = await Promise.all([
-        userManager.getUsersByIds(orders.map(order => order.userId)),
+      const [accounts, payments, summaries, afterSale, assignments] = await Promise.all([
+        accountBadges(orders, true),
         receipts(orders.map(order => order.id)),
         dispatchOrderManager.deliverySummaries(orders),
         getOrdersWithAfterSale(orders),
@@ -90,7 +91,7 @@ export async function GET(request: NextRequest) {
       ]);
       const data = orders.map(({ sourceFileKey, ...order }) => ({
         ...order, ...assignments.get(order.id),
-        hasSourceFile: !!sourceFileKey, buyerName: buyers.get(order.userId)?.username || order.userId,
+        hasSourceFile: !!sourceFileKey, designerAccount: order.designerUserId ? accounts.get(order.designerUserId) : undefined, buyerAccount: accounts.get(order.userId), buyerName: accounts.get(order.userId)?.name || order.userId,
         payment: payments.get(order.id) ?? null, hasAfterSale: afterSale.has(order.id), ...summaries.get(order.id),
       }));
       return NextResponse.json({ success: true, counts: getDispatchCounts(countRows), hasMore: rows.length > pageSize, data });

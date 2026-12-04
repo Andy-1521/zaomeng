@@ -1,35 +1,64 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { showToast } from "@/lib/toast";
-import modal from "./FormDialog.module.css";
+import DispatchAccount, { type DispatchProfile } from "./DispatchAccount";
 
-type Artist = { id: string; name: string };
+type Artist = DispatchProfile & { id: string };
 type AssignmentOrder = { id: string; title: string; userId?: string; designerUserId?: string | null;
-  assignmentArtist?: { name: string } | null; productionArtistId?: string | null; assignmentVersion?: number | null; status: string; designerName: string | null };
+  assignmentArtist?: DispatchProfile | null; designerAccount?: DispatchProfile | null; productionArtistId?: string | null;
+  assignmentVersion?: number | null; status: string; designerName: string | null };
 
-export default function DispatchArtistPicker({ order, children, onSaved }: { order: AssignmentOrder; children: ReactNode; onSaved?: () => void }) {
+export default function DispatchArtistPicker({ order, onSaved }: { order: AssignmentOrder; onSaved?: () => void }) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const busy = useRef(false);
   const [snapshot, setSnapshot] = useState<AssignmentOrder | null>(null);
   const [artists, setArtists] = useState<Artist[] | null>(null);
-  const [selected, setSelected] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const currentName = order.assignmentArtist?.name ?? order.designerName;
-  const label = currentName ? "更换画师" : "指派画师";
+  const profile = order.assignmentArtist ?? order.designerAccount ?? (order.designerName ? {name:order.designerName} : null);
+  const label = profile ? "更换画师" : "指派画师";
+
+  useLayoutEffect(() => {
+    if (!snapshot) return;
+    const popup = menu.current!;
+    const anchor = trigger.current!;
+    const place = () => {
+      const rect = anchor.getBoundingClientRect();
+      const below = window.innerHeight - rect.bottom - 10;
+      const above = rect.top - 10;
+      const flip = below < Math.min(popup.scrollHeight, 272) && above > below;
+      popup.style.maxHeight = Math.min(272, Math.max(44, flip ? above : below)) + "px";
+      popup.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - popup.offsetWidth - 8)) + "px";
+      popup.style.top = (flip ? rect.top - popup.offsetHeight - 4 : rect.bottom + 4) + "px";
+    };
+    popup.showPopover();
+    place();
+    popup.focus({preventScroll:true});
+    const observer = new ResizeObserver(place);
+    observer.observe(popup);
+    window.addEventListener("scroll",place,true);
+    window.addEventListener("resize",place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll",place,true);
+      window.removeEventListener("resize",place);
+    };
+  }, [snapshot]);
 
   useEffect(() => {
     if (!snapshot) return;
-    const currentOrder = snapshot;
     const controller = new AbortController();
-    dialog.current?.showModal();
+    const current = snapshot;
     async function load() {
       try {
-        const response = await fetch("/api/admin/dispatch-orders?view=artists", { signal: controller.signal, cache: "no-store" });
+        const response = await fetch("/api/admin/dispatch-orders?view=artists", { signal: controller.signal, cache:"no-store" });
         const data = await response.json();
         if (!response.ok) throw new Error(data.message || "画师列表加载失败");
-        setArtists(data.artists.filter((artist: Artist) => artist.id !== currentOrder.userId && artist.id !== (currentOrder.productionArtistId ?? currentOrder.designerUserId)));
+        if (!controller.signal.aborted) setArtists(data.artists.filter((artist: Artist) =>
+          artist.id !== current.userId && artist.id !== (current.productionArtistId ?? current.designerUserId)));
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "画师列表加载失败");
       }
@@ -38,39 +67,65 @@ export default function DispatchArtistPicker({ order, children, onSaved }: { ord
     return () => controller.abort();
   }, [snapshot]);
 
-  async function save() {
-    if (!snapshot || saving || !selected) return;
-    setSaving(true); setError("");
+  async function assign(artist: Artist) {
+    if (!snapshot || busy.current) return;
+    busy.current = true; setSaving(true); setError("");
     try {
-      const response = await fetch("/api/admin/dispatch-orders", { method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orderId: snapshot.id, designerId: selected, expectedDesignerId: snapshot.designerUserId ?? null,
-          expectedVersion: snapshot.assignmentVersion ?? null, expectedStatus: snapshot.status }) });
+      const response = await fetch("/api/admin/dispatch-orders", { method:"PATCH", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ orderId:snapshot.id, designerId:artist.id, expectedDesignerId:snapshot.designerUserId ?? null,
+          expectedVersion:snapshot.assignmentVersion ?? null, expectedStatus:snapshot.status }) });
       const data = await response.json();
       if (!response.ok && response.status !== 409) throw new Error(data.message || "改派失败");
-      showToast(response.ok ? "接单画师已更新" : data.message || "订单已变化，请重新选择画师", response.ok ? "success" : "error");
-      dialog.current?.close();
+      showToast(response.ok ? "已指派给" + artist.name : data.message || "订单已变化，请重新选择画师", response.ok ? "success" : "error");
+      if (menu.current?.matches(":popover-open")) { menu.current.hidePopover(); trigger.current?.focus({preventScroll:true}); }
       onSaved?.();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "改派失败"); }
-    finally { setSaving(false); }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "改派失败";
+      setError(message);
+      if (!menu.current?.matches(":popover-open")) showToast(message,"error");
+    } finally {busy.current = false; setSaving(false);}
   }
 
-  return <><button type="button" title={label} aria-label={label + " · " + (currentName || order.title)}
-    aria-haspopup="dialog" className="inline-flex max-w-full items-center gap-1 rounded-full align-middle text-indigo-200 hover:bg-white/10 focus-visible:outline-indigo-300"
-    onClick={() => {setArtists(null); setSelected(""); setError(""); setSnapshot(order);}}>
-    {children}<span aria-hidden="true" className="pr-1 text-[10px]">▾</span>
-  </button>{snapshot && createPortal(<dialog ref={dialog} aria-label={label}
-    className={modal.panel + " fixed inset-0 m-auto w-[min(22rem,92vw)] p-0 backdrop:bg-black/65"}
-    onClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()}
-    onCancel={event=>{if (saving) event.preventDefault();}} onClose={()=>setSnapshot(null)}>
-    <header className={modal.header}><h2>{label}</h2><button className={modal.close} disabled={saving} onClick={()=>dialog.current?.close()} aria-label="关闭画师选择">×</button></header>
-    <div className="space-y-3 px-5 pb-5">
-      <p className="break-words text-sm text-white/65">{snapshot.title}</p>
-      {artists?.length ? <select autoFocus aria-label="选择接单画师" value={selected} disabled={saving} onChange={e=>setSelected(e.target.value)}
-        className="w-full rounded-lg border px-3 py-2 text-sm"><option value="">选择接单画师</option>{artists.map(artist=><option key={artist.id} value={artist.id}>{artist.name}</option>)}</select> :
-        !error && <p role="status" className="text-sm text-white/65">{artists ? "暂无其他可接单画师" : "正在加载画师…"}</p>}
-      {error && <p role="alert" className="text-sm text-rose-200">{error}</p>}
-    </div><footer className={modal.footer + " justify-end"}><button className={modal.primary + " zaomeng-primary-button disabled:opacity-45"}
-      disabled={!selected || saving} onClick={()=>void save()}>{saving ? "保存中…" : "确认指派"}</button></footer>
-  </dialog>, document.body)}</>;
+  function navigate(event: KeyboardEvent<HTMLDivElement>) {
+    event.stopPropagation();
+    if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Escape") event.preventDefault();
+      menu.current?.hidePopover();
+      trigger.current?.focus({preventScroll:true});
+      return;
+    }
+    const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+    if (!options.length) return;
+    const index = options.indexOf(document.activeElement as HTMLButtonElement);
+    const target = {ArrowDown:(index+1)%options.length, ArrowUp:index<=0 ? options.length-1 : index-1, Home:0, End:options.length-1}[event.key];
+    if (target !== undefined) {event.preventDefault(); options[target].focus();}
+  }
+
+  function open() {
+    if (busy.current) return;
+    if (menu.current?.matches(":popover-open")) {menu.current.hidePopover(); return;}
+    setArtists(null); setError(""); setSnapshot({...order});
+  }
+  return <>
+    <button ref={trigger} type="button" title={label} aria-label={label + " · " + (profile?.name || order.title)}
+      popoverTarget={id} aria-haspopup="menu" aria-expanded={!!snapshot} aria-controls={id} disabled={saving}
+      className="inline-flex max-w-full items-center gap-1 rounded-full align-middle text-indigo-200 hover:bg-white/10 focus-visible:outline-indigo-300"
+      onClick={event=>{event.preventDefault(); open();}} onKeyDown={e=>{if(e.key==="ArrowDown"){e.preventDefault();open();}}}>
+      {profile ? <DispatchAccount profile={profile}/> : "待指派"}<span aria-hidden="true" className="pr-1 text-[10px]">{snapshot ? "▴" : "▾"}</span>
+    </button>
+    <div id={id} ref={menu} popover="auto" role="menu" tabIndex={-1} aria-label="选择接单画师"
+      onToggle={e=>{if (e.newState==="closed") setSnapshot(null);}}
+      onKeyDown={navigate} onClick={e=>e.stopPropagation()}
+      className="fixed inset-auto m-0 w-56 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-xl border border-[#40414f] bg-[#191a24] p-1.5 text-left text-white shadow-xl outline-none">
+      {snapshot && <>
+        <p className="px-2 py-1 text-[11px] font-medium text-white/55">{label}</p>
+        {artists?.map(artist=><button key={artist.id} type="button" role="menuitem" disabled={saving} onClick={()=>void assign(artist)}
+          className="flex min-h-9 w-full items-center rounded-lg px-2 text-left hover:bg-white/10 focus:bg-white/10 focus:outline-none disabled:opacity-50">
+          <DispatchAccount profile={artist} compact={false}/></button>)}
+        {error ? <p role="alert" className="px-2 py-2 text-xs text-rose-200">{error}</p> :
+          (!artists?.length || saving) && <p role="status" className="px-2 py-2 text-xs text-white/60">{saving ? "正在改派…" : artists ? "暂无其他可接单画师" : "正在加载画师…"}</p>}
+      </>}
+    </div>
+  </>;
 }
