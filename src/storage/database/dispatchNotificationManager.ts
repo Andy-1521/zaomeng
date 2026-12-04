@@ -16,7 +16,7 @@ export async function listArtworkNotifications() {
         OR d.delivered_at IS NOT NULL OR (j.status='review' AND j.lease IS NULL AND j.production_mode='automation')) AS isRevision
       FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
       LEFT JOIN dispatch_automation_drafts snapshot ON snapshot.job_id=j.id AND snapshot.review_version=j.version
-      WHERE d.status IN ('in_progress','delivered') AND (j.status IN ('review','failed')
+      WHERE d.status IN ('in_progress','delivered','completed') AND (j.status IN ('review','failed')
         OR (j.status='processing' AND j.lease_round>=3 AND j.lease_expires_at<=UTC_TIMESTAMP(3)))`),
     db.query<RowDataPacket[]>(`SELECT j.id AS jobId,d.id AS orderId,d.title,m.review_version AS version, snapshot.revision_round AS draftRound, snapshot.file_version AS fileVersion,
         m.created_at AS occurredAt, IF(snapshot.job_id IS NULL,'replied','returned') AS decision
@@ -53,13 +53,13 @@ export async function listArtistRevisionTasks(artistId: string): Promise<Notific
   const [rows] = await db.query<RowDataPacket[]>(`
     SELECT j.id,j.version,j.updated_at,d.id AS orderId,d.title,d.status AS orderStatus
     FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
-    WHERE j.production_mode='manual' AND j.status IN ('queued','failed') AND d.status IN ('in_progress','delivered')
+    WHERE j.production_mode='manual' AND j.status IN ('queued','failed') AND d.status IN ('in_progress','delivered','completed')
       AND d.designer_user_id=? AND d.user_id<>?`, [artistId, artistId]);
   return rows.map(row => ({
-    id: `manual-revision-${row.id}-${row.version}`, kind: 'dispatch', title: row.orderStatus === 'delivered' ? '收到内部修稿要求' : '收到制作任务',
-    description: row.title, orderTitle: row.title, orderId: row.orderId, status: row.orderStatus === 'delivered' ? '待修稿' : '待制作',
+    id: `manual-revision-${row.id}-${row.version}`, kind: 'dispatch', title: row.orderStatus !== 'in_progress' ? '收到内部修稿要求' : '收到制作任务',
+    description: row.title, orderTitle: row.title, orderId: row.orderId, status: row.orderStatus !== 'in_progress' ? '待修稿' : '待制作',
     href: '/dispatch?view=accepted&order=' + encodeURIComponent(row.orderId), tone: 'warning',
-    createdAt: row.updated_at.toISOString(), actionable: true, alertType: 'revision-assigned', actionLabel: row.orderStatus === 'delivered' ? '查看修稿要求' : '查看制作要求',
+    createdAt: row.updated_at.toISOString(), actionable: true, alertType: 'revision-assigned', actionLabel: row.orderStatus !== 'in_progress' ? '查看修稿要求' : '查看制作要求',
   }));
 }
 
@@ -74,8 +74,9 @@ export async function listAfterSaleIntake(staffId: string): Promise<Notification
         COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.sender_role IN ('admin','designer')),'1970-01-01'),
         COALESCE((SELECT MAX(COALESCE(t.handled_at,t.updated_at)) FROM support_tickets t WHERE t.page_url='/dispatch' AND t.related_order_number=d.order_number AND t.user_id=d.user_id AND COALESCE(t.admin_note,'')<>''),'1970-01-01'),
         COALESCE((SELECT MAX(w.created_at) FROM dispatch_after_sale_work w WHERE w.order_id=d.id),'1970-01-01'),
-        COALESCE(d.delivered_at,'1970-01-01')
-      ) AS handled FROM dispatch_orders d WHERE d.status='delivered' AND d.user_id<>?
+        COALESCE(d.delivered_at,'1970-01-01'), COALESCE(d.confirmed_at,'1970-01-01')
+      ) AS handled FROM dispatch_orders d WHERE d.user_id<>? AND (d.status='delivered'
+        OR (d.status='completed' AND EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.after_receipt=TRUE)))
     ) SELECT id,title,pendingTickets,CAST(asked AS DATETIME(3)) AS askedAt FROM conversation WHERE asked>handled OR pendingTickets>0`, [staffId]);
   return rows.map(row => ({
     id: `after-sale-reply-${row.id}-${row.askedAt.getTime()}`, kind: 'dispatch', title: row.pendingTickets ? `${row.pendingTickets} 张售后工单待处理` : '买家售后待回复',

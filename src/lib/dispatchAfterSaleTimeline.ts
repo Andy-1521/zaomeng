@@ -18,6 +18,11 @@ export function afterSaleTimeline(order: {
   let index = 0;
   let activeVersion: number | null = null;
   let buyerCount = 0;
+  let receipt = order.status === "completed";
+  function appendReceipt() {
+    timeline.push({kind:"receipt", at:deliveryIsoTime(order.confirmedAt), buyer:buyerName});
+    receipt = false;
+  }
   function appendDelivery(version: PublishedVersion) {
     activeVersion = version.version;
     timeline.push({ kind: "delivery", version: version.version, image: version.comparisonImageUrl || null,
@@ -33,10 +38,11 @@ export function afterSaleTimeline(order: {
       appendDelivery(next);
       index++;
     }
+    if (receipt && message.afterReceipt) appendReceipt();
     timeline.push({ kind: "message", id: message.id, version: activeVersion });
     if (message.role === "buyer") buyerCount++;
   }
   while (index < deliveries.length) appendDelivery(deliveries[index++]);
-  if (order.status === "completed") timeline.push({ kind: "receipt", at: deliveryIsoTime(order.confirmedAt), buyer: buyerName });
+  if (receipt) appendReceipt();
   return timeline;
 }

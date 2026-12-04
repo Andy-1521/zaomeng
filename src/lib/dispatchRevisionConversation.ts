@@ -5,6 +5,7 @@ import type { DispatchRevisionAttachment } from "./dispatchRevision";
 export type RevisionSender = { name: string; avatar: string | null; isVip: boolean };
 
 export type RevisionMessage = {
+  afterReceipt?: boolean;
   ticketNo?: number | null;
   ticketState?: "open" | "working" | "resolved" | null;
   ticketDelivery?: number | null;
@@ -45,7 +46,7 @@ type LegacyRevisionTicket = {
   adminNote: string | null;
 };
 
-export type RevisionSubmission = { newTicket?: boolean; quotedTicket?: number; resolvesTicket?: number; description: string; attachments: DispatchRevisionAttachment[]; clientId?: string };
+export type RevisionSubmission = { jobVersion?: number; newTicket?: boolean; quotedTicket?: number; resolvesTicket?: number; description: string; attachments: DispatchRevisionAttachment[]; clientId?: string };
 
 export class RevisionAccessError extends Error {
   constructor(public readonly status: number, message: string) { super(message); }
@@ -81,9 +82,11 @@ export function revisionConversation(
   tickets: LegacyRevisionTicket[],
   submission?: RevisionSubmission,
   senders: ReadonlyMap<string, RevisionSender> = new Map(),
+  closableWorkingTicket?: number,
 ) {
   const opened = stored.length > 0 || tickets.length > 0;
-  const canSend = order.status === "delivered" && (role === "buyer" || (opened && role === "admin"));
+  const delivered = order.status === "delivered" || order.status === "completed";
+  const canSend = delivered && (role === "buyer" || (opened && role === "admin"));
   let added: StoredRevisionMessage | undefined;
   if (submission) {
     const existing = submission.clientId && stored.find(message => message.senderId === actor.id && message.clientId === submission.clientId);
@@ -97,7 +100,7 @@ export function revisionConversation(
     } else {
       if (!canSend) throw new RevisionAccessError(409, "当前订单无法发送售后消息");
       if (!submission.description && !submission.attachments.length) throw new RevisionAccessError(400, "请填写问题或添加图片");
-      if (submission.resolvesTicket && !stored.some(m => m.ticketNo === submission.resolvesTicket && m.ticketState === "open"))
+      if (submission.resolvesTicket && !stored.some(m => m.ticketNo === submission.resolvesTicket && (m.ticketState === "open" || (m.ticketState === "working" && m.ticketNo === closableWorkingTicket))))
         throw new RevisionAccessError(409,"工单状态已更新，请刷新后重试");
       // Keep the reply order stable even for sends committed in the same millisecond.
       const lastTime = stored.length ? Date.parse(utcTimestamp(stored[stored.length - 1].createdAt)) : 0;
@@ -106,6 +109,7 @@ export function revisionConversation(
         ...(submission.newTicket ? {ticketNo: stored.reduce((max,m)=>Math.max(max,m.ticketNo ?? 0),0) + 1, ticketState:"open" as const} : {}),
         ...(submission.quotedTicket ? {quotedTicket:submission.quotedTicket} : {}),
         ...(submission.resolvesTicket ? {resolvesTicket: submission.resolvesTicket} : {}),
+        ...(order.status === "completed" ? {afterReceipt:true} : {}),
         id: randomUUID(), orderId: order.id, senderId: actor.id, role, text: submission.description,
         attachments: submission.attachments, clientId: submission.clientId ?? null, createdAt,
       };
@@ -126,10 +130,10 @@ export function revisionConversation(
         createdAt: utcTimestamp(ticket.handledAt || ticket.updatedAt || ticket.createdAt) });
     }
   }
-  for (const { id, senderId, role: senderRole, text, attachments, createdAt, ticketNo, ticketState, ticketDelivery, resolvesTicket, quotedTicket } of added ? [...stored, added] : stored) {
+  for (const { id, senderId, role: senderRole, text, attachments, createdAt, afterReceipt, ticketNo, ticketState, ticketDelivery, resolvesTicket, quotedTicket } of added ? [...stored, added] : stored) {
     const fallbackName = senderRole === "buyer" ? "买家" : senderRole === "admin" ? "客服" : senderId === order.designerUserId && order.designerName ? order.designerName : "画师";
-    messages.push({ id, ...(quotedTicket ? {quotedTicket} : {}), ...(ticketNo ? {ticketNo, ticketDelivery, ticketState:added?.resolvesTicket === ticketNo ? "resolved" : ticketState} : {}), ...(resolvesTicket ? {resolvesTicket} : {}), role: senderRole, isOwn: senderId === actor.id, sender: sender(senderId, fallbackName), text, attachments, createdAt: utcTimestamp(createdAt) });
+    messages.push({ id, ...(afterReceipt ? {afterReceipt:true} : {}), ...(quotedTicket ? {quotedTicket} : {}), ...(ticketNo ? {ticketNo, ticketDelivery, ticketState:added?.resolvesTicket === ticketNo ? "resolved" : ticketState} : {}), ...(resolvesTicket ? {resolvesTicket} : {}), role: senderRole, isOwn: senderId === actor.id, sender: sender(senderId, fallbackName), text, attachments, createdAt: utcTimestamp(createdAt) });
   }
   messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  return { data: { messages, canSend, canApply:role === "buyer" && canSend, canHandle: role === "admin" && opened && order.status === "delivered" }, added };
+  return { data: { messages, canSend, canApply:role === "buyer" && canSend, canHandle: role === "admin" && opened && delivered }, added };
 }

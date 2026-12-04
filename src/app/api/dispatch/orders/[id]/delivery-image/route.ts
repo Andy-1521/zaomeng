@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import sharp from "sharp";
 import { getAliyunOSSKeyFromUrl, getDispatchComparisonKey } from "@/lib/aliyunOSS";
+import { dispatchDeliveryAccess } from "@/lib/dispatchPermissions";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { respondWithDispatchEffect, dispatchPreviewResponse } from "@/lib/dispatchDeliveryPreview";
 import { reviewError, reviewJson } from "@/lib/dispatchReviewApi";
@@ -17,14 +18,13 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
     if (!/^\d{1,9}$/.test(value)) return reviewJson({ message: "交付版本无效" }, 400);
     const version = Number(value);
     const order = actor.preview ? (await listPreviewDispatchOrders())?.find(row => row.id === id) : await dispatchOrderManager.getById(id);
-    if (!order || !["delivered", "completed"].includes(order.status) ||
-        !(actor.id === order.userId || actor.isAdmin || actor.isReviewer ||
-          (actor.isDesigner && (order.designerUserId ? order.designerUserId === actor.id : order.designerName === actor.username)))) return reviewJson({ message: "交付文件不存在" }, 404);
+    const access = order && dispatchDeliveryAccess(order, actor);
+    if (!order || !access) return reviewJson({ message: "交付文件不存在" }, 404);
     const versions = actor.preview ? await previewPublishedVersions(id) : await dispatchOrderManager.deliveryImages(id);
     const image = versions.length ? versions.find(row => row.version === version)?.comparisonImageUrl : version === 0 && order.comparisonImageUrl;
     if (!image || image.startsWith("/api/dispatch/")) return reviewJson({ message: "交付文件不存在" }, 404);
     const download = request.nextUrl.searchParams.get("download") === "1";
-    const original = actor.id !== order.userId || order.status === "completed";
+    const original = access === "original";
     if (download && !original) return reviewJson({ message: "确认收货后即可下载效果图" }, 403);
     const key = getDispatchComparisonKey(image) || getAliyunOSSKeyFromUrl(image);
     if (key) return await respondWithDispatchEffect(key, original, download, version);

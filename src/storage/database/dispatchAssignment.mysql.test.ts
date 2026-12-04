@@ -64,6 +64,14 @@ test("admin assignment transfers ownership, suspends an old lease, and requires 
     assert.deepEqual([after[0].status,after[0].source_file_key,after[0].designer_user_id],["delivered",assets.psdKey,"artist"]);
     const [logs]=await pool.query<mysql.RowDataPacket[]>("SELECT note FROM dispatch_automation_review_messages WHERE message_kind='reassign' ORDER BY review_version");
     assert.deepEqual(logs.map(x=>x.note),["指派给「自动」","从「自动」改派给「手工」"]);
+    await pool.query("UPDATE dispatch_orders SET status='completed', confirmed_at=UTC_TIMESTAMP() WHERE id='o'");
+    const received={...move,expectedStatus:"completed",expectedVersion:draft.version,expectedDesignerId:"artist",designerId:"worker"};
+    assert.equal((await PATCH(req("admin",received))).status,409);
+    await pool.query("UPDATE dispatch_automation_jobs SET status='queued',version=version+1 WHERE order_id='o'");
+    assert.equal((await PATCH(req("admin",{...received,expectedVersion:draft.version+1}))).status,200);
+    const [receipt]=await pool.query<mysql.RowDataPacket[]>("SELECT status,confirmed_at FROM dispatch_orders WHERE id='o'");
+    assert.equal(receipt[0].status,"completed"); assert.ok(receipt[0].confirmed_at);
+    assert.ok(await dispatchAutomation.claim());
   } finally {
     await (await getMysqlPool()).end();
     if(oldUrl===undefined) delete process.env.MYSQL_URL; else process.env.MYSQL_URL=oldUrl;

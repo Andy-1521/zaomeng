@@ -66,6 +66,21 @@ export async function preserveLiveDraft(tx: Transaction, job: Job) {
     createdAt: job.status === "review" ? job.updatedAt : null });
 }
 
+// Internal drafts and buyer deliveries are independent archives. Always use both files from the same version.
+export async function revisionBaseFiles(tx: Transaction, order: Pick<typeof orders.$inferSelect,"id"|"sourceFileKey"|"comparisonImageUrl">,
+    job: Pick<Job,"psdKey"|"effectKey"> | undefined, deliveryVersion?:number) {
+  if (job?.effectKey || job?.psdKey || deliveryVersion === undefined)
+    return {previousEffectKey:job?.effectKey ?? null, previousPsdKey:job?.psdKey ?? null, previousDeliveryEffect:null};
+  const [delivery] = await tx.select({sourceFileKey:deliveries.sourceFileKey,comparisonImageUrl:deliveries.comparisonImageUrl})
+    .from(deliveries).where(and(eq(deliveries.orderId,order.id),eq(deliveries.version,deliveryVersion)));
+  const base = delivery ?? (deliveryVersion===0 ? order : null);
+  const [approval] = await tx.select({effectKey:approvals.effectKey}).from(approvals)
+    .where(and(eq(approvals.orderId,order.id),eq(approvals.deliveryVersion,deliveryVersion)));
+  const previousDeliveryEffect = base?.comparisonImageUrl;
+  return {previousEffectKey:approval?.effectKey ?? null, previousPsdKey:base?.sourceFileKey ?? null,
+    previousDeliveryEffect:previousDeliveryEffect && !previousDeliveryEffect.startsWith("/api/dispatch/") ? previousDeliveryEffect : null};
+}
+
 function activeLease(jobId: string, lease: string) {
   return and(eq(jobs.id, jobId), eq(jobs.status, "processing"), eq(jobs.lease, lease),
     sql`${jobs.leaseExpiresAt} > UTC_TIMESTAMP(3)`);
@@ -108,13 +123,14 @@ class DispatchAutomation {
         .where(and(inArray(users.id, designerIds), eq(users.isActive, true), eq(users.isDesigner, true)));
       if (!artists.length) throw new DispatchAutomationError(503, "自动接单画师账号不可用");
       const availableIds = artists.map(artist => artist.id);
-      const busy = await tx.select({artist:orders.designerUserId}).from(jobs).innerJoin(orders, eq(orders.id,jobs.orderId))
+      const productionArtist = sql<string>`COALESCE(${jobs.productionArtistId}, ${orders.designerUserId})`;
+      const busy = await tx.select({artist:productionArtist}).from(jobs).innerJoin(orders, eq(orders.id,jobs.orderId))
         .where(and(eq(jobs.mode,"automation"), eq(jobs.status,"processing"),
           sql`${jobs.leaseExpiresAt} > UTC_TIMESTAMP(3)`)).limit(slots);
       if (busy.length >= slots) return null;
 
-      const assigned = and(inArray(orders.designerUserId, availableIds), inArray(orders.status, ["in_progress", "delivered"]),
-        inArray(orders.id, tx.select({orderId:jobs.orderId}).from(jobs).where(and(eq(jobs.mode,"automation"),reclaimable))));
+      const assigned = and(inArray(orders.status, ["in_progress", "delivered", "completed"]),
+        inArray(orders.id, tx.select({orderId:jobs.orderId}).from(jobs).where(and(eq(jobs.mode,"automation"),inArray(productionArtist,availableIds),reclaimable))));
       const unassigned = and(eq(orders.status,"pending_assignment"), inArray(orders.deliveryHours,[3,9,24]),
         notInArray(orders.userId,designerIds), isNull(orders.designerUserId), isNull(orders.designerName),
         or(supportedTemplate, sql`JSON_UNQUOTE(JSON_EXTRACT(${orders.materialTemplate}, '$.key')) REGEXP
@@ -147,10 +163,17 @@ class DispatchAutomation {
         Object.assign(order, { status: "in_progress", designerUserId: designerId, designerName });
       }
       const marked = await tx.selectDistinct({ key: messages.artistCheck }).from(messages)
-        .where(and(eq(messages.checkArtistId, order.designerUserId!), inArray(messages.artistCheck, [...artistCheckIds])));
+        .where(and(eq(messages.checkArtistId, job.productionArtistId ?? order.designerUserId!), inArray(messages.artistCheck, [...artistCheckIds])));
       const artistChecks = artistCheckIds.filter(key => marked.some(row => row.key === key)).map(key => artistCheckInstructions[key]);
+      let baseVersion: number | undefined;
+      if (["delivered","completed"].includes(order.status) && !job.psdKey && !job.effectKey) {
+        const [work] = await tx.select({version:afterSaleWork.deliveryVersion}).from(afterSaleWork)
+          .where(eq(afterSaleWork.jobId, job.id)).orderBy(desc(afterSaleWork.jobVersion)).limit(1);
+        baseVersion = work?.version;
+      }
+      const previous = await revisionBaseFiles(tx, order, job, baseVersion);
       return { jobId: job.id, order, artistChecks, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
-        revisionAttachments: job.revisionAttachments ?? [], previousEffectKey: job.effectKey, previousPsdKey: job.psdKey };
+        revisionAttachments: job.revisionAttachments ?? [], ...previous };
     }, { isolationLevel: "read committed" });
   }
 
@@ -208,7 +231,7 @@ class DispatchAutomation {
     const db = await getDb();
     await this.expireUnresponsiveJobs();
     const rows = await db.select({ job: jobs, order: orders, artistName: users.username, artistAvatar: users.avatar, createdEpoch: sql<number>`UNIX_TIMESTAMP(${orders.createdAt})` }).from(jobs).innerJoin(orders, eq(orders.id, jobs.orderId))
-      .leftJoin(users,eq(users.id,orders.designerUserId))
+      .leftJoin(users,sql`${users.id} = COALESCE(${jobs.productionArtistId}, ${orders.designerUserId})`)
       .where(jobId ? eq(jobs.id, jobId) : undefined)
       .orderBy(asc(sql`${jobs.status} = 'approved'`), desc(jobs.updatedAt), desc(jobs.id)).limit(jobId ? 1 : 500);
     return rows.map(({ job, order, artistName, artistAvatar, createdEpoch }) => ({
@@ -262,7 +285,8 @@ class DispatchAutomation {
 
   async approvedEffect(orderId: string, deliveryVersion: number) {
     const db = await getDb();
-    const [row] = await db.select({ userId: orders.userId, status: orders.status, effectKey: approvals.effectKey }).from(approvals)
+    const [row] = await db.select({ userId: orders.userId, status: orders.status, designerUserId: orders.designerUserId,
+      designerName: orders.designerName, effectKey: approvals.effectKey }).from(approvals)
       .innerJoin(orders, eq(orders.id, approvals.orderId))
       .where(and(eq(approvals.orderId, orderId), eq(approvals.deliveryVersion, deliveryVersion),
         inArray(orders.status, ["delivered", "completed"])));
@@ -282,12 +306,12 @@ class DispatchAutomation {
         if (prior && (prior.selectedVersion ?? prior.version) !== selectedVersion) throw conflict();
         if (prior) return { status: "approved" as const, version, deliveryVersion: prior.deliveryVersion };
       }
-      if (job.version !== version || !["in_progress", "delivered"].includes(order.status)) throw conflict();
+      if (job.version !== version || !["in_progress", "delivered", "completed"].includes(order.status)) throw conflict();
 
       if (artistCheck && (!order.designerUserId || job.mode !== "automation" || !["supplement","revise"].includes(action))) {
         throw new DispatchAutomationError(400, "只有自动接单画师的审核反馈可保存跨单提醒");
       }
-      const check = artistCheck ? { artistCheck, checkArtistId: order.designerUserId } : {};
+      const check = artistCheck ? { artistCheck, checkArtistId: job.productionArtistId ?? order.designerUserId } : {};
       if (action === "supplement") {
         if (!["processing","queued"].includes(job.status) || !reviewerId) throw conflict();
         if (!note?.trim() && !screenshots.length) throw new DispatchAutomationError(400,"请填写补充要求或上传附件");
@@ -338,7 +362,7 @@ class DispatchAutomation {
       const {effectKey,psdKey,comparisonKey,checks} = chosen;
       const history = await tx.select().from(deliveries).where(eq(deliveries.orderId, order.id)).orderBy(asc(deliveries.version));
       const [counts] = await tx.select({ count: buyerMessages }).from(orders).where(eq(orders.id, order.id));
-      const deliveryVersion = !history.length && order.status === "delivered" ? 1 : history.length;
+      const deliveryVersion = !history.length && order.status !== "in_progress" ? 1 : history.length;
       const effectUrl = `/api/dispatch/orders/${encodeURIComponent(order.id)}/approved-effect?version=${deliveryVersion}`;
       const added = nextDeliveryVersions(order, history, { id: order.designerUserId, username: order.designerName ?? "" },
         { comparisonImageUrl: effectUrl, sourceFileKey: psdKey, clientId: `${job.id}-${version}` }, Number(counts.count));
@@ -346,7 +370,7 @@ class DispatchAutomation {
       await tx.insert(deliveries).values(added.map(entry => ({ ...entry, orderId:order.id,
         deliveredAt: entry.version === deliveryVersion ? now : entry.deliveredAt?.replace("T"," ").replace("Z","") ?? null })));
       const [brief] = await tx.select({ticketNo:afterSaleWork.ticketNo}).from(afterSaleWork)
-        .where(and(eq(afterSaleWork.orderId,order.id),eq(afterSaleWork.deliveryVersion,deliveryVersion - 1)));
+        .where(and(eq(afterSaleWork.orderId,order.id),eq(afterSaleWork.deliveryVersion,deliveryVersion - 1))).orderBy(desc(afterSaleWork.jobVersion)).limit(1);
       if (brief?.ticketNo) {
         await tx.update(chat).set({ticketState:"resolved",ticketDelivery:deliveryVersion})
           .where(and(eq(chat.orderId,order.id),eq(chat.ticketNo,brief.ticketNo),eq(chat.ticketState,"working")));
@@ -356,7 +380,7 @@ class DispatchAutomation {
           .where(and(eq(marketItems.dispatchOrderId, order.id), eq(marketItems.status, "pending")));
       }
       await tx.insert(approvals).values({ orderId: order.id, version, selectedVersion, deliveryVersion, effectKey, reviewerId, approvedAt: now });
-      await tx.update(orders).set({ status: "delivered", sourceFileKey: psdKey, comparisonImageUrl: effectUrl,
+      await tx.update(orders).set({ status: order.status === "completed" ? "completed" : "delivered", sourceFileKey: psdKey, comparisonImageUrl: effectUrl,
         deliveredAt: now, updatedAt: now }).where(eq(orders.id, order.id));
       await tx.update(jobs).set({ status: "approved", effectKey,psdKey,comparisonKey,checks, lease: null, leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
       return { status: "approved" as const, version, deliveryVersion };

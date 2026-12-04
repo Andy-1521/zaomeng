@@ -121,6 +121,9 @@ const revised = sql`EXISTS (SELECT 1 FROM dispatch_delivery_versions v
         AND v.version = (SELECT MAX(last_v.version) FROM dispatch_delivery_versions last_v WHERE last_v.order_id = v.order_id))`;
 const needsRevision = sql`IF(${numberedTickets},${outstandingTickets},(${hasChat} AND NOT ${revised}))`;
 
+const inAfterSale = sql`((${dispatchOrders.status} = 'delivered' AND ${needsRevision})
+  OR (${dispatchOrders.status} = 'completed' AND ${outstandingTickets}))`;
+
 type OrderScope = { userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all" };
 
 function scopeFilters(options: OrderScope) {
@@ -202,7 +205,7 @@ export class DispatchOrderManager {
 
   async statusCounts(scope: OrderScope) {
     const db = await getDb();
-    const category = sql<DispatchStatus | "aftersale">`CASE WHEN ${dispatchOrders.status} = 'delivered' AND ${needsRevision}
+    const category = sql<DispatchStatus | "aftersale">`CASE WHEN ${inAfterSale}
       THEN 'aftersale' ELSE ${dispatchOrders.status} END`.as("category");
     return db.select({ category, total: sql<number>`COUNT(*)`.mapWith(Number) }).from(dispatchOrders)
       .where(and(...scopeFilters(scope))).groupBy(sql`category`);
@@ -218,11 +221,10 @@ export class DispatchOrderManager {
         OR EXISTS (SELECT 1 FROM users buyer WHERE buyer.id=${dispatchOrders.userId} AND buyer.username LIKE ${pattern}))`);
     }
     if (options.group === "cancelled") filters.push(eq(dispatchOrders.status, "cancelled"));
-    if (options.group === "completed") filters.push(eq(dispatchOrders.status, "completed"));
+    if (options.group === "completed") filters.push(eq(dispatchOrders.status, "completed"), sql`NOT ${outstandingTickets}`);
     if (options.group === "processing") filters.push(or(eq(dispatchOrders.status, "in_progress"), eq(dispatchOrders.status, "pending_assignment"))!);
-    if (options.group === "review" || options.group === "aftersale") {
-      filters.push(eq(dispatchOrders.status, "delivered"), options.group === "aftersale" ? needsRevision : sql`NOT ${needsRevision}`);
-    }
+    if (options.group === "review") filters.push(eq(dispatchOrders.status,"delivered"), sql`NOT ${needsRevision}`);
+    if (options.group === "aftersale") filters.push(inAfterSale);
     if (options.recentUpdates) filters.push(sql`${dispatchOrders.status} <> 'pending_assignment'`);
     const query = db.select().from(dispatchOrders);
     return (filters.length ? query.where(and(...filters)) : query)
@@ -256,7 +258,7 @@ export class DispatchOrderManager {
       const count = countsById.get(order.id);
       const summary = deliverySummary(order, byOrder.get(order.id) ?? [], Number(count?.count ?? 0));
       if (Number(count?.numbered) && order.status === "delivered") summary.revisionAwaitingReview = summary.revisionCount > 0 && !Number(count?.open);
-      result.set(order.id, { ...summary, hasOpenTickets:Number(count?.numbered) ? Boolean(Number(count?.open)) : undefined });
+      result.set(order.id, { ...summary, hasOpenTickets:order.status === "completed" || Number(count?.numbered) ? Boolean(Number(count?.open)) : undefined });
     }
     return result;
   }
@@ -300,7 +302,7 @@ export class DispatchOrderManager {
       const [pending] = await tx.select({ open:outstandingTickets }).from(dispatchOrders).where(eq(dispatchOrders.id,id));
       if (Number(pending.open)) return null;
       const [job] = await tx.select({ status: automationJobs.status }).from(automationJobs).where(eq(automationJobs.orderId, id));
-      if (job && job.status !== "approved") return null;
+      if (job && !["approved","closed"].includes(job.status)) return null;
       await tx.update(dispatchOrders).set({ status: "completed", confirmedAt: sql`UTC_TIMESTAMP()`,
         updatedAt: sql`UTC_TIMESTAMP()` as unknown as string }).where(eq(dispatchOrders.id, id));
       const [updated] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id));

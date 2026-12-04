@@ -220,7 +220,7 @@ export async function previewDeliverySummaries(orders: PreviewDispatchOrder[]) {
     const hasOpenTickets = tickets.some(m => m.ticketState === "open" || m.ticketState === "working");
     const summary = deliverySummary(order, histories.get(order.id) ?? [], counts.get(order.id) ?? 0);
     if (tickets.length && order.status === "delivered") summary.revisionAwaitingReview = summary.revisionCount > 0 && !hasOpenTickets;
-    return [order.id, {...summary,hasOpenTickets:tickets.length ? hasOpenTickets : undefined}];
+    return [order.id, {...summary,hasOpenTickets:order.status === "completed" || tickets.length ? hasOpenTickets : undefined}];
   }));
 }
 

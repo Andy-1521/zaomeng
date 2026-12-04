@@ -30,7 +30,7 @@ import { toUserFacingErrorMessage } from "@/lib/userFacingError";
 import { dispatchGroupLabels, getDispatchGroup, parseDispatchGroup, type DispatchCounts, type DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
 import { useDispatchChatUnread } from "@/lib/useDispatchChatUnread";
 import { DISPATCH_HALL_HINT, getDispatchView, type DispatchView } from "@/lib/dispatchView";
-import { canAccessDispatchView, getHallStatus, hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
+import { canAccessDispatchView, dispatchDeliveryAccess, getHallStatus, hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
 import { dispatchTimestamp, estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel } from "@/lib/dispatchCardState";
 import VipAvatarBadge from "@/components/VipAvatarBadge";
 import accountStyles from "@/components/VipAvatarBadge.module.css";
@@ -333,7 +333,8 @@ function DispatchPageContent() {
   const revisionOrder = orders.find(order => order.id === revisionFor && (reviewStaff || order.userId === user?.id) &&
     (order.status === "delivered" || order.status === "completed"));
   const reviewDelivery = selectedOrder?.status === "delivered" || selectedOrder?.status === "completed";
-  const compareImages = Boolean(reviewDelivery && selectedOrder?.comparisonImageUrl);
+  const fileAccess = selectedOrder && user && dispatchDeliveryAccess(selectedOrder, user);
+  const compareImages = Boolean(fileAccess && selectedOrder?.comparisonImageUrl);
   const earlierVersions = selectedOrder?.deliveryVersions?.slice(0, -1) ?? [];
   const previousVersionIndex = selectedOrder && comparisonSelection?.orderId === selectedOrder.id ? comparisonSelection.version : -1;
   const previousImage = earlierVersions[previousVersionIndex]?.comparisonImageUrl;
@@ -354,6 +355,12 @@ function DispatchPageContent() {
     } catch {
       showToast("复制失败，请检查浏览器剪贴板权限", "error");
     }
+  };
+
+  const deliveryFilesButton = (order: DispatchOrder) => {
+    if (!user || !(order.hasSourceFile || order.comparisonImageUrl) || !dispatchDeliveryAccess(order, user)) return null;
+    return <button type="button" onClick={() => setSelectedOrderId(order.id)}
+      className="zaomeng-ghost-button shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold">查看交付文件</button>;
   };
 
   const downloadOrderImage = async (rawUrl: string, fileStem: string) => {
@@ -637,7 +644,7 @@ function DispatchPageContent() {
     const unread = unreadByOrder[order.id] || 0;
     return <button type="button" onClick={() => setRevisionFor(order.id)}
       className={`zaomeng-ghost-button ${inCard ? getDispatchCardDeliveryActionClassName() : "rounded-full px-3 py-2 text-xs"}`}>
-      {unread ? <span className="inline-flex items-center gap-1.5">售后新消息<UnreadBadge count={unread} /></span> : order.status === "completed" ? (order.hasAfterSale ? "售后记录" : "交付记录") : order.hasAfterSale ? "售后沟通" : reviewStaff && order.userId !== user?.id ? "订单工单" : "申请工单"}
+      {unread ? <span className="inline-flex items-center gap-1.5">售后新消息<UnreadBadge count={unread} /></span> : order.hasAfterSale ? "售后工单" : reviewStaff && order.userId !== user?.id ? "订单工单" : "申请售后工单"}
     </button>;
   }
 
@@ -907,6 +914,8 @@ function DispatchPageContent() {
               {view === "accepted" && order.manualRevision && <button type="button" onClick={() => setSelectedOrderId(order.id)} className={`zaomeng-ghost-button ${getDispatchCardDeliveryActionClassName()}`}>{order.manualRevision === "review" ? "稿件待审" : "查看制作任务"}</button>}
               {view === "accepted" && !order.manualRevision && (order.status === "completed" || order.status === "delivered") && chatAction(order, true)}
               {view === "accepted" && !order.managedProduction && order.status === "in_progress" && (order.designerUserId ? order.designerUserId === user.id : order.designerName === user.username) ? <button type="button" title="提交交付" aria-label={`提交交付 ${order.orderNumber}`} onClick={(event) => { event.stopPropagation(); setDeliveryOrderId(order.id); }} className={`zaomeng-primary-button ${getDispatchCardDeliveryActionClassName()}`}>交付</button> : null}
+              {view === "accepted" && (order.hasSourceFile || order.comparisonImageUrl) &&
+                <div className="mt-2">{deliveryFilesButton(order)}</div>}
               {view === "mine" && order.userId === user.id && (order.status === "delivered" || order.status === "completed") ? <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.07] pt-3">
                 {order.comparisonImageUrl ? <button type="button" onClick={(event) => { event.stopPropagation(); setSelectedOrderId(order.id); }} className="group flex min-w-0 items-center gap-2 text-left" aria-label="查看交付效果图和原图对比">
                   <span className="relative h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black/25"><Image src={order.comparisonImageUrl} alt={`${order.title}交付效果图缩略图`} fill unoptimized sizes="64px" className="object-cover transition group-hover:scale-105" /></span>
@@ -950,7 +959,7 @@ function DispatchPageContent() {
                   <div className="flex min-w-0 flex-col items-start gap-0.5 text-[11px]"><OrderNumber orderNumber={order.orderNumber} onCopy={(value) => void copyOrderNumber(value)} /><span className="pl-1 text-white/36">{reviewStaff && <span className="mr-2">下单用户 · {order.buyerName || order.userId}</span>}发布于 {formatDate(order.createdAt)}</span></div>
                   {order.designerName ? <p className="mt-1 text-xs text-white/68">接单设计师：<DesignerBadge order={order}/></p> : order.userId === user.id ? <p className="mt-1 text-xs text-white/48">你发布的需求</p> : null}
                 </div>
-                <div className={dispatchStyle.hallActions}><DispatchStatusBadge status={order.status} afterSale={order.hasOpenTickets ?? order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />{reviewStaff && order.artworkReview && <HallReviewButton job={order.artworkReview} open={setReviewJob} />}{reviewStaff && (order.status === "delivered" || order.status === "completed") && chatAction(order)}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}
+                <div className={dispatchStyle.hallActions}><DispatchStatusBadge status={order.status} afterSale={order.hasOpenTickets ?? order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />{reviewStaff && deliveryFilesButton(order)}{reviewStaff && order.artworkReview && <HallReviewButton job={order.artworkReview} open={setReviewJob} />}{reviewStaff && (order.status === "delivered" || order.status === "completed") && chatAction(order)}{order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}
                   {(isAdmin || isDesigner) && order.status === "pending_assignment" && order.userId !== user.id ? <button type="button" disabled={claimingOrderId === order.id} onClick={(event) => { event.stopPropagation(); void claimHallOrder(order); }} className={`zaomeng-primary-button disabled:cursor-not-allowed disabled:opacity-50 ${getDispatchCardHallClaimActionClassName()}`}>{claimingOrderId === order.id ? "接单中…" : "我要接单"}</button> : null}
                 </div>
               </div>
@@ -985,7 +994,7 @@ function DispatchPageContent() {
             <div className={compareImages ? "grid grid-cols-2 gap-2 sm:gap-3" : "grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(290px,0.9fr)]"}>
               <div className="min-w-0">
                 <OrderImage url={previousImage || sourceImages[sourceIndex]} label={previousImage ? previousTitle : sourceLabel} onView={openImagePreview}
-                  onDownload={previousImage && selectedOrderIsMine && selectedOrder.status !== "completed" ? undefined : () => downloadOrderImage(previousImage || sourceImages[sourceIndex], `dispatch-${selectedOrder.orderNumber}-${previousImage ? "version-" + (previousVersionIndex + 1) : "reference-" + (sourceIndex + 1)}`)} />
+                  onDownload={previousImage && fileAccess !== "original" ? undefined : () => downloadOrderImage(previousImage || sourceImages[sourceIndex], `dispatch-${selectedOrder.orderNumber}-${previousImage ? "version-" + (previousVersionIndex + 1) : "reference-" + (sourceIndex + 1)}`)} />
                 {!previousImage && sourceImages.length > 1 && <div role="group" aria-label="选择需求原图" className="mt-2 flex flex-wrap gap-1.5">
                   {sourceImages.map((url, index) => <button key={url} type="button" aria-label={`切换到需求原图 ${index + 1}`} aria-pressed={sourceIndex === index}
                     onClick={() => setSourceSelection({ orderId: selectedOrder.id, url })} className={`relative h-10 w-10 overflow-hidden rounded-md border-2 ${sourceIndex === index ? "border-cyan-200" : "border-white/15"}`}>
@@ -995,7 +1004,7 @@ function DispatchPageContent() {
               </div>
               {compareImages && selectedOrder.comparisonImageUrl && <OrderImage url={selectedOrder.comparisonImageUrl}
                 label={inheritedImage ? "沿用上一版效果图" : selectedOrder.revisionCount ? `第 ${selectedOrder.revisionCount} 次修改效果图` : "交付效果图"}
-                onView={openImagePreview} onDownload={selectedOrderIsMine && selectedOrder.status !== "completed" ? undefined : () => downloadOrderImage(selectedOrder.comparisonImageUrl!, `dispatch-${selectedOrder.orderNumber}-delivery`)} />}
+                onView={openImagePreview} onDownload={fileAccess !== "original" ? undefined : () => downloadOrderImage(selectedOrder.comparisonImageUrl!, `dispatch-${selectedOrder.orderNumber}-delivery`)} />}
 
               <details open={reviewDelivery ? undefined : true} className={compareImages ? "col-span-2 min-w-0" : "min-w-0"}>
                 <summary className="cursor-pointer py-2 text-xs font-medium text-white/65">需求与订单信息</summary>
@@ -1035,13 +1044,13 @@ function DispatchPageContent() {
             {view === "accepted" && reviewDelivery && selectedOrderIsClaimedByMe && !selectedOrder.revisionInProgress &&
               <DispatchMarketSubmission key={selectedOrder.id + "-" + selectedOrder.revisionCount} orderId={selectedOrder.id}
                 orderTitle={selectedOrder.title} version={selectedOrder.revisionCount ?? 0} confirmed={selectedOrder.status === "completed"} />}
-            {reviewDelivery && selectedOrderIsMine && selectedOrder.hasSourceFile &&
+            {fileAccess && selectedOrder.hasSourceFile &&
               <DispatchPsdPreview key={`${selectedOrder.id}-${selectedOrder.revisionCount ?? 0}-${selectedOrder.deliveredAt ?? ""}`}
                 endpoint={`/api/dispatch/orders/${encodeURIComponent(selectedOrder.id)}/psd-preview`} />}
-            {reviewDelivery && (selectedOrderIsMine || selectedOrderIsClaimedByMe || reviewStaff) && (
+            {fileAccess && (
               <footer className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4">
                 <p className="text-xs text-white/60">
-                  {selectedOrder.hasSourceFile ? (selectedOrder.status === "delivered" && selectedOrderIsMine ? "确认收货后可下载 PSD 源文件" : "已交付 PSD 源文件") :
+                  {selectedOrder.hasSourceFile ? (fileAccess === "preview" ? "确认收货后可下载 PSD 源文件" : "已交付 PSD 源文件") :
                     (selectedOrderIsClaimedByMe && selectedOrder.status === "delivered" ? "等待买家确认收货" : "已交付效果图")}
                 </p>
                 <div className="ml-auto flex gap-2">
@@ -1049,7 +1058,7 @@ function DispatchPageContent() {
                   {selectedOrderIsMine && selectedOrder.status === "delivered" &&
                     <button type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => void confirmDelivery(selectedOrder)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
                 </div>
-                {selectedOrderIsMine && selectedOrder.status === "completed" && selectedOrder.hasSourceFile &&
+                {fileAccess === "original" && selectedOrder.hasSourceFile &&
                   <a href={`/api/dispatch/orders/${selectedOrder.id}/source`} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"><Icon name="download" />下载 PSD 源文件</a>}
               </footer>
             )}

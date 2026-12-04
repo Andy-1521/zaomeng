@@ -85,7 +85,8 @@ test("order revision API persists private conversations, atomically retries send
     ] });
     await save("dispatch-orders-preview.json", { orders: [{ ...order, status: "completed" }] });
     const history = (await call("buyer")).data;
-    assert.equal(history.canSend, false);
+    assert.equal(history.canSend, true);
+    assert.equal(history.canApply, true);
     assert.equal(history.messages.length, 6);
     assert.deepEqual(history.messages.slice(0, 3).map((m: { text: string }) => m.text), ["原申请", "已回复", "第二次申请"]);
     assert.deepEqual(history.messages[0].attachments, [picture]);
@@ -96,7 +97,7 @@ test("order revision API persists private conversations, atomically retries send
     assert.deepEqual(history.messages[1].sender, { name: "客服", avatar: null, isVip: false });
     assert.equal(history.messages.find((message: { role: string; text: string }) => message.text === "收到").sender.isVip, false);
     assert.deepEqual(history.timeline.at(-1), { kind: "receipt", at: null, buyer: "小雨" });
-    assert.equal((await call("reviewer", { description: "新消息" })).status, 409);
+    assert.equal((await call("reviewer", { description: "新消息" })).status, 200);
     assert.equal((await call("buyer", payload)).status, 200);
   } finally {
     process.chdir(cwd);

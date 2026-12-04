@@ -105,7 +105,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(audits.length, 1);
     assert.equal(audits[0].reviewer_id, "admin");
     assert.ok(audits[0].approved_at);
-    assert.deepEqual(await jobs.approvedEffect("order", 0), { userId: "buyer", status: "delivered", effectKey });
+    assert.deepEqual(await jobs.approvedEffect("order", 0), { userId: "buyer", status: "delivered", designerUserId: "artist", designerName: "测试画师", effectKey });
     assert.equal((await orders.getById("order"))!.comparisonImageUrl, "/api/dispatch/orders/order/approved-effect?version=0");
     const buyer = { id:"buyer", username:"买家", isDesigner:false, isAdmin:false };
     const support = {id:"admin",username:"审核员",isAdmin:false,isReviewer:true,isDesigner:false};
@@ -155,15 +155,15 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     await jobs.decide(jobId,nextReview.version,"approve",undefined,undefined,"admin");
     assert.equal((await orders.confirm("order", "buyer", 2))!.status, "completed");
     const completed = await thread();
-    assert.equal(completed.canSend,false);
+    assert.equal(completed.canSend,true);
     assert.deepEqual(completed.timeline.map(event=>event.kind),["delivery","message","message","message","delivery","message","delivery","receipt"]);
     assert.deepEqual(completed.timeline.filter(event=>event.kind === "message").map(m=>m.version),[0,0,0,1]);
     assert.deepEqual(completed.timeline.filter(event=>event.kind === "delivery").map(d=>d.image),
       [0,1,2].map(n=>"/api/dispatch/orders/order/approved-effect?version="+n));
     assert.ok(!JSON.stringify(completed).includes("dispatch-review/"));
     await assert.rejects(databaseRevisionConversation("order",{id:"artist",username:"测试画师",isDesigner:true,isAdmin:false}),/没有权限/);
-    assert.deepEqual(await jobs.approvedEffect("order", 1), {userId:"buyer", status:"completed", effectKey:draft.effectKey});
-    assert.deepEqual(await jobs.approvedEffect("order", 0), {userId:"buyer", status:"completed", effectKey});
+    assert.deepEqual(await jobs.approvedEffect("order", 1), {userId:"buyer", status:"completed", designerUserId:"artist", designerName:"测试画师", effectKey:draft.effectKey});
+    assert.deepEqual(await jobs.approvedEffect("order", 0), {userId:"buyer", status:"completed", designerUserId:"artist", designerName:"测试画师", effectKey});
     // Simulate an older completed job where only the delivered effect/PSD pairs and the live files survived.
     await pool.execute("DELETE FROM dispatch_automation_drafts WHERE job_id=?", [jobId]);
     await initializeArtworkDraftArchive();
@@ -174,6 +174,19 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(recoveredArchive[0].draft.psdKey, draft.psdKey);
     assert.equal(recoveredArchive[0].draft.effectKey, effectKey);
     assert.equal(recoveredArchive[1].draft.effectKey, draft.effectKey);
+    const confirmedAt = (await orders.getById("order"))!.confirmedAt;
+    await databaseRevisionConversation("order", buyer, {description:"收货后调色",attachments:[],newTicket:true,clientId:randomUUID()});
+    await requestAfterSaleWork("order",support,2,"调色", {clientId:randomUUID(),fingerprint:randomUUID()},async()=>[],1);
+    const reopened = (await jobs.claim())!;
+    assert.equal(reopened.jobId,jobId);
+    await jobs.submit(jobId,reopened.lease,draft);
+    const reopenedDraft = (await jobs.get(jobId))!;
+    await jobs.decide(jobId,reopenedDraft.version,"approve",undefined,undefined,support.id);
+    const repaired = (await orders.getById("order"))!;
+    assert.equal(repaired.status,"completed");
+    assert.equal(repaired.confirmedAt,confirmedAt);
+    assert.equal((await thread()).messages.find(message=>message.ticketNo===1)?.ticketDelivery,3);
+
     await pool.query("UPDATE users SET ordinary_cents=5000 WHERE id='buyer'");
     await pool.query("UPDATE dispatch_automation_settings SET enabled=0 WHERE id=1");
     const pausedPublish = await orders.create("buyer",normalizeDispatchOrderInput({title:"暂停接单订单",material:"磁吸翻盖皮套",

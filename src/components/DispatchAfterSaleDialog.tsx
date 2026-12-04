@@ -14,7 +14,8 @@ import {
   type DispatchRevisionAttachment as Attachment,
 } from "@/lib/dispatchRevision";
 
-type Thread = { canApply?: boolean; canHandle: boolean; messages: RevisionMessage[]; canSend: boolean; timeline: AfterSaleEvent[] };
+type WorkingTask = {ticketNo:number; jobId:string; jobVersion:number; mode:"automation"|"manual"; status:string};
+type Thread = { workingTask?: WorkingTask | null; canApply?: boolean; canHandle: boolean; messages: RevisionMessage[]; canSend: boolean; timeline: AfterSaleEvent[] };
 type Props = {
   order: { id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean };
   messageId?: string | null;
@@ -83,9 +84,11 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   const [newTicket, setNewTicket] = useState(false);
   const [quote, setQuote] = useState<number | null>(null);
   const [resolve, setResolve] = useState<number | null>(null);
+  const [resolveVersion,setResolveVersion] = useState<number>();
+  const [workSnapshot,setWorkSnapshot] = useState<WorkingTask|null>(null);
   const [workTicket, setWorkTicket] = useState<number>();
   const field = useRef<HTMLTextAreaElement>(null);
-  const [uploadDraft,setUploadDraft] = useState(false);
+  const [workMode,setWorkMode] = useState<"upload"|"artist"|"automation">("artist");
   const [workOpen, setWorkOpen] = useState(false);
   const [text, setText] = useState("");
   const [files, setFiles] = useState<Attachment[]>([]);
@@ -130,6 +133,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   const canSend = !readOnly && thread?.canSend;
   const inChat = Boolean(thread?.messages.length || order.hasAfterSale);
   const tickets = thread?.messages.filter(m => m.ticketNo) ?? [];
+  const task = thread?.workingTask;
   const working = tickets.find(m => m.ticketState === "working");
   const outstanding = tickets.filter(m => m.ticketState !== "resolved").length;
   const headerStatus = order.revisionInProgress ? "修稿处理中" : order.status === "delivered" && order.revisionAwaitingReview ? "修改稿待验收"
@@ -143,7 +147,12 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
     card?.focus({preventScroll:true});
     card?.scrollIntoView({block:"center"});
   };
+  function openWork(no:number|undefined, mode:"upload"|"artist"|"automation") {
+    setWorkSnapshot(task && task.ticketNo === no ? task : null);
+    setWorkTicket(no); setWorkMode(mode); setWorkOpen(true);
+  }
   function reference(no:number, closing=false) {
+    setResolveVersion(closing && task?.ticketNo === no ? task.jobVersion : undefined);
     setNewTicket(false);setQuote(no);setResolve(closing ? no : null);field.current?.focus();
   }
   const [highlight, setHighlight] = useState<string | null>(null);
@@ -221,7 +230,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
     ++loadSequence.current;
     setAction("send");
     setActionError("");
-    const body = { description: text.trim(), attachments: files, ...(applying ? {newTicket:true} : {}), ...(quote ? {quotedTicket:quote} : {}), ...(resolve ? {resolvesTicket:resolve} : {}) };
+    const body = { description: text.trim(), attachments: files, ...(applying ? {newTicket:true} : {}), ...(quote ? {quotedTicket:quote} : {}), ...(resolve ? {resolvesTicket:resolve,jobVersion:resolveVersion} : {}) };
     const payload = JSON.stringify(body);
     if (retry.current.payload !== payload) retry.current = { payload, id: crypto.randomUUID() };
     try {
@@ -278,14 +287,16 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-5 py-4">
         <Image src={order.sourceImageUrl} alt="" width={44} height={44} unoptimized className="h-11 w-11 rounded-lg border border-white/10 object-cover" />
         <div className="min-w-0 grow">
-          <h2 id="dispatch-after-sale-title" className="text-base font-semibold">{readOnly ? "买家工单记录" : order.status === "completed" ? "交付与售后记录" : inChat ? "订单售后" : "申请售后工单"}</h2>
+          <h2 id="dispatch-after-sale-title" className="text-base font-semibold">{readOnly ? "买家工单记录" : inChat ? "订单售后" : "申请售后工单"}</h2>
           <p className="mt-0.5 truncate text-sm text-white/85">{order.title}</p>
           <details className="mt-1 text-xs text-white/55">
             <summary className="cursor-pointer">{headerStatus} · {order.material === "自定义" ? order.customMaterial : order.material} · {order.deliveryHours} 小时内交付</summary>
             <p className="mt-1.5 select-all break-all">订单号 {order.orderNumber}</p>
           </details>
         </div>
-        {!readOnly && thread?.canHandle && !tickets.length && <button type="button" onClick={() => {setUploadDraft(false); setWorkOpen(true);}} className="shrink-0 rounded-lg border border-violet-200/25 px-2.5 py-1.5 text-xs text-violet-200">发起修稿</button>}
+        {readOnly && thread?.canHandle && <a href={"/dispatch?view=hall&chat=1&order="+encodeURIComponent(order.id)}
+          className="shrink-0 rounded-lg border border-indigo-300/30 px-3 py-1.5 text-xs text-indigo-200">处理工单</a>}
+        {!readOnly && thread?.canHandle && !tickets.length && <button type="button" onClick={() => openWork(undefined,"artist")} className="shrink-0 rounded-lg border border-violet-200/25 px-2.5 py-1.5 text-xs text-violet-200">发起修稿</button>}
         <button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" className="grid size-9 shrink-0 place-items-center rounded-full border border-white/10 text-white/65 hover:bg-white/10 focus-visible:outline-indigo-300"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m4 4 8 8m0-8-8 8" /></svg></button>
       </header>
       {(tickets.length > 0 || (!readOnly && thread?.canApply && inChat)) && <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 px-4 py-2 text-xs">
@@ -347,11 +358,20 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                   </button>)}</div>}
                 {message.ticketNo && canSend && <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-indigo-200">
                   <button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!)}>引用工单</button>
+                  {thread?.canHandle && task && task.ticketNo === message.ticketNo && message.ticketState === "working" && <>
+                    {task.mode === "manual" && ["queued","failed"].includes(task.status) && <>
+                      <button type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"upload")}>上传手改稿</button>
+                      {task.status === "queued" && <button type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"automation")}>转交自动画师</button>}
+                      <button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</button>
+                    </>}
+                    {task.status === "review" ? <a href={"/dispatch?view=hall&panel=reviews&job="+encodeURIComponent(task.jobId)}>审核并交付</a>
+                      : task.mode === "automation" && <a href={"/dispatch?view=hall&panel=reviews&job="+encodeURIComponent(task.jobId)}>查看画师进度</a>}
+                  </>}
                   {thread?.canHandle && message.ticketState === "open" && <>
                     {working?.ticketNo ? <button type="button" onClick={()=>jump(working.ticketNo!)}>等待工单 #{working.ticketNo} 返稿</button> : order.revisionInProgress ? <span className="text-white/55">等待当前修稿交付</span> :
                       <>
-                        <button type="button" disabled={!!action} onClick={()=>{setWorkTicket(message.ticketNo!);setUploadDraft(true);setWorkOpen(true);}}>上传手改稿</button>
-                        <button type="button" disabled={!!action} onClick={()=>{setWorkTicket(message.ticketNo!);setUploadDraft(false);setWorkOpen(true);}}>发起修稿</button></>}
+                        <button type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"upload")}>上传手改稿</button>
+                        <button type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"artist")}>发起修稿</button></>}
                     <button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</button></>}
                 </div>}
               </div>
@@ -388,7 +408,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       {readOnly && thread && !thread.messages.length && <p className="px-5 py-5 text-center text-sm text-white/65">这张订单还没有买家工单消息</p>}
       {thread && !readOnly && !thread.canSend && <p className="border-t border-white/10 px-5 py-3 text-center text-xs text-white/55">当前会话仅供查看</p>}
     </div>
-    {!readOnly && workOpen && <DispatchAfterSaleWork initialUpload={uploadDraft} orderId={order.id} ticketNo={workTicket} onClose={() => setWorkOpen(false)} onSent={() => {
+    {!readOnly && workOpen && <DispatchAfterSaleWork initialMode={workMode} activeTask={workSnapshot} orderId={order.id} ticketNo={workTicket} onClose={() => setWorkOpen(false)} onSent={() => {
       window.dispatchEvent(new Event("dispatchOrdersChanged")); void refresh();
     }} />}
     {preview && <FeedbackImagePreview zoomable image={preview} close={() => setPreview(null)} />}

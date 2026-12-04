@@ -35,7 +35,7 @@ type MarketNotificationSource = {
 
 type DispatchNotificationSource = {
   id: string; orderNumber: string; userId: string; title: string; status: string;
-  deliveryHours: number; designerName: string | null; createdAt: string; updatedAt: string | null;
+  confirmedAt?: string | null; deliveryHours: number; designerName: string | null; createdAt: string; updatedAt: string | null;
 };
 
 function isDatabaseUnavailable(error: unknown) {
@@ -106,7 +106,7 @@ function toDispatchNotification(order: DispatchNotificationSource, designer: boo
     title: designer ? (status === 'completed' ? '客户已确认收货' : '接单待交付') : (status === 'in_progress' ? '画师已接单' : group === 'review' ? '画师已提交交付' : `派单${label}`),
     description: designer ? title : description,
     href,
-    status: label, tone: dispatchTone(status), createdAt: order.updatedAt || order.createdAt || null,
+    status: label, tone: dispatchTone(status), createdAt: (status === 'completed' && order.confirmedAt) || order.updatedAt || order.createdAt || null,
     alertType: designer && status === 'in_progress' ? 'design-due' : !designer && group === 'review' ? 'delivery-ready' : undefined,
     deadline: designer && status === 'in_progress' ? orderDeadline(order.createdAt, order.deliveryHours) : undefined,
     actionable: Boolean(actionLabel), actionLabel, reviewDelivery: !designer && group === 'review', deliveryVersion: history?.revisionCount,
@@ -217,7 +217,7 @@ async function listUserDispatchNotifications(request: NextRequest, userId: strin
     // Manual workshop tasks have their own per-version reminder until submitted for review.
     if (designer && byId.size) {
       const [managed] = await (await getMysqlPool()).query<RowDataPacket[]>(
-        "SELECT order_id FROM dispatch_automation_jobs WHERE production_mode='manual' AND status<>'approved' AND order_id IN (?)",
+        "SELECT order_id FROM dispatch_automation_jobs WHERE production_mode='manual' AND status NOT IN ('approved','closed') AND order_id IN (?)",
         [[...byId.keys()]]);
       for (const row of managed) byId.delete(row.order_id);
     }
@@ -253,12 +253,13 @@ async function listClaimableNotifications(request: NextRequest, userId: string):
 }
 
 async function listDeliveryRevisionNotifications(request: NextRequest, userId: string): Promise<NotificationItem[]> {
-  type RevisionEvent = { orderId: string; title: string; version: number; deliveredAt: string };
+  type RevisionEvent = { orderId: string; title: string; version: number; deliveredAt: string; ticketId?: string };
   let events: RevisionEvent[];
   try {
     [events] = await (await getMysqlPool()).query<(RowDataPacket & RevisionEvent)[]>(
-      `SELECT d.id AS orderId, d.title, v.version, v.delivered_at AS deliveredAt
+      `SELECT d.id AS orderId, d.title, v.version, v.delivered_at AS deliveredAt, t.id AS ticketId
        FROM dispatch_orders d JOIN dispatch_delivery_versions v ON d.id = v.order_id
+       LEFT JOIN dispatch_revision_messages t ON t.order_id=d.id AND t.ticket_delivery=v.version AND t.after_receipt=TRUE
        WHERE d.user_id = ? AND v.version > 0 ORDER BY v.delivered_at DESC, v.version DESC LIMIT 24`, [userId]);
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
@@ -269,7 +270,8 @@ async function listDeliveryRevisionNotifications(request: NextRequest, userId: s
   }
   return events.map(row => ({
     orderId: row.orderId, orderTitle: row.title, deliveryVersion: row.version, id: `dispatch-delivery-${row.orderId}-${row.version}`, kind: 'dispatch', title: '画师已交付修改稿',
-    description: `${row.title} · 第 ${row.version} 次修改交付`, href: '/dispatch?view=mine&order=' + encodeURIComponent(row.orderId),
+    description: `${row.title} · 第 ${row.version} 次修改交付`, href: '/dispatch?view=mine&order=' + encodeURIComponent(row.orderId) +
+      (row.ticketId ? '&chat=1&message=' + encodeURIComponent(row.ticketId) : ''),
     createdAt: new Date(row.deliveredAt).toISOString(), tone: 'info',
   }));
 }
@@ -453,13 +455,14 @@ async function deliverySignal(request: NextRequest, actor: NonNullable<Awaited<R
   try {
     const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(
       `SELECT 'order' AS source,d.id,d.status,
-         CASE WHEN d.status='delivered' THEN COALESCE((SELECT MAX(v.version) FROM dispatch_delivery_versions v
+         CASE WHEN d.status IN ('delivered','completed') THEN COALESCE((SELECT MAX(v.version) FROM dispatch_delivery_versions v
             WHERE v.order_id=d.id),0) ELSE 0 END AS version
-       FROM dispatch_orders d WHERE (d.user_id=? AND d.status IN ('in_progress','delivered'))
+       FROM dispatch_orders d WHERE (d.user_id=? AND (d.status IN ('in_progress','delivered')
+          OR (d.status='completed' AND EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.after_receipt=TRUE))))
         ${claim ? `OR (d.status='pending_assignment' AND d.user_id<>?)
           OR (d.status IN ('in_progress','delivered') AND (d.designer_user_id=? OR (d.designer_user_id IS NULL AND BINARY d.designer_name=BINARY ?)))` : ''}
        ${claim ? `UNION ALL SELECT 'manual',j.id,j.status,j.version FROM dispatch_automation_jobs j
-         JOIN dispatch_orders d ON d.id=j.order_id WHERE j.production_mode='manual' AND d.designer_user_id=? AND d.status IN ('in_progress','delivered') AND j.status IN ('queued','failed','review')` : ''}
+         JOIN dispatch_orders d ON d.id=j.order_id WHERE j.production_mode='manual' AND d.designer_user_id=? AND d.status IN ('in_progress','delivered','completed') AND j.status IN ('queued','failed','review')` : ''}
        ${actor.isAdmin || actor.isReviewer ? `UNION ALL SELECT 'artwork',j.id,j.status,j.version FROM dispatch_automation_jobs j
          WHERE j.status IN ('review','failed')` : ''}
        ORDER BY source,id`, [actor.id,...(claim ? [actor.id,actor.id,actor.username,actor.id] : [])]);
@@ -468,9 +471,9 @@ async function deliverySignal(request: NextRequest, actor: NonNullable<Awaited<R
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
     const orders = (await listPreviewDispatchOrders(undefined, true) || []).filter(row =>
       row.status === 'pending_assignment' ? claim && row.userId !== actor.id :
-        ['in_progress','delivered'].includes(row.status) && (row.userId === actor.id || claim &&
+        ['in_progress','delivered','completed'].includes(row.status) && (row.userId === actor.id || claim &&
           (row.designerUserId === actor.id || !row.designerUserId && row.designerName === actor.username)));
-    const summaries = await previewDeliverySummaries(orders.filter(row => row.status === 'delivered'));
+    const summaries = await previewDeliverySummaries(orders.filter(row => row.status === 'delivered' || row.status === 'completed'));
     versions = orders.map(row => [row.id, row.status, summaries.get(row.id)?.revisionCount ?? 0]).sort();
   }
   return createHash('sha256').update(JSON.stringify(versions)).digest('hex');

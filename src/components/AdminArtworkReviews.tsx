@@ -15,7 +15,7 @@ import styles from './AdminArtworkReviews.module.css';
 import market from '@/app/market/Market.module.css';
 
 const endpoint = '/api/admin/dispatch-reviews';
-const statusLabel = { review: '待审稿', intervention: '需人工介入', processing: '制作中', queued: '待制作', delivered: '已交付' };
+const statusLabel = { closed:'已结案', review: '待审稿', intervention: '需人工介入', processing: '制作中', queued: '待制作', delivered: '已交付' };
 type ImageDownload = { url: string; name: string };
 type Issue = { nextStep:string; images:ImageDownload[] };
 type ReviewFiles = {
@@ -139,8 +139,9 @@ function IssueEvidence({issue, onPreview}: {issue:Issue; onPreview:(url:string,n
 
 function ArtistStatus({item, disconnected, onPreview}: {item:ArtworkReview; disconnected:boolean; onPreview:(url:string,name:string)=>void}) {
   const {worker, queue} = item;
-  let label = {intervention:'制作中断 · 待审核员处理',queued:'等待画师接手',processing:'正在制作',review:'已返稿 · 待审核',delivered:'已交付'}[item.status];
-  let tone = {intervention:'error', review:'review', processing:'active', queued:'neutral', delivered:'done'}[item.status];
+  let label = {closed:'工单已解决',intervention:'制作中断 · 待审核员处理',queued:'等待画师接手',processing:'正在制作',review:'已返稿 · 待审核',delivered:'已交付'}[item.status];
+  let tone = {closed:'done',intervention:'error', review:'review', processing:'active', queued:'neutral', delivered:'done'}[item.status];
+  if (item.mode === 'manual' && item.status === 'queued') label = '等待上传手改稿';
   if (item.status === 'intervention' && item.issue) { label = '等待审核员回复'; tone = 'review'; }
   if (queue) {
     label = !queue.contactAt ? '等待画师首次连接'
@@ -326,7 +327,7 @@ function ReviewDetail({item, locked, busy, disconnected, historyOpen, setHistory
     <section aria-label="审稿与返修">
       <ArtistStatus item={item} disconnected={disconnected} onPreview={(url,name)=>setPreview({url,name})}/>
       <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} onPreview={(url,name) => setPreview({url,name})}/>
-      {item.status !== 'delivered' && <ArtworkRevisionComposer chat artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || mode==='replace' || selecting}
+      {!['delivered','closed'].includes(item.status) && <ArtworkRevisionComposer chat artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || mode==='replace' || selecting}
         submitLabel={canAct ? '发送并重新制作' : '发送补充要求'}
         submit={async data=>{
           const sent=await submit(item,canAct ? 'revise' : 'supplement',data);

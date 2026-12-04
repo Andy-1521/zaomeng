@@ -7,7 +7,7 @@ export type ReviewScreenshot = { name: string; size: number; key: string };
 
 export type ArtworkIssue = { nextStep: string; images: { name: string; key: string }[] };
 
-export type AutomationStatus = "queued" | "processing" | "review" | "approved" | "failed";
+export type AutomationStatus = "queued" | "processing" | "review" | "approved" | "failed" | "closed";
 
 export const automationSettings = mysqlTable("dispatch_automation_settings", {
   id: int("id").primaryKey(),
@@ -29,6 +29,7 @@ export const automationJobs = mysqlTable("dispatch_automation_jobs", {
   version: int("version").notNull(),
   round: int("revision_round"),
   mode: varchar("production_mode",{length:16}).$type<"automation"|"manual">().default("automation").notNull(),
+  productionArtistId: varchar("production_artist_id", {length: 36}),
   attempt: int("attempt").notNull(),
   leaseRound: int("lease_round").notNull(),
   lease: varchar("lease", { length: 36 }),
@@ -52,7 +53,7 @@ export const artworkFailures = mysqlTable("dispatch_artwork_failures", {
   round: int("revision_round"), reason: text("reason").notNull(),
   issue: json("issue_json").$type<ArtworkIssue>(),
   failedAt: datetime("failed_at",{mode:"string",fsp:3}).notNull(),
-  action: varchar("action",{length:16}).$type<"retry"|"revise"|"replace"|"reassign">().notNull(),
+  action: varchar("action",{length:16}).$type<"retry"|"revise"|"replace"|"reassign"|"close">().notNull(),
   handledAt: datetime("handled_at",{mode:"string",fsp:3}).notNull(),
 }, table => [primaryKey({columns:[table.jobId,table.version]})]);
 
@@ -101,4 +102,4 @@ export const afterSaleWork = mysqlTable("dispatch_after_sale_work", {
   ticketNo:int("ticket_no"), deliveryVersion:int("delivery_version").notNull(), jobVersion:int("job_version").notNull(),
   buyerMessages:int("buyer_messages").notNull(), note:text("note").notNull(), attachments:json("attachments").$type<ReviewScreenshot[]>().notNull(),
   fingerprint:varchar("fingerprint",{length:64}).notNull(), createdAt:datetime("created_at",{mode:"string",fsp:3}).notNull(),
-}, t=>[uniqueIndex("dispatch_after_sale_decision").on(t.orderId,t.deliveryVersion), uniqueIndex("dispatch_after_sale_request").on(t.orderId,t.clientId)]);
+}, t=>[uniqueIndex("dispatch_after_sale_round").on(t.orderId,t.deliveryVersion,t.jobVersion), uniqueIndex("dispatch_after_sale_request").on(t.orderId,t.clientId)]);

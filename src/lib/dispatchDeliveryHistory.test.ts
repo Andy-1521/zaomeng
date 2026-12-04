@@ -24,6 +24,13 @@ test("old initial delivery is preserved; retries and equal-time buyer replies st
   assert.equal(deliverySummary(order, [], 2).revisionCount, 0);
 });
 
+test("the first repair of a legacy received order preserves its original delivery", () => {
+  const received = { ...order, status: "completed" };
+  const versions = nextDeliveryVersions(received, [], artist, update, 1);
+  assert.deepEqual(versions.map(row => [row.version, row.comparisonImageUrl]), [[0,"old"],[1,"new"]]);
+  assert.equal(deliverySummary(received,versions,1).revisionAwaitingReview,false);
+});
+
 test("preview keeps chronological deliveries through concurrent retries and accepts follow-up requests", async () => {
   const { mkdir, mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { join } = await import("node:path");

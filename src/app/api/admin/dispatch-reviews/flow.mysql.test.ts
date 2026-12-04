@@ -189,7 +189,9 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal(preview.status,200);
     assert.equal(preview.headers.get("location"), null);
     assert.equal(preview.headers.get("content-type"), "image/webp");
-    assert.equal((await effect(req(artist,undefined,"?version=0"),context)).status,404);
+    const artistEffect = await effect(req(artist,undefined,"?version=0"),context);
+    assert.equal(artistEffect.status,307);
+    assert.equal(new URL(artistEffect.headers.get("location")!).pathname,"/"+effectKey);
     assert.equal((await source(req(buyer),context)).status,403);
     assert.equal((await confirm(req(buyer,{}),context)).status,200);
     const received = await detail();

@@ -15,7 +15,7 @@ export function parseDispatchGroup(value: string | null): DispatchOrderGroup {
 
 export function getDispatchGroup(status: string, hasAfterSale: boolean, revisionAwaitingReview = false) {
   if (status === "cancelled") return "cancelled";
-  if (status === "completed") return "completed";
+  if (status === "completed") return hasAfterSale ? "aftersale" : "completed";
   if (status === "delivered") return hasAfterSale && !revisionAwaitingReview ? "aftersale" : "review";
   return "processing";
 }

@@ -4,7 +4,7 @@ import { workerStages } from "@/lib/dispatchWorkerStage";
 import { z } from "zod";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
 import { caseTemplates, standardMaterialTemplate } from "@/lib/dispatchTemplates";
-import { assertAliyunOSSObjectExists, getAliyunOSSUrl, refreshAliyunOSSUrlsInValue } from "@/lib/aliyunOSS";
+import { assertAliyunOSSObjectExists, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, getDispatchComparisonKey, refreshAliyunOSSUrlsInValue } from "@/lib/aliyunOSS";
 import { isWorkerAuthorized, signReviewScreenshot, ReviewInputError, uploadReviewFile, validReviewKey } from "@/lib/dispatchReviewFiles";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
 
@@ -46,10 +46,12 @@ export async function POST(request: NextRequest) {
         : standardMaterialTemplate(order.material);
       const templateKey = template && "key" in template ? template.key : preset && "dispatch-templates/catalog/" + preset.object;
       const signed = (key?: string | null) => key ? getAliyunOSSUrl(key, 1800) : null;
+      const deliveredEffect = job.previousDeliveryEffect;
+      const effectKey = job.previousEffectKey ?? (deliveredEffect && (getDispatchComparisonKey(deliveredEffect) || getAliyunOSSKeyFromUrl(deliveredEffect)));
       const [sources, attachments, templateUrl, previousEffectUrl, previousPsdUrl] = await Promise.all([
         refreshAliyunOSSUrlsInValue({ sourceImageUrl: order.sourceImageUrl, sourceImageUrls: order.sourceImageUrls, noteAttachments: order.noteAttachments, hollowAttachments: order.hollowAttachments }),
         Promise.all(job.revisionAttachments.map(image => "key" in image
-          ? signReviewScreenshot(job.jobId, image) : refreshAliyunOSSUrlsInValue(image))), signed(templateKey), signed(job.previousEffectKey), signed(job.previousPsdKey),
+          ? signReviewScreenshot(job.jobId, image) : refreshAliyunOSSUrlsInValue(image))), signed(templateKey), effectKey ? signed(effectKey) : deliveredEffect, signed(job.previousPsdKey),
       ]);
       return reviewJson({ job: { jobId: job.jobId, lease: job.lease, attempt: job.attempt, version: job.version,
         order: { id: order.id, orderNumber: order.orderNumber, title: order.title, material: order.material,

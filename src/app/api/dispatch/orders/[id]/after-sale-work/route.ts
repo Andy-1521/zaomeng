@@ -1,6 +1,6 @@
 import {NextRequest} from "next/server";
 import {z} from "zod";
-import {readAfterSaleWork,requestAfterSaleWork} from "@/storage/database/dispatchAfterSaleWork";
+import {handoffQueuedAfterSaleWork,readAfterSaleWork,requestAfterSaleWork} from "@/storage/database/dispatchAfterSaleWork";
 import {reviewError,reviewJson} from "@/lib/dispatchReviewApi";
 import {signReviewScreenshot,uploadReviewFile,ReviewInputError,validReviewKey} from "@/lib/dispatchReviewFiles";
 import {getAliyunOSSUrl,getAliyunOSSDownloadUrl,refreshAliyunOSSUrlFromUrl} from "@/lib/aliyunOSS";
@@ -38,9 +38,22 @@ export async function POST(request:NextRequest,ctx:Context) {
       return workFile(item, (psd ? MAX_DISPATCH_REVISION_PSD_SIZE : MAX_DISPATCH_REVISION_ATTACHMENT_SIZE) / 1024 / 1024, psd ? "PSD" : "截图");
     });
     const ticketNo=data.has("ticketNo") ? z.coerce.number().int().positive().parse(data.get("ticketNo")) : undefined;
-    const identity=await submissionIdentity(data,version,ticketNo ? JSON.stringify([ticketNo,note]) : note,files);
+    const target=z.enum(["automation"]).optional().parse(data.get("target") ?? undefined);
+    const automation=target ? {jobVersion:data.get("jobVersion")==="" ? null : versionField.parse(data.get("jobVersion"))} : undefined;
+    const brief=ticketNo ? JSON.stringify([ticketNo,note]) : note;
+    const identity=await submissionIdentity(data,version,automation ? JSON.stringify([target,automation.jobVersion,brief]) : brief,files);
     const result=await requestAfterSaleWork((await ctx.params).id,actor,version,note,identity,jobId=>Promise.all(files.map(async f=>({
-      name:f.name.slice(0,255) || "修稿标注",size:f.size,key:await uploadReviewFile(jobId,"annotation",f)}))),ticketNo);
+      name:f.name.slice(0,255) || "修稿标注",size:f.size,key:await uploadReviewFile(jobId,"annotation",f)}))),ticketNo,undefined,automation);
+    return reviewJson({success:true,...result});
+  } catch(e) {return reviewError(e);}
+}
+
+export async function PATCH(request:NextRequest,ctx:Context) {
+  try {
+    const actor=await workActor(request);
+    const expected=z.object({deliveryVersion:z.number().int().nonnegative(),jobVersion:z.number().int().nonnegative(),
+      ticketNo:z.number().int().positive().nullable()}).parse(await request.json());
+    const result=await handoffQueuedAfterSaleWork((await ctx.params).id,actor,expected);
     return reviewJson({success:true,...result});
   } catch(e) {return reviewError(e);}
 }

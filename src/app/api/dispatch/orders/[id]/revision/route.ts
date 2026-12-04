@@ -28,6 +28,7 @@ async function handleConversation(request: NextRequest, context: Context) {
     const { id } = await context.params;
     let submission;
     if (request.method === "POST") {
+      if (request.headers.get("sec-fetch-site")==="cross-site") throw new RevisionAccessError(403,"请在站内操作");
       const body = await request.json().catch(() => null);
       try {
         submission = normalizeDispatchRevisionSubmission(body, actor.id, isConfiguredAliyunOSSUrl);

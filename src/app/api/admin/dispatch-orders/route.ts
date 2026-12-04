@@ -83,7 +83,7 @@ export async function GET(request: NextRequest) {
       ]);
       const data = orders.map(({ sourceFileKey, ...order }) => ({
         ...order, assignmentVersion: jobs.find(j=>j.order_id===order.id)?.version ?? null,
-        canAssign: ["in_progress","pending_assignment"].includes(order.status) || (order.status==="delivered" && jobs.some(j=>j.order_id===order.id && j.status!=="approved")),
+        canAssign: ["in_progress","pending_assignment"].includes(order.status) || (["delivered","completed"].includes(order.status) && jobs.some(j=>j.order_id===order.id && !["approved","closed"].includes(j.status))),
         hasSourceFile: !!sourceFileKey, buyerName: buyers.get(order.userId)?.username || order.userId,
         payment: payments.get(order.id) ?? null, hasAfterSale: afterSale.has(order.id), ...summaries.get(order.id),
       }));
@@ -120,7 +120,7 @@ export async function GET(request: NextRequest) {
 
 const assignment = z.object({
   orderId:z.string().min(1).max(36), designerId:z.string().min(1).max(96), expectedDesignerId:z.string().max(96).nullable(),
-  expectedVersion:z.number().int().nonnegative().nullable(), expectedStatus:z.enum(["pending_assignment","in_progress","delivered"]),
+  expectedVersion:z.number().int().nonnegative().nullable(), expectedStatus:z.enum(["pending_assignment","in_progress","delivered","completed"]),
 });
 
 export async function PATCH(request: NextRequest) {

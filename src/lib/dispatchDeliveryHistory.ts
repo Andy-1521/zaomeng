@@ -27,10 +27,11 @@ export function nextDeliveryVersions(order: DeliveryOrder, history: DeliveryVers
     if (existing.fingerprint !== fingerprint) throw new DeliveryConflict("本次提交内容已更改，请重新打开交付窗口");
     return [];
   }
-  if (order.status !== "in_progress" && !(order.status === "delivered" && buyerMessages > 0)) {
+  const delivered = order.status === "delivered" || order.status === "completed";
+  if (order.status !== "in_progress" && !(delivered && buyerMessages > 0)) {
     throw new DeliveryConflict("订单状态已更新，请刷新后重试");
   }
-  const baseline = !history.length && order.status === "delivered" ? [previousDelivery(order)] : [];
+  const baseline = !history.length && delivered ? [previousDelivery(order)] : [];
   const version = {
     version: history.length + baseline.length,
     comparisonImageUrl: submission.comparisonImageUrl ?? order.comparisonImageUrl,

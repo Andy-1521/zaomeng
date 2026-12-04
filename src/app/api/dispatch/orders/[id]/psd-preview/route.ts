@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { dispatchDeliveryAccess } from "@/lib/dispatchPermissions";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { reviewError, reviewJson } from "@/lib/dispatchReviewApi";
 import { respondWithPsdPreview } from "@/lib/dispatchReviewPsd";
@@ -11,11 +12,10 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
     if (!actor) return reviewJson({ message: "请先登录" }, 401);
     const { id } = await context.params;
     const order = actor.preview
-      ? (await listPreviewDispatchOrders(actor.id))?.find(item => item.id === id)
+      ? (await listPreviewDispatchOrders())?.find(item => item.id === id)
       : await dispatchOrderManager.getById(id);
-    if (!order || order.userId !== actor.id) return reviewJson({ message: "派单不存在" }, 404);
-    if (!order.sourceFileKey || (order.status !== "delivered" && order.status !== "completed"))
-      return reviewJson({ message: "暂无已交付的 PSD" }, 404);
-    return await respondWithPsdPreview(order.sourceFileKey, request.nextUrl.searchParams, order.status !== "completed");
+    const access = order && dispatchDeliveryAccess(order, actor);
+    if (!order?.sourceFileKey || !access) return reviewJson({ message: "暂无已交付的 PSD" }, 404);
+    return await respondWithPsdPreview(order.sourceFileKey, request.nextUrl.searchParams, access === "preview");
   } catch (error) { return reviewError(error); }
 }

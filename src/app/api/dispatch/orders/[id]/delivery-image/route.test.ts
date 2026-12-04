@@ -21,13 +21,13 @@ test("delivery history, reviewer original access, receipt and general downloads 
   const host = "https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/";
   const old = host + "dispatch-comparisons/artist/old.png?Signature=fixture";
   const latest = host + "dispatch-comparisons/artist/latest.png?Signature=fixture";
-  const order = { id: "order", userId: "buyer", status: "delivered", comparisonImageUrl: latest, designerUserId: "artist", sourceFileKey: "dispatch-source/artist/a.psd", title: "样稿" };
+  const order = { id: "order", userId: "buyer", status: "delivered", comparisonImageUrl: latest, designerUserId: "artist" as string | null, designerName: "画师", sourceFileKey: "dispatch-source/artist/a.psd", title: "样稿" };
   const versions = [old, latest, latest].map((comparisonImageUrl, version) => ({ comparisonImageUrl, version, deliveredAt: null }));
   const fields = deliveryPreviewFields(order, { revisionCount: 2, deliveryVersions: versions });
   assert.doesNotMatch(JSON.stringify(fields), /Signature|aliyuncs|dispatch-comparisons/);
   assert.equal(fields.comparisonImageUrl, "/api/dispatch/orders/order/delivery-image?version=1");
   assert.equal(fields.deliveryVersions![2].comparisonImageUrl, fields.comparisonImageUrl);
-  t.mock.method(userManager, "getUserById", async (id: string) => ({ id, isActive: true, isAdmin: id === "staff", isDesigner: id === "artist" }));
+  t.mock.method(userManager, "getUserById", async (id: string) => ({ id, isActive: true, username: "画师", isAdmin: id === "staff" || id === "buyer", isReviewer: id === "reviewer", isDesigner: id === "artist" || id === "other-artist" }));
   t.mock.method(dispatchOrderManager, "getById", async () => order);
   t.mock.method(dispatchOrderManager, "deliveryImages", async () => versions);
   t.mock.method(dispatchAutomation, "approvedEffect", async () => ({ ...order, effectKey: "dispatch-review/job/effect.png" }));
@@ -56,7 +56,10 @@ test("delivery history, reviewer original access, receipt and general downloads 
     assert.deepEqual([meta.format, meta.width, meta.height], ["webp", 960, 640]);
     const stats = await sharp(bytes).stats();
     assert.ok(stats.channels[0].max - stats.channels[0].min > 50);
-    assert.equal((await route(request("staff", "?version=0&download=1"), ctx)).status, 307);
+    for (const id of ["staff", "reviewer", "artist"]) {
+      assert.equal((await route(request(id, "?version=0&download=1"), ctx)).status, 307);
+    }
+    assert.equal((await route(request("other-artist", "?version=0&download=1"), ctx)).status, 404);
   }
   assert.deepEqual(reads, ["/dispatch-comparisons/artist/old.png", "/dispatch-review/job/effect.png"]);
   assert.equal((await manual(request("buyer", "?version=99"), ctx)).status, 404);
@@ -66,6 +69,15 @@ test("delivery history, reviewer original access, receipt and general downloads 
     assert.equal((await sign(req)).status, 400);
     assert.equal((await download(req)).status, 403);
   }
+  for (const id of ["staff", "reviewer", "artist"]) {
+    const response = await source(request(id, ""), ctx);
+    assert.equal(response.status, 307);
+    assert.match(response.headers.get("location")!, /dispatch-source\/artist\/a.psd/);
+  }
+  assert.equal((await source(request("other-artist", ""), ctx)).status, 404);
+  order.designerUserId = null;
+  assert.equal((await source(request("artist", ""), ctx)).status, 307);
+  assert.equal((await source(request("other", ""), ctx)).status, 404);
   order.status = "completed";
   for (const route of [manual, approved]) {
     const res = await route(request("buyer", "?version=1&download=1"), ctx);

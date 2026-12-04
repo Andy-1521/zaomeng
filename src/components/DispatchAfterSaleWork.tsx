@@ -4,13 +4,19 @@ import { useEffect, useRef, useState } from "react";
 import DispatchDraftFiles from "./DispatchDraftFiles";
 import { ArtworkRevisionComposer } from "./ArtworkRevisionTicket";
 
-type WorkStatus = { eligible: boolean; deliveryVersion: number; route: "manual" | "automation"; reason: string | null };
+type Method = "upload" | "artist" | "automation";
+type WorkStatus = { jobId:string|null; automationHandoff?: {jobVersion:number|null; ticketNo:number|null; queued:boolean} | null; eligible: boolean; deliveryVersion: number; route: "manual" | "automation"; reason: string | null };
 
-export default function DispatchAfterSaleWork({ orderId, ticketNo, initialUpload = false, onClose, onSent }: { initialUpload?: boolean; orderId: string; ticketNo?:number; onClose: () => void; onSent: () => void }) {
-  const [direct, setDirect] = useState(initialUpload);
+export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode = "artist", activeTask, onClose, onSent }: {
+  initialMode?:Method; activeTask?:{jobVersion:number;mode:string;status:string}|null;
+  orderId:string; ticketNo?:number; onClose:()=>void; onSent:()=>void;
+}) {
+  const [method,setMethod] = useState<Method>(initialMode);
+  const direct = method === "upload";
   const [effect, setEffect] = useState<File | null>(null);
   const [psd, setPsd] = useState<File | null>(null);
   const [reviewJob,setReviewJob] = useState("");
+  const [conflict,setConflict] = useState(false);
   const [retry, setRetry] = useState(0);
   const [status, setStatus] = useState<WorkStatus | null>(null);
   const [error, setError] = useState("");
@@ -40,23 +46,39 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialUpload
     return () => abort.abort();
   }, [endpoint, retry]);
 
+  const resumeManual = activeTask?.mode === "manual" && ["queued","failed"].includes(activeTask.status);
+  const handoff = status?.automationHandoff;
+  const queuedHandoff = handoff?.queued && handoff.ticketNo === ticketNo;
+  const available:Method[] = [];
+  if (status?.eligible || resumeManual) available.push("upload");
+  if (status?.eligible) available.push("artist");
+  if (handoff && (!handoff.queued || queuedHandoff)) available.push("automation");
   async function submit(data: FormData) {
-    if (inFlight.current || !status?.eligible) return;
+    if (inFlight.current || !status || !available.includes(method)) return;
     inFlight.current = true; setSending(true); setError("");
     try {
       const files = Array.from(data.values()).filter((entry): entry is File => entry instanceof File);
-      const payload = JSON.stringify([direct, ticketNo, status.deliveryVersion, data.get("note"), files.map(f => [f.name, f.size, f.lastModified])]);
+      const payload = JSON.stringify([method, ticketNo, activeTask?.jobVersion, status.deliveryVersion, data.get("note"), files.map(f => [f.name, f.size, f.lastModified])]);
       if (attempt.current?.payload !== payload) attempt.current = { payload, id: crypto.randomUUID() };
       if (ticketNo) data.set("ticketNo",String(ticketNo));
       data.set("clientId", attempt.current.id);
       data.set("deliveryVersion", String(status.deliveryVersion));
-      const response = await fetch(direct ? endpoint + "/staff-draft" : endpoint, { method: "POST", body: data });
+      if (direct && resumeManual) data.set("version",String(activeTask.jobVersion));
+      if (method === "automation" && handoff) {
+        data.set("target","automation");
+        data.set("jobVersion",String(handoff.jobVersion ?? ""));
+      }
+      const response = method === "automation" && queuedHandoff
+        ? await fetch(endpoint,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+          deliveryVersion:status.deliveryVersion,jobVersion:handoff.jobVersion,ticketNo:handoff.ticketNo,
+        })})
+        : await fetch(direct ? endpoint + (resumeManual ? "/manual-draft" : "/staff-draft") : endpoint,{method:"POST",body:data});
       const result = await response.json();
       if (!response.ok || !result.success) {
-        if (response.status === 409) { setStatus(null); setRetry(value => value + 1); }
+        if (response.status === 409) { setConflict(true); onSent(); }
         throw new Error(result.message || "提交修稿失败，请重试");
       }
-      if (direct) setReviewJob(result.jobId);
+      if (direct) setReviewJob(result.jobId ?? status.jobId);
       setSuccess(direct ? "手改稿已上传，等待审核。" : result.route === "manual" ? "修稿任务已发给原画师。" : "修稿任务已提交至制作队列。");
       onSent();
     } catch (err) { setError(err instanceof Error ? err.message : "连接失败，请重试"); }
@@ -68,19 +90,22 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialUpload
     <header className="mb-3 flex items-center justify-between gap-2"><h3 className="font-medium">内部修稿工单{ticketNo && ` · #${ticketNo}`}</h3>
       <button type="button" aria-label="关闭内部修稿" disabled={sending} onClick={onClose} className="rounded-lg px-2 py-1 text-sm text-white/65">关闭</button></header>
     {success ? <p role="status" className="text-sm text-emerald-200">{success} {reviewJob && <a className="underline" href={"/dispatch?view=hall&panel=reviews&job="+encodeURIComponent(reviewJob)}>打开审稿</a>}</p> : <>
-      {status ? status.eligible ? <>
+      {conflict ? <button type="button" className="text-sm underline" onClick={onClose}>返回工单查看最新状态</button> : status ? available.length > 0 ? <>
         <div className="mb-3 flex gap-2 text-xs" role="group" aria-label="修稿方式">
-          {([true,false] as const).map(upload => <button key={String(upload)} type="button" aria-pressed={direct===upload} disabled={sending}
+          {available.map(choice => <button key={choice} type="button" aria-pressed={method === choice} disabled={sending}
             className="rounded-full border border-white/20 px-3 py-1.5 aria-pressed:border-indigo-300 aria-pressed:bg-indigo-300/15"
-            onClick={()=>{setDirect(upload);setError("");}}>{upload ? "上传手改稿" : "交给画师修改"}</button>)}
+            onClick={()=>{setMethod(choice);setError("");}}>{{upload:"上传手改稿",artist:status.route === "automation" ? "交给画师修改" : "交给原画师",automation:"转交自动画师"}[choice]}</button>)}
         </div>
-        {direct ? <form onSubmit={e => {
+        {method === "automation" && queuedHandoff ? <div>
+          <p className="text-sm text-white/70">接手画师会收到上版交付文件和本轮修改要求，返稿后由你审核。</p>
+          <button type="button" disabled={sending} className="zaomeng-primary-button mt-3 rounded-full px-4 py-2 text-xs" onClick={()=>void submit(new FormData())}>{sending ? "转交中…" : "确认转交"}</button>
+        </div> : direct ? <form onSubmit={e => {
           e.preventDefault(); if (!effect || !psd) return;
           const form = new FormData(); form.set("effect",effect); form.set("psd",psd); void submit(form);
         }}>
           <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={sending}/>
           <button type="submit" disabled={sending || !effect || !psd} className="zaomeng-primary-button mt-3 rounded-full px-4 py-2 text-xs disabled:opacity-40">{sending ? "正在上传…" : "提交审核"}</button>
-        </form> : <ArtworkRevisionComposer disabled={sending} submit={submit} />}
+        </form> : <ArtworkRevisionComposer disabled={sending} submitLabel={method === "automation" ? "提交并转交自动画师" : "提交修稿要求"} submit={submit} />}
 
       </> : <p className="text-sm text-white/70">{status.reason || "当前订单无法发起修稿"}</p>
         : !error && <p role="status" className="text-sm text-white/60">正在读取工单…</p>}

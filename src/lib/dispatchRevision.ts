@@ -92,7 +92,10 @@ export function normalizeDispatchRevisionSubmission(
   if (quotedTicket !== undefined && (typeof quotedTicket !== "number" || !Number.isSafeInteger(quotedTicket) || quotedTicket < 1 || body.newTicket)) throw new Error("引用工单无效");
   const resolvesTicket = body.resolvesTicket;
   if (resolvesTicket !== undefined && (typeof resolvesTicket !== "number" || !Number.isSafeInteger(resolvesTicket) || resolvesTicket < 1 || body.newTicket)) throw new Error("工单编号无效");
+  const jobVersion = body.jobVersion;
+  if (jobVersion !== undefined && (!resolvesTicket || typeof jobVersion !== "number" || !Number.isSafeInteger(jobVersion) || jobVersion < 0))
+    throw new Error("修稿任务版本无效");
   if ((body.newTicket || resolvesTicket) && !clientId) throw new Error("缺少工单提交标识");
   if (resolvesTicket && quotedTicket && resolvesTicket !== quotedTicket) throw new Error("解决说明需对应所引用的工单");
-  return { description, attachments, ...(typeof quotedTicket === "number" ? {quotedTicket} : {}), ...(body.newTicket === true ? {newTicket:true} : {}), ...(typeof resolvesTicket === "number" ? {resolvesTicket} : {}), ...(typeof clientId === "string" ? { clientId } : {}) };
+  return { description, attachments, ...(typeof jobVersion === "number" ? {jobVersion} : {}), ...(typeof quotedTicket === "number" ? {quotedTicket} : {}), ...(body.newTicket === true ? {newTicket:true} : {}), ...(typeof resolvesTicket === "number" ? {resolvesTicket} : {}), ...(typeof clientId === "string" ? { clientId } : {}) };
 }

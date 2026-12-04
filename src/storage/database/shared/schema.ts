@@ -301,6 +301,7 @@ export const dispatchRevisionMessages = mysqlTable(
     role: varchar("sender_role", { length: 16 }).$type<"buyer" | "designer" | "admin">().notNull(),
     text: text("message_text").notNull(),
     attachments: json("attachments").$type<{ name: string; url: string; size: number }[]>().notNull(),
+    afterReceipt: boolean("after_receipt").notNull().default(false),
     ticketNo: int("ticket_no"),
     ticketState: varchar("ticket_state", {length:16}).$type<"open" | "working" | "resolved">(),
     ticketDelivery: int("ticket_delivery"),

@@ -23,3 +23,19 @@ export function getHallStatus(admin: boolean, value: string | null): HallStatus 
 export function isDispatchHallOrder(order: { status: string }, admin = false) {
   return admin || order.status === "pending_assignment";
 }
+
+type DeliveryParticipant = {
+  id: string; username: string; isAdmin?: boolean; isDesigner?: boolean; isReviewer?: boolean;
+};
+type DeliveredOrder = {
+  status: string; userId?: string; designerUserId?: string | null; designerName?: string | null;
+};
+
+export function dispatchDeliveryAccess(order: DeliveredOrder, actor: DeliveryParticipant) {
+  if (order.status !== "delivered" && order.status !== "completed") return null;
+  if (order.userId === actor.id) return order.status === "completed" ? "original" : "preview";
+  if (actor.isAdmin || actor.isReviewer) return "original";
+  const assigned = order.designerUserId ? order.designerUserId === actor.id :
+    Boolean(order.designerName && order.designerName === actor.username);
+  return actor.isDesigner && assigned ? "original" : null;
+}

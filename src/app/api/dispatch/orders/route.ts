@@ -53,10 +53,10 @@ async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
 }
 
 async function activeRevisions(orders: {id:string;status:string}[]) {
-  const delivered = orders.filter(order => order.status === "delivered" || order.status === "in_progress");
+  const delivered = orders.filter(order => ["delivered","completed","in_progress"].includes(order.status));
   if (!delivered.length) return new Map<string, { manual: boolean; status: string }>();
   const [jobs] = await (await getMysqlPool()).query<RowDataPacket[]>(
-    "SELECT order_id, production_mode, status FROM dispatch_automation_jobs WHERE status<>'approved' AND order_id IN (?)",
+    "SELECT order_id, production_mode, status FROM dispatch_automation_jobs WHERE status NOT IN ('approved','closed') AND order_id IN (?)",
     [delivered.map(order => order.id)]);
   return new Map(jobs.map(job => [String(job.order_id), { manual: job.production_mode === "manual", status: String(job.status) }]));
 }
@@ -105,7 +105,7 @@ export async function GET(request: NextRequest) {
     : adminHall ? {} : { status: "pending_assignment" as const };
   const filter = dispatchView !== "hall" ? { group }
     : hallStatus === "delivered" ? { group: "review" as const }
-    : hallStatus === "aftersale" ? { group: hallStatus }
+    : (hallStatus === "aftersale" || hallStatus === "completed") ? { group: hallStatus }
     : { status: hallStatus };
   try {
     const [orders, countRows] = await Promise.all([
@@ -126,7 +126,7 @@ export async function GET(request: NextRequest) {
     }
     const [afterSale, names, histories, reviewLinks, revisions] = await Promise.all([getOrdersWithAfterSale(orders), accountBadges(orders, staff), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall), activeRevisions(orders)]);
     return NextResponse.json({ success: true, data: orders.map(order => ({
-      ...hideSourceFileKey(order), artworkReview: reviewLinks.get(order.id), revisionInProgress: order.status === "delivered" && revisions.has(order.id), managedProduction: revisions.has(order.id),
+      ...hideSourceFileKey(order), artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
       manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...deliveryPreviewFields(order, histories.get(order.id)), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
     })), counts: getDispatchCounts(countRows), detailOnlyId, hasMore, serverTime: new Date().toISOString() });
   } catch (error) {

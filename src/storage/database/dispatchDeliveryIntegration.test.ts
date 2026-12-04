@@ -129,7 +129,7 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
       const record = await conversation(request(role,"/api/dispatch/orders/order/revision"),context);
       assert.equal(record.status,200);
       const {data} = await record.json();
-      assert.equal(data.canSend,false);
+      assert.equal(data.canSend,true);
       assert.ok(data.messages.length >= 2);
       assert.deepEqual(data.timeline.filter((event:{kind:string})=>event.kind==="delivery").map((event:{version:number})=>event.version),[0,1,2]);
       assert.equal(data.timeline.at(-1).kind,"receipt");
@@ -198,7 +198,7 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     for (const sender of ["buyer","reviewer"]) {
       const record = await conversation(request(sender,path),caseContext);
       const {data} = await record.json();
-      assert.equal(data.canSend,false);
+      assert.equal(data.canSend,true);
       assert.deepEqual(data.messages.filter((m:{ticketNo:number})=>m.ticketNo).map((m:{ticketNo:number;ticketState:string;ticketDelivery:number|null})=>
         [m.ticketNo,m.ticketState,m.ticketDelivery]),[[1,"resolved",1],[2,"resolved",2],[3,"resolved",null]]);
       assert.equal(data.messages.filter((m:{quotedTicket:number})=>m.quotedTicket===2).length,2);
@@ -206,6 +206,44 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
       assert.equal(data.timeline.at(-1).kind,"receipt");
       assert.ok(!JSON.stringify(data).includes("内部说明"));
     }
+    const receivedAt = (await dispatchOrderManager.getById(caseId))!.confirmedAt;
+    const walletEntries = async () => (await pool.query<mysql.RowDataPacket[]>(
+      "SELECT user_id,kind,reference_id,ordinary_delta,vip_delta FROM diamond_entries ORDER BY user_id,kind,reference_id"))[0];
+    const paid = await walletEntries();
+    for (const ticketNo of [4,5]) {
+      const submitted = await post("buyer",{newTicket:true,description:"收货后申请 " + ticketNo,clientId:randomUUID()});
+      assert.equal(submitted.status,200);
+      const {data} = await submitted.json();
+      assert.ok((await group("aftersale")).some((o:{id:string})=>o.id===caseId));
+      assert.ok(!(await group("completed")).some((o:{id:string})=>o.id===caseId));
+      const ticket = data.messages.at(-1);
+      assert.equal(ticket.ticketNo,ticketNo);
+      const intake = (await (await notifications(request("reviewer","/api/notifications"))).json()).data.items;
+      assert.ok(intake.some((n:{orderId:string;status:string})=>n.orderId===caseId && n.status==="待接待"));
+      await requestAfterSaleWork(caseId,staff,ticketNo-2,"需要调整",identity(),async()=>[],ticketNo);
+      await approveNumbered();
+      const order = (await dispatchOrderManager.getById(caseId))!;
+      assert.equal(order.status,"completed");
+      assert.equal(order.confirmedAt,receivedAt);
+      assert.ok((await group("completed")).some((o:{id:string})=>o.id===caseId));
+      assert.equal((await confirmVersion(ticketNo-1)).status,409);
+      const record = (await (await conversation(request("buyer",path),caseContext)).json()).data;
+      assert.equal(record.messages.find((m:{ticketNo:number})=>m.ticketNo===ticketNo).ticketDelivery,ticketNo-1);
+      assert.ok(record.timeline.findIndex((e:{kind:string})=>e.kind==="receipt") <
+        record.timeline.findIndex((e:{id:string})=>e.id===ticket.id));
+      const feed = (await (await notifications(request("buyer","/api/notifications"))).json()).data.items;
+      const notice = feed.find((n:{id:string})=>n.id===`dispatch-delivery-${caseId}-${ticketNo-1}`);
+      assert.equal(new URL(notice.href,"http://localhost").searchParams.get("message"),ticket.id);
+      assert.ok(!notice.reviewDelivery);
+    }
+    assert.equal((await post("buyer",{newTicket:true,description:"格式咨询",clientId:randomUUID()})).status,200);
+    const answer = {quotedTicket:6,resolvesTicket:6,description:"已说明 PSD 兼容设置",clientId:randomUUID()};
+    const [solved,retry] = await Promise.all([post("reviewer",answer),post("reviewer",answer)]);
+    assert.deepEqual([solved.status,retry.status],[200,200]);
+    const resolved = (await solved.json()).data.messages;
+    assert.equal(resolved.find((m:{ticketNo:number})=>m.ticketNo===6).ticketState,"resolved");
+    assert.equal(resolved.filter((m:{resolvesTicket:number})=>m.resolvesTicket===6).length,1);
+    assert.deepEqual(await walletEntries(),paid);
   } finally {
     await (await getMysqlPool()).end();
     if (originalUrl === undefined) delete process.env.MYSQL_URL;

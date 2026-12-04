@@ -47,6 +47,7 @@ async function ensureIndex(tableName: string, indexName: string, createSql: stri
 export async function initializeDispatchTicketRecords() {
   await ensureColumn('dispatch_after_sale_work', 'ticket_no', 'ALTER TABLE dispatch_after_sale_work ADD COLUMN ticket_no INT NULL');
   const table = 'dispatch_revision_messages';
+  await ensureColumn(table, 'after_receipt', 'ALTER TABLE dispatch_revision_messages ADD COLUMN after_receipt BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn(table, 'ticket_no', 'ALTER TABLE dispatch_revision_messages ADD COLUMN ticket_no INT NULL');
   await ensureColumn(table, 'ticket_state', 'ALTER TABLE dispatch_revision_messages ADD COLUMN ticket_state VARCHAR(16) NULL');
   await ensureColumn(table, 'ticket_delivery', 'ALTER TABLE dispatch_revision_messages ADD COLUMN ticket_delivery INT NULL');
@@ -97,15 +98,21 @@ export async function initializeArtworkIssueColumns() {
 
 export async function initializeArtworkDraftArchive() {
   const db = await getDb();
+  await ensureColumn('dispatch_automation_jobs', 'production_artist_id', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN production_artist_id VARCHAR(36) NULL');
   await ensureColumn('dispatch_automation_jobs', 'production_mode', "ALTER TABLE dispatch_automation_jobs ADD COLUMN production_mode VARCHAR(16) NOT NULL DEFAULT 'automation'");
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_after_sale_work (
       order_id VARCHAR(36) NOT NULL, job_id VARCHAR(36) NOT NULL, client_id VARCHAR(36) NOT NULL, actor_id VARCHAR(36) NOT NULL,
       delivery_version INT NOT NULL, job_version INT NOT NULL, buyer_messages INT NOT NULL, note TEXT NOT NULL, attachments JSON NOT NULL,
       fingerprint VARCHAR(64) NOT NULL, created_at DATETIME(3) NOT NULL,
-      UNIQUE KEY dispatch_after_sale_decision(order_id,delivery_version), UNIQUE KEY dispatch_after_sale_request(order_id,client_id)
+      UNIQUE KEY dispatch_after_sale_round(order_id,delivery_version,job_version), UNIQUE KEY dispatch_after_sale_request(order_id,client_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+  const pool = await getMysqlPool();
+  const [oldIndex] = await pool.query("SHOW INDEX FROM dispatch_after_sale_work WHERE Key_name = 'dispatch_after_sale_decision'");
+  if ((oldIndex as unknown[]).length) {
+    await pool.query("ALTER TABLE dispatch_after_sale_work DROP INDEX dispatch_after_sale_decision, ADD UNIQUE INDEX dispatch_after_sale_round(order_id,delivery_version,job_version)");
+  }
   await ensureColumn('dispatch_automation_jobs', 'revision_round', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN revision_round INT NULL');
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_automation_drafts (

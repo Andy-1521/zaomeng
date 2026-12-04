@@ -5,7 +5,7 @@ import { writePsdBuffer } from "market-ag-psd";
 import sharp from "sharp";
 import { createAuthCookieValue } from "@/lib/serverAuth";
 
-test("only the buyer can inspect the currently delivered manual or approved PSD", async t => {
+test("order participants can inspect the delivered PSD and only the unconfirmed buyer receives a protected preview", async t => {
   Object.assign(process.env, {
     ALIYUN_OSS_ACCESS_KEY_ID: "fixture", ALIYUN_OSS_ACCESS_KEY_SECRET: "fixture",
     ALIYUN_OSS_REGION: "oss-cn-hangzhou", ALIYUN_OSS_BUCKET: "dispatch-fixture",
@@ -15,8 +15,8 @@ test("only the buyer can inspect the currently delivered manual or approved PSD"
   const { userManager } = await import("@/storage/database/userManager");
   const manualKey = "dispatch-source/designer/final.psd";
   const approvedKey = "dispatch-review/2b5dbcda-e148-491d-9803-c6b319666912/psd-fdfd4e90-fac5-4b5d-bf66-b99c1b354cdc.psd";
-  const order = { userId: "buyer", status: "delivered", sourceFileKey: manualKey };
-  t.mock.method(userManager, "getUserById", async (id: string) => ({ id, isActive: true, isAdmin: id === "staff" }));
+  const order = { userId: "buyer", designerUserId: "artist", status: "delivered", sourceFileKey: manualKey };
+  t.mock.method(userManager, "getUserById", async (id: string) => ({ id, isActive: true, isAdmin: id === "staff", isReviewer: id === "reviewer", isDesigner: id === "artist" || id === "designer" }));
   t.mock.method(dispatchOrderManager, "getById", async (id: string) => id === "order" ? order : null);
   const pixel = { width: 600, height: 300, data: new Uint8ClampedArray(600 * 300 * 4).fill(255) };
   const reads: string[] = [];
@@ -35,7 +35,7 @@ test("only the buyer can inspect the currently delivered manual or approved PSD"
   }
   assert.equal((await preview("")).status, 401);
   assert.equal((await preview("buyer", "", "missing")).status, 404);
-  for (const id of ["other", "staff", "designer"]) {
+  for (const id of ["other", "designer"]) {
     assert.equal((await preview(id, "?layer=0")).status, 404);
   }
   for (const status of ["pending_assignment", "in_progress", "cancelled"]) {
@@ -63,6 +63,11 @@ test("only the buyer can inspect the currently delivered manual or approved PSD"
       assert.equal(metadata.width, status === "delivered" ? 360 : pixel.width);
       const channel = (await bitmap.stats()).channels[0];
       assert.equal(channel.max - channel.min > 20, status === "delivered");
+    }
+    for (const id of ["staff", "reviewer", "artist"]) {
+      const image = await preview(id, "?layer=0");
+      assert.equal(image.status, 200);
+      assert.equal((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).width, pixel.width);
     }
     assert.equal((await preview("buyer", "?layer=-1")).status, 400);
     assert.equal((await preview("buyer", "?layer=999")).status, 404);
