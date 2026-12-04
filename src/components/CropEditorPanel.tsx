@@ -1,5 +1,6 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image, { type ImageLoaderProps, type ImageProps } from 'next/image';
 import { showToast } from '@/lib/toast';
@@ -494,7 +495,7 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
               <span>导出 {resolvedOutputSize.width || '--'} x {resolvedOutputSize.height || '--'} px</span>
             </div>
           </div>
-          <button
+          <Button
             onClick={closeWithConfirm}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/55 transition-colors hover:bg-white/[0.12] hover:text-white"
             title="关闭"
@@ -502,7 +503,7 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
             <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
-          </button>
+          </Button>
         </div>
 
         <div className="grid flex-1 grid-cols-1 overflow-y-auto md:min-h-0 md:grid-cols-[280px_minmax(0,1fr)] md:overflow-hidden">
@@ -511,16 +512,16 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
               <section className="rounded-2xl border border-white/10 bg-black/22 p-3">
                 <div className="mb-3 flex items-center justify-between">
                   <p className="text-sm font-medium text-white/78">比例</p>
-                  <button
+                  <Button
                     onClick={centerCrop}
                     className="rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1 text-xs text-white/55 transition-colors hover:bg-white/[0.12] hover:text-white"
                   >
                     居中
-                  </button>
+                  </Button>
                 </div>
                 <div className="grid grid-cols-4 gap-2">
                   {aspectRatios.map(([key, label]) => (
-                    <button
+                    <Button
                       key={key}
                       onClick={() => {
                         markDirty();
@@ -530,7 +531,7 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
                       className={`h-8 rounded-xl border text-sm transition-colors ${aspectRatio === key ? 'border-fuchsia-300/50 bg-fuchsia-400/18 text-fuchsia-100' : 'border-white/10 bg-white/[0.06] text-white/62 hover:bg-white/[0.12] hover:text-white'}`}
                     >
                       {label}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </section>
@@ -581,13 +582,13 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
                       setRotation(0);
                     }],
                   ].map(([label, action]) => (
-                    <button
+                    <Button
                       key={String(label)}
                       onClick={action as () => void}
                       className="h-8 rounded-lg border border-white/10 bg-white/[0.06] text-xs text-white/62 transition-colors hover:bg-white/[0.12] hover:text-white"
                     >
                       {String(label)}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </section>
@@ -595,7 +596,7 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
               <section className="rounded-2xl border border-white/10 bg-black/22 p-3">
                 <p className="mb-3 text-sm font-medium text-white/78">翻转</p>
                 <div className="grid grid-cols-2 gap-2">
-                  <button
+                  <Button
                     onClick={() => {
                       markDirty();
                       setFlipHorizontal((current) => !current);
@@ -603,8 +604,8 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
                     className={`h-9 rounded-xl border text-sm transition-colors ${flipHorizontal ? 'border-fuchsia-300/50 bg-fuchsia-400/18 text-fuchsia-100' : 'border-white/10 bg-white/[0.06] text-white/62 hover:bg-white/[0.12] hover:text-white'}`}
                   >
                     水平
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     onClick={() => {
                       markDirty();
                       setFlipVertical((current) => !current);
@@ -612,14 +613,14 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
                     className={`h-9 rounded-xl border text-sm transition-colors ${flipVertical ? 'border-fuchsia-300/50 bg-fuchsia-400/18 text-fuchsia-100' : 'border-white/10 bg-white/[0.06] text-white/62 hover:bg-white/[0.12] hover:text-white'}`}
                   >
                     垂直
-                  </button>
+                  </Button>
                 </div>
               </section>
 
               <section className="rounded-2xl border border-white/10 bg-black/22 p-3">
                 <p className="mb-3 text-sm font-medium text-white/78">输出</p>
                 <div className="grid grid-cols-2 gap-2">
-                  <button
+                  <Button
                     onClick={() => {
                       markDirty();
                       setOutputSizeMode('crop');
@@ -627,8 +628,8 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
                     className={`min-h-9 rounded-xl border px-2 text-sm leading-tight transition-colors ${outputSizeMode === 'crop' ? 'border-fuchsia-300/50 bg-fuchsia-400/18 text-fuchsia-100' : 'border-white/10 bg-white/[0.06] text-white/62 hover:bg-white/[0.12] hover:text-white'}`}
                   >
                     跟随裁切
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     onClick={() => {
                       markDirty();
                       setOutputSizeMode('custom');
@@ -638,12 +639,12 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
                     className={`min-h-9 rounded-xl border px-2 text-sm leading-tight transition-colors ${outputSizeMode === 'custom' ? 'border-fuchsia-300/50 bg-fuchsia-400/18 text-fuchsia-100' : 'border-white/10 bg-white/[0.06] text-white/62 hover:bg-white/[0.12] hover:text-white'}`}
                   >
                     指定尺寸
-                  </button>
+                  </Button>
                 </div>
 
                 {outputSizeMode === 'custom' && (
                   <div className="mt-3 space-y-2">
-                    <button
+                    <Button
                       type="button"
                       onClick={() => {
                         markDirty();
@@ -653,7 +654,7 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
                     >
                       <span>锁定宽高比例</span>
                       <span>{lockOutputRatio ? '开' : '关'}</span>
-                    </button>
+                    </Button>
                     <div className="grid grid-cols-2 gap-2">
                       <label className="rounded-xl border border-white/10 bg-white/[0.06] px-3 py-2">
                         <span className="mb-1 block text-xs text-white/35">宽 px</span>
@@ -783,25 +784,25 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            <Button
               onClick={resetCrop}
               className="rounded-xl border border-white/10 bg-white/[0.06] px-4 py-2.5 text-sm font-medium text-white/70 transition-colors hover:bg-white/[0.12] hover:text-white"
             >
               重置
-            </button>
-            <button
+            </Button>
+            <Button
               onClick={closeWithConfirm}
               className="rounded-xl border border-white/10 bg-white/[0.06] px-4 py-2.5 text-sm font-medium text-white/70 transition-colors hover:bg-white/[0.12] hover:text-white"
             >
               取消
-            </button>
-            <button
+            </Button>
+            <Button
               onClick={exportCroppedImage}
               disabled={isExporting}
               className="min-w-[132px] rounded-xl bg-gradient-to-r from-fuchsia-500 to-blue-500 px-5 py-2.5 text-sm font-semibold text-white shadow-[0_14px_32px_rgba(59,130,246,0.24)] transition-all hover:from-fuchsia-400 hover:to-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isExporting ? '正在保存...' : '保存裁切图'}
-            </button>
+            </Button>
           </div>
         </div>
       </div>

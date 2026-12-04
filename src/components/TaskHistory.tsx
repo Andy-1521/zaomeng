@@ -1,5 +1,7 @@
 "use client";
 
+import Button from "@/components/ui/Button";
+import WorkspaceSelect from "./WorkspaceSelect";
 import { POINTS_CREDIT, POINTS_DEBIT } from '@/lib/adminPointAdjustment';
 import { useState, useEffect, useCallback, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
@@ -1101,12 +1103,10 @@ export default function TaskHistory({
   const [retryingOrder, setRetryingOrder] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<FilterType>("all");
   const [statusFilter, setStatusFilter] = useState<TaskCenterFilter>("all");
-  const [isToolFilterOpen, setIsToolFilterOpen] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [hasMoreDatabaseTasks, setHasMoreDatabaseTasks] = useState(false);
   const [isLoadingMoreTasks, setIsLoadingMoreTasks] = useState(false);
   const [highlightTaskId, setHighlightTaskId] = useState<string | null>(null);
-  const toolFilterRef = useRef<HTMLDivElement>(null);
   const taskCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const hasLoadedDatabaseRef = useRef(false);
   const processingCount = tasks.filter(
@@ -1382,12 +1382,6 @@ export default function TaskHistory({
   }, [highlightTaskId, isCollapsed]);
 
   useEffect(() => {
-    if (isCollapsed) {
-      setIsToolFilterOpen(false);
-    }
-  }, [isCollapsed]);
-
-  useEffect(() => {
     const collapsePanel = () => {
       setIsCollapsed(true);
     };
@@ -1425,29 +1419,6 @@ export default function TaskHistory({
       window.clearInterval(intervalId);
     };
   }, [loadTasks, tasks, userId]);
-
-  useEffect(() => {
-    if (!isToolFilterOpen) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target || toolFilterRef.current?.contains(target)) return;
-      setIsToolFilterOpen(false);
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setIsToolFilterOpen(false);
-      }
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isToolFilterOpen]);
 
   // 格式化时间
   const formatTime = (timestamp: number) => {
@@ -2185,7 +2156,7 @@ export default function TaskHistory({
           ${isCollapsed ? "h-14 w-14 rounded-full sm:h-auto sm:w-[58px] sm:rounded-[1.35rem]" : "w-full flex-col rounded-[1.45rem] sm:w-[min(390px,calc(100vw-1.5rem))] sm:rounded-[1.7rem]"}
         `}
       >
-        <button
+        <Button
           type="button"
           className={`relative w-full transition-colors hover:bg-white/[0.06] ${isCollapsed ? "flex h-14 items-center justify-center p-0 sm:min-h-[170px] sm:flex-col sm:gap-3 sm:px-2 sm:py-4" : "border-b border-white/10 px-4 py-4 text-left"}`}
           onClick={() => setIsCollapsed(!isCollapsed)}
@@ -2277,73 +2248,15 @@ export default function TaskHistory({
               </svg>
             </div>
           )}
-        </button>
+        </Button>
 
         {!isCollapsed && (
           <>
             <div className="border-b border-white/10 px-4 py-3">
               <div className="mb-3 flex items-center gap-2">
-                <div
-                  ref={toolFilterRef}
-                  data-role="task-history-tool-filter"
-                  className="relative min-w-[150px]"
-                >
-                  <button
-                    type="button"
-                    data-role="task-history-tool-filter-button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setIsToolFilterOpen((current) => !current);
-                    }}
-                    className="flex w-full items-center justify-between gap-2 rounded-full border border-white/10 bg-white/[0.055] px-3 py-2 text-left text-xs text-white/78 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition hover:border-white/16 hover:bg-white/[0.08] hover:text-white"
-                    aria-expanded={isToolFilterOpen}
-                    aria-haspopup="listbox"
-                  >
-                    <span className="truncate">
-                      {getFilterLabel(filterTab)}
-                    </span>
-                    <span
-                      className={`text-[10px] text-white/45 transition ${isToolFilterOpen ? "rotate-180" : ""}`}
-                    >
-                      ▾
-                    </span>
-                  </button>
-
-                  {isToolFilterOpen ? (
-                    <div
-                      data-role="task-history-tool-filter-menu"
-                      className="absolute left-0 top-full z-40 mt-2 w-[190px] overflow-hidden rounded-[1rem] border border-white/12 bg-[#0d0d12]/98 p-1 shadow-[0_18px_40px_rgba(0,0,0,0.42)] backdrop-blur-xl"
-                      role="listbox"
-                    >
-                      {TASK_FILTER_VALUES.map((filter) => {
-                        const selected = filter === filterTab;
-                        return (
-                          <button
-                            key={filter}
-                            type="button"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              setFilterTab(filter);
-                              setIsToolFilterOpen(false);
-                            }}
-                            className={`flex w-full items-center gap-2 rounded-[0.8rem] border px-3 py-2 text-left text-xs transition ${selected ? "border-purple-300/24 bg-purple-500/16 text-purple-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]" : "border-transparent text-white/72 hover:bg-white/[0.08] hover:text-white"}`}
-                            role="option"
-                            aria-selected={selected}
-                          >
-                            <span className="flex-1 truncate">
-                              {getFilterLabel(filter)}
-                            </span>
-                            {selected ? (
-                              <span className="text-[10px] text-purple-100">
-                                ✓
-                              </span>
-                            ) : null}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                </div>
+                <WorkspaceSelect label="任务工具" value={filterTab}
+                  options={TASK_FILTER_VALUES.map(value => ({value, label:getFilterLabel(value)}))}
+                  onChange={value => setFilterTab(value as FilterType)} />
               </div>
               <div className="grid grid-cols-4 gap-1 rounded-2xl border border-white/8 bg-white/[0.035] p-1">
                 {(
@@ -2354,14 +2267,14 @@ export default function TaskHistory({
                     ["failed", "失败"],
                   ] as Array<[TaskCenterFilter, string]>
                 ).map(([value, label]) => (
-                  <button
+                  <Button
                     key={value}
                     type="button"
                     onClick={() => setStatusFilter(value)}
                     className={`rounded-xl px-2 py-1.5 text-xs transition-colors ${statusFilter === value ? "bg-white/14 text-white shadow-sm" : "text-white/45 hover:bg-white/8 hover:text-white/75"}`}
                   >
                     {label}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
@@ -2440,7 +2353,7 @@ export default function TaskHistory({
                           >
                             <div className="flex items-center gap-3">
                               <div className="w-[88px] shrink-0 overflow-hidden rounded-xl border border-white/8 bg-black/30 self-start transition-colors group-hover:border-white/16">
-                                <button
+                                <Button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
@@ -2473,7 +2386,7 @@ export default function TaskHistory({
                                         : "暂无结果"}
                                     </div>
                                   )}
-                                </button>
+                                </Button>
                               </div>
 
                               <div className="min-w-0 flex-1">
@@ -2498,7 +2411,7 @@ export default function TaskHistory({
                                           <span>
                                             订单#{getOrderSuffix(task.orderId)}
                                           </span>
-                                          <button
+                                          <Button
                                             type="button"
                                             onClick={(e) =>
                                               copyOrderId(task, e)
@@ -2519,7 +2432,7 @@ export default function TaskHistory({
                                                 d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
                                               />
                                             </svg>
-                                          </button>
+                                          </Button>
                                         </div>
                                         <span>{formatTime(task.time)}</span>
                                         {task.duration && (
@@ -2537,7 +2450,7 @@ export default function TaskHistory({
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-1 text-white/25 opacity-70 transition-opacity group-hover:opacity-100">
-                                    <button
+                                    <Button
                                       type="button"
                                       onClick={(e) =>
                                         task.orderId &&
@@ -2569,13 +2482,13 @@ export default function TaskHistory({
                                           d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
                                         />
                                       </svg>
-                                    </button>
+                                    </Button>
                                   </div>
                                 </div>
 
                                 {isSuccessTask && (
                                   <div className="mt-2.5 flex flex-wrap gap-1.5">
-                                    <button
+                                    <Button
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
@@ -2585,9 +2498,9 @@ export default function TaskHistory({
                                       className="rounded-full border border-white/8 bg-white/[0.05] px-2.5 py-1 text-[11px] text-white/72 transition-colors hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-40"
                                     >
                                       下载
-                                    </button>
+                                    </Button>
                                     {task.tab === "color-extraction" && (
-                                      <button
+                                      <Button
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
@@ -2629,14 +2542,14 @@ export default function TaskHistory({
                                             />
                                           </span>
                                         )}
-                                      </button>
+                                      </Button>
                                     )}
                                   </div>
                                 )}
 
                                 {isFailedTask && (
                                   <div className="mt-2.5 flex flex-wrap gap-1.5">
-                                    <button
+                                    <Button
                                       type="button"
                                       onClick={(e) =>
                                         void handleRetryFailedTask(task, e)
@@ -2651,7 +2564,7 @@ export default function TaskHistory({
                                       {retryingOrder === task.orderId
                                         ? "重新提交中..."
                                         : "重新提交"}
-                                    </button>
+                                    </Button>
                                   </div>
                                 )}
                               </div>
@@ -2667,27 +2580,27 @@ export default function TaskHistory({
 
             {tasks.length > 0 && (
               <div className="flex gap-2 border-t border-white/10 p-3">
-                <button
+                <Button
                   onClick={() => setShowAllHistory((current) => !current)}
                   className="flex-1 rounded-xl bg-white/8 px-4 py-2 text-sm text-white/75 transition-colors hover:bg-white/14"
                 >
                   {showAllHistory ? "只看最近20条" : "显示全部历史"}
-                </button>
+                </Button>
                 {showAllHistory && hasMoreDatabaseTasks && (
-                  <button
+                  <Button
                     onClick={() => void loadMoreTasks()}
                     disabled={isLoadingMoreTasks}
                     className="rounded-xl bg-white/8 px-4 py-2 text-sm text-white/75 transition-colors hover:bg-white/14 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {isLoadingMoreTasks ? "加载中..." : "更早"}
-                  </button>
+                  </Button>
                 )}
-                <button
+                <Button
                   onClick={clearHistory}
                   className="rounded-xl bg-red-500/14 px-4 py-2 text-sm text-red-200 transition-colors hover:bg-red-500/22"
                 >
                   清空
-                </button>
+                </Button>
               </div>
             )}
           </>
@@ -2732,7 +2645,7 @@ export default function TaskHistory({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button
+                <Button
                   type="button"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -2744,8 +2657,8 @@ export default function TaskHistory({
                   className="rounded-xl border border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-medium text-white/72 transition-colors hover:bg-white/[0.16] hover:text-white"
                 >
                   下载
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -2758,8 +2671,8 @@ export default function TaskHistory({
                   className="rounded-xl border border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-medium text-white/72 transition-colors hover:bg-white/[0.16] hover:text-white"
                 >
                   原图
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -2773,8 +2686,8 @@ export default function TaskHistory({
                   className="rounded-xl border border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-medium text-white/72 transition-colors hover:bg-white/[0.16] hover:text-white"
                 >
                   复制链接
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -2783,7 +2696,7 @@ export default function TaskHistory({
                   className="rounded-xl border border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-medium text-white/72 transition-colors hover:bg-white/[0.16] hover:text-white"
                 >
                   关闭
-                </button>
+                </Button>
               </div>
             </div>
             <div

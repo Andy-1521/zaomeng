@@ -138,7 +138,6 @@
 
 .deliveryChoice { display:grid; gap:10px; margin:12px 0; padding:12px; border:1px solid var(--line); border-radius:10px; }
 .deliveryChoice label { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-.deliveryChoice select { max-width:100%; border:1px solid var(--line); background:#22212d; border-radius:6px; padding:5px; }
 .deliveryChoice > button { display:grid; place-items:center; background:#222128; border-radius:8px; overflow:hidden; cursor:zoom-in; }
 .deliveryChoice > button img { height:clamp(150px,24dvh,230px); width:100%; object-fit:contain; }
 .deliveryChoice > div > button[aria-controls] { justify-self:start; padding:5px 10px; border:1px solid var(--line); border-radius:6px; color:#d6c9f2; }

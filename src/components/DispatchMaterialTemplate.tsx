@@ -1,3 +1,4 @@
+import Button from "@/components/ui/Button";
 import Image from "next/image";
 import { caseTemplates, standardMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
 
@@ -20,9 +21,9 @@ export default function DispatchMaterialTemplate({ material, value, orderId, all
   const button = "inline-flex min-h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-medium transition-colors focus-visible:outline-violet-300";
   return <section aria-label="材质模板" className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-white/[.035] p-3">
     <div className="flex min-w-0 flex-[1_1_12rem] items-center gap-3">
-    {preview && <button type="button" aria-label="放大材质模板" onClick={() => onPreview(preview, preset.filename)}
+    {preview && <Button type="button" aria-label="放大材质模板" onClick={() => onPreview(preview, preset.filename)}
       className="grid h-20 w-16 shrink-0 place-items-center overflow-hidden rounded-lg bg-white/90 focus-visible:outline-violet-300">
-      <Image unoptimized src={preview} alt={material + "模板预览"} width={64} height={80} className="h-full w-full object-contain" /></button>}
+      <Image unoptimized src={preview} alt={material + "模板预览"} width={64} height={80} className="h-full w-full object-contain" /></Button>}
     <div className="min-w-0 space-y-1.5">
       <h3 className="text-xs font-medium text-white/55">材质模板{uploaded ? " · 自行上传" : ""}</h3>
       {title && <p className="break-words text-sm font-semibold text-white/90 [overflow-wrap:anywhere]">{title}</p>}
@@ -38,8 +39,8 @@ export default function DispatchMaterialTemplate({ material, value, orderId, all
           <input aria-label="上传 PSD 模板" disabled={busy} type="file" accept=".psd" className="absolute inset-0 w-full cursor-pointer opacity-0"
             onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) onUpload(file); }} />
         </label>}
-        {uploaded && onSelect && <button type="button" className={button + " border-white/10 text-white/65 hover:bg-white/10"} disabled={busy} onClick={() => onSelect(standard ? { id: standard.id } : null)}>
-          {standard ? "恢复默认模板" : "移除"}</button>}
+        {uploaded && onSelect && <Button type="button" className={button + " border-white/10 text-white/65 hover:bg-white/10"} disabled={busy} onClick={() => onSelect(standard ? { id: standard.id } : null)}>
+          {standard ? "恢复默认模板" : "移除"}</Button>}
     </div>
   </section>;
 }

@@ -1,12 +1,13 @@
 "use client";
 
+import Button from "@/components/ui/Button";
+import WorkspaceSelect from "./WorkspaceSelect";
 import {
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
@@ -306,20 +307,12 @@ type ImageEditorState = {
 type DropdownOption = {
   value: string;
   label: string;
-  description?: ReactNode;
 };
 
 type ImageSourceSize = {
   width: number;
   height: number;
 };
-
-type QuickCreateDropdownId =
-  | "tool-filter"
-  | "material-filter"
-  | "ai-aspect-ratio"
-  | "ai-resolution"
-  | "move-materials";
 
 type DuplicateReviewState = {
   open: boolean;
@@ -503,42 +496,9 @@ const AI_ASPECT_RATIO_OPTIONS: Array<{
   { value: "21:9", label: "21:9" },
 ];
 
-const AI_RESOLUTION_OPTIONS: Array<{
-  value: SmartEditResolution;
-  label: string;
-  description: ReactNode;
-}> = [
-  {
-    value: "1k",
-    label: "1k",
-    description: (
-      <PointsIconLabel
-        points={getAiGeneratePoints("1k")}
-        iconClassName="h-3 w-3"
-      />
-    ),
-  },
-  {
-    value: "2k",
-    label: "2k",
-    description: (
-      <PointsIconLabel
-        points={getAiGeneratePoints("2k")}
-        iconClassName="h-3 w-3"
-      />
-    ),
-  },
-  {
-    value: "4k",
-    label: "4k",
-    description: (
-      <PointsIconLabel
-        points={getAiGeneratePoints("4k")}
-        iconClassName="h-3 w-3"
-      />
-    ),
-  },
-];
+const AI_RESOLUTION_OPTIONS = (["1k", "2k", "4k"] as const).map(value => ({
+  value, label: `${value.toUpperCase()} · ${getAiGeneratePoints(value)} 积分`,
+}));
 
 const UNCATEGORIZED_FOLDER_VALUE = "__uncategorized__";
 const PROCESSING_ORDER_POLL_TTL_MS = 20 * 60 * 1000;
@@ -1089,113 +1049,6 @@ async function uploadMaterialDirectToOSS(
   return completedData;
 }
 
-type QuickCreateDropdownProps = {
-  dropdownId: QuickCreateDropdownId;
-  label?: string;
-  value: string;
-  options: DropdownOption[];
-  placeholder?: string;
-  isOpen: boolean;
-  onToggle: (dropdownId: QuickCreateDropdownId) => void;
-  onSelect: (value: string) => void;
-  align?: "left" | "right";
-  direction?: "down" | "up";
-  buttonClassName?: string;
-  menuWidthClassName?: string;
-  showSelectedCheck?: boolean;
-};
-
-function QuickCreateDropdown({
-  dropdownId,
-  label,
-  value,
-  options,
-  placeholder,
-  isOpen,
-  onToggle,
-  onSelect,
-  align = "left",
-  direction = "down",
-  buttonClassName = "",
-  menuWidthClassName = "min-w-[160px]",
-  showSelectedCheck = true,
-}: QuickCreateDropdownProps) {
-  const selectedOption = options.find((option) => option.value === value);
-  const selectedLabel = value
-    ? selectedOption?.label || value
-    : placeholder || "请选择";
-  const positionClassName =
-    direction === "up"
-      ? `${align === "right" ? "right-0" : "left-0"} bottom-full mb-2`
-      : `${align === "right" ? "right-0" : "left-0"} top-full mt-2`;
-
-  return (
-    <div
-      className={`relative ${isOpen ? "z-[120]" : "z-20"}`}
-      data-role="quick-create-dropdown"
-    >
-      <button
-        type="button"
-        onClick={(event) => {
-          event.stopPropagation();
-          onToggle(dropdownId);
-        }}
-        aria-expanded={isOpen}
-        aria-haspopup="listbox"
-        className={`inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.045] px-3 py-2 text-xs text-white/78 shadow-[0_10px_24px_rgba(0,0,0,0.16)] transition hover:bg-white/[0.08] hover:text-white ${buttonClassName}`}
-      >
-        {label ? <span className="text-white/36">{label}</span> : null}
-        <span
-          className={`truncate ${value ? "text-white/82" : "text-white/54"}`}
-        >
-          {selectedLabel}
-        </span>
-        {selectedOption?.description ? (
-          <span className="hidden text-white/42 sm:inline">
-            {selectedOption.description}
-          </span>
-        ) : null}
-        <span
-          className={`text-[10px] text-white/42 transition ${isOpen ? "rotate-180" : ""}`}
-        >
-          ▾
-        </span>
-      </button>
-
-      {isOpen ? (
-        <div
-          className={`absolute z-[130] ${positionClassName} ${menuWidthClassName} overflow-hidden rounded-[1rem] border border-white/12 bg-[#0d0d12]/98 p-1 shadow-[0_18px_40px_rgba(0,0,0,0.4)] backdrop-blur-xl`}
-        >
-          {options.map((option) => {
-            const selected = option.value === value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onSelect(option.value);
-                }}
-                className={`flex w-full items-center gap-2 rounded-[0.8rem] border px-3 py-2 text-left text-xs transition ${selected ? "border-purple-300/24 bg-purple-500/16 text-purple-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]" : "border-transparent text-white/72 hover:bg-white/[0.08] hover:text-white"}`}
-              >
-                <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                {option.description ? (
-                  <span className="shrink-0 text-[11px] opacity-60">
-                    {option.description}
-                  </span>
-                ) : null}
-                {selected && showSelectedCheck ? (
-                  <span className="text-[10px] text-purple-100">✓</span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 function getString(value: unknown): string | null {
   return typeof value === "string" && value ? value : null;
 }
@@ -1702,8 +1555,6 @@ export default function QuickCreatePage() {
   const [materialScope, setMaterialScope] = useState<MaterialScope>("all");
   const [materialFilter, setMaterialFilter] = useState<MaterialFilter>("all");
   const [toolFilter, setToolFilter] = useState("all");
-  const [openDropdownId, setOpenDropdownId] =
-    useState<QuickCreateDropdownId | null>(null);
   const [showNewFolderInput, setShowNewFolderInput] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
   const [renamingFolderId, setRenamingFolderId] = useState("");
@@ -1976,16 +1827,6 @@ export default function QuickCreatePage() {
     },
     [setPoints],
   );
-
-  const toggleDropdown = useCallback((dropdownId: QuickCreateDropdownId) => {
-    setOpenDropdownId((current) =>
-      current === dropdownId ? null : dropdownId,
-    );
-  }, []);
-
-  const closeDropdowns = useCallback(() => {
-    setOpenDropdownId(null);
-  }, []);
 
   const revealSelectionActionBar = useCallback(() => {
     window.dispatchEvent(new Event("taskHistoryCollapseRequest"));
@@ -4575,7 +4416,7 @@ export default function QuickCreatePage() {
           : null;
 
       if (action === "edit-image") {
-        closeDropdowns();
+
         setShowAiPromptPanel(false);
         setImageEditor({
           open: true,
@@ -4590,14 +4431,13 @@ export default function QuickCreatePage() {
       }
 
       if (action === "local-edit") {
-        closeDropdowns();
+
         setShowAiPromptPanel(false);
         setLocalEditImageUrl(selectedImageUrl);
         setShowLocalEdit(true);
       }
     },
     [
-      closeDropdowns,
       failedImageUrls,
       libraryView,
       orderResults,
@@ -4758,27 +4598,6 @@ export default function QuickCreatePage() {
     window.addEventListener("message", handlePluginMessage);
     return () => window.removeEventListener("message", handlePluginMessage);
   }, [handlePluginCapture, loadCapturedImages, prependUploadedMaterials]);
-
-  useEffect(() => {
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Element | null;
-      if (target?.closest('[data-role="quick-create-dropdown"]')) return;
-      closeDropdowns();
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        closeDropdowns();
-      }
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [closeDropdowns]);
 
   useEffect(() => {
     const cancelDeferredHomeSetup = scheduleIdleTask(() => {
@@ -5209,7 +5028,7 @@ export default function QuickCreatePage() {
       : "单张编辑一次只能使用一张素材，请取消多余选择";
 
     return (
-      <button
+      <Button
         key={action.id}
         onClick={() => {
           const imageUrl = selectedImageList[0];
@@ -5253,7 +5072,7 @@ export default function QuickCreatePage() {
             </span>
           ) : null}
         </span>
-      </button>
+      </Button>
     );
   };
 
@@ -5314,14 +5133,14 @@ export default function QuickCreatePage() {
               </p>
             </div>
             <div className="mt-5 flex items-center justify-end gap-2 border-t border-white/10 bg-white/[0.025] px-5 py-4">
-              <button
+              <Button
                 type="button"
                 onClick={closeConfirmDialog}
                 className="rounded-xl border border-white/10 bg-white/[0.055] px-4 py-2 text-sm font-medium text-white/68 transition-colors hover:bg-white/[0.11] hover:text-white"
               >
                 取消
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
                 onClick={runConfirmAction}
                 className={`rounded-xl px-4 py-2 text-sm font-semibold text-white transition-colors ${
@@ -5331,7 +5150,7 @@ export default function QuickCreatePage() {
                 }`}
               >
                 {confirmDialog.confirmLabel}
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -5349,7 +5168,7 @@ export default function QuickCreatePage() {
                   已按来源链接和商品页归类，默认保留每组第一张；取消勾选可避免误删。
                 </p>
               </div>
-              <button
+              <Button
                 onClick={closeDuplicateReview}
                 className="text-white/55 transition-colors hover:text-white"
               >
@@ -5366,7 +5185,7 @@ export default function QuickCreatePage() {
                     d="M6 18L18 6M6 6l12 12"
                   />
                 </svg>
-              </button>
+              </Button>
             </div>
 
             <div className="flex-1 overflow-y-auto px-6 py-5">
@@ -5399,7 +5218,7 @@ export default function QuickCreatePage() {
                           image.imageUrl,
                         );
                         return (
-                          <button
+                          <Button
                             key={image.id}
                             type="button"
                             onClick={() =>
@@ -5451,7 +5270,7 @@ export default function QuickCreatePage() {
                                 {formatMaterialTime(image.createdAt)}
                               </p>
                             </div>
-                          </button>
+                          </Button>
                         );
                       })}
                     </div>
@@ -5465,13 +5284,13 @@ export default function QuickCreatePage() {
                 将删除 {duplicateReview.selectedIds.size} 张图片
               </p>
               <div className="flex items-center gap-3">
-                <button
+                <Button
                   onClick={closeDuplicateReview}
                   className="rounded-xl bg-white/10 px-4 py-2.5 text-sm text-white/72 transition-colors hover:bg-white/16 hover:text-white"
                 >
                   取消
-                </button>
-                <button
+                </Button>
+                <Button
                   onClick={() => void confirmDeleteDuplicateImages()}
                   disabled={
                     processingAction !== null ||
@@ -5480,7 +5299,7 @@ export default function QuickCreatePage() {
                   className="rounded-xl bg-red-500 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-red-400 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   确认删除所选重复图
-                </button>
+                </Button>
               </div>
             </div>
           </div>
@@ -5536,12 +5355,12 @@ export default function QuickCreatePage() {
                 ["orders", "订单"],
               ] as Array<[LibraryView, string]>
             ).map(([view, label]) => (
-              <button
+              <Button
                 key={view}
                 onClick={() => {
                   if (view === libraryView) return;
                   clearSelectionState();
-                  closeDropdowns();
+
                   setLibraryView(view);
                   if (view === "orders" && !hasLoadedOrderResultsRef.current) {
                     void loadOrderResults();
@@ -5550,10 +5369,10 @@ export default function QuickCreatePage() {
                 className={`rounded-full px-4 py-2 text-sm font-medium transition-all ${libraryView === view ? "bg-white/16 text-white shadow-[0_8px_22px_rgba(255,255,255,0.06)]" : "text-white/48 hover:text-white/78"}`}
               >
                 {label}
-              </button>
+              </Button>
             ))}
           </div>
-          <button
+          <Button
             onClick={() => {
               if (libraryView === "gallery") {
                 fileInputRef.current?.click();
@@ -5568,7 +5387,7 @@ export default function QuickCreatePage() {
               {libraryView === "gallery" ? "+" : "↻"}
             </span>
             {libraryView === "gallery" ? "上传素材" : "刷新订单"}
-          </button>
+          </Button>
         </div>
 
         <div className="relative z-10 mb-4 rounded-[1.55rem] border border-white/[0.08] bg-black/24 p-2.5 shadow-[0_12px_44px_rgba(0,0,0,0.18)] backdrop-blur-2xl ring-1 ring-white/[0.03] sm:mb-5 sm:rounded-[1.8rem] sm:p-3">
@@ -5585,7 +5404,7 @@ export default function QuickCreatePage() {
                       ["uncategorized", "未分类"],
                     ] as Array<[MaterialScope, string]>
                   ).map(([scope, label]) => (
-                    <button
+                    <Button
                       type="button"
                       key={scope}
                       onClick={() => handleMaterialScopeChange(scope)}
@@ -5597,13 +5416,13 @@ export default function QuickCreatePage() {
                           {galleryTotalCount}
                         </span>
                       ) : null}
-                    </button>
+                    </Button>
                   ))}
                   <div className="mx-1 h-5 w-px shrink-0 bg-white/10" />
                   {materialFolders.map((folder) => {
                     const scope = `folder:${folder.id}` as MaterialScope;
                     return (
-                      <button
+                      <Button
                         type="button"
                         key={folder.id}
                         onClick={() => handleMaterialScopeChange(scope)}
@@ -5615,23 +5434,16 @@ export default function QuickCreatePage() {
                             {galleryTotalCount}
                           </span>
                         ) : null}
-                      </button>
+                      </Button>
                     );
                   })}
                 </>
               ) : (
-                <QuickCreateDropdown
-                  dropdownId="tool-filter"
-                  label={undefined}
+                <WorkspaceSelect
+                  label="订单工具"
                   value={toolFilter}
                   options={toolFilterOptions}
-                  isOpen={openDropdownId === "tool-filter"}
-                  onToggle={toggleDropdown}
-                  onSelect={(value) => {
-                    setToolFilter(value);
-                    closeDropdowns();
-                  }}
-                  menuWidthClassName="min-w-[180px]"
+                  onChange={setToolFilter}
                 />
               )}
             </div>
@@ -5639,20 +5451,11 @@ export default function QuickCreatePage() {
             <div className="flex shrink-0 items-center gap-2">
               {libraryView === "gallery" &&
                 selectedCapturedImages.length > 0 && (
-                  <QuickCreateDropdown
-                    dropdownId="move-materials"
+                  <WorkspaceSelect
                     value=""
-                    placeholder="移动到..."
-                    options={moveMaterialOptions}
-                    isOpen={openDropdownId === "move-materials"}
-                    onToggle={toggleDropdown}
-                    onSelect={(value) => {
-                      closeDropdowns();
-                      void moveSelectedMaterials(value);
-                    }}
-                    buttonClassName="h-8 px-3 text-white/62 shadow-none hover:text-white"
-                    menuWidthClassName="min-w-[168px]"
-                    showSelectedCheck={false}
+                    label="移动到文件夹"
+                    options={[{value:"", label:"移动到…", disabled:true}, ...moveMaterialOptions]}
+                    onChange={value => void moveSelectedMaterials(value)}
                   />
                 )}
               {libraryView === "gallery" && showNewFolderInput && (
@@ -5671,16 +5474,16 @@ export default function QuickCreatePage() {
                     placeholder="文件夹名称"
                     className="w-28 rounded-full border border-transparent bg-transparent px-3 py-1.5 text-xs text-white outline-none placeholder:text-white/28 focus:border-white/10 focus:bg-black/18"
                   />
-                  <button
+                  <Button
                     onClick={() => void createMaterialFolder()}
                     className="rounded-full bg-white/10 px-2.5 py-1.5 text-xs text-white/68 transition-colors hover:bg-white/16 hover:text-white"
                   >
                     确定
-                  </button>
+                  </Button>
                 </div>
               )}
               {libraryView === "gallery" && (
-                <button
+                <Button
                   onClick={() => {
                     setShowNewFolderInput((current) => !current);
                     if (showNewFolderInput) setNewFolderName("");
@@ -5701,7 +5504,7 @@ export default function QuickCreatePage() {
                       d="M12 5v14m7-7H5"
                     />
                   </svg>
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -5728,13 +5531,13 @@ export default function QuickCreatePage() {
                     }}
                     className="w-36 rounded-full border border-white/10 bg-black/28 px-3 py-1.5 text-xs text-white outline-none focus:border-blue-400/45"
                   />
-                  <button
+                  <Button
                     onClick={() => void renameActiveFolder()}
                     className="rounded-full bg-blue-500/80 px-3 py-1.5 text-xs text-white hover:bg-blue-400"
                   >
                     保存
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     onClick={() => {
                       setRenamingFolderId("");
                       setRenamingFolderName("");
@@ -5742,22 +5545,22 @@ export default function QuickCreatePage() {
                     className="rounded-full bg-white/10 px-3 py-1.5 text-xs text-white/70 hover:bg-white/16 hover:text-white"
                   >
                     取消
-                  </button>
+                  </Button>
                 </div>
               ) : (
                 <div className="flex items-center gap-2">
-                  <button
+                  <Button
                     onClick={startRenameActiveFolder}
                     className="rounded-full bg-white/8 px-3 py-1.5 text-xs text-white/58 hover:bg-white/14 hover:text-white"
                   >
                     重命名
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     onClick={() => void deleteActiveFolder()}
                     className="rounded-full bg-red-500/10 px-3 py-1.5 text-xs text-red-100/80 hover:bg-red-500/24 hover:text-red-50"
                   >
                     删除
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>
@@ -5807,17 +5610,17 @@ export default function QuickCreatePage() {
             </label>
 
             {libraryView === "gallery" && duplicateImageCount > 0 && (
-              <button
+              <Button
                 onClick={openDuplicateReview}
                 disabled={processingAction !== null}
                 className="rounded-full border border-white/[0.08] bg-white/[0.045] px-3 py-2 text-xs text-white/42 transition-colors hover:border-red-300/25 hover:bg-red-500/16 hover:text-red-100 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 删除已加载重复
-              </button>
+              </Button>
             )}
 
             {selectedImageList.length > 0 && (
-              <button
+              <Button
                 onClick={() => void deleteSelectedImages()}
                 disabled={
                   processingAction !== null || deletingOrderNumber !== null
@@ -5825,20 +5628,14 @@ export default function QuickCreatePage() {
                 className="rounded-full border border-red-300/10 bg-red-500/10 px-3 py-2 text-xs text-red-100/72 transition-colors hover:bg-red-500/22 hover:text-red-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 删除所选
-              </button>
+              </Button>
             )}
 
-            <QuickCreateDropdown
-              dropdownId="material-filter"
+            <WorkspaceSelect
               label="日期"
               value={materialFilter}
               options={MATERIAL_FILTER_OPTIONS}
-              isOpen={openDropdownId === "material-filter"}
-              onToggle={toggleDropdown}
-              onSelect={(value) => {
-                setMaterialFilter(value as MaterialFilter);
-                closeDropdowns();
-              }}
+              onChange={value => setMaterialFilter(value as MaterialFilter)}
             />
           </div>
         </div>
@@ -5947,12 +5744,12 @@ export default function QuickCreatePage() {
                   : "可以切换筛选条件，或点击右上角刷新订单记录。"}
             </p>
             {libraryView === "gallery" && (
-              <button
+              <Button
                 onClick={() => fileInputRef.current?.click()}
                 className="mt-6 rounded-full bg-white/10 px-4 py-2 text-sm text-white/72 transition-colors hover:bg-white/16 hover:text-white"
               >
                 上传素材
-              </button>
+              </Button>
             )}
           </div>
         ) : (
@@ -6038,7 +5835,7 @@ export default function QuickCreatePage() {
                                   {placeholder.message || placeholder.fileName}
                                 </p>
                                 {isFailed && (
-                                  <button
+                                  <Button
                                     type="button"
                                     onClick={(event) => {
                                       event.stopPropagation();
@@ -6049,7 +5846,7 @@ export default function QuickCreatePage() {
                                     className="mt-2 w-full rounded-full border border-white/12 bg-white/[0.07] px-3 py-1.5 text-xs font-medium text-white/76 transition-colors hover:border-white/22 hover:bg-white/[0.12] hover:text-white"
                                   >
                                     {placeholder.key ? "重试入库" : "重新上传"}
-                                  </button>
+                                  </Button>
                                 )}
                               </div>
                             </div>
@@ -6275,7 +6072,7 @@ export default function QuickCreatePage() {
                                 className={`absolute z-20 flex ${cardControlWrapClass} ${actionControlsVisibilityClass}`}
                               >
                                 {isOrderCard && (
-                                  <button
+                                  <Button
                                     type="button"
                                     onClick={(event) => {
                                       event.stopPropagation();
@@ -6312,11 +6109,11 @@ export default function QuickCreatePage() {
                                         />
                                       </svg>
                                     )}
-                                  </button>
+                                  </Button>
                                 )}
                                 {!isOrderCard && (
                                   <>
-                                    <button
+                                    <Button
                                       type="button"
                                       onClick={(event) => {
                                         event.stopPropagation();
@@ -6349,8 +6146,8 @@ export default function QuickCreatePage() {
                                           />
                                         </svg>
                                       )}
-                                    </button>
-                                    <button
+                                    </Button>
+                                    <Button
                                       type="button"
                                       onClick={(event) => {
                                         event.stopPropagation();
@@ -6389,11 +6186,11 @@ export default function QuickCreatePage() {
                                           />
                                         </svg>
                                       )}
-                                    </button>
+                                    </Button>
                                   </>
                                 )}
                                 {isOrderCard && image.isResultImage && (
-                                  <button
+                                  <Button
                                     type="button"
                                     onClick={(event) => {
                                       event.stopPropagation();
@@ -6414,10 +6211,10 @@ export default function QuickCreatePage() {
                                     ) : (
                                       <MarketIcon className={cardControlIconClass} />
                                     )}
-                                  </button>
+                                  </Button>
                                 )}
                                 {(!isOrderCard || image.isResultImage) && (
-                                  <button
+                                  <Button
                                     type="button"
                                     onClick={(event) => {
                                       event.stopPropagation();
@@ -6454,10 +6251,10 @@ export default function QuickCreatePage() {
                                         />
                                       </svg>
                                     )}
-                                  </button>
+                                  </Button>
                                 )}
                                 {(!isOrderCard || image.isResultImage) && (
-                                  <button
+                                  <Button
                                     type="button"
                                     onClick={(event) => {
                                       event.stopPropagation();
@@ -6489,7 +6286,7 @@ export default function QuickCreatePage() {
                                         d="M9 9l-6-6m12 6l6-6M9 15l-6 6m12-6l6 6"
                                       />
                                     </svg>
-                                  </button>
+                                  </Button>
                                 )}
                               </div>
                               <div className="absolute left-3 bottom-3 text-left opacity-0 group-hover:opacity-100 transition-opacity">
@@ -6543,7 +6340,7 @@ export default function QuickCreatePage() {
           !isLibraryEmpty &&
           materialsPagination.hasMore && (
             <div className="mb-10 flex justify-center">
-              <button
+              <Button
                 type="button"
                 onClick={() => void loadMoreCapturedImages()}
                 disabled={isLoadingMoreMaterials}
@@ -6552,7 +6349,7 @@ export default function QuickCreatePage() {
                 {isLoadingMoreMaterials
                   ? "加载中..."
                   : `加载更多（${galleryLoadedCount}/${galleryTotalCount}）`}
-              </button>
+              </Button>
             </div>
           )}
 
@@ -6593,13 +6390,13 @@ export default function QuickCreatePage() {
                     </p>
                   </div>
                 </div>
-                <button
+                <Button
                   type="button"
                   onClick={revealSelectionActionBar}
                   className="shrink-0 rounded-full border border-purple-300/25 bg-purple-500/18 px-3.5 py-2 text-xs font-semibold text-purple-100 transition-all hover:-translate-y-0.5 hover:border-purple-200/40 hover:bg-purple-500/28 hover:text-white"
                 >
                   打开功能区
-                </button>
+                </Button>
               </div>
             </div>
           )}
@@ -6659,13 +6456,13 @@ export default function QuickCreatePage() {
                       正在提交 {processingActionLabel}
                     </span>
                   )}
-                  <button
+                  <Button
                     type="button"
                     onClick={clearSelectionState}
                     className="rounded-full border border-white/10 bg-white/[0.055] px-3 py-1.5 text-xs font-medium text-white/58 transition-colors hover:bg-white/[0.12] hover:text-white"
                   >
                     取消选择
-                  </button>
+                  </Button>
                 </div>
 
                 <div className="mt-4 grid gap-x-3 gap-y-2 md:grid-cols-[auto_minmax(0,1fr)] md:items-center">
@@ -6714,7 +6511,7 @@ export default function QuickCreatePage() {
                             +{selectedImageList.length - 6}
                           </div>
                         )}
-                        <button
+                        <Button
                           onClick={() => aiReferenceInputRef.current?.click()}
                           disabled={isAiReferenceUploading}
                           className="w-14 h-14 rounded-xl border border-dashed border-white/15 bg-white/6 hover:bg-white/12 text-white/70 hover:text-white flex items-center justify-center transition-colors"
@@ -6723,7 +6520,7 @@ export default function QuickCreatePage() {
                           <span className="text-2xl leading-none">
                             {isAiReferenceUploading ? "..." : "+"}
                           </span>
-                        </button>
+                        </Button>
                       </div>
                     </div>
 
@@ -6747,47 +6544,33 @@ export default function QuickCreatePage() {
 
                       <div className="absolute left-3 right-3 bottom-3 flex items-center justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-2">
-                          <QuickCreateDropdown
-                            dropdownId="ai-aspect-ratio"
+                          <WorkspaceSelect
                             label="比例"
                             value={aiAspectRatio}
                             options={AI_ASPECT_RATIO_OPTIONS}
-                            isOpen={openDropdownId === "ai-aspect-ratio"}
-                            onToggle={toggleDropdown}
-                            onSelect={(value) => {
+                            onChange={(value) => {
                               if (isSmartEditAspectRatioOption(value)) {
                                 setAiAspectRatio(value);
                               }
-                              closeDropdowns();
                             }}
-                            direction="up"
-                            buttonClassName="rounded-xl bg-black/35 px-3 py-2 text-sm shadow-none"
-                            menuWidthClassName="min-w-[148px]"
                           />
 
-                          <QuickCreateDropdown
-                            dropdownId="ai-resolution"
+                          <WorkspaceSelect
                             label="清晰度"
                             value={aiResolution}
                             options={AI_RESOLUTION_OPTIONS}
-                            isOpen={openDropdownId === "ai-resolution"}
-                            onToggle={toggleDropdown}
-                            onSelect={(value) => {
+                            onChange={(value) => {
                               if (isSmartEditResolution(value)) {
                                 setAiResolution(value);
                               }
-                              closeDropdowns();
                             }}
-                            direction="up"
-                            buttonClassName="rounded-xl bg-black/35 px-3 py-2 text-sm shadow-none"
-                            menuWidthClassName="min-w-[160px]"
                           />
                         </div>
 
-                        <button
+                        <Button variant="primary"
                           onClick={submitAiGenerate}
                           disabled={processingAction !== null}
-                          className="px-4 py-2 rounded-xl text-sm font-medium bg-gradient-to-r from-fuchsia-600 to-violet-600 hover:from-fuchsia-500 hover:to-violet-500 text-white transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                          className="px-4 py-2 rounded-xl text-sm font-medium text-white transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           {processingAction === "ai-generate" ? (
                             "提交中..."
@@ -6801,7 +6584,7 @@ export default function QuickCreatePage() {
                               />
                             </span>
                           )}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   </div>
@@ -6819,11 +6602,11 @@ export default function QuickCreatePage() {
                         selectedImageList.length,
                       );
                       return (
-                        <button
+                        <Button
                           key={action.id}
                           onClick={() => {
                             if (action.id === "ai-generate") {
-                              closeDropdowns();
+
                               setShowAiPromptPanel((current) => !current);
                               return;
                             }
@@ -6852,7 +6635,7 @@ export default function QuickCreatePage() {
                               ) : null}
                             </span>
                           )}
-                        </button>
+                        </Button>
                       );
                     })}
                   </div>
@@ -6934,14 +6717,14 @@ export default function QuickCreatePage() {
                       填写展示信息，审核通过后展示给其他用户购买。
                     </p>
                   </div>
-                  <button
+                  <Button
                     type="button"
                     onClick={() => setMarketListingDraft(null)}
                     disabled={isSubmittingMarketListing}
                     className="rounded-full border border-white/10 bg-white/[0.06] px-3 py-1.5 text-sm text-white/58 transition-colors hover:bg-white/[0.12] hover:text-white disabled:opacity-50"
                   >
                     关闭
-                  </button>
+                  </Button>
                 </div>
 
                 <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
@@ -7046,7 +6829,7 @@ export default function QuickCreatePage() {
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {marketListingDraft.order.psdUrl ? (
-                          <button
+                          <Button
                             type="button"
                             onClick={() =>
                               updateMarketListingDraft({
@@ -7057,9 +6840,9 @@ export default function QuickCreatePage() {
                             className={`rounded-full border px-3 py-2 text-xs transition ${marketListingDraft.psdMode === "order" ? "border-[#31a8ff]/35 bg-[#001e36] text-[#31a8ff]" : "border-white/10 bg-white/[0.05] text-white/55 hover:bg-white/[0.09] hover:text-white"}`}
                           >
                             使用订单PSD
-                          </button>
+                          </Button>
                         ) : null}
-                        <button
+                        <Button
                           type="button"
                           onClick={() =>
                             updateMarketListingDraft({ psdMode: "upload" })
@@ -7067,8 +6850,8 @@ export default function QuickCreatePage() {
                           className={`rounded-full border px-3 py-2 text-xs transition ${marketListingDraft.psdMode === "upload" ? "border-purple-300/35 bg-purple-500/18 text-purple-100" : "border-white/10 bg-white/[0.05] text-white/55 hover:bg-white/[0.09] hover:text-white"}`}
                         >
                           上传PSD
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
                           onClick={() =>
                             updateMarketListingDraft({
@@ -7079,7 +6862,7 @@ export default function QuickCreatePage() {
                           className={`rounded-full border px-3 py-2 text-xs transition ${marketListingDraft.psdMode === "none" ? "border-white/22 bg-white/14 text-white" : "border-white/10 bg-white/[0.05] text-white/55 hover:bg-white/[0.09] hover:text-white"}`}
                         >
                           不带PSD
-                        </button>
+                        </Button>
                       </div>
                       {marketListingDraft.psdMode === "upload" ? (
                         <input
@@ -7109,14 +6892,14 @@ export default function QuickCreatePage() {
                   <p className="text-xs text-white/36">
                     购买后可用于商品铺货，不可二次转售素材包。
                   </p>
-                  <button
+                  <Button variant="primary"
                     type="button"
                     onClick={() => void submitMarketListing()}
                     disabled={isSubmittingMarketListing}
-                    className="rounded-full bg-gradient-to-r from-purple-600 to-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-all hover:-translate-y-0.5 hover:from-purple-500 hover:to-blue-500 disabled:cursor-wait disabled:opacity-60"
+                    className="rounded-full px-5 py-2.5 text-sm font-semibold text-white transition-all hover:-translate-y-0.5 disabled:cursor-wait disabled:opacity-60"
                   >
                     {isSubmittingMarketListing ? "提交中..." : "提交审核"}
-                  </button>
+                  </Button>
                 </div>
               </div>
             </div>
@@ -7141,7 +6924,7 @@ export default function QuickCreatePage() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button
+                <Button
                   type="button"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -7153,8 +6936,8 @@ export default function QuickCreatePage() {
                   className="rounded-xl border border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-medium text-white/72 transition-colors hover:bg-white/[0.16] hover:text-white"
                 >
                   下载
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -7167,8 +6950,8 @@ export default function QuickCreatePage() {
                   className="rounded-xl border border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-medium text-white/72 transition-colors hover:bg-white/[0.16] hover:text-white"
                 >
                   原图
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -7182,8 +6965,8 @@ export default function QuickCreatePage() {
                   className="rounded-xl border border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-medium text-white/72 transition-colors hover:bg-white/[0.16] hover:text-white"
                 >
                   复制链接
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -7192,7 +6975,7 @@ export default function QuickCreatePage() {
                   className="rounded-xl border border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-medium text-white/72 transition-colors hover:bg-white/[0.16] hover:text-white"
                 >
                   关闭
-                </button>
+                </Button>
               </div>
             </div>
             <div

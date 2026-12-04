@@ -1,5 +1,7 @@
 'use client';
 
+import Button from "@/components/ui/Button";
+import WorkspaceSelect from "./WorkspaceSelect";
 import DispatchDraftFiles from "./DispatchDraftFiles";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import OrderImageActions from './OrderImageActions';
@@ -130,9 +132,9 @@ function ArtistAvatar({artist}: {artist:ArtworkReview['artist']}) {
 function IssueEvidence({issue, onPreview}: {issue:Issue; onPreview:(url:string,name:string)=>void}) {
   return <>
     {!!issue.images.length && <div className={styles.issueImages}>{issue.images.map(image =>
-      <button type="button" key={image.url.split('?')[0]} onClick={()=>onPreview(image.url,image.name)} aria-label={'放大查看' + image.name}>
+      <Button type="button" key={image.url.split('?')[0]} onClick={()=>onPreview(image.url,image.name)} aria-label={'放大查看' + image.name}>
         <img src={image.url} alt="" /><span>{image.name}</span>
-      </button>)}</div>}
+      </Button>)}</div>}
     <p className={styles.nextStep}><strong>需要你处理</strong>{issue.nextStep}</p>
   </>;
 }
@@ -176,8 +178,8 @@ function DraftChecks({draft}: {draft:Draft}) {
   </details> : null;
 }
 
-function ReviewTimeline({ item, busy, open, onOpen, onPreview }: {
-  item: ArtworkReview;
+function ReviewTimeline({ item, busy, open, onOpen, onPreview, archive }: {
+  item: ArtworkReview; archive?: boolean;
   open:boolean; onOpen:(open:boolean)=>void; busy: boolean; onPreview: (url: string, name: string) => void;
 }) {
   const listRef=useRef<HTMLOListElement>(null);
@@ -242,7 +244,10 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview }: {
         {draft ? <>
           <strong>{event.title}</strong>
           <div className={styles.draftLinks}>
-            {draft.effectUrl && <button type="button" disabled={busy} onClick={() => onPreview(draft.effectUrl!, draft.label + '效果图')}>查看大图</button>}
+            {draft.effectUrl && <Button type="button" disabled={busy} onClick={() => onPreview(draft.effectUrl!, draft.label + '效果图')}>查看大图</Button>}
+            {archive && draft.effectDownload && <a href={draft.effectDownload.url} download={draft.effectDownload.name}>下载效果图</a>}
+            {archive && draft.comparisonUrl && <Button type="button" onClick={() => onPreview(draft.comparisonUrl!, draft.label + '内部对比图')}>内部对比图</Button>}
+            {archive && draft.psdUrl && <a href={draft.psdUrl} download>下载 PSD</a>}
             {draft.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft.version} compact />}
           </div>
         </> : event.title && <strong>{event.title}</strong>}
@@ -300,7 +305,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     <header className={styles.detailHeader}>
       <div className={styles.meta}><span>订单号 {item.orderNumber}</span><span>{item.material}</span><span>{status}</span>{round && <span>{round}</span>}</div>
       <div className={styles.reviewTitle}><h2>{item.title}</h2>
-        <button type="button" aria-haspopup="dialog" onClick={() => setTicketOpen(true)}>查看买家工单</button>
+        <Button type="button" aria-haspopup="dialog" onClick={() => setTicketOpen(true)}>查看买家工单</Button>
       </div>
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
     </header>
@@ -321,10 +326,10 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
         </div> : <p>尚无效果图</p>}
       </figure>
     </div>
-    {sources.length > 1 && <div className={styles.sourceTabs} aria-label="切换原照">{sources.map((url,i) => <button type="button" key={url} aria-pressed={sourceIndex === i} onClick={()=>setSourceIndex(i)}>原照 {i+1}</button>)}</div>}
+    {sources.length > 1 && <div className={styles.sourceTabs} aria-label="切换原照">{sources.map((url,i) => <Button type="button" key={url} aria-pressed={sourceIndex === i} onClick={()=>setSourceIndex(i)}>原照 {i+1}</Button>)}</div>}
     <section className={styles.files} aria-label="文件核验">
       <div className={styles.filesHead}><h3>文件核验{draft && " · V"+draft.version}</h3><div>
-        {files.comparisonUrl && <button type="button" className={styles.comparisonLink} onClick={() => setPreview({ url: files.comparisonUrl!, name: '内部对比图' })}>内部对比图</button>}
+        {files.comparisonUrl && <Button type="button" className={styles.comparisonLink} onClick={() => setPreview({ url: files.comparisonUrl!, name: '内部对比图' })}>内部对比图</Button>}
         {files.psdUrl && <a href={files.psdUrl} download>下载完整 PSD</a>}
       </div></div>
       {files.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft?.version ?? item.version}/>}
@@ -340,8 +345,8 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
           if (sent) setHistoryOpen(true);
           return sent;
         }}/>}
-      {item.status==='intervention' && <div className={styles.actions}><button type="button" disabled={disabled || mode!==null}
-        onClick={()=>void submit(item,'retry')}>按原要求重试</button></div>}
+      {item.status==='intervention' && <div className={styles.actions}><Button type="button" disabled={disabled || mode!==null}
+        onClick={()=>void submit(item,'retry')}>按原要求重试</Button></div>}
     </section>
     {ticketOpen && <DispatchAfterSaleDialog {...(upload && ["delivered","completed"].includes(item.orderStatus) ?
       { readOnly:false as const, upload, onSent:()=>window.dispatchEvent(new Event("dispatchOrdersChanged")), onReview:returnToReview } : {readOnly:true as const})} order={{
@@ -350,29 +355,32 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     }} close={returnToReview}/>}
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
     {canAct && <div className={styles.actions}>
-      {mode !== 'replace' && item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <button className={styles.primary} type="button" disabled={disabled || !files.effectUrl || !files.psdUrl} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>通过并交付</button>}
-      <button type="button" disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>{mode === 'replace' ? '取消替换' : '手工替换文件'}</button>
+      {mode !== 'replace' && item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <Button variant="primary" className={styles.primary} type="button" disabled={disabled || !files.effectUrl || !files.psdUrl} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>通过并交付</Button>}
+      <Button type="button" disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>{mode === 'replace' ? '取消替换' : '手工替换文件'}</Button>
     </div>}
     {selected && <section className={styles.deliveryChoice} aria-label="选择交付稿件">
-      <label>交付版本<select autoFocus value={selected.version} disabled={disabled}
-        onChange={e=>setChoice({review:item.version,selected:Number(e.target.value)})}>
-        {[...drafts].reverse().filter(d=>d.effectUrl && d.psdUrl).map(d=><option key={d.version} value={d.version}>{d.label}{d.round==null ? ' · V'+d.version : ''}{d.version===item.currentDraftVersion ? ' · 最新稿' : ''}{d.status==='returned' ? ' · 曾退回' : ''}</option>)}
-      </select></label>
-      {selected.effectUrl && <button type="button" onClick={()=>setPreview({url:selected.effectUrl!,name:selected.label+'交付预览'})}>
-        <img className={market.checker} alt={selected.label+'交付预览'} src={selected.effectUrl}/></button>}
+      <label>交付版本<WorkspaceSelect label="交付版本" autoFocus value={String(selected.version)} disabled={disabled}
+        onChange={value => setChoice({review:item.version, selected:Number(value)})}
+        options={[...drafts].reverse().filter(d => d.effectUrl && d.psdUrl).map(d => ({
+          value: String(d.version),
+          label: d.label + (d.round == null ? ' · V' + d.version : '') + (d.version === item.currentDraftVersion ? ' · 最新稿' : '') + (d.status === 'returned' ? ' · 曾退回' : ''),
+        }))} /></label>
+      {selected.effectUrl && <Button type="button" onClick={()=>setPreview({url:selected.effectUrl!,name:selected.label+'交付预览'})}>
+        <img className={market.checker} alt={selected.label+'交付预览'} src={selected.effectUrl}/></Button>}
       <DispatchReviewPsdPreview jobId={item.jobId} version={selected.version} compact/>
-      <div className={styles.actions}><button type="button" disabled={busy} onClick={()=>setChoice(null)}>取消</button>
-        <button className={styles.primary} type="button" disabled={disabled} onClick={()=>void submit(item,'approve',selected.version)}>确认交付 · {selected.label}</button></div>
+      <div className={styles.actions}><Button type="button" disabled={busy} onClick={()=>setChoice(null)}>取消</Button>
+        <Button variant="primary" className={styles.primary} type="button" disabled={disabled} onClick={()=>void submit(item,'approve',selected.version)}>确认交付 · {selected.label}</Button></div>
     </section>}
     {canAct && mode === 'replace' && <form className={styles.form} onSubmit={saveReplacement}>
       <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={disabled}/>
       <p className={styles.muted}>{item.status === 'intervention' ? '请上传效果图和 PSD，保存后可审阅新版本。' : '可单独替换一个文件，保存后需审阅新版本。'}</p>
-      <button type="submit" className={styles.primary} disabled={disabled || (!effect && !psd) || (item.status === 'intervention' && (!effect || !psd))}>{busy ? '正在上传并保存…' : '保存为新版本'}</button>
+      <Button variant="primary" type="submit" className={styles.primary} disabled={disabled || (!effect && !psd) || (item.status === 'intervention' && (!effect || !psd))}>{busy ? '正在上传并保存…' : '保存为新版本'}</Button>
     </form>}
   </article>;
 }
 
-export default function AdminArtworkReviews({jobId, upload}: {jobId: string; upload?:TicketUpload}) {
+export default function AdminArtworkReviews({jobId, upload, archive = false}: {jobId: string; upload?:TicketUpload; archive?: boolean}) {
+  const [preview, setPreview] = useState<ImageDownload | null>(null);
   const [item, setItem] = useState<ArtworkReview | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -394,7 +402,7 @@ export default function AdminArtworkReviews({jobId, upload}: {jobId: string; upl
     setLoading(true);
     let retryable = true;
     try {
-      const response = await fetch(endpoint + '?job=' + encodeURIComponent(jobId), {cache:'no-store',signal:AbortSignal.timeout(12000)});
+      const response = await fetch(endpoint + '?job=' + encodeURIComponent(jobId) + (archive ? '&archive=1' : ''), {cache:'no-store',signal:AbortSignal.timeout(12000)});
       retryable = response.ok || response.status >= 500 || response.status === 429;
       if (response.status === 401 || response.status === 403) {
         if (seq === sequence.current) { setItem(null); setLoaded(false); }
@@ -415,12 +423,12 @@ export default function AdminArtworkReviews({jobId, upload}: {jobId: string; upl
     } catch (err) {
       if (seq === sequence.current) {setRetryRead(retryable); setError(err instanceof TypeError || err instanceof DOMException ? '暂时无法连接网站，正在重试。' : err instanceof Error ? err.message : '稿件读取失败'); setLocked(true);}
     } finally { if (seq === sequence.current) setLoading(false); }
-  }, [jobId]);
+  }, [jobId, archive]);
   useEffect(() => {
-    previousStatus.current = null; setHistoryOpen(false); setItem(null); setLoaded(false); setMessage('');
+    previousStatus.current = null; setHistoryOpen(archive); setItem(null); setLoaded(false); setMessage('');
     void load();
     return () => { ++sequence.current; };
-  }, [load]);
+  }, [load, archive]);
   useEffect(() => {
     if (busy || loading || (!retryRead && (locked || !item || !['queued','processing'].includes(item.status)))) return;
     const timer = window.setInterval(()=>{ if (!document.hidden && !mutating.current) void load(); },5000);
@@ -450,10 +458,22 @@ export default function AdminArtworkReviews({jobId, upload}: {jobId: string; upl
   return <section aria-label="彩绘审稿" className={styles.root}>
     {!loaded && !error && <p role="status" className={styles.empty}>正在加载稿件…</p>}
     {loaded && !item && <p className={styles.empty}>找不到这张稿件。</p>}
-    {item && <ReviewDetail key={item.jobId} item={item} upload={upload} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} disconnected={retryRead} locked={locked || Boolean(newer)} busy={busy} reload={() => { setLocked(true); void load(); }} submit={submit}/>}
-    {error && <div role="alert" className={styles.warning}>{error} <button type="button" disabled={busy || loading} onClick={()=>void load()}>重新加载</button></div>}
+    {item && archive && <div className="space-y-3">
+      <ArtistStatus item={item} disconnected={retryRead} onPreview={(url,name) => setPreview({url,name})}/>
+      {(item.effectUrl || item.psdUrl || item.comparisonUrl) && !item.drafts.some(draft => draft.version === item.currentDraftVersion) &&
+        <section className={styles.files} aria-label="当前制作文件"><div className={styles.filesHead}><h3>当前制作文件</h3><div>
+          {item.effectUrl && <Button type="button" onClick={() => setPreview({url:item.effectUrl!, name:"效果图"})}>查看效果图</Button>}
+          {item.effectDownload && <a href={item.effectDownload.url} download={item.effectDownload.name}>下载效果图</a>}
+          {item.comparisonUrl && <Button type="button" onClick={() => setPreview({url:item.comparisonUrl!, name:"内部对比图"})}>内部对比图</Button>}
+          {item.psdUrl && <a href={item.psdUrl} download>下载 PSD</a>}
+        </div></div>{item.psdUrl && item.currentDraftVersion != null && <DispatchReviewPsdPreview jobId={item.jobId} version={item.currentDraftVersion}/>}</section>}
+      <ReviewTimeline item={item} archive open={historyOpen} onOpen={setHistoryOpen} busy={false} onPreview={(url,name) => setPreview({url,name})}/>
+    </div>}
+    {archive && preview && <FeedbackImagePreview zoomable image={preview} close={() => setPreview(null)} />}
+    {item && !archive && <ReviewDetail key={item.jobId} item={item} upload={upload} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} disconnected={retryRead} locked={locked || Boolean(newer)} busy={busy} reload={() => { setLocked(true); void load(); }} submit={submit}/>}
+    {error && <div role="alert" className={styles.warning}>{error} <Button type="button" disabled={busy || loading} onClick={()=>void load()}>重新加载</Button></div>}
     {newer && <div role="status" className={styles.warning}>
-      有新的稿件状态，请刷新后审阅。 <button type="button" disabled={busy || loading} onClick={()=>void load()}>查看最新稿件</button>
+      有新的稿件状态，请刷新后审阅。 <Button type="button" disabled={busy || loading} onClick={()=>void load()}>查看最新稿件</Button>
     </div>}
     {message && !newer && <p role="status" className={styles.success}>{message}</p>}
   </section>;

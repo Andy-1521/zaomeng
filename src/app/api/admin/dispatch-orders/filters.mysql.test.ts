@@ -7,6 +7,7 @@ import { createAuthCookieValue } from "@/lib/serverAuth";
 import { getMysqlPool } from "@/storage/database/client";
 import { initializeDatabase } from "@/storage/database/init-db";
 import { GET } from "./route";
+import { GET as readReview } from "../dispatch-reviews/route";
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
 test("admin queue filters and counts matching orders before pagination, including after-sale orders after receipt", { skip: !socketPath }, async () => {
@@ -50,6 +51,33 @@ test("admin queue filters and counts matching orders before pagination, includin
     assert.equal(first.counts.completed,1);
     assert.equal((await list("delivered")).data[0].id,"revised");
     assert.deepEqual((await list("completed")).data.map((row:{id:string})=>row.id),["finished"]);
+    assert.equal(byAssignee.data[0].reviewJobId, "job");
+    await pool.query("UPDATE dispatch_orders SET order_number='DPold', source_file_key='private-file', comparison_image_url='/image' WHERE id='legacy'");
+    await pool.query("INSERT INTO diamond_entries(user_id,reference_id,kind,ordinary_delta,vip_delta,list_cents) VALUES ('buyer','old','dispatch',0,-441,490),('buyer','DPold','dispatch-refund',0,441,490)");
+    await pool.query("INSERT INTO market_items (id,seller_id,dispatch_order_id,dispatch_delivery_version,source_order_number,source_image_url,preview_image_url,title,price_points,status) VALUES ('current','assistant','legacy',1,'DPold','private-url','private-url','返稿上架',0,'approved'), ('initial','assistant',NULL,NULL,'DPold','private-url','private-url','早期投稿',0,'delisted')");
+    const [archived] = (await list("all", 1, "DPold")).data;
+    assert.deepEqual(archived.payment, { ordinaryCents:0, vipCents:441, paidCents:441, listCents:490, refundCents:441, savedCents:49 });
+    assert.equal(archived.deliveryVersions.length, 1);
+    assert.equal(archived.deliveryVersions[0].comparisonImageUrl, "/api/dispatch/orders/legacy/delivery-image?version=0");
+    assert.equal(archived.deliveryVersions[0].hasSourceFile, true);
+    assert.equal(archived.deliveryAccess, "original");
+    assert.deepEqual(archived.marketSubmissions.map((entry: {artist:string;status:string;version:number|null})=>[entry.artist,entry.status,entry.version]),
+      [["协作画师","approved",1],["协作画师","delisted",null]]);
+    assert.ok(!JSON.stringify(archived.marketSubmissions).includes("private-url"));
+    assert.ok(!JSON.stringify(archived).includes("private-file"));
+    const buyerRequest = new NextRequest("http://localhost/api/admin/dispatch-orders");
+    buyerRequest.cookies.set("user",createAuthCookieValue({id:"buyer"}));
+    assert.equal((await GET(buyerRequest)).status, 403);
+
+    const jobId = randomUUID();
+    await pool.query("UPDATE dispatch_automation_jobs SET id=?,status='processing',lease_round=3,lease_expires_at=UTC_TIMESTAMP()-INTERVAL 1 MINUTE WHERE id='job'", [jobId]);
+    const reviewRequest = new NextRequest("http://localhost/api/admin/dispatch-reviews?archive=1&job=" + jobId);
+    reviewRequest.cookies.set("user",createAuthCookieValue({id:"admin"}));
+    const archivedReview = await readReview(reviewRequest);
+    assert.equal(archivedReview.status, 200);
+    assert.equal((await archivedReview.json()).items[0].status, "processing");
+    const [jobs] = await pool.query<mysql.RowDataPacket[]>("SELECT version,status FROM dispatch_automation_jobs WHERE id=?",[jobId]);
+    assert.deepEqual([jobs[0].version, jobs[0].status], [1, "processing"]);
   } finally {
     await (await getMysqlPool()).end();
     if (previousUrl === undefined) delete process.env.MYSQL_URL;

@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
     const actor = await getDispatchActor(request);
     if (!actor || !(actor.isAdmin || actor.isReviewer)) return reviewJson({ message: "需要审稿权限" }, 403);
     const id = request.nextUrl.searchParams.get("job");
-    const targeted = id === null ? null : await dispatchAutomation.get(z.uuid().parse(id));
+    const targeted = id === null ? null : await dispatchAutomation.get(z.uuid().parse(id), request.nextUrl.searchParams.get("archive") === "1");
     const rows = id === null ? await dispatchAutomation.list() : targeted ? [targeted] : [];
     const jobIds = rows.map(row => row.jobId);
     const [history, snapshots, failures, work, decisions] = await Promise.all([dispatchAutomation.reviewHistory(jobIds),

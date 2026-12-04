@@ -1,5 +1,6 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import Image, { type ImageLoaderProps } from 'next/image';
 import PointsIconLabel from '@/components/PointsIconLabel';
@@ -1378,7 +1379,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
               <h2 className="text-base font-medium tracking-[-0.02em] text-white/92">智能改图</h2>
               <p className="mt-0.5 text-[11px] text-white/34">先选择工具，再用画笔圈选修改范围或用标记定位目标区域。</p>
             </div>
-            <button onClick={onClose} disabled={isSubmitting} className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-black/20 text-xl leading-none text-white/80 transition-colors hover:bg-black/30 hover:text-white disabled:cursor-not-allowed disabled:opacity-50" title="关闭">×</button>
+            <Button onClick={onClose} disabled={isSubmitting} className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-black/20 text-xl leading-none text-white/80 transition-colors hover:bg-black/30 hover:text-white disabled:cursor-not-allowed disabled:opacity-50" title="关闭">×</Button>
           </div>
 
           <div className="flex-1 overflow-hidden p-2">
@@ -1461,7 +1462,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                               boxShadow: isActive ? `0 0 0 1px ${color}33, inset 0 0 28px ${color}18` : undefined,
                             }}
                           />
-                          <button
+                          <Button
                             type="button"
                             data-role="tag-point-button"
                               onPointerDown={(event) => {
@@ -1502,7 +1503,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                             <span className={`relative z-10 ${!isConfirmed ? 'text-white' : 'text-white'}`}>
                             {index + 1}
                             </span>
-                          </button>
+                          </Button>
                         </Fragment>
                       );
                     })}
@@ -1550,7 +1551,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
                             {!activeRegion.isIdentifying ? (
-                              <button
+                              <Button
                                 type="button"
                                 onClick={(event) => {
                                   event.stopPropagation();
@@ -1559,9 +1560,9 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                                 className="rounded-full border border-white/10 px-2.5 py-1 text-[11px] text-white/56 transition hover:bg-white/8 hover:text-white"
                               >
                                 重试
-                              </button>
+                              </Button>
                             ) : null}
-                            <button
+                            <Button
                               type="button"
                               onClick={(event) => {
                                 event.stopPropagation();
@@ -1570,7 +1571,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                               className="rounded-full border border-red-300/18 px-2.5 py-1 text-[11px] text-red-100/70 transition hover:bg-red-500/14 hover:text-red-50"
                             >
                               删除
-                            </button>
+                            </Button>
                           </div>
                         </div>
 
@@ -1581,7 +1582,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                             activeRegion.candidates.map((candidate) => {
                               const selected = candidate === activeRegion.selectedCandidate;
                               return (
-                                <button
+                                <Button
                                   key={candidate}
                                   type="button"
                                   onClick={(event) => {
@@ -1591,7 +1592,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                                   className={`rounded-full border px-3 py-1.5 text-xs transition ${selected ? 'border-purple-300/24 bg-purple-500/16 text-purple-50' : 'border-white/8 bg-white/[0.04] text-white/74 hover:bg-white/[0.10]'}`}
                                 >
                                   {candidate}
-                                </button>
+                                </Button>
                               );
                             })
                           ) : (
@@ -1611,23 +1612,23 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                 <div className="rounded-[1.6rem] border border-white/12 bg-[#111118]/92 px-3 py-4 shadow-[0_22px_56px_rgba(0,0,0,0.34)] backdrop-blur-2xl sm:px-4">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
                   <div className="inline-flex items-center rounded-full border border-white/10 bg-white/[0.04] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
-                    <button
+                    <Button
                       type="button"
                       onClick={() => handleToolChange('brush')}
                       className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${activeTool === 'brush' ? 'bg-white text-slate-950 shadow-[0_8px_22px_rgba(255,255,255,0.12)]' : 'text-white/60 hover:text-white/85'}`}
                     >
                       画笔
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
                       onClick={() => handleToolChange('tag')}
                       className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${activeTool === 'tag' ? 'bg-white text-slate-950 shadow-[0_8px_22px_rgba(255,255,255,0.12)]' : 'text-white/60 hover:text-white/85'}`}
                     >
                       标记
-                    </button>
+                    </Button>
                   </div>
                   {activeTool === 'brush' ? (
-                    <button type="button" onClick={undoLastBrushStroke} disabled={brushStrokeCount === 0} className="rounded-full bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-white/55 transition hover:bg-white/[0.08] hover:text-white/80 disabled:cursor-not-allowed disabled:opacity-35">撤销上一步</button>
+                    <Button type="button" onClick={undoLastBrushStroke} disabled={brushStrokeCount === 0} className="rounded-full bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-white/55 transition hover:bg-white/[0.08] hover:text-white/80 disabled:cursor-not-allowed disabled:opacity-35">撤销上一步</Button>
                   ) : null}
                 </div>
 
@@ -1661,7 +1662,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                   <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs text-white/52">
                       <div className="relative" data-role="aspect-ratio-menu">
-                        <button
+                        <Button
                           type="button"
                           onClick={() => setIsAspectRatioMenuOpen((current) => !current)}
                           className="flex max-w-full items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/78 transition hover:bg-white/[0.08]"
@@ -1670,14 +1671,14 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                           <span className="hidden text-white/42 sm:inline">/</span>
                           <span className="hidden text-white/52 sm:inline">{SMART_EDIT_SIZE_OPTIONS.find((option) => option.value === outputSize)?.description || '比例'}</span>
                           <span className={`text-[10px] text-white/45 transition ${isAspectRatioMenuOpen ? 'rotate-180' : ''}`}>▾</span>
-                        </button>
+                        </Button>
 
                         {isAspectRatioMenuOpen ? (
                           <div className="absolute bottom-full left-0 z-30 mb-2 min-w-[180px] max-w-[72vw] overflow-hidden rounded-[1rem] border border-white/12 bg-[#0d0d12]/98 p-1 shadow-[0_18px_40px_rgba(0,0,0,0.4)] backdrop-blur-xl sm:min-w-[220px]">
                             {SMART_EDIT_SIZE_OPTIONS.map((option) => {
                               const selected = option.value === outputSize;
                               return (
-                                <button
+                                <Button
                                   key={option.value}
                                   type="button"
                                   onClick={() => {
@@ -1690,14 +1691,14 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                                   <span className="min-w-[40px] text-sm font-medium">{option.label}</span>
                                   <span className="flex-1 text-xs opacity-70">{option.description}</span>
                                   {selected ? <span className="text-[10px] text-purple-100">✓</span> : null}
-                                </button>
+                                </Button>
                               );
                             })}
                           </div>
                         ) : null}
                       </div>
                       <div className="relative" data-role="resolution-menu">
-                        <button
+                        <Button
                           type="button"
                           onClick={() => setIsResolutionMenuOpen((current) => !current)}
                           className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/78 transition hover:bg-white/[0.08]"
@@ -1709,14 +1710,14 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                             <PointsIconLabel points={selectedResolutionOption.points} iconClassName="h-3 w-3" />
                           </span>
                           <span className={`text-[10px] text-white/45 transition ${isResolutionMenuOpen ? 'rotate-180' : ''}`}>▾</span>
-                        </button>
+                        </Button>
 
                         {isResolutionMenuOpen ? (
                           <div className="absolute bottom-full left-0 z-30 mb-2 min-w-[188px] overflow-hidden rounded-[1rem] border border-white/12 bg-[#0d0d12]/98 p-1 shadow-[0_18px_40px_rgba(0,0,0,0.4)] backdrop-blur-xl">
                             {SMART_EDIT_RESOLUTION_OPTIONS.map((option) => {
                               const selected = option.value === outputResolution;
                               return (
-                                <button
+                                <Button
                                   key={option.value}
                                   type="button"
                                   onClick={() => {
@@ -1729,20 +1730,20 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                                   <span className="flex-1 opacity-70">{option.description}</span>
                                   <PointsIconLabel points={option.points} className="shrink-0 opacity-70" iconClassName="h-3 w-3" />
                                   {selected ? <span className="text-[10px] text-purple-100">✓</span> : null}
-                                </button>
+                                </Button>
                               );
                             })}
                           </div>
                         ) : null}
                       </div>
                     </div>
-                    <button type="button" onClick={() => void handleSubmit()} disabled={isSubmitting || isResolvingPrompt} className="rounded-xl bg-gradient-to-r from-fuchsia-600 to-violet-600 px-4 py-2 text-sm font-medium text-white shadow-[0_10px_24px_rgba(168,85,247,0.24)] transition hover:from-fuchsia-500 hover:to-violet-500 disabled:cursor-not-allowed disabled:opacity-50">{isSubmitting ? '提交中...' : (
+                    <Button variant="primary" type="button" onClick={() => void handleSubmit()} disabled={isSubmitting || isResolvingPrompt} className="rounded-xl px-4 py-2 text-sm font-medium text-white shadow-[0_10px_24px_rgba(168,85,247,0.24)] transition disabled:cursor-not-allowed disabled:opacity-50">{isSubmitting ? '提交中...' : (
                       <span className="inline-flex items-center gap-1.5">
                         <span>提交生成</span>
                         <span className="text-white/50">·</span>
                         <PointsIconLabel points={submitPoints} iconClassName="h-3.5 w-3.5" />
                       </span>
-                    )}</button>
+                    )}</Button>
                   </div>
                 </div>
 
@@ -1756,7 +1757,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                       <div className="flex items-center gap-2">
                         <span className="text-xs text-white/48">画笔颜色</span>
                         <div className="relative" data-role="brush-color-menu">
-                          <button
+                          <Button
                             type="button"
                             onClick={() => setIsBrushColorMenuOpen((current) => !current)}
                             className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/78 transition hover:bg-white/[0.08]"
@@ -1764,14 +1765,14 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                             <span className="h-3 w-3 rounded-full" style={{ backgroundColor: selectedBrushColor.value }} />
                             <span>{selectedBrushColor.label}</span>
                             <span className={`text-[10px] text-white/45 transition ${isBrushColorMenuOpen ? 'rotate-180' : ''}`}>▾</span>
-                          </button>
+                          </Button>
 
                           {isBrushColorMenuOpen ? (
                             <div className="absolute bottom-full left-0 z-30 mb-2 min-w-[132px] overflow-hidden rounded-[1rem] border border-white/12 bg-[#0d0d12]/98 p-1 shadow-[0_18px_40px_rgba(0,0,0,0.4)] backdrop-blur-xl">
                               {BRUSH_COLOR_OPTIONS.map((option) => {
                                 const selected = option.value === brushColor;
                                 return (
-                                  <button
+                                  <Button
                                     key={option.value}
                                     type="button"
                                     onClick={() => {
@@ -1783,7 +1784,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                                     <span className="h-3 w-3 rounded-full" style={{ backgroundColor: option.value }} />
                                     <span className="flex-1">{option.label}</span>
                                     {selected ? <span className="text-[10px] text-purple-100">✓</span> : null}
-                                  </button>
+                                  </Button>
                                 );
                               })}
                             </div>
@@ -1796,11 +1797,11 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                         <span className="w-11 text-right text-xs text-white/42">{brushSize}px</span>
                         <div className="flex items-center gap-1">
                           {BRUSH_SIZE_PRESETS.map((size) => (
-                            <button key={size} type="button" onClick={() => setBrushSize(size)} className={`rounded-lg border px-2 py-1 text-[11px] transition ${brushSize === size ? 'border-fuchsia-300/45 bg-fuchsia-500/18 text-fuchsia-100' : 'border-white/10 bg-white/[0.04] text-white/48 hover:bg-white/[0.08] hover:text-white/75'}`}>{size}</button>
+                            <Button key={size} type="button" onClick={() => setBrushSize(size)} className={`rounded-lg border px-2 py-1 text-[11px] transition ${brushSize === size ? 'border-fuchsia-300/45 bg-fuchsia-500/18 text-fuchsia-100' : 'border-white/10 bg-white/[0.04] text-white/48 hover:bg-white/[0.08] hover:text-white/75'}`}>{size}</Button>
                           ))}
                         </div>
                       </div>
-                      <button type="button" onClick={clearBrushMask} className="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs text-white/68 transition hover:bg-white/[0.1] hover:text-white">清空涂抹</button>
+                      <Button type="button" onClick={clearBrushMask} className="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs text-white/68 transition hover:bg-white/[0.1] hover:text-white">清空涂抹</Button>
                     </>
                   ) : null}
                   {activeTool === 'tag' ? (

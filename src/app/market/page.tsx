@@ -1,5 +1,6 @@
 "use client";
 
+import Button from "@/components/ui/Button";
 import {
   Suspense,
   useCallback,
@@ -987,49 +988,49 @@ function MarketPageContent() {
               <div className={styles.heroCopy}>
                 <h1>图市</h1>
                 <p>上传手机壳商品图，查找相似图案和分层 PSD。</p>
-                <button type="button" className={styles.upload} data-dragging={isImageSearchDragging}
+                <Button variant="primary" type="button" className={styles.upload} data-dragging={isImageSearchDragging}
                   disabled={imageSearchLoading} onClick={() => imageSearchInputRef.current?.click()}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 16v4h16v-4"/></svg>
                   {imageSearchLoading ? "正在识别图案…" : isImageSearchDragging ? "松开图片搜索" : "选择图片搜索"}
-                </button>
+                </Button>
               </div>
             </header>}
             <div ref={browseSectionRef} data-market-browse="true" className={styles.browse}>
               <div data-market-toolbar="true" data-active-market={activeTab === "market"} className={styles.toolbar}>
                 <div className={styles.tabs} role="group" aria-label="素材分类">
-                  {tabs.map(tab => <button key={tab.key} type="button" className={styles.tab} aria-pressed={tab.key === activeTab}
+                  {tabs.map(tab => <Button key={tab.key} type="button" className={styles.tab} aria-pressed={tab.key === activeTab}
                     onClick={() => {
                       if (imageSearchActive || imageSearchLoading) resetImageSearchState();
                       setActiveTab(tab.key);
                     }}>
                     {tab.label}
                     {Boolean(tab.count) && <span className="rounded bg-amber-300/15 px-1.5 text-xs text-amber-200">{tab.count}</span>}
-                  </button>)}
+                  </Button>)}
                 </div>
                 <div className={styles.quickActions} role="group" aria-label="图市快捷操作">
-                  <button type="button" onClick={openMarketListingEntry} aria-label="上架卖图" title="上架卖图">
+                  <Button type="button" onClick={openMarketListingEntry} aria-label="上架卖图" title="上架卖图">
                     <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5" /></svg>
-                  </button>
-                  {showMarketBackToTop && <button type="button" onClick={scrollToMarketTop} aria-label="回到图市顶部" title="回到顶部">
+                  </Button>
+                  {showMarketBackToTop && <Button type="button" onClick={scrollToMarketTop} aria-label="回到图市顶部" title="回到顶部">
                     <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V7m-5 5 5-5 5 5M5 3h14" /></svg>
-                  </button>}
+                  </Button>}
                 </div>
                 <div className={styles.tools}>
                   <form className={styles.search} role="search" onSubmit={event => { event.preventDefault(); runKeywordSearch(); }}>
                     <input aria-label="搜索素材" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="搜索标题、分类、描述" />
-                    <button type="submit" aria-label="搜索">
+                    <Button type="submit" aria-label="搜索">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
-                    </button>
+                    </Button>
                   </form>
                   <input ref={imageSearchInputRef} type="file" accept="image/*" hidden
                     onChange={event => { const file = event.target.files?.[0]; if (file) void runImageSearch(file); }} />
-                  <button type="button" className={styles.button} disabled={imageSearchLoading} onClick={() => imageSearchInputRef.current?.click()}>
+                  <Button variant="secondary" type="button" className={styles.button} disabled={imageSearchLoading} onClick={() => imageSearchInputRef.current?.click()}>
                     <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M10 19H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v5M3 15l5-5 4 4" />
                       <circle cx="14" cy="7" r="1" /><circle cx="16" cy="16" r="4" /><path d="m19 19 3 3" />
                     </svg>
                     以图搜图
-                  </button>
+                  </Button>
                   <label className={styles.density}>缩略图
                     <input aria-label="缩略图大小" className={styles.sizeRange} type="range" min={minThumbnailSize} max={maxThumbnailSize} step="10" value={marketThumbnailSize}
                       onChange={event => setMarketThumbnailSize(Number(event.target.value))} />
@@ -1038,14 +1039,14 @@ function MarketPageContent() {
               </div>
               {activeTab === "market" && user?.id && <div role="group" aria-label="购买状态筛选" className={styles.statusFilters}>
                 {([["all", "全部"], ["bought", "已购"], ["unbought", "未购"]] as const).map(([value, label]) =>
-                  <button key={value} type="button" aria-pressed={purchaseFilter === value} onClick={() => setPurchaseFilter(value)}>{label}</button>)}
+                  <Button key={value} type="button" aria-pressed={purchaseFilter === value} onClick={() => setPurchaseFilter(value)}>{label}</Button>)}
               </div>}
               {activeTab === "mine" && <div role="group" aria-label="上架状态筛选" className={styles.statusFilters}>
                 {(["all", "pending", "approved", "rejected", "delisted"] as const).map(status => {
                   const count = status === "all" ? mineMatches.length : mineMatches.filter(item => item.status === status).length;
-                  return <button key={status} type="button" aria-pressed={mineStatus === status} onClick={() => setMineStatus(status)}>
+                  return <Button key={status} type="button" aria-pressed={mineStatus === status} onClick={() => setMineStatus(status)}>
                     {status === "all" ? "全部" : MARKET_ITEM_STATUS_LABEL[status]}<span>{loading ? "…" : count}</span>
-                  </button>;
+                  </Button>;
                 })}
               </div>}
               {imageSearchActive ? (
@@ -1072,13 +1073,13 @@ function MarketPageContent() {
                       </p>
                     </div>
                   </div>
-                  <button
+                  <Button
                     type="button"
                     onClick={clearImageSearch}
                     className="rounded-full border border-white/12 bg-white/[0.055] px-3 py-1.5 text-xs text-white/60 transition hover:bg-white/[0.1] hover:text-white"
                   >
                     清除图搜
-                  </button>
+                  </Button>
                 </div>
               ) : null}
 
@@ -1121,7 +1122,7 @@ function MarketPageContent() {
                 <div className="rounded-[2rem] border border-white/10 bg-white/[0.035] px-8 py-16 text-center">
                   <p className="text-lg font-medium text-white/70">{filteredEmpty ? "没有符合筛选条件的素材" : "暂无素材"}</p>
                   <p className="mt-2 text-sm text-white/40">
-                    {filteredEmpty ? <button type="button" className="text-violet-200" onClick={() => { setMineStatus("all"); setPurchaseFilter("all"); setKeyword(""); }}>清除筛选</button> : "可以从订单结果图点击“上架”提交到图市。"}
+                    {filteredEmpty ? <Button type="button" className="text-violet-200" onClick={() => { setMineStatus("all"); setPurchaseFilter("all"); setKeyword(""); }}>清除筛选</Button> : "可以从订单结果图点击“上架”提交到图市。"}
                   </p>
                 </div>
               ) : (
@@ -1158,7 +1159,7 @@ function MarketPageContent() {
 
                         return (
                           <article key={item.id} className={styles.card}>
-                            <button type="button" onClick={openItemDetail} className={styles.cardOpen}
+                            <Button type="button" onClick={openItemDetail} className={styles.cardOpen}
                               aria-label={`查看${item.title}，${cardPrice < original ? "VIP 九折，" : ""}${formatDiamonds(cardPrice)} 钻石${showListingStatus ? `，已售 ${item.purchaseCount ?? 0} 次` : ""}`}>
                               <div className={styles.cardImage} style={{ aspectRatio: `${1 / imageRatio}` }}>
                                 {imageUrl && <img src={imageUrl} alt="" loading="lazy" decoding="async"
@@ -1176,11 +1177,11 @@ function MarketPageContent() {
                                   <span className="inline-flex text-xs"><MarketPrice cents={cardPrice} original={original} /></span>
                                 </div>
                               </div>
-                            </button>
+                            </Button>
                             {showListingStatus && <div className="mx-2.5 flex items-center justify-between border-t border-white/10 py-2">
                               <span className={`rounded-md border px-2 py-0.5 text-[11px] ${getMarketItemStatusBadgeClass(item.status)}`}>{MARKET_ITEM_STATUS_LABEL[item.status]}</span>
-                              {canRemoveCard && <button type="button" onClick={() => setRemovalItem(item)} disabled={busyItemId === item.id}
-                                className="rounded px-1.5 py-1 text-xs text-rose-200 hover:bg-white/10">{item.status === "delisted" ? "删除" : "下架"}</button>}
+                              {canRemoveCard && <Button type="button" onClick={() => setRemovalItem(item)} disabled={busyItemId === item.id}
+                                className="rounded px-1.5 py-1 text-xs text-rose-200 hover:bg-white/10">{item.status === "delisted" ? "删除" : "下架"}</Button>}
                             </div>}
                           </article>
                         );
@@ -1192,13 +1193,13 @@ function MarketPageContent() {
 
               {hasMorePublicItems ? (
                 <div className="mt-8 flex justify-center">
-                  <button
+                  <Button
                     type="button"
                     onClick={() => requireLogin("/market")}
                     className="rounded-full border border-white/14 bg-white px-5 py-2.5 text-sm font-semibold text-black shadow-[0_14px_34px_rgba(255,255,255,0.12)] transition hover:bg-cyan-50"
                   >
                     加载更多素材
-                  </button>
+                  </Button>
                 </div>
               ) : null}
             </div>
@@ -1301,7 +1302,7 @@ function MarketPageContent() {
                     上传自己的图案素材，提交后进入待审核，审核通过后用户可用钻石购买。
                   </p>
                 </div>
-                <button
+                <Button
                   type="button"
                   onClick={closeDirectListingDialog}
                   disabled={isSubmittingDirectListing}
@@ -1322,7 +1323,7 @@ function MarketPageContent() {
                       d="M6 6l12 12M18 6 6 18"
                     />
                   </svg>
-                </button>
+                </Button>
               </div>
 
               <div className="mt-6 space-y-4">
@@ -1453,15 +1454,15 @@ function MarketPageContent() {
               </div>
 
               <div className="mt-7 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-                <button
+                <Button
                   type="button"
                   onClick={closeDirectListingDialog}
                   disabled={isSubmittingDirectListing}
                   className="rounded-full border border-white/10 bg-white/[0.045] px-5 py-3 text-sm font-semibold text-white/62 transition hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   取消
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   onClick={submitDirectListing}
                   disabled={
@@ -1470,7 +1471,7 @@ function MarketPageContent() {
                   className="rounded-full border border-emerald-100/28 bg-emerald-300 px-6 py-3 text-sm font-semibold text-black shadow-[0_16px_42px_rgba(52,211,153,0.2)] transition hover:bg-emerald-200 disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/[0.08] disabled:text-white/34 disabled:shadow-none"
                 >
                   {isSubmittingDirectListing ? "提交中..." : "提交审核"}
-                </button>
+                </Button>
               </div>
             </div>
           </div>
@@ -1517,15 +1518,15 @@ function MarketPageContent() {
             </p>
 
             <div className="mt-5 flex gap-2">
-              <button
+              <Button
                 type="button"
                 onClick={() => setRemovalItem(null)}
                 disabled={busyItemId === removalItem.id}
                 className="flex-1 rounded-full border border-white/10 bg-white/[0.055] px-4 py-2.5 text-sm font-semibold text-white/64 transition hover:bg-white/[0.09] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
               >
                 取消
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
                 onClick={() => void confirmListingRemoval(removalItem)}
                 disabled={busyItemId === removalItem.id}
@@ -1534,7 +1535,7 @@ function MarketPageContent() {
                 {busyItemId === removalItem.id
                   ? `${removalAction}中…`
                   : `确认${removalAction}`}
-              </button>
+              </Button>
             </div>
         </MarketDialog>
       ) : null}
@@ -1546,7 +1547,7 @@ function MarketPageContent() {
             <h2 id="market-preview-title">{selectedItem.title}</h2>
             <p>{[selectedItem.category, selectedItem.sellerName || "创作者", formatDate(selectedItem.createdAt)].filter(Boolean).join(" · ")}</p>
           </div>
-          <button type="button" className={form.close} onClick={() => setSelectedItem(null)} aria-label="关闭详情">×</button>
+          <Button variant="icon" type="button" className={form.close} onClick={() => setSelectedItem(null)} aria-label="关闭详情">×</Button>
         </header>
         <div className={form.body}>
           <div className={styles.detailsBody}>
@@ -1579,24 +1580,24 @@ function MarketPageContent() {
               </div>
               {selectedItem.hasPsd ? <>
                 <div className={styles.layers} role="group" aria-label="选择预览图层">
-                  <button type="button" className={styles.layer} aria-pressed={selectedLayerPreviewId === "source"} onClick={() => setSelectedLayerPreviewId("source")}>
+                  <Button type="button" className={styles.layer} aria-pressed={selectedLayerPreviewId === "source"} onClick={() => setSelectedLayerPreviewId("source")}>
                     <span className={styles.thumb}>{wholeThumbnail && <SafeImage src={wholeThumbnail} alt="" fill sizes="37px" className="object-contain" />}</span>
                     <strong>整图预览</strong>
-                  </button>
-                  {selectedItem.psdLayers?.map(layer => <button type="button" key={layer.id} className={styles.layer}
+                  </Button>
+                  {selectedItem.psdLayers?.map(layer => <Button type="button" key={layer.id} className={styles.layer}
                     disabled={!layer.previewUrl} aria-pressed={selectedLayerPreviewId === layer.id} onClick={() => setSelectedLayerPreviewId(layer.id)}>
                     <span className={`${styles.thumb} ${styles.checker}`}>{layer.previewUrl && <SafeImage src={layer.previewUrl} alt="" fill sizes="37px" className="object-contain" />}</span>
                     <span className="min-w-0"><strong>{layer.name}</strong>
                       <small>{layer.width} × {layer.height}{layer.visible ? "" : " · 隐藏层"}{layer.previewUrl ? "" : layer.width && layer.height ? " · 无预览" : " · 无独立像素"}</small>
                     </span>
-                  </button>)}
+                  </Button>)}
                 </div>
                 {layerCount > marketLayerPreviewLimit && <p className={styles.terms}>显示前 {marketLayerPreviewLimit} 层</p>}
                 {!hasCompleteLayerList(selectedItem) && (psdPreviewingItemId === selectedItem.id
                   ? <p className={styles.terms} role="status">正在解析 PSD 图层…</p>
                   : <div className="mt-2">
                     {psdPreviewErrorByItemId[selectedItem.id] && <p className="mb-2 text-xs text-amber-200">{psdPreviewErrorByItemId[selectedItem.id]}</p>}
-                    <button type="button" className={styles.button} onClick={() => void requestPsdPreview(selectedItem, true)}>重新解析图层</button>
+                    <Button variant="secondary" type="button" className={styles.button} onClick={() => void requestPsdPreview(selectedItem, true)}>重新解析图层</Button>
                   </div>)}
               </> : <p className={styles.description}>原图</p>}
             </aside>
@@ -1606,20 +1607,20 @@ function MarketPageContent() {
           <small className={styles.license}>非独家授权，禁止转售素材文件。</small>
           {!canPurchaseSelected &&
             <span className={styles.price}>标价 <MarketPrice cents={listPrice(selectedItem)} /></span>}
-          {purchaseCompletedItemId === selectedItem.id && <button type="button" className={styles.button}
-            onClick={() => { setSelectedItem(null); setActiveTab("purchased"); }}>查看已购</button>}
+          {purchaseCompletedItemId === selectedItem.id && <Button variant="secondary" type="button" className={styles.button}
+            onClick={() => { setSelectedItem(null); setActiveTab("purchased"); }}>查看已购</Button>}
           {selectedItem.status === "pending" && user?.isAdmin ? <>
-            <button type="button" className={styles.button} disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "rejected")}>驳回</button>
-            <button type="button" className={styles.upload} disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "approved")}>通过审核</button>
+            <Button variant="secondary" type="button" className={styles.button} disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "rejected")}>驳回</Button>
+            <Button variant="primary" type="button" className={styles.upload} disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "approved")}>通过审核</Button>
           </> : canDownloadSelected ? <>
-            {selectedItem.hasPsd && <button type="button" className={styles.button} disabled={busyItemId === selectedItem.id + "-psd"} onClick={() => void downloadItem(selectedItem, "psd")}>下载 PSD</button>}
-            <button type="button" className={styles.upload} disabled={busyItemId === selectedItem.id + "-image"} onClick={() => void downloadItem(selectedItem, "image")}>下载原图</button>
+            {selectedItem.hasPsd && <Button variant="secondary" type="button" className={styles.button} disabled={busyItemId === selectedItem.id + "-psd"} onClick={() => void downloadItem(selectedItem, "psd")}>下载 PSD</Button>}
+            <Button variant="primary" type="button" className={styles.upload} disabled={busyItemId === selectedItem.id + "-image"} onClick={() => void downloadItem(selectedItem, "image")}>下载原图</Button>
           </> : canPurchaseSelected ? <DiamondPaymentButton payable={payable} listPrice={listPrice(selectedItem)}
             label={`购买素材，支付 ${formatDiamonds(payable)} 钻石`}
             pendingLabel={busyItemId === selectedItem.id ? "购买中…" : undefined}
             onClick={() => void purchaseItem(selectedItem)} /> : <p className="text-xs text-slate-400">当前状态暂不可购买</p>}
-          {canRemoveSelected && <button type="button" className={styles.button} disabled={busyItemId === selectedItem.id}
-            onClick={() => setRemovalItem(selectedItem)}>{selectedItem.status === "delisted" ? "删除素材" : "下架素材"}</button>}
+          {canRemoveSelected && <Button variant="secondary" type="button" className={styles.button} disabled={busyItemId === selectedItem.id}
+            onClick={() => setRemovalItem(selectedItem)}>{selectedItem.status === "delisted" ? "删除素材" : "下架素材"}</Button>}
         </footer>
       </MarketDialog>}
 

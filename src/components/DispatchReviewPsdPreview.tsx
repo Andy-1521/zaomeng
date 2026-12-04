@@ -1,5 +1,6 @@
 "use client";
 
+import Button from "@/components/ui/Button";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { ReviewLayer } from "@/lib/dispatchReviewPsd";
 import market from "@/app/market/Market.module.css";
@@ -14,7 +15,7 @@ function PreviewImage({ url, layer, doc }: { url: string; layer: ReviewLayer; do
   const ratio = doc.width / doc.height;
   return <div className={styles.stage}>
     {failed ? <div className="p-3 text-center text-xs text-white/70"><p>此图层预览暂时无法显示。</p>
-      <button type="button" className="mt-2 underline" onClick={() => { setFailed(false); setAttempt(attempt + 1); }}>重试</button></div>
+      <Button type="button" className="mt-2 underline" onClick={() => { setFailed(false); setAttempt(attempt + 1); }}>重试</Button></div>
       : <div className={styles.canvas + " " + market.checker} style={{width: `min(100cqw, ${ratio * 100}cqh)`, aspectRatio: ratio}}>
         <img src={attempt ? url + "&attempt=" + attempt : url} alt={layer.name + "预览图"} onError={() => setFailed(true)}
           style={{left: layer.left / doc.width * 100 + "%", top: layer.top / doc.height * 100 + "%",
@@ -45,7 +46,7 @@ function LayerInspector({ endpoint }: { endpoint: string }) {
     return () => controller.abort();
   }, [endpoint, attempt]);
   if (error) return <div role="alert" className="py-3 text-xs text-amber-100">{error}
-    <button type="button" className="ml-2 underline" onClick={() => setAttempt(attempt + 1)}>重试</button></div>;
+    <Button type="button" className="ml-2 underline" onClick={() => setAttempt(attempt + 1)}>重试</Button></div>;
   if (!doc) return <p role="status" className="py-3 text-xs text-white/60">正在读取 PSD 图层…</p>;
   const composite: ReviewLayer = { id: 0, left: 0, top: 0, isGroup: false, parentId: null, name: "整图预览", width: doc.width, height: doc.height, visible: true, canPreview: true };
   const current = doc.layers.find(layer => layer.id === selected) ?? composite;
@@ -61,12 +62,12 @@ function LayerInspector({ endpoint }: { endpoint: string }) {
       <summary className={styles.group}>{layer.name || "未命名组"} <span className="text-white/45">· 组{layer.visible ? "" : " · 隐藏"}</span></summary>
       <div className={styles.children}>{children.get(layer.id)?.map(row)}</div>
     </details>;
-    return <button type="button" key={layer.id} className={market.layer} aria-pressed={selected === layer.id}
+    return <Button type="button" key={layer.id} className={market.layer} aria-pressed={selected === layer.id}
       disabled={!layer.canPreview} onClick={() => setSelected(layer.id)}>
       <span className={`${market.thumb} ${market.checker}`}>{layer.canPreview && <img src={imageUrl(layer.id)} loading="lazy" alt="" className="h-full w-full object-contain" />}</span>
       <span className="min-w-0"><strong>{layer.name || "未命名图层"}</strong>
         <small>{layer.width} × {layer.height}{layer.visible ? "" : " · 隐藏层"}{layer.canPreview ? "" : layer.width && layer.height ? " · 无独立预览" : " · 无独立像素"}</small></span>
-    </button>;
+    </Button>;
   }
   const groupCount = doc.layers.filter(layer => layer.isGroup).length;
   return <div className="mt-3 grid min-w-0 gap-3 md:grid-cols-[minmax(0,1.4fr)_minmax(175px,1fr)]">
@@ -91,9 +92,9 @@ export function DispatchPsdPreview({ endpoint, compact = false }: { endpoint: st
   const [open, setOpen] = useState(false);
   const id = useId();
   return <div className={compact ? "contents" : "my-3"}>
-    <button type="button" className={compact ? undefined : market.button} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id}>
+    <Button type="button" className={compact ? undefined : market.button} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id}>
       {open ? "收起 PSD 图层" : compact ? "PSD 图层" : "查看 PSD 图层"}
-    </button>
+    </Button>
     {open && <div id={id} className="w-full min-w-0"><LayerInspector key={endpoint} endpoint={endpoint} /></div>}
   </div>;
 }

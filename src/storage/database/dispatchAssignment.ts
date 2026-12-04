@@ -2,7 +2,7 @@ import { previousDelivery } from "@/lib/dispatchDeliveryHistory";
 import { inAfterSale } from "./dispatchOrderManager";
 import { randomUUID } from "node:crypto";
 import { automationArtistIds } from "@/lib/dispatchAutomationArtists";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { getDb } from "./client";
 import { dispatchDeliveryVersions, dispatchOrders, users } from "./shared/schema";
 import { automationJobs, automationReviewMessages, artworkFailures } from "./shared/dispatchAutomationSchema";
@@ -14,16 +14,16 @@ type Assignment = {
 
 export async function assignmentStates(ids: string[]) {
   const result = new Map<string, {
-    canAssign: boolean; assignmentVersion: number | null; productionArtistId: string | null;
+    reviewJobId: string | null; canAssign: boolean; assignmentVersion: number | null; productionArtistId: string | null;
     assignmentArtist: { name: string; avatar: string | null; isVip: boolean } | null;
   }>();
   if (!ids.length) return result;
   const rows = await (await getDb()).select({ id: dispatchOrders.id, status: dispatchOrders.status,
-    jobStatus: automationJobs.status, version: automationJobs.version, artist: automationJobs.productionArtistId, tickets: inAfterSale,
+    jobId: automationJobs.id, jobStatus: automationJobs.status, version: automationJobs.version, artist: automationJobs.productionArtistId, tickets: inAfterSale,
     name: users.username, avatar: users.avatar, vip: sql<number>`users.vip_cents > 0` })
     .from(dispatchOrders).leftJoin(automationJobs, eq(automationJobs.orderId, dispatchOrders.id))
     .leftJoin(users, eq(users.id, automationJobs.productionArtistId)).where(inArray(dispatchOrders.id, ids));
-  for (const row of rows) result.set(row.id, { canAssign: canAssign(row.status, row.jobStatus, Boolean(Number(row.tickets))),
+  for (const row of rows) result.set(row.id, { reviewJobId: row.jobId, canAssign: canAssign(row.status, row.jobStatus, Boolean(Number(row.tickets))),
     assignmentVersion: row.version, productionArtistId: row.artist,
     assignmentArtist: row.name ? {name: row.name, avatar: row.avatar, isVip: Boolean(Number(row.vip))} : null });
   return result;
@@ -49,12 +49,13 @@ export async function assignDispatchArtist(actorId:string, input:Assignment) {
     if (!canAssign(order.status, job?.status ?? null, Boolean(Number(ticket?.open))))
       throw new DispatchAutomationError(409,"当前订单没有可改派的制作任务");
     const [artist] = await tx.select({id:users.id, name:users.username}).from(users)
-      .where(and(eq(users.id,input.designerId),eq(users.isDesigner,true),eq(users.isActive,true))).for("share");
+      .where(and(eq(users.id,input.designerId), eq(users.isActive,true),
+        or(eq(users.isDesigner,true), and(eq(users.id,actorId), eq(users.isAdmin,true))))).for("share");
     if (!artist || artist.id === order.userId) throw new DispatchAutomationError(400,"请选择有效的画师，买家不能接自己的订单");
     if (artist.id === (job?.productionArtistId ?? order.designerUserId)) return;
     const jobId = job?.id ?? randomUUID();
     const version = job?.version ?? 0;
-    const mode = automationArtistIds().includes(artist.id) ? "automation" : "manual";
+    const mode = artist.id !== actorId && automationArtistIds().includes(artist.id) ? "automation" : "manual";
     let lastDelivery = 0;
     if (afterDelivery) {
       const [last] = await tx.select({ version: dispatchDeliveryVersions.version }).from(dispatchDeliveryVersions)

@@ -5,6 +5,8 @@ import mysql from "mysql2/promise";
 import { NextRequest } from "next/server";
 import { createAuthCookieValue } from "@/lib/serverAuth";
 import { GET, PATCH } from "@/app/api/admin/dispatch-orders/route";
+import { GET as acceptedOrders } from "@/app/api/dispatch/orders/route";
+import { GET as manualWork } from "@/app/api/dispatch/orders/[id]/after-sale-work/route";
 import * as autoClaim from "@/app/api/admin/dispatch-orders/auto-claim/route";
 import { getMysqlPool } from "./client";
 import { initializeDatabase } from "./init-db";
@@ -13,12 +15,12 @@ import { dispatchAutomation } from "./dispatchAutomation";
 import { readAfterSaleWork,requestAfterSaleWork,submitManualAfterSaleDraft } from "./dispatchAfterSaleWork";
 
 const socketPath=process.env.DISPATCH_TEST_MYSQL_SOCKET;
-test("admin assignment transfers ownership, suspends an old lease, and requires review for a manual first draft", {skip:!socketPath}, async()=>{
+test("admin assignment transfers ownership, suspends an old lease, and requires review for a manual first draft", {skip:!socketPath}, async t=>{
   const dbName="assign_test_"+randomUUID().replaceAll("-","");
   const root=await mysql.createConnection({socketPath,user:"root"});
   const oldUrl=process.env.MYSQL_URL, oldArtist=process.env.DISPATCH_AUTOMATION_DESIGNER_ID;
-  function req(user:string, body?:object) {
-    const request=new NextRequest("http://localhost/api/admin/dispatch-orders?view=artists",body?{method:"PATCH",body:JSON.stringify(body)}:{});
+  function req(user:string, body?:object, url="http://localhost/api/admin/dispatch-orders?view=artists") {
+    const request=new NextRequest(url,body?{method:"PATCH",body:JSON.stringify(body)}:{});
     request.cookies.set("user",createAuthCookieValue({id:user}));
     return request;
   }
@@ -42,7 +44,39 @@ test("admin assignment transfers ownership, suspends an old lease, and requires 
     const missing = await (await PATCH(req("admin",{...pending,designerId:missingPreviewArtist}))).json();
     assert.match(missing.message,/有效的画师/);
     assert.equal((await PATCH(req("buyer",pending))).status,403);
-    assert.deepEqual((await(await GET(req("admin"))).json()).artists.map((a:{id:string})=>a.id).sort(),["artist","worker"]);
+    await t.test("active admin can assign only themselves as a non-designer and produce a manual draft", async () => {
+      await pool.query("INSERT INTO users(id,username,password,is_admin,is_designer,is_active) VALUES ('other-admin','其他管理员','t',1,0,1),('inactive-admin','停用管理员','t',1,0,0)");
+      const candidates = (await (await GET(req("admin"))).json()).artists;
+      assert.deepEqual(candidates.map((artist:{id:string}) => artist.id).sort(), ["admin","artist","worker"]);
+      assert.equal(candidates[0].id, "admin");
+      assert.equal(candidates[0].isSelf, true);
+      assert.equal((await GET(req("inactive-admin"))).status, 403);
+      await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours)
+        VALUES ('self','DPself','buyer','手工作品','/cover','菲林壳',24),('own','DPown','admin','本人订单','/cover','菲林壳',24)`);
+      const assignment = {...pending, orderId:"self", designerId:"admin"};
+      assert.equal((await PATCH(req("admin", {...assignment, designerId:"other-admin"}))).status, 400);
+      assert.equal((await PATCH(req("admin", {...assignment, orderId:"own"}))).status, 400);
+      assert.equal((await PATCH(req("inactive-admin", {...assignment, designerId:"inactive-admin"}))).status, 403);
+      assert.equal((await PATCH(req("admin", assignment))).status, 200);
+      assert.equal((await PATCH(req("admin", assignment))).status, 409);
+      const accepted = await acceptedOrders(req("admin", undefined, "http://localhost/api/dispatch/orders?view=accepted"));
+      const rows = (await accepted.json()).data;
+      assert.deepEqual(rows.map((row:{id:string;manualRevision:string}) => [row.id,row.manualRevision]), [["self","queued"]]);
+      const ctx = {params:Promise.resolve({id:"self"})};
+      const task = (await (await manualWork(req("admin"),ctx)).json()).data.manualTask;
+      assert.equal(task.canSubmit, true);
+      assert.equal((await (await manualWork(req("other-admin"),ctx)).json()).data.manualTask, null);
+      const actor = {id:"admin",username:"管理",isAdmin:true,isDesigner:false};
+      const submit = (id:string) => submitManualAfterSaleDraft("self",{...actor,id},task.version,
+        {clientId:randomUUID(),fingerprint:randomUUID()}, async jobId => ({
+          psdKey:`dispatch-review/${jobId}/psd-${randomUUID()}.psd`, effectKey:`dispatch-review/${jobId}/effect-${randomUUID()}.jpg`,
+        }));
+      await assert.rejects(submit("other-admin"), /仅当前接单画师/);
+      assert.equal((await submit("admin")).status, "review");
+      const [state] = await pool.query<mysql.RowDataPacket[]>(`SELECT u.is_designer,o.designer_user_id,o.status,o.source_file_key,j.production_mode
+        FROM users u JOIN dispatch_orders o ON o.designer_user_id=u.id JOIN dispatch_automation_jobs j ON j.order_id=o.id WHERE o.id='self'`);
+      assert.deepEqual({...state[0]}, {is_designer:0,designer_user_id:"admin",status:"in_progress",source_file_key:null,production_mode:"manual"});
+    });
     for (const designerId of ["buyer","disabled"]) assert.equal((await PATCH(req("admin",{...pending,designerId}))).status,400);
     assert.equal((await PATCH(req("admin",pending))).status,200);
     const job=await dispatchAutomation.claim();assert.ok(job);
@@ -63,7 +97,7 @@ test("admin assignment transfers ownership, suspends an old lease, and requires 
     await dispatchAutomation.decide(job.jobId,draft.version,"approve",undefined,undefined,"admin");
     const [after]=await pool.query<mysql.RowDataPacket[]>("SELECT status,source_file_key,designer_user_id FROM dispatch_orders WHERE id='o'");
     assert.deepEqual([after[0].status,after[0].source_file_key,after[0].designer_user_id],["delivered",assets.psdKey,"artist"]);
-    const [logs]=await pool.query<mysql.RowDataPacket[]>("SELECT note FROM dispatch_automation_review_messages WHERE message_kind='reassign' ORDER BY review_version");
+    const [logs]=await pool.query<mysql.RowDataPacket[]>("SELECT note FROM dispatch_automation_review_messages WHERE job_id=? AND message_kind='reassign' ORDER BY review_version",[job.jobId]);
     assert.deepEqual(logs.map(x=>x.note),["指派给「自动」","从「自动」改派给「手工」"]);
     await pool.query("UPDATE dispatch_orders SET status='completed', confirmed_at=UTC_TIMESTAMP() WHERE id='o'");
     const received={...move,expectedStatus:"completed",expectedVersion:draft.version,expectedDesignerId:"artist",designerId:"worker"};

@@ -1,3 +1,4 @@
+import Button from "@/components/ui/Button";
 import { isRevisionPsd, REVISION_FILE_ACCEPT } from "@/lib/dispatchRevision";
 import Image from "next/image";
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
@@ -35,7 +36,7 @@ export function DispatchThumbnails({ files, onPreview, onRemove, onMove, cover =
     {files.map((file, index) => <div key={file.url + ":" + files.slice(0, index).filter(item => item.url === file.url).length}
       data-image-position={index} className={isRevisionPsd(file) ? "relative max-w-full" : "relative h-16 w-16"}>
       {isRevisionPsd(file) ? <PsdAttachment file={file} /> :
-      <button type="button" aria-label={`放大查看${file.name}`}
+      <Button type="button" aria-label={`放大查看${file.name}`}
         aria-description={sortable ? `主图 ${index + 1}，共 ${files.length} 张。用左右方向键调整顺序，Home 键设为封面。` : undefined}
         title={sortable ? `${file.name} · 拖动排序，点击放大` : file.name}
         onPointerDown={event => {
@@ -80,9 +81,9 @@ export function DispatchThumbnails({ files, onPreview, onRemove, onMove, cover =
         className={`relative block h-full w-full select-none overflow-hidden rounded-lg border border-white/15 bg-black/25 focus-visible:ring-2 focus-visible:ring-violet-300 ${sortable ? "touch-none cursor-grab active:cursor-grabbing" : "cursor-zoom-in"} ${target === index ? "ring-2 ring-cyan-300" : ""}`}>
         <Image src={file.url} alt={file.name} fill sizes="64px" unoptimized draggable={false} className="pointer-events-none object-contain" />
         {cover && index === 0 && <span className="absolute bottom-0 inset-x-0 bg-black/65 text-[10px] text-white">封面</span>}
-      </button>}
-      {onRemove && <button type="button" aria-label={`移除${file.name}`} onClick={() => onRemove(index)} disabled={disabled}
-        className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full border border-white/25 bg-[#28303c] text-xs text-white hover:bg-[#444e60] disabled:opacity-50">×</button>}
+      </Button>}
+      {onRemove && <Button type="button" aria-label={`移除${file.name}`} onClick={() => onRemove(index)} disabled={disabled}
+        className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full border border-white/25 bg-[#28303c] text-xs text-white hover:bg-[#444e60] disabled:opacity-50">×</Button>}
     </div>)}
   </div>;
 }
@@ -108,11 +109,11 @@ export default function DispatchImageField({ label, files, limit, busy, onUpload
   const hint = main ? "选择或拖入彩绘主图" : "选择或拖入附图";
   const toolbar = (
     <div className={`flex items-center justify-between gap-2 ${files.length || children ? "mt-2" : ""}`}>
-      <button type="button" aria-label={`上传${label}`} disabled={disabled} onClick={() => picker.current?.click()}
+      <Button type="button" aria-label={`上传${label}`} disabled={disabled} onClick={() => picker.current?.click()}
         className={main ? "flex min-h-12 flex-1 items-center justify-center gap-2 rounded-lg border border-dashed border-white/20 px-3 text-sm text-white/70 hover:border-violet-300/55 disabled:opacity-45" : "inline-flex items-center gap-1.5 text-xs text-white/55 hover:text-white disabled:opacity-45"}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-4 w-4"><path d="M12 16V3m-5 5 5-5 5 5M4 16v4h16v-4" /></svg>
         {busy ? "请稍候…" : footerAction ? "上传附件" : hint}
-      </button>
+      </Button>
       {footerAction || (counter && <span className="text-[10px] tabular-nums text-white/40">{counter}</span>)}
     </div>
   );

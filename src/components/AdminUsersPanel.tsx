@@ -1,14 +1,15 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import { useEffect, useState } from 'react';
 import AdminDiamondEditor from './AdminDiamondEditor';
 import { validPoints } from '@/lib/adminPointAdjustment';
 import { showToast } from '@/lib/toast';
 
-type Account = {id:string; username:string; email?:string|null; avatar?:string|null; points:number; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
+type Account = {id:string; username:string; email?:string|null; avatar?:string|null; points:number; isActive?:boolean; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
 const button = 'rounded-lg border border-white/15 px-3 py-2 text-xs text-white/80 hover:bg-white/10 disabled:opacity-40';
 const input = 'zaomeng-input min-w-0 rounded-lg px-3 py-2 text-sm';
-const role = (user:Account) => user.isAdmin ? '管理员' : [user.isReviewer && '审核员', user.isDesigner && '画师'].filter(Boolean).join(' · ') || '普通用户';
+const role = (user:Account) => [user.isAdmin && '管理员',user.isReviewer && '审核员', user.isDesigner && '画师'].filter(Boolean).join(' · ') || '普通用户';
 
 function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:string; back:()=>void; onUpdate:(patch:Partial<Account>)=>void}) {
   const [editing,setEditing] = useState<'points'|'avatar'|null>(null);
@@ -54,26 +55,27 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
     try { await navigator.clipboard.writeText(value); showToast('已复制','success'); } catch {setError('复制失败，请手动复制');}
   }
   return <aside aria-label="用户详情" className="min-w-0 space-y-4 overflow-y-auto rounded-xl border border-white/12 bg-white/[0.045] p-4">
-    <button type="button" className={button+' lg:hidden'} onClick={back}>← 返回用户列表</button>
+    <Button type="button" className={button+' lg:hidden'} onClick={back}>← 返回用户列表</Button>
     <header className="flex items-center gap-3"><img src={user.avatar || '/images/avatar.png'} alt="" className="h-12 w-12 rounded-full object-cover"/>
-      <div className="min-w-0"><h2 className="break-all font-semibold">{user.username}</h2><span className="text-xs text-cyan-200">{role(user)}</span></div></header>
+      <div className="min-w-0"><h2 className="break-all font-semibold">{user.username}</h2><div className="flex flex-wrap gap-x-2 text-xs"><span className="text-violet-200">{role(user)}</span>
+        {typeof user.isActive === 'boolean' && <span className={user.isActive ? 'text-emerald-200' : 'text-amber-200'}>{user.isActive ? '已启用' : '已停用'}</span>}</div></div></header>
     <dl className="space-y-2 text-xs">{[['UID',user.id],['邮箱',user.email]].map(([label,text]) => <div key={label}><dt className="text-white/55">{label}</dt>
-      <dd>{text ? <button title={'复制'+label} onClick={()=>void copy(text)} className="max-w-full break-all py-1 text-left hover:text-cyan-200">{text}</button> : '未绑定'}</dd></div>)}
+      <dd>{text ? <Button title={'复制'+label} onClick={()=>void copy(text)} className="max-w-full break-all py-1 text-left hover:text-cyan-200">{text}</Button> : '未绑定'}</dd></div>)}
       <div><dt className="text-white/55">注册时间</dt><dd className="mt-1">{user.createdAt ? new Date(user.createdAt).toLocaleString('zh-CN') : '暂无记录'}</dd></div></dl>
     <section className="rounded-xl border border-white/10 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-sm">积分余额 {user.points}</strong>
-      <button className={button} disabled={saving} onClick={()=>edit('points')}>调整积分</button></div></section>
+      <Button className={button} disabled={saving} onClick={()=>edit('points')}>调整积分</Button></div></section>
     <AdminDiamondEditor key={user.id} userId={user.id}/>
-    <div className="flex flex-wrap gap-2"><button disabled={saving} className={button} onClick={()=>edit('avatar')}>修改头像</button>
-      {user.id !== adminId && !user.isAdmin && <button disabled={saving} className={button} onClick={()=>void changeRole('isDesigner')}>{user.isDesigner ? '取消画师' : '设为画师'}</button>}
-      {user.id !== adminId && !user.isAdmin && <button disabled={saving} className={button} onClick={()=>void changeRole('isReviewer')}>{user.isReviewer ? '取消审核员' : '设为审核员'}</button>}
-      {user.id !== adminId && <button disabled={saving} className={button} onClick={()=>void changeRole('isAdmin')}>{user.isAdmin ? '取消管理员' : '设为管理员'}</button>}</div>
+    <section className="border-t border-white/10 pt-3"><h3 className="mb-2 text-sm font-semibold">账户设置</h3><div className="flex flex-wrap gap-2"><Button disabled={saving} className={button} onClick={()=>edit('avatar')}>修改头像</Button>
+      {user.id !== adminId && !user.isAdmin && <Button disabled={saving} className={button} onClick={()=>void changeRole('isDesigner')}>{user.isDesigner ? '取消画师' : '设为画师'}</Button>}
+      {user.id !== adminId && !user.isAdmin && <Button disabled={saving} className={button} onClick={()=>void changeRole('isReviewer')}>{user.isReviewer ? '取消审核员' : '设为审核员'}</Button>}
+      {user.id !== adminId && <Button disabled={saving} className={button} onClick={()=>void changeRole('isAdmin')}>{user.isAdmin ? '取消管理员' : '设为管理员'}</Button>}</div></section>
     {editing && <form aria-label={editing === 'points' ? '调整积分' : '修改头像'} className="grid gap-3 rounded-xl border border-violet-300/30 p-3 text-sm" onSubmit={e=>{e.preventDefault();void save();}}>
       {editing === 'points' && <p className="text-xs text-white/65">当前余额 {expected} 积分</p>}
       <label className="grid gap-1">{editing === 'points' ? '目标积分余额' : '头像地址'}<input autoFocus disabled={saving} className={input} value={value}
         onChange={e=>{setValue(e.target.value);setRequestId(crypto.randomUUID());}} inputMode={editing === 'points' ? 'numeric' : 'url'}/></label>
       {editing === 'points' && <label className="grid gap-1">调整原因<textarea required maxLength={240} disabled={saving} rows={2} className={input} value={reason} onChange={e=>{setReason(e.target.value);setRequestId(crypto.randomUUID());}}/></label>}
-      <div className="flex justify-end gap-2"><button type="button" disabled={saving} className={button} onClick={()=>{setEditing(null);setError('');}}>取消</button>
-        <button className={button} disabled={saving || (editing === 'points' && (!/^\d+$/.test(value) || !validPoints(Number(value)) || Number(value)===expected || !reason.trim()))}>{saving ? '正在保存…' : '保存'}</button></div>
+      <div className="flex justify-end gap-2"><Button type="button" disabled={saving} className={button} onClick={()=>{setEditing(null);setError('');}}>取消</Button>
+        <Button className={button} disabled={saving || (editing === 'points' && (!/^\d+$/.test(value) || !validPoints(Number(value)) || Number(value)===expected || !reason.trim()))}>{saving ? '正在保存…' : '保存'}</Button></div>
     </form>}
     {error && <p role="alert" className="break-words text-sm text-rose-200">{error}</p>}
   </aside>;
@@ -89,6 +91,7 @@ export default function AdminUsersPanel({adminId}:{adminId:string}) {
   const [loading,setLoading] = useState(true);
   const [error,setError] = useState('');
   const selected = users.find(u=>u.id===selection);
+  const displayed = selected ?? users[0];
   useEffect(()=>{
     const controller = new AbortController();
     async function load() {
@@ -110,20 +113,20 @@ export default function AdminUsersPanel({adminId}:{adminId:string}) {
     <div className={(selected ? 'hidden lg:flex ' : 'flex ')+'min-h-0 min-w-0 flex-col gap-2'}>
       <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();show(draft.trim(),1);}}>
         <input type="search" aria-label="搜索用户名、邮箱或 UID" placeholder="用户名、邮箱或 UID" maxLength={255} className={input+' flex-1'} value={draft} onChange={e=>setDraft(e.target.value)}/>
-        <button className={button}>搜索</button>{(draft || query.keyword) && <button type="button" className={button} onClick={()=>{setDraft('');show('',1);}}>重置</button>}</form>
+        <Button className={button}>搜索</Button>{(draft || query.keyword) && <Button type="button" className={button} onClick={()=>{setDraft('');show('',1);}}>重置</Button>}</form>
       <div aria-busy={loading} className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-white/12">
-        {loading ? <p className="p-5 text-sm text-white/55">正在加载用户…</p> : error ? <p role="alert" className="p-5 text-sm">{error} <button className={button} onClick={()=>setQuery({...query})}>重试</button></p>
-         : users.length===0 ? <p className="p-5 text-sm text-white/55">未找到用户</p> : users.map(u=><button type="button" key={u.id} aria-pressed={selection===u.id}
-          onClick={()=>setSelection(u.id)} className={`flex w-full items-center gap-3 border-b border-white/[.08] px-3 py-3 text-left last:border-0 hover:bg-white/[.06] ${selection===u.id ? 'bg-violet-400/15' : ''}`}>
+        {loading ? <p className="p-5 text-sm text-white/55">正在加载用户…</p> : error ? <p role="alert" className="p-5 text-sm">{error} <Button className={button} onClick={()=>setQuery({...query})}>重试</Button></p>
+         : users.length===0 ? <p className="p-5 text-sm text-white/55">未找到用户</p> : users.map(u=><Button type="button" key={u.id} aria-pressed={selection===u.id || (!selection && u===displayed) || undefined}
+          onClick={()=>setSelection(u.id)} className={`flex w-full items-center gap-3 border-b border-white/[.08] px-3 py-3 text-left last:border-0 hover:bg-white/[.06] ${selection===u.id ? 'bg-violet-400/15' : u===displayed ? 'lg:bg-violet-400/15' : ''}`}>
           <img src={u.avatar || '/images/avatar.png'} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover"/>
-          <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{u.username}</span><span className="block truncate text-xs text-white/55">{u.email || u.id}</span></span>
-          <span className="shrink-0 text-right text-xs"><span className="block text-white/80">{role(u)}</span><span className="text-amber-200">{u.points} 积分</span></span></button>)}
+          <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{u.username}{u.isActive === false && <small className="ml-2 text-amber-200">已停用</small>}</span><span className="block truncate text-xs text-white/55">{u.email || u.id}</span></span>
+          <span className="shrink-0 text-right text-xs"><span className="block text-white/80">{role(u)}</span><span className="text-amber-200">{u.points} 积分</span></span></Button>)}
       </div>
       <nav aria-label="用户分页" className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/60"><span>{total} 位用户 · {query.page} / {pages} 页</span>
-        <div className="flex gap-1"><button className={button} disabled={loading || query.page===1} onClick={()=>show(query.keyword,query.page-1)}>上一页</button>
-          <button className={button} disabled={loading || query.page>=pages} onClick={()=>show(query.keyword,query.page+1)}>下一页</button></div></nav>
+        <div className="flex gap-1"><Button className={button} disabled={loading || query.page===1} onClick={()=>show(query.keyword,query.page-1)}>上一页</Button>
+          <Button className={button} disabled={loading || query.page>=pages} onClick={()=>show(query.keyword,query.page+1)}>下一页</Button></div></nav>
     </div>
-    {selected ? <UserDetail key={selected.id} user={selected} adminId={adminId} back={()=>setSelection(null)} onUpdate={patch=>setUsers(prev=>prev.map(u=>u.id===selected.id ? {...u,...patch} : u))}/>
+    {displayed ? <div className={(selected ? 'block' : 'hidden lg:block')+' min-h-0 min-w-0'}><UserDetail key={displayed.id} user={displayed} adminId={adminId} back={()=>setSelection(null)} onUpdate={patch=>setUsers(prev=>prev.map(u=>u.id===displayed.id ? {...u,...patch} : u))}/></div>
       : <div className="hidden items-center justify-center rounded-xl border border-dashed border-white/15 p-4 text-sm text-white/55 lg:flex">选择用户查看详情</div>}
   </section>;
 }

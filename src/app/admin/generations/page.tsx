@@ -1,5 +1,6 @@
 "use client";
 
+import Button from "@/components/ui/Button";
 import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS } from "@/lib/recharge";
 import type { CodeCounts, CodeGroup } from "@/storage/database/rechargeCodeManager";
 import { diamondPackages, formatDiamonds } from "@/lib/diamondWallet";
@@ -612,6 +613,36 @@ function SafeImage({ alt, ...props }: Omit<ImageProps, "loader">) {
   );
 }
 
+function ReportFigures({ items }: { items: { label: string; value: string | number; hint?: string }[] }) {
+  return <dl className={styles.figures}>{items.map(item => <div key={item.label}>
+    <dt>{item.label}</dt><dd>{item.value}</dd>{item.hint && <small>{item.hint}</small>}
+  </div>)}</dl>;
+}
+
+async function downloadRecordPsd(record: GenerationRecord) {
+  if (!record.psdUrl) return;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 60000);
+  try {
+    showToast("正在下载 PSD 文件…", "info");
+    const response = await fetch(record.psdUrl, { signal: controller.signal });
+    if (!response.ok) throw new Error("PSD 下载失败");
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = record.orderNumber + ".psd";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast("PSD 文件已下载", "success");
+  } catch (error) {
+    showToast(controller.signal.aborted ? "下载超时，请重试" : toUserFacingErrorFromUnknown(error, "PSD 下载失败，请重试"), "error");
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 const adminTabs: { key: TabType; label: string; icon: string }[] = [
   { key: "generations", label: "生图记录", icon: "M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h2" },
   { key: "dispatch", label: "外派订单", icon: "M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h4" },
@@ -740,10 +771,6 @@ export default function AdminGenerationsPage() {
     return () => controller.abort();
   }, [activeTab, currentAdminId, sessionRefreshed, marketAttempt]);
 
-  // 全局统计（不受筛选影响，首次加载时固定）
-  const [globalStats, setGlobalStats] = useState({
-    total: 0,
-  });
 
   // 计算派生统计
   const successRate =
@@ -785,8 +812,6 @@ export default function AdminGenerationsPage() {
     filterStatus,
     filterDiagnostic,
     filterTimeRange,
-    filterStartDate,
-    filterEndDate,
   ].filter(Boolean).length;
 
   const [supportTicketCounts,setSupportTicketCounts] = useState({all:0,pending:0,processing:0,resolved:0,closed:0,urgent:0});
@@ -802,55 +827,24 @@ export default function AdminGenerationsPage() {
   }, [supportTicketKeyword]);
 
   const searchDebounceRef = useRef<NodeJS.Timeout | null>(null);
-  const hasRecordsRef = useRef(false);
-
-  useEffect(() => {
-    hasRecordsRef.current = records.length > 0;
-  }, [records]);
+  const recordRequest = useRef(0);
+  const appliedRecordFilters = useRef<RecordFilters>({keyword:"", toolPage:"", status:"", diagnostic:"", startDate:"", endDate:""});
 
   const loadRecords = useCallback(
-    async (pageNum: number = 0, filters?: Partial<RecordFilters>) => {
-      if (!hasRecordsRef.current) {
-        setLoading(true);
-      }
+    async (pageNum = 0, filters: RecordFilters = appliedRecordFilters.current) => {
+      const request = ++recordRequest.current;
+      appliedRecordFilters.current = filters;
+      setLoading(true);
       setError(null);
-
       try {
-        const userId =
-          currentAdminId ||
-          (localStorage.getItem("user")
-            ? JSON.parse(localStorage.getItem("user")!).id
-            : "");
-
-        const params = new URLSearchParams({
-          skip: (pageNum * 50).toString(),
-          limit: "50",
-          userId,
-        });
-
-        const keyword =
-          filters?.keyword !== undefined ? filters.keyword : searchKeyword;
-        const toolPage =
-          filters?.toolPage !== undefined ? filters.toolPage : filterToolPage;
-        const status =
-          filters?.status !== undefined ? filters.status : filterStatus;
-        const diagnostic =
-          filters?.diagnostic !== undefined
-            ? filters.diagnostic
-            : filterDiagnostic;
-        const startDate =
-          filters?.startDate !== undefined
-            ? filters.startDate
-            : filterStartDate;
-        const endDate =
-          filters?.endDate !== undefined ? filters.endDate : filterEndDate;
-
+        const params = new URLSearchParams({skip: String(pageNum * 50), limit: "50"});
+        const {keyword, toolPage, status, diagnostic, startDate, endDate} = filters;
         if (keyword) params.append("keyword", keyword);
         if (toolPage) params.append("toolPage", toolPage);
         if (status) params.append("status", status);
         if (diagnostic) params.append("diagnostic", diagnostic);
-        if (startDate) params.append("startDate", startDate);
-        if (endDate) params.append("endDate", endDate);
+        if (startDate) params.append("startDate", new Date(startDate + "T00:00:00").toISOString());
+        if (endDate) params.append("endDate", new Date(endDate + "T23:59:59.999").toISOString());
 
         const response = await fetch(
           `/api/admin/generations?${params.toString()}`,
@@ -860,7 +854,9 @@ export default function AdminGenerationsPage() {
         );
         const data = await response.json();
 
-        if (data.success) {
+        if (request !== recordRequest.current) return;
+        if (response.ok && data.success) {
+          setPage(pageNum);
           if (pageNum === 0) {
             setRecords(data.data.records);
             const newStats = {
@@ -881,17 +877,6 @@ export default function AdminGenerationsPage() {
               },
             };
             setTotalStats(newStats);
-            // 无筛选条件时缓存全局统计
-            const hasFilter =
-              keyword ||
-              toolPage ||
-              status ||
-              diagnostic ||
-              startDate ||
-              endDate;
-            if (!hasFilter) {
-              setGlobalStats({ total: newStats.total });
-            }
           } else {
             // 按 id 去重，避免筛选条件下分页数据重叠导致 key 重复
             setRecords((prev) => {
@@ -912,20 +897,11 @@ export default function AdminGenerationsPage() {
           );
         }
       } catch {
-        setError("获取生图记录失败，请稍后重试");
+        if (request === recordRequest.current) setError("获取生图记录失败，请稍后重试");
       } finally {
-        setLoading(false);
+        if (request === recordRequest.current) setLoading(false);
       }
-    },
-    [
-      currentAdminId,
-      filterDiagnostic,
-      filterEndDate,
-      filterStartDate,
-      filterStatus,
-      filterToolPage,
-      searchKeyword,
-    ],
+    }, [],
   );
 
   const getCurrentFilters = useCallback(
@@ -951,20 +927,13 @@ export default function AdminGenerationsPage() {
 
   const triggerRecordSearch = useCallback(
     (overrides?: Partial<RecordFilters>) => {
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
       const filters = getCurrentFilters(overrides);
       setPage(0);
       void loadRecords(0, filters);
     },
     [getCurrentFilters, loadRecords],
   );
-
-  const extractImageUrl = (data: ResultDataValue): string | null => {
-    return getResultImageUrls(data)[0] || null;
-  };
-
-  const getImageCount = (data: ResultDataValue): number => {
-    return getResultImageUrls(data).length;
-  };
 
   const loadRechargeCodes = useCallback(async () => {
     const request = ++codeRequest.current;
@@ -1297,7 +1266,7 @@ export default function AdminGenerationsPage() {
   const handleTimeRangeChange = (value: string) => {
 
     const now = new Date();
-    const formatDate = (date: Date) => date.toISOString().split("T")[0];
+    const formatDate = (date: Date) => [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
     let startDate = "";
     let endDate = "";
 
@@ -1403,25 +1372,19 @@ export default function AdminGenerationsPage() {
 
 
   useEffect(() => {
-    if (sessionRefreshed && currentAdminId) {
-      const timeoutId = window.setTimeout(() => {
-        if (activeTab === "generations") {
-          void loadRecords(0);
-
-        } else if (activeTab === "recharge-codes") {
-          void loadRechargeCodes();
-        }
-      }, 0);
-
-      return () => window.clearTimeout(timeoutId);
+    if (!sessionRefreshed || !currentAdminId) return;
+    if (activeTab === "generations") {
+      void loadRecords();
+      return () => {
+        recordRequest.current++;
+        if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+      };
     }
-  }, [
-    activeTab,
-    sessionRefreshed,
-    currentAdminId,
-    loadRecords,
-    loadRechargeCodes,
-  ]);
+    if (activeTab === "recharge-codes") {
+      void loadRechargeCodes();
+      return () => { codeRequest.current++; };
+    }
+  }, [activeTab, sessionRefreshed, currentAdminId, loadRecords, loadRechargeCodes]);
 
   useEffect(() => {
     if (activeTab !== "support-tickets" || !sessionRefreshed || !currentAdminId) return;
@@ -1431,8 +1394,7 @@ export default function AdminGenerationsPage() {
 
   const handleLoadMore = () => {
     const nextPage = page + 1;
-    setPage(nextPage);
-    loadRecords(nextPage);
+    void loadRecords(nextPage);
   };
 
   const handleResetFilters = () => {
@@ -1527,9 +1489,9 @@ export default function AdminGenerationsPage() {
       string,
       { dotClass: string; labelClass: string }
     > = {
-      成功: { dotClass: "bg-green-500", labelClass: "text-green-600" },
-      失败: { dotClass: "bg-red-500", labelClass: "text-red-600" },
-      处理中: { dotClass: "bg-amber-500", labelClass: "text-amber-600" },
+      成功: { dotClass: "bg-green-500", labelClass: "text-emerald-300" },
+      失败: { dotClass: "bg-red-500", labelClass: "text-rose-300" },
+      处理中: { dotClass: "bg-amber-500", labelClass: "text-amber-300" },
     };
     const config = statusConfig[status];
     if (!config) return <span className="text-white/60">{status}</span>;
@@ -1607,7 +1569,7 @@ export default function AdminGenerationsPage() {
 
   if (!sessionRefreshed) return <main role="status" className="grid min-h-dvh place-content-center gap-3 bg-[#0b1019] text-sm text-white/70">
     {error || "正在验证管理员身份…"}
-    {error && <button className="zaomeng-ghost-button rounded-lg py-2" onClick={() => { setError(null); void refreshSession(); }}>重试</button>}
+    {error && <Button variant="secondary" className="rounded-lg py-2" onClick={() => { setError(null); void refreshSession(); }}>重试</Button>}
   </main>;
 
   return (
@@ -1622,7 +1584,7 @@ export default function AdminGenerationsPage() {
                 管理员后台
               </div>
               <nav className={styles.nav} aria-label="后台栏目">
-                {adminTabs.map(tab => <button key={tab.key} type="button" aria-current={activeTab === tab.key ? "page" : undefined}
+                {adminTabs.map(tab => <Button key={tab.key} type="button" aria-current={activeTab === tab.key ? "page" : undefined}
                   onClick={() => {
                     if (tab.key === activeTab) return;
                     setError(null);
@@ -1636,7 +1598,7 @@ export default function AdminGenerationsPage() {
                   }}>
                   <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={tab.icon} /></svg>
                   {tab.label}
-                </button>)}
+                </Button>)}
               </nav>
             </div>
           </aside>
@@ -1651,138 +1613,42 @@ export default function AdminGenerationsPage() {
 
             {/* ===== Market Stats Tab ===== */}
             {activeTab === "dispatch" && sessionRefreshed && <AdminDispatchQueue />}
-            {activeTab === "market-stats" && !marketStats && <div role="status" className="p-6 text-sm text-white/65">{marketError ? <>图市统计暂时无法读取。<button onClick={() => setMarketAttempt(n => n + 1)} className="ml-2 text-cyan-200">重试</button></> : "正在加载图市统计…"}</div>}
+            {activeTab === "market-stats" && !marketStats && <div role="status" className="p-6 text-sm text-white/65">{marketError ? <>图市统计暂时无法读取。<Button onClick={() => setMarketAttempt(n => n + 1)} className="ml-2 text-cyan-200">重试</Button></> : "正在加载图市统计…"}</div>}
             {activeTab === "market-stats" && marketStats && (
               <div className="flex-1 min-h-0 flex flex-col gap-3">
-                <section className={styles.surface+" p-4"}>
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-semibold">交易概况</h2>
-                      <p className="mt-1 text-sm text-white/42">
-                        {marketPreview ? "本地预览仅提供素材数量" : "今日按北京时间统计"}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        router.push(
-                          marketStats.pendingItems > 0
-                            ? "/market?tab=pending"
-                            : "/market",
-                        )
-                      }
-                      className="rounded-full border border-white/10 bg-white/[0.055] px-4 py-2 text-sm text-white/68 transition hover:bg-white/[0.1] hover:text-white"
-                    >
+                <section className={styles.surface}>
+                  <header className={styles.panelHead}><h2>交易概况</h2><span>{marketPreview ? "本地预览仅提供素材数量" : "今日按北京时间统计"}</span></header>
+                  <ReportFigures items={[
+                    {label:"今日成交", value:marketStats.todayPurchases ?? "—", hint:"单"},
+                    {label:"累计成交", value:marketStats.totalPurchases ?? "—", hint:"单"},
+                    {label:"素材总数", value:marketStats.totalItems, hint:"个"},
+                    {label:"含 PSD 素材", value:marketStats.psdItems, hint:"个"},
+                  ]}/>
+                </section>
+                <section className={styles.surface} aria-label="素材状态">
+                  <header className={styles.panelHead}><h2>素材状态</h2>
+                    <Button variant="primary" type="button" className={styles.action} onClick={() => router.push(marketStats.pendingItems > 0 ? "/market?tab=pending" : "/market")}>
                       {marketStats.pendingItems > 0 ? "处理待审核" : "查看图市"}
-                    </button>
-                  </div>
-
-                  <div className={styles.stats}>
-                    <div>
-                      <div className="text-xs text-purple-100/60">素材总数</div>
-                      <div className="mt-1 text-3xl font-semibold tabular-nums text-purple-100">
-                        {marketStats.totalItems}
-                      </div>
-                      <div className="mt-1 text-xs text-purple-100/42">
-                        PSD {marketStats.psdItems} 个
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-xs text-amber-100/60">待审核</div>
-                      <div className="mt-1 text-3xl font-semibold tabular-nums text-amber-200">
-                        {marketStats.pendingItems}
-                      </div>
-                      <div className="mt-1 text-xs text-amber-100/42">
-                        已上架 {marketStats.approvedItems} 个
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-xs text-emerald-100/60">成交</div>
-                      <div className="mt-1 text-3xl font-semibold tabular-nums text-emerald-200">
-                        {marketStats.totalPurchases ?? "—"}
-                      </div>
-                      <div className="mt-1 text-xs text-emerald-100/42">
-                        今日 {marketStats.todayPurchases ?? "—"} 单
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-xs text-cyan-100/60">平台收益</div>
-                      <div className="mt-1 text-3xl font-semibold tabular-nums text-cyan-200">
-                        {marketPreview ? "—" : formatDiamonds((marketStats.paidCents || 0) - (marketStats.sellerCents || 0))} 钻
-                      </div>
-                      <div className="mt-1 text-xs text-cyan-100/42">
-                        {!marketPreview && <>实收 {formatDiamonds(marketStats.paidCents || 0)} 钻 · 卖家 {formatDiamonds(marketStats.sellerCents || 0)} 钻 · 补贴 {formatDiamonds(marketStats.subsidyCents || 0)} 钻</>}
-                      </div>
-                    </div>
-                  </div>
+                    </Button>
+                  </header>
+                  <ReportFigures items={[{label:"待审核",value:marketStats.pendingItems},{label:"已上架",value:marketStats.approvedItems},
+                    {label:"已驳回",value:marketStats.rejectedItems},{label:"已下架",value:marketStats.delistedItems}]}/>
                 </section>
-
-                <section className="grid gap-3 md:grid-cols-2">
-                  <div className="rounded-xl border border-white/10 bg-white/[0.04] p-4">
-                    <div className="text-sm font-semibold text-white/82">
-                      素材状态
-                    </div>
-                    <div className="mt-4 space-y-3 text-sm">
-                      <div className="flex items-center justify-between text-white/58">
-                        <span>已上架</span>
-                        <span className="tabular-nums text-white/88">
-                          {marketStats.approvedItems}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-white/58">
-                        <span>待审核</span>
-                        <span className="tabular-nums text-amber-200">
-                          {marketStats.pendingItems}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-white/58">
-                        <span>已驳回</span>
-                        <span className="tabular-nums text-red-200">
-                          {marketStats.rejectedItems}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-white/58">
-                        <span>已下架</span>
-                        <span className="tabular-nums text-white/70">
-                          {marketStats.delistedItems}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-white/10 bg-white/[0.04] p-4">
-                    <div className="text-sm font-semibold text-white/82">
-                      历史积分交易
-                    </div>
-                    <div className="mt-4 space-y-3 text-sm">
-                      <div className="flex items-center justify-between text-white/58">
-                        <span>总成交积分</span>
-                        <span className="tabular-nums text-white/88">
-                          {marketStats.totalSalesPoints}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-white/58">
-                        <span>卖家收益</span>
-                        <span className="tabular-nums text-emerald-200">
-                          {marketStats.totalSellerPoints}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-white/58">
-                        <span>平台收益</span>
-                        <span className="tabular-nums text-cyan-200">
-                          {marketStats.totalPlatformFeePoints}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-white/58">
-                        <span>今日成交积分</span>
-                        <span className="tabular-nums text-white/70">
-                          {marketStats.todaySalesPoints}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                </section>
+                {!marketPreview && <>
+                  <section className={styles.surface} aria-label="钻石结算">
+                    <header className={styles.panelHead}><h2>钻石结算</h2><span>累计 · 钻石</span></header>
+                    <ReportFigures items={[
+                      {label:"买家实付", value:marketStats.paidCents == null ? "—" : formatDiamonds(marketStats.paidCents)},
+                      {label:"卖家收益", value:marketStats.sellerCents == null ? "—" : formatDiamonds(marketStats.sellerCents)},
+                      {label:"平台补贴", value:marketStats.subsidyCents == null ? "—" : formatDiamonds(marketStats.subsidyCents)},
+                      {label:"平台净收益", value:marketStats.paidCents == null || marketStats.sellerCents == null ? "—" : formatDiamonds(marketStats.paidCents - marketStats.sellerCents),hint:"买家实付 − 卖家收益"},
+                    ]}/>
+                  </section>
+                  <details className={styles.surface}><summary className={styles.disclosure}>历史积分交易</summary>
+                    <ReportFigures items={[{label:"累计成交积分",value:marketStats.totalSalesPoints},{label:"卖家收益",value:marketStats.totalSellerPoints},
+                      {label:"平台收益",value:marketStats.totalPlatformFeePoints},{label:"今日成交积分",value:marketStats.todaySalesPoints}]}/>
+                  </details>
+                </>}
               </div>
             )}
 
@@ -1822,14 +1688,14 @@ export default function AdminGenerationsPage() {
                       <label className="grid gap-1 text-xs text-white/65">数量
                         <input type="number" min="1" max="200" value={codeCount} onChange={e => setCodeCount(Number(e.target.value))} className="h-9 w-20 rounded-lg border bg-black/25 px-2 text-sm" />
                       </label>
-                      <button
+                      <Button variant="primary"
                         type="button"
                         onClick={() => void createRechargeCode()}
-                        disabled={isCreatingRechargeCode}
+                        disabled={isCreatingRechargeCode || !Number.isInteger(codeCount) || codeCount < 1 || codeCount > 200}
                         className={styles.action}
                       >
                         {isCreatingRechargeCode ? "生成中..." : "生成兑换码"}
-                      </button>
+                      </Button>
                     </div>
                   </div>
 
@@ -1852,7 +1718,7 @@ export default function AdminGenerationsPage() {
                           </p>
                         </div>
                         <div className="flex flex-wrap gap-2">
-                          <button
+                          <Button
                             type="button"
                             onClick={() =>
                               void copyText(
@@ -1863,9 +1729,9 @@ export default function AdminGenerationsPage() {
                             className="rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-emerald-100 transition hover:bg-emerald-300/16"
                           >
                             复制本批 {generatedBatch.length} 张
-                          </button>
+                          </Button>
                           {generatedRechargeCode.status === "unused" && (
-                            <button
+                            <Button
                               type="button"
                               onClick={() =>
                                 void voidRechargeCode(generatedRechargeCode)
@@ -1880,7 +1746,7 @@ export default function AdminGenerationsPage() {
                               generatedRechargeCode.id
                                 ? "作废中..."
                                 : "作废"}
-                            </button>
+                            </Button>
                           )}
                         </div>
                       </div>
@@ -1903,9 +1769,9 @@ export default function AdminGenerationsPage() {
                       </tr>)}</tbody></table></div>
                   </details>}
                 </section>
-                <section className={styles.surface+" min-w-0"}>
+                <section aria-label="兑换码记录" className={styles.surface+" min-w-0"}>
                   <div className="space-y-3 border-b border-white/10 px-4 py-3">
-                    <div className="flex items-center justify-between gap-2"><h2 className="text-base font-semibold text-white">兑换码记录</h2><button type="button" className="text-sm text-white/70" onClick={() => void loadRechargeCodes()}>刷新</button></div>
+                    <div className="flex items-center justify-between gap-2"><h2 className="text-base font-semibold text-white">兑换码记录</h2><Button type="button" className="text-sm text-white/70" onClick={() => void loadRechargeCodes()}>刷新</Button></div>
                     <div className="flex flex-wrap items-center gap-2 text-sm">
                       <WorkspaceSelect label="账户和面额" value={codeGroup} onChange={value => {setCodePage(1);setCodeGroup(value);}}
                         options={[{value:"",label:"全部账户和面额"}, ...codeGroups.map(g => ({value:g.currency+":"+g.amount,label:`${g.currency === "points" ? "积分" : g.currency === "vip" ? "VIP 钻石" : "普通钻石"} · ¥${g.amount}`}))]} />
@@ -1913,118 +1779,45 @@ export default function AdminGenerationsPage() {
                         options={[{value:"all",label:"全部状态"},{value:"unused",label:"未兑换"},{value:"redeemed",label:"已兑换"},{value:"voided",label:"已作废"}]} />
                       <form className="flex min-w-[min(100%,240px)] flex-1 items-center gap-2" onSubmit={event=>{event.preventDefault();setCodePage(1);setCodeSearch(rechargeCodeKeyword.trim());}}>
                         <input aria-label="搜索兑换码记录" type="search" value={rechargeCodeKeyword} maxLength={128} onChange={event=>{setRechargeCodeKeyword(event.target.value);if(!event.target.value){setCodePage(1);setCodeSearch("");}}} placeholder="卡密末四位、额度或完整账号" className="min-w-32 flex-1 rounded-lg border border-white/15 bg-black/40 px-2.5 py-2 text-white placeholder-white/45" />
-                        <button className="shrink-0 rounded-lg border border-white/15 px-3 py-2">搜索</button>
+                        <Button className="shrink-0 rounded-lg border border-white/15 px-3 py-2">搜索</Button>
                       </form>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/65"><span>共 {codeMatchingTotal} 条 · 第 {codePage} / {codePageCount} 页</span>
-                      <div className="flex gap-2"><button type="button" disabled={loading || codePage<=1} className="rounded-md border border-white/15 px-2 py-1 disabled:opacity-35" onClick={()=>setCodePage(n=>n-1)}>上一页</button>
-                      <button type="button" disabled={loading || codePage>=codePageCount} className="rounded-md border border-white/15 px-2 py-1 disabled:opacity-35" onClick={()=>setCodePage(n=>n+1)}>下一页</button></div>
+                      <div className="flex gap-2"><Button type="button" disabled={loading || codePage<=1} className="rounded-md border border-white/15 px-2 py-1 disabled:opacity-35" onClick={()=>setCodePage(n=>n-1)}>上一页</Button>
+                      <Button type="button" disabled={loading || codePage>=codePageCount} className="rounded-md border border-white/15 px-2 py-1 disabled:opacity-35" onClick={()=>setCodePage(n=>n+1)}>下一页</Button></div>
                     </div>
                   </div>
 
-                  {rechargeCodes.length === 0 && !loading ? (
+                  {rechargeCodes.length === 0 ? (
                     <div className="flex h-full items-center justify-center py-20 text-sm text-white/50">
-                      暂无兑换码
+                      {loading ? "正在加载兑换码…" : error ? "兑换码记录暂时无法读取" : codeSearch || codeGroup || rechargeCodeStatusFilter !== "all" ? "暂无符合条件的兑换码" : "暂无兑换码"}
                     </div>
                   ) : (
-                    <div className="max-h-[52vh] overflow-auto">
-                      <table className="w-full min-w-[980px]">
-                        <thead className="sticky top-0 z-[1]">
-                          <tr className="border-b border-white/10 bg-neutral-900/95 backdrop-blur">
-                            <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-white/60">
-                              兑换码
-                            </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-white/60">
-                              额度
-                            </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-white/60">
-                              状态
-                            </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-white/60">
-                              兑换用户
-                            </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-white/60">
-                              生成时间
-                            </th>
-                            <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-white/60">
-                              兑换时间
-                            </th>
-                            <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-white/60">
-                              操作
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rechargeCodes.map((item, idx) => (
-                            <tr
-                              key={item.id}
-                              className={`border-b border-white/10 last:border-0 ${idx % 2 === 1 ? "bg-white/[0.06]" : ""}`}
-                            >
-                              <td className="px-4 py-3">
-                                <span className="font-mono text-sm text-white">{item.code}</span>
-                              </td>
-                              <td className="px-4 py-3 text-sm text-white/78">
-                                ¥{item.amountYuan} / {item.currency === "points" ? item.points + " 积分" : item.amountYuan + (item.currency === "vip" ? " VIP 钻" : " 普通钻")}
-                              </td>
-                              <td className="px-4 py-3">
-                                {item.status === "redeemed" ? (
-                                  <span className="rounded-full border border-emerald-400/24 bg-emerald-500/12 px-2.5 py-1 text-xs text-emerald-200">
-                                    已兑换
-                                  </span>
-                                ) : item.status === "voided" ? (
-                                  <span className="rounded-full border border-red-400/24 bg-red-500/12 px-2.5 py-1 text-xs text-red-200">
-                                    已作废
-                                  </span>
-                                ) : (
-                                  <span className="rounded-full border border-blue-400/24 bg-blue-500/12 px-2.5 py-1 text-xs text-blue-200">
-                                    未兑换
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-4 py-3 text-sm text-white/62">
-                                {item.redeemedByName ? (
-                                  <span>
-                                    {item.redeemedByName}
-                                    {item.redeemedByEmail
-                                      ? ` / ${item.redeemedByEmail}`
-                                      : ""}
-                                  </span>
-                                ) : (
-                                  <span className="text-white/32">-</span>
-                                )}
-                              </td>
-                              <td className="px-4 py-3 text-sm text-white/50">
-                                {formatTime(item.createdAt)}
-                              </td>
-                              <td className="px-4 py-3 text-sm text-white/50">
-                                {item.redeemedAt
-                                  ? formatTime(item.redeemedAt)
-                                  : "-"}
-                              </td>
-                              <td className="px-4 py-3 text-right">
-                                <div className="flex items-center justify-end gap-2">
-                                  {item.status === "unused" && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void voidRechargeCode(item)
-                                      }
-                                      disabled={
-                                        voidingRechargeCodeId === item.id
-                                      }
-                                      className="rounded-lg border border-red-300/18 bg-red-500/[0.08] px-2.5 py-1.5 text-xs text-red-100 transition hover:bg-red-500/[0.14] disabled:cursor-not-allowed disabled:opacity-40"
-                                    >
-                                      {voidingRechargeCodeId === item.id
-                                        ? "作废中"
-                                        : "作废"}
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                    <div>
+                      {rechargeCodes.map(item => <article key={item.id} className={styles.codeRow}>
+                        <div><strong className="font-mono">{item.code}</strong>
+                          <p className={styles.secondary}>¥{item.amountYuan} · {item.currency === "points" ? item.points.toLocaleString() + " 积分" : item.amountYuan + (item.currency === "vip" ? " VIP 钻石" : " 普通钻石")}</p>
+                        </div>
+                        <div><span className={item.status === "redeemed" ? "text-emerald-200" : item.status === "voided" ? "text-white/55" : "text-sky-200"}>
+                          {item.status === "redeemed" ? "已兑换" : item.status === "voided" ? "已作废" : "未兑换"}</span>
+                          <p className={styles.secondary}>生成于 {formatTime(item.createdAt)}</p>
+                        </div>
+                        <div className={styles.codeDetails}>
+                          <details><summary className="cursor-pointer text-violet-200">核销详情</summary>
+                            <dl className={styles.factList}>
+                              <div><dt>生成人</dt><dd>{item.createdByName || "暂无记录"}</dd></div>
+                              {item.status === "redeemed" && <>
+                                <div><dt>兑换用户</dt><dd>{[item.redeemedByName,item.redeemedByEmail].filter(Boolean).join(" · ") || "暂无记录"}</dd></div>
+                                <div><dt>兑换时间</dt><dd>{item.redeemedAt ? formatTime(item.redeemedAt) : "暂无记录"}</dd></div>
+                              </>}
+                            </dl>
+                          </details>
+                          {item.status === "unused" && <Button type="button" disabled={voidingRechargeCodeId === item.id}
+                            onClick={() => void voidRechargeCode(item)} className="rounded-lg border border-rose-300/20 px-2.5 py-1.5 text-xs text-rose-200">
+                            {voidingRechargeCodeId === item.id ? "作废中…" : "作废"}
+                          </Button>}
+                        </div>
+                      </article>)}
                     </div>
                   )}
                 </section>
@@ -2062,17 +1855,17 @@ export default function AdminGenerationsPage() {
             {activeTab === "generations" && (
               <div className="flex-1 min-h-0 flex flex-col gap-3">
                 <div className={styles.metrics}>
-                  <button
+                  <Button
                     onClick={handleResetFilters}
                     className="rounded-xl border border-white/10 bg-white/[0.05] p-3 text-left transition-colors hover:bg-white/[0.08]"
                   >
-                    <div className="text-xs text-white/45">总订单</div>
+                    <div className="text-xs text-white/45">{activeGenerationFilterCount ? "匹配订单" : "总订单"}</div>
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-white">
-                      {globalStats.total || totalStats.total}
+                      {totalStats.total}
                     </div>
-                  </button>
+                  </Button>
 
-                  <button
+                  <Button
                     onClick={() => handleQuickFilter(undefined, "处理中")}
                     aria-pressed={filterStatus === "处理中"}
                     className={`rounded-xl border p-3 text-left transition-colors ${filterStatus === "处理中" ? "border-sky-400/40 bg-sky-500/10" : "border-white/10 bg-white/[0.05] hover:bg-white/[0.08]"}`}
@@ -2081,9 +1874,9 @@ export default function AdminGenerationsPage() {
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-sky-300">
                       {processingCount}
                     </div>
-                  </button>
+                  </Button>
 
-                  <button
+                  <Button
                     onClick={() => handleQuickFilter(undefined, "失败")}
                     aria-pressed={filterStatus === "失败"}
                     className={`rounded-xl border p-3 text-left transition-colors ${filterStatus === "失败" ? "border-red-400/40 bg-red-500/10" : "border-white/10 bg-white/[0.05] hover:bg-white/[0.08]"}`}
@@ -2092,9 +1885,9 @@ export default function AdminGenerationsPage() {
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-red-300">
                       {totalStats.failureCount}
                     </div>
-                  </button>
+                  </Button>
 
-                  <button
+                  <Button
                     onClick={() => handleQuickFilter(undefined, "成功")}
                     aria-pressed={filterStatus === "成功"}
                     className={`rounded-xl border p-3 text-left transition-colors ${filterStatus === "成功" ? "border-emerald-400/40 bg-emerald-500/10" : "border-white/10 bg-white/[0.05] hover:bg-white/[0.08]"}`}
@@ -2109,9 +1902,9 @@ export default function AdminGenerationsPage() {
                     <div className="mt-1 text-[11px] text-white/35">
                       成功 {totalStats.successCount} 单
                     </div>
-                  </button>
+                  </Button>
 
-                  <button
+                  <Button
                     onClick={() => handleQuickFilter("彩绘提取")}
                     aria-pressed={filterToolPage === "彩绘提取"}
                     className={`rounded-xl border p-3 text-left transition-colors ${filterToolPage === "彩绘提取" ? "border-violet-400/40 bg-violet-500/10" : "border-white/10 bg-white/[0.05] hover:bg-white/[0.08]"}`}
@@ -2120,10 +1913,10 @@ export default function AdminGenerationsPage() {
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-violet-200">
                       {totalStats.colorExtractionCount}
                     </div>
-                  </button>
+                  </Button>
 
                   <div className="rounded-xl border border-white/10 bg-white/[0.05] p-3 text-left">
-                    <div className="text-xs text-white/45">本页消耗积分</div>
+                    <div className="text-xs text-white/45">已加载订单消耗积分</div>
                     <div className="mt-1 text-2xl font-semibold tabular-nums text-amber-300">
                       {totalPointsConsumed}
                     </div>
@@ -2142,7 +1935,7 @@ export default function AdminGenerationsPage() {
                           : "默认显示全部生图记录"}
                       </div>
                     </div>
-                    <button
+                    <Button
                       type="button"
                       onClick={() =>
                         setShowGenerationFilters((current) => !current)
@@ -2150,7 +1943,7 @@ export default function AdminGenerationsPage() {
                       className="rounded-full border border-white/12 bg-white/[0.055] px-3 py-1.5 text-xs text-white/68 transition hover:bg-white/[0.1] hover:text-white"
                     >
                       {showGenerationFilters ? "收起" : "展开"}
-                    </button>
+                    </Button>
                   </div>
 
                   <div
@@ -2158,7 +1951,8 @@ export default function AdminGenerationsPage() {
                   >
                     <div className="w-full sm:max-w-sm sm:min-w-[220px] sm:flex-1">
                       <input
-                        type="text"
+                        type="search"
+                        aria-label="搜索生图记录"
                         value={searchKeyword}
                         onChange={(e) => handleSearchInput(e.target.value)}
                         placeholder="搜索用户名、订单号或异常信息..."
@@ -2173,35 +1967,35 @@ export default function AdminGenerationsPage() {
                     {filterTimeRange === "custom" && (
                       <>
                         <input
-                          type="date"
+                          type="date" aria-label="开始日期"
                           value={filterStartDate}
                           onChange={(e) => setFilterStartDate(e.target.value)}
                           className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-500 transition-colors sm:w-auto"
                         />
                         <input
-                          type="date"
+                          type="date" aria-label="结束日期"
                           value={filterEndDate}
                           onChange={(e) => setFilterEndDate(e.target.value)}
                           className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-500 transition-colors sm:w-auto"
                         />
-                        <button
+                        <Button variant="primary"
                           onClick={() => {
 
                             triggerRecordSearch();
                           }}
-                          className="w-full rounded-xl bg-gradient-to-r from-purple-600 to-blue-600 px-4 py-2 text-sm font-medium hover:opacity-90 transition-opacity sm:w-auto"
+                          className="w-full rounded-xl px-4 py-2 text-sm font-medium hover:opacity-90 transition-opacity sm:w-auto"
                         >
                           应用时间
-                        </button>
+                        </Button>
                       </>
                     )}
 
-                    <button
+                    <Button
                       onClick={handleResetFilters}
                       className="w-full rounded-xl border border-white/12 px-3 py-2 text-sm text-white/65 hover:text-white hover:bg-white/10 transition-colors sm:w-auto"
                     >
                       重置
-                    </button>
+                    </Button>
                   </div>
 
                   {activeToolSummary.length > 0 && (
@@ -2211,814 +2005,75 @@ export default function AdminGenerationsPage() {
                       {activeToolSummary.map((option) => {
                         const active = filterToolPage === option.value;
                         return (
-                          <button
+                          <Button
                             key={option.value}
                             onClick={() => handleQuickFilter(option.value)}
                             className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs transition-colors ${active ? getToolBadgeClass(option.label) : "border-white/12 bg-white/[0.03] text-white/65 hover:bg-white/[0.08]"}`}
                           >
                             <span>{option.label}</span>
-                            <span className="tabular-nums text-white/55">
+                            <span title="已加载记录中的数量" className="tabular-nums text-white/55">
                               {option.count}
                             </span>
-                          </button>
+                          </Button>
                         );
                       })}
                     </div>
                   )}
 
-                  {(totalStats.failureCount > 0 ||
-                    totalStats.failureBreakdown.missingResultCount > 0) && (
-                    <div className="mt-2 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300/16 bg-amber-500/[0.075] px-3 py-2">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-amber-50/78">
-                          <span className="font-medium text-amber-100">
-                            异常概览
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleQuickFilter(
-                                undefined,
-                                "失败",
-                                "upstream-error",
-                              )
-                            }
-                            className="rounded-full border border-white/10 bg-black/18 px-2 py-1 hover:bg-white/10"
-                          >
-                            上游{" "}
-                            {totalStats.failureBreakdown.upstreamErrorCount}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleQuickFilter(
-                                undefined,
-                                "失败",
-                                "timeout-error",
-                              )
-                            }
-                            className="rounded-full border border-white/10 bg-black/18 px-2 py-1 hover:bg-white/10"
-                          >
-                            超时 {totalStats.failureBreakdown.timeoutErrorCount}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleQuickFilter(
-                                undefined,
-                                undefined,
-                                "missing-result",
-                              )
-                            }
-                            className="rounded-full border border-white/10 bg-black/18 px-2 py-1 hover:bg-white/10"
-                          >
-                            无结果{" "}
-                            {totalStats.failureBreakdown.missingResultCount}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleQuickFilter(
-                                undefined,
-                                "失败",
-                                "other-failure",
-                              )
-                            }
-                            className="rounded-full border border-white/10 bg-black/18 px-2 py-1 hover:bg-white/10"
-                          >
-                            其他 {totalStats.failureBreakdown.otherFailureCount}
-                          </button>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void copyVisibleIssueSummaries()}
-                            className="rounded-full border border-white/12 bg-black/20 px-3 py-1 text-xs text-white/70 transition hover:bg-white/10 hover:text-white"
-                          >
-                            复制异常摘要
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setShowDiagnosticBreakdown((current) => !current)
-                            }
-                            className="rounded-full border border-white/12 bg-black/20 px-3 py-1 text-xs text-white/70 transition hover:bg-white/10 hover:text-white"
-                          >
-                            {showDiagnosticBreakdown
-                              ? "收起诊断卡"
-                              : "展开诊断卡"}
-                          </button>
-                        </div>
+                  {(totalStats.failureCount > 0 || totalStats.failureBreakdown.missingResultCount > 0) && (
+                    <div className="mt-2 border-t border-white/10 pt-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Button type="button" aria-expanded={showDiagnosticBreakdown} className={styles.rowAction}
+                          onClick={() => setShowDiagnosticBreakdown(value => !value)}>异常分布 {showDiagnosticBreakdown ? "▴" : "▾"}</Button>
+                        <Button type="button" onClick={() => void copyVisibleIssueSummaries()} className={styles.rowAction}>复制异常摘要</Button>
                       </div>
-
-                      {showDiagnosticBreakdown && (
-                        <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-4">
-                          <button
-                            onClick={() =>
-                              handleQuickFilter(
-                                undefined,
-                                "失败",
-                                "upstream-error",
-                              )
-                            }
-                            className={`rounded-xl border p-2.5 text-left transition-colors ${filterDiagnostic === "upstream-error" ? "border-red-400/35 bg-red-500/10" : "border-white/10 bg-white/[0.03] hover:bg-white/[0.07]"}`}
-                          >
-                            <div className="text-xs text-white/45">
-                              上游失败
-                            </div>
-                            <div className="mt-1 text-xl font-semibold tabular-nums text-red-200">
-                              {totalStats.failureBreakdown.upstreamErrorCount}
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-white/35">
-                              上游返回失败
-                            </div>
-                          </button>
-
-                          <button
-                            onClick={() =>
-                              handleQuickFilter(
-                                undefined,
-                                "失败",
-                                "timeout-error",
-                              )
-                            }
-                            className={`rounded-xl border p-2.5 text-left transition-colors ${filterDiagnostic === "timeout-error" ? "border-orange-400/35 bg-orange-500/10" : "border-white/10 bg-white/[0.03] hover:bg-white/[0.07]"}`}
-                          >
-                            <div className="text-xs text-white/45">
-                              超时异常
-                            </div>
-                            <div className="mt-1 text-xl font-semibold tabular-nums text-orange-200">
-                              {totalStats.failureBreakdown.timeoutErrorCount}
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-white/35">
-                              超时或中断
-                            </div>
-                          </button>
-
-                          <button
-                            onClick={() =>
-                              handleQuickFilter(
-                                undefined,
-                                undefined,
-                                "missing-result",
-                              )
-                            }
-                            className={`rounded-xl border p-2.5 text-left transition-colors ${filterDiagnostic === "missing-result" ? "border-amber-400/35 bg-amber-500/10" : "border-white/10 bg-white/[0.03] hover:bg-white/[0.07]"}`}
-                          >
-                            <div className="text-xs text-white/45">无结果</div>
-                            <div className="mt-1 text-xl font-semibold tabular-nums text-amber-200">
-                              {totalStats.failureBreakdown.missingResultCount}
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-white/35">
-                              无有效结果图
-                            </div>
-                          </button>
-
-                          <button
-                            onClick={() =>
-                              handleQuickFilter(
-                                undefined,
-                                "失败",
-                                "other-failure",
-                              )
-                            }
-                            className={`rounded-xl border p-2.5 text-left transition-colors ${filterDiagnostic === "other-failure" ? "border-white/25 bg-white/[0.08]" : "border-white/10 bg-white/[0.03] hover:bg-white/[0.07]"}`}
-                          >
-                            <div className="text-xs text-white/45">
-                              其他异常
-                            </div>
-                            <div className="mt-1 text-xl font-semibold tabular-nums text-white">
-                              {totalStats.failureBreakdown.otherFailureCount}
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-white/35">
-                              人工排查
-                            </div>
-                          </button>
-                        </div>
-                      )}
+                      {showDiagnosticBreakdown && <div className="mt-2 flex flex-wrap gap-2">
+                        {([{key:"upstream-error",label:"上游失败",count:totalStats.failureBreakdown.upstreamErrorCount},
+                          {key:"timeout-error",label:"超时异常",count:totalStats.failureBreakdown.timeoutErrorCount},
+                          {key:"missing-result",label:"无结果",count:totalStats.failureBreakdown.missingResultCount},
+                          {key:"other-failure",label:"其他异常",count:totalStats.failureBreakdown.otherFailureCount}] as const).map(item =>
+                          <Button type="button" key={item.key} aria-pressed={filterDiagnostic === item.key} className={styles.rowAction}
+                            onClick={() => handleDiagnosticShortcut(item.key)}>{item.label} {item.count}</Button>)}
+                      </div>}
                     </div>
                   )}
                 </div>
 
-                {records.length === 0 && !loading ? (
-                  <div className="flex-1 flex items-center justify-center bg-white/5 rounded-xl border border-white/10">
-                    <p className="text-white/60">暂无生图记录</p>
-                  </div>
-                ) : (
-                  <div className="flex-1 min-h-0 bg-white/5 rounded-xl border border-white/10 overflow-hidden relative flex flex-col">
-                    {loading && records.length > 0 && (
-                      <div className="absolute top-0 left-0 right-0 h-0.5 bg-white/20 z-10 overflow-hidden">
-                        <div
-                          className="h-full bg-gradient-to-r from-purple-500 to-blue-500 animate-[loading_1.5s_ease-in-out_infinite]"
-                          style={{ width: "40%" }}
-                        />
-                      </div>
-                    )}
-                    <div className="flex-1 overflow-y-auto">
-                      <div className="space-y-3 p-3 md:hidden">
-                        {records.map((record) => {
-                          const imageUrl = extractImageUrl(record.resultData);
-                          const resultImages = getResultImageUrls(
-                            record.resultData,
-                          );
-                          const requestImageUrls = getRequestImageUrls(
-                            record.requestParams,
-                            record.uploadedImage,
-                          );
-                          const requestPreviewUrl = requestImageUrls[0] || null;
-                          const toolLabel = getNormalizedToolLabel(
-                            record.toolPage,
-                            record.description || "",
-                            record.orderNumber || "",
-                          );
-                          const diagnostic = getRecordDiagnostic(record);
-                          const showError =
-                            record.status === "失败" ||
-                            diagnostic.key !== "healthy";
-
-                          return (
-                            <article
-                              key={`mobile-generation-${record.id}`}
-                              onClick={() =>
-                                setDetailModal({ open: true, record })
-                              }
-                              className="rounded-2xl border border-white/10 bg-white/[0.045] p-3 transition-colors active:bg-white/[0.08]"
-                            >
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    {renderToolBadge(record)}
-                                    {getStatusBadge(record.status)}
-                                  </div>
-                                  <p className="mt-2 truncate font-mono text-xs text-white/70">
-                                    {record.orderNumber}
-                                  </p>
-                                  <p className="mt-1 truncate text-xs text-white/42">
-                                    {record.username} /{" "}
-                                    {formatTime(record.createdAt)}
-                                  </p>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  <span className="text-sm font-medium tabular-nums text-amber-200">
-                                    {record.actualPoints > 0
-                                      ? record.actualPoints
-                                      : 0}
-                                  </span>
-                                  <SafeImage
-                                    src="/points-icon.png"
-                                    alt="积分"
-                                    width={14}
-                                    height={14}
-                                    className="h-3.5 w-3.5"
-                                  />
-                                </div>
-                              </div>
-
-                              <div className="mt-3 grid grid-cols-2 gap-2">
-                                <button
-                                  type="button"
-                                  disabled={!requestPreviewUrl}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    if (!requestPreviewUrl) return;
-                                    setPreviewImages(requestImageUrls);
-                                    setPreviewIndex(0);
-                                  }}
-                                  className="relative h-24 overflow-hidden rounded-xl border border-white/10 bg-black/28 text-xs text-white/42 disabled:cursor-default"
-                                >
-                                  {requestPreviewUrl ? (
-                                    <SafeImage
-                                      src={requestPreviewUrl}
-                                      alt="参考图"
-                                      fill
-                                      sizes="50vw"
-                                      className="object-cover"
-                                    />
-                                  ) : (
-                                    <span className="flex h-full items-center justify-center">
-                                      无参考图
-                                    </span>
-                                  )}
-                                  {requestImageUrls.length > 1 ? (
-                                    <span className="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white/70">
-                                      {requestImageUrls.length} 张参考
-                                    </span>
-                                  ) : null}
-                                </button>
-
-                                <button
-                                  type="button"
-                                  disabled={!imageUrl}
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    if (!imageUrl) return;
-                                    setPreviewImages(resultImages);
-                                    setPreviewIndex(0);
-                                  }}
-                                  className="relative h-24 overflow-hidden rounded-xl border border-white/10 bg-black/28 text-xs text-white/42 disabled:cursor-default"
-                                >
-                                  {imageUrl ? (
-                                    <SafeImage
-                                      src={imageUrl}
-                                      alt="结果图"
-                                      fill
-                                      sizes="50vw"
-                                      className="object-cover"
-                                    />
-                                  ) : (
-                                    <span className="flex h-full items-center justify-center">
-                                      {record.status === "处理中"
-                                        ? "等待结果"
-                                        : "无结果图"}
-                                    </span>
-                                  )}
-                                  {resultImages.length > 1 ? (
-                                    <span className="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-emerald-200">
-                                      {resultImages.length} 张结果
-                                    </span>
-                                  ) : null}
-                                </button>
-                              </div>
-
-                              {showError ? (
-                                <div className="mt-3 rounded-xl border border-amber-300/16 bg-amber-500/[0.075] px-3 py-2 text-xs leading-5 text-amber-50/76">
-                                  {diagnostic.errorMessage}
-                                </div>
-                              ) : null}
-
-                              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                                <div className="min-w-0 text-xs text-white/38">
-                                  {record.toolPage &&
-                                  record.toolPage !== toolLabel
-                                    ? `原始工具：${record.toolPage}`
-                                    : `UID ${record.userId.slice(0, 8)}`}
-                                </div>
-                                <div
-                                  className="flex items-center gap-1.5"
-                                  onClick={(event) => event.stopPropagation()}
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setDetailModal({ open: true, record })
-                                    }
-                                    className="rounded-full border border-white/10 bg-white/[0.055] px-3 py-1.5 text-xs text-white/70"
-                                  >
-                                    详情
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void copyText(
-                                        record.orderNumber,
-                                        "订单号已复制",
-                                      )
-                                    }
-                                    className="rounded-full border border-white/10 bg-white/[0.055] px-3 py-1.5 text-xs text-white/70"
-                                  >
-                                    复制
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void downloadRecordResults(record)
-                                    }
-                                    disabled={resultImages.length === 0}
-                                    className="rounded-full border border-emerald-300/16 bg-emerald-500/[0.08] px-3 py-1.5 text-xs text-emerald-100 disabled:opacity-40"
-                                  >
-                                    下载
-                                  </button>
-                                </div>
-                              </div>
-                            </article>
-                          );
-                        })}
-                      </div>
-
-                      <div className="hidden overflow-x-auto md:block">
-                        <table className="w-full min-w-[1340px]">
-                          <thead className="sticky top-0 z-[1]">
-                            <tr className="border-b border-white/10 bg-neutral-900/95 backdrop-blur">
-                              <th className="text-left px-4 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                                用户
-                              </th>
-                              <th className="text-left px-4 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                                工具
-                              </th>
-                              <th className="text-left px-4 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                                状态
-                              </th>
-                              <th className="text-left px-4 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                                订单号
-                              </th>
-                              <th className="text-center px-4 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                                参考图
-                              </th>
-                              <th className="text-center px-4 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                                结果
-                              </th>
-                              <th className="text-right px-4 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                                积分
-                              </th>
-                              <th className="text-center px-4 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                                PSD
-                              </th>
-                              <th className="text-center px-4 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                                操作
-                              </th>
-                              <th className="text-left px-4 py-3 text-xs font-semibold text-white/60 uppercase tracking-wider">
-                                时间
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {records.map((record, idx) => {
-                              const imageUrl = extractImageUrl(
-                                record.resultData,
-                              );
-                              const imageCount = getImageCount(
-                                record.resultData,
-                              );
-                              const requestImageUrls = getRequestImageUrls(
-                                record.requestParams,
-                                record.uploadedImage,
-                              );
-                              const requestPreviewUrl =
-                                requestImageUrls[0] || null;
-                              const toolLabel = getNormalizedToolLabel(
-                                record.toolPage,
-                                record.description || "",
-                                record.orderNumber || "",
-                              );
-                              const diagnostic = getRecordDiagnostic(record);
-                              const errorMessage = diagnostic.errorMessage;
-                              const hasTimeoutError =
-                                diagnostic.key === "timeout-error";
-                              const hasUpstreamError =
-                                diagnostic.key === "upstream-error";
-                              const isMissingResult =
-                                diagnostic.key === "missing-result";
-
-                              let allImages: string[] = [];
-                              if (record.resultData) {
-                                if (typeof record.resultData === "string") {
-                                  allImages = [record.resultData];
-                                } else if (Array.isArray(record.resultData)) {
-                                  allImages = record.resultData;
-                                } else if (
-                                  typeof record.resultData === "object" &&
-                                  record.resultData !== null
-                                ) {
-                                  if (
-                                    Array.isArray(
-                                      record.resultData.result_image_url,
-                                    )
-                                  ) {
-                                    allImages =
-                                      record.resultData.result_image_url;
-                                  } else if (
-                                    record.resultData.result_image_url
-                                  ) {
-                                    allImages = [
-                                      record.resultData.result_image_url,
-                                    ];
-                                  }
-                                }
-                              }
-
-                              return (
-                                <tr
-                                  key={record.id}
-                                  className={`border-b border-white/10 last:border-0 cursor-pointer ${idx % 2 === 1 ? "bg-white/[0.06]" : ""} hover:bg-white/20 transition-colors`}
-                                  onClick={() =>
-                                    setDetailModal({ open: true, record })
-                                  }
-                                >
-                                  {/* User */}
-                                  <td className="px-4 py-3">
-                                    <div className="flex items-center gap-2.5">
-                                      <div className="relative h-7 w-7 flex-shrink-0 overflow-hidden rounded-full">
-                                        <SafeImage
-                                          src={
-                                            record.userAvatar ||
-                                            "/images/avatar.png"
-                                          }
-                                          alt={record.username}
-                                          fill
-                                          sizes="28px"
-                                          className="object-cover"
-                                        />
-                                      </div>
-                                      <div className="min-w-0">
-                                        <div className="text-sm font-medium truncate">
-                                          {record.username}
-                                        </div>
-                                        <div className="text-xs text-white/45 truncate">
-                                          UID {record.userId.slice(0, 8)}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </td>
-
-                                  <td className="px-4 py-3">
-                                    <div className="flex flex-col gap-1">
-                                      {renderToolBadge(record)}
-                                      {record.toolPage &&
-                                        record.toolPage !== toolLabel && (
-                                          <span className="text-xs text-white/45 truncate">
-                                            原始: {record.toolPage}
-                                          </span>
-                                        )}
-                                    </div>
-                                  </td>
-
-                                  {/* Status */}
-                                  <td className="px-4 py-3">
-                                    {getStatusBadge(record.status)}
-                                  </td>
-
-                                  <td className="px-4 py-3 max-w-[220px]">
-                                    <div className="text-sm font-mono text-white/85 truncate">
-                                      {record.orderNumber}
-                                    </div>
-                                    <div className="mt-1 flex flex-wrap gap-1">
-                                      {isMissingResult && (
-                                        <span className="rounded-full border border-amber-400/20 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-200">
-                                          无结果
-                                        </span>
-                                      )}
-                                      {hasUpstreamError && (
-                                        <span className="rounded-full border border-red-400/20 bg-red-500/10 px-2 py-0.5 text-[10px] text-red-200">
-                                          上游失败
-                                        </span>
-                                      )}
-                                      {hasTimeoutError && (
-                                        <span className="rounded-full border border-orange-400/20 bg-orange-500/10 px-2 py-0.5 text-[10px] text-orange-200">
-                                          超时异常
-                                        </span>
-                                      )}
-                                      {requestImageUrls.length > 0 && (
-                                        <span className="rounded-full border border-white/12 bg-white/[0.06] px-2 py-0.5 text-[10px] text-white/60">
-                                          {requestImageUrls.length} 张参考
-                                        </span>
-                                      )}
-                                    </div>
-                                  </td>
-
-                                  <td
-                                    className="px-4 py-3 text-center"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    {requestPreviewUrl ? (
-                                      <div className="flex flex-col items-center gap-1">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setPreviewImages(requestImageUrls);
-                                            setPreviewIndex(0);
-                                          }}
-                                          className="relative h-14 w-20 overflow-hidden rounded-lg transition-opacity hover:opacity-80"
-                                        >
-                                          <SafeImage
-                                            src={requestPreviewUrl}
-                                            alt="参考图"
-                                            fill
-                                            sizes="80px"
-                                            className="object-cover"
-                                          />
-                                        </button>
-                                        <span className="text-[10px] text-white/45">
-                                          {requestImageUrls.length > 1
-                                            ? `${requestImageUrls.length} 张参考`
-                                            : "参考图"}
-                                        </span>
-                                      </div>
-                                    ) : (
-                                      <span className="text-xs text-white/60">
-                                        无
-                                      </span>
-                                    )}
-                                  </td>
-
-                                  {/* Result image */}
-                                  <td
-                                    className="px-4 py-3 text-center"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    {imageUrl ? (
-                                      <div className="flex flex-col items-center gap-1">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setPreviewImages(allImages);
-                                            setPreviewIndex(0);
-                                          }}
-                                          className="relative h-14 w-20 overflow-hidden rounded-lg transition-opacity hover:opacity-80"
-                                        >
-                                          <SafeImage
-                                            src={imageUrl}
-                                            alt="结果"
-                                            fill
-                                            sizes="80px"
-                                            className="object-cover"
-                                          />
-                                        </button>
-                                        <span className="text-[10px] text-emerald-300">
-                                          {imageCount > 1
-                                            ? `${imageCount} 张结果`
-                                            : "已产出"}
-                                        </span>
-                                      </div>
-                                    ) : record.status === "失败" ? (
-                                      <div className="mx-auto max-w-[180px] rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-left text-xs text-red-200">
-                                        {errorMessage}
-                                      </div>
-                                    ) : record.status === "处理中" ? (
-                                      <span className="inline-flex items-center gap-2 text-xs text-sky-300">
-                                        <span className="h-2 w-2 rounded-full bg-sky-400 animate-pulse" />
-                                        等待结果
-                                      </span>
-                                    ) : isMissingResult ? (
-                                      <span className="inline-flex items-center gap-2 text-xs text-amber-300">
-                                        <span className="h-2 w-2 rounded-full bg-amber-400" />
-                                        结果缺失
-                                      </span>
-                                    ) : (
-                                      <span className="text-xs text-white/60">
-                                        -
-                                      </span>
-                                    )}
-                                  </td>
-
-                                  {/* Points */}
-                                  <td className="px-4 py-3 text-right">
-                                    <div className="flex items-center justify-end gap-1">
-                                      <span className="text-sm font-medium tabular-nums">
-                                        {record.actualPoints > 0
-                                          ? record.actualPoints
-                                          : 0}
-                                      </span>
-                                      <SafeImage
-                                        src="/points-icon.png"
-                                        alt="积分"
-                                        width={14}
-                                        height={14}
-                                        className="h-3.5 w-3.5"
-                                      />
-                                    </div>
-                                    {record.points !== record.actualPoints &&
-                                      record.status === "成功" && (
-                                        <div className="text-xs text-white/60 tabular-nums">
-                                          预估 {record.points}
-                                        </div>
-                                      )}
-                                  </td>
-
-                                  {/* PSD */}
-                                  <td
-                                    className="px-4 py-3 text-center"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    {record.toolPage === "彩绘提取" &&
-                                    record.status === "成功" &&
-                                    record.psdUrl ? (
-                                      <button
-                                        onClick={async () => {
-                                          try {
-                                            showToast(
-                                              "正在下载PSD文件...",
-                                              "info",
-                                            );
-                                            const controller =
-                                              new AbortController();
-                                            const timeoutId = setTimeout(
-                                              () => controller.abort(),
-                                              60000,
-                                            );
-                                            const response = await fetch(
-                                              record.psdUrl!,
-                                              { signal: controller.signal },
-                                            );
-                                            clearTimeout(timeoutId);
-                                            if (!response.ok)
-                                              throw new Error(
-                                                `下载失败: ${response.status}`,
-                                              );
-                                            const blob = await response.blob();
-                                            const url =
-                                              window.URL.createObjectURL(blob);
-                                            const link =
-                                              document.createElement("a");
-                                            link.href = url;
-                                            link.download = `${record.orderNumber}.psd`;
-                                            document.body.appendChild(link);
-                                            link.click();
-                                            document.body.removeChild(link);
-                                            window.URL.revokeObjectURL(url);
-                                            showToast(
-                                              "PSD文件下载成功",
-                                              "success",
-                                            );
-                                          } catch (error: unknown) {
-                                            if (
-                                              error instanceof Error &&
-                                              error.name === "AbortError"
-                                            ) {
-                                              showToast(
-                                                "下载超时，请重试",
-                                                "error",
-                                              );
-                                            } else {
-                                              showToast(
-                                                toUserFacingErrorFromUnknown(
-                                                  error,
-                                                  "下载失败，请重试",
-                                                ),
-                                                "error",
-                                              );
-                                            }
-                                          }
-                                        }}
-                                        className="text-xs text-blue-600 hover:text-blue-700 font-medium transition-colors"
-                                      >
-                                        下载
-                                      </button>
-                                    ) : (
-                                      <span className="text-xs text-white/60">
-                                        -
-                                      </span>
-                                    )}
-                                  </td>
-
-                                  <td
-                                    className="px-4 py-3"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    <div className="flex items-center justify-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setDetailModal({ open: true, record })
-                                        }
-                                        className="rounded-lg border border-white/10 bg-white/[0.055] px-2.5 py-1.5 text-xs text-white/70 transition hover:bg-white/[0.12] hover:text-white"
-                                      >
-                                        详情
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void copyText(
-                                            record.orderNumber,
-                                            "订单号已复制",
-                                          )
-                                        }
-                                        className="rounded-lg border border-white/10 bg-white/[0.055] px-2.5 py-1.5 text-xs text-white/70 transition hover:bg-white/[0.12] hover:text-white"
-                                      >
-                                        复制
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void downloadRecordResults(record)
-                                        }
-                                        disabled={
-                                          getResultImageUrls(record.resultData)
-                                            .length === 0
-                                        }
-                                        className="rounded-lg border border-emerald-300/16 bg-emerald-500/[0.08] px-2.5 py-1.5 text-xs text-emerald-100 transition hover:bg-emerald-500/[0.14] disabled:cursor-not-allowed disabled:opacity-40"
-                                      >
-                                        下载图
-                                      </button>
-                                    </div>
-                                  </td>
-
-                                  {/* Time */}
-                                  <td className="px-4 py-3">
-                                    <span className="text-xs text-white/60 whitespace-nowrap">
-                                      {formatTime(record.createdAt)}
-                                    </span>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-
-                    {hasMore && records.length > 0 && (
-                      <div className="text-center py-3 border-t border-white/10 flex-shrink-0">
-                        <button
-                          onClick={handleLoadMore}
-                          disabled={loading}
-                          className="px-6 py-2 bg-gradient-to-r from-purple-600 to-blue-600 rounded-lg text-sm font-medium hover:opacity-90 transition-opacity disabled:opacity-50"
-                        >
-                          {loading ? "加载中..." : "加载更多"}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+                <section className={styles.surface} aria-label="生成订单列表" aria-busy={loading}>
+                  <header className={styles.panelHead}><h2>生成订单</h2>
+                    <span>{loading ? "正在读取…" : `已显示 ${records.length} 条 · 匹配 ${totalStats.total} 单`}</span>
+                  </header>
+                  {records.length === 0 ? <p role="status" className="p-6 text-sm text-white/60">{loading ? "正在加载生图记录…" : error ? "生图记录暂时无法读取" : "暂无生图记录"}</p> :
+                    records.map(record => {
+                      const requests = getRequestImageUrls(record.requestParams, record.uploadedImage);
+                      const results = getResultImageUrls(record.resultData);
+                      const diagnostic = getRecordDiagnostic(record);
+                      return <article key={record.id} className={styles.recordRow}>
+                        <div className={styles.recordIdentity}>
+                          <div className="flex flex-wrap items-center gap-2">{renderToolBadge(record)}{getStatusBadge(record.status)}</div>
+                          <h3 className="mt-2 break-all font-mono text-sm font-medium">{record.orderNumber || record.id}</h3>
+                          <p className={styles.secondary}>{record.username} · {formatTime(record.createdAt)}</p>
+                          {diagnostic.key !== "healthy" && record.status !== "处理中" && <p className="mt-1 break-words text-xs text-amber-200">{diagnostic.label}</p>}
+                        </div>
+                        <div className={styles.previews}>
+                          {[{label:"参考",urls:requests},{label:"结果",urls:results}].map(({label,urls}) =>
+                            <Button key={label} type="button" className={styles.imagePreview} aria-label={`${label}图 ${urls.length} 张`} disabled={!urls.length}
+                              onClick={() => {setPreviewImages(urls);setPreviewIndex(0);}}>
+                              {urls.length > 0 && <SafeImage src={urls[0]} alt="" fill sizes="55px" className="object-cover"/>}
+                              <span>{label} {urls.length}</span>
+                            </Button>)}
+                        </div>
+                        <div className={styles.recordActions}><span className="flex items-center gap-1 text-xs text-amber-200">
+                          <SafeImage src="/points-icon.png" alt="" width={13} height={13}/>{Math.max(0,record.actualPoints)} 积分</span>
+                          <Button type="button" className={styles.rowAction} onClick={() => setDetailModal({open:true,record})}>详情</Button>
+                          {record.psdUrl && <Button type="button" className={styles.rowAction} onClick={() => void downloadRecordPsd(record)}>下载 PSD</Button>}
+                        </div>
+                      </article>;
+                    })}
+                  {hasMore && records.length > 0 && <div className="border-t border-white/10 p-3 text-center">
+                    <Button type="button" className={styles.rowAction} disabled={loading} onClick={handleLoadMore}>{loading ? "加载中…" : "加载更多"}</Button>
+                  </div>}
+                </section>
               </div>
             )}
 
@@ -3037,7 +2092,7 @@ export default function AdminGenerationsPage() {
                 </div>
                 <div className="relative w-full max-w-5xl h-full max-h-[80vh] flex items-center justify-center">
                   {previewImages.length > 1 && previewIndex > 0 && (
-                    <button
+                    <Button
                       className="absolute left-4 z-10 bg-black/50 hover:bg-black/70 text-white rounded-full p-2 transition-colors"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -3057,7 +2112,7 @@ export default function AdminGenerationsPage() {
                           d="M15 19l-7-7 7-7"
                         />
                       </svg>
-                    </button>
+                    </Button>
                   )}
 
                   <SafeImage
@@ -3070,7 +2125,7 @@ export default function AdminGenerationsPage() {
 
                   {previewImages.length > 1 &&
                     previewIndex < previewImages.length - 1 && (
-                      <button
+                      <Button
                         className="absolute right-4 z-10 bg-black/50 hover:bg-black/70 text-white rounded-full p-2 transition-colors"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -3092,14 +2147,14 @@ export default function AdminGenerationsPage() {
                             d="M9 5l7 7-7 7"
                           />
                         </svg>
-                      </button>
+                      </Button>
                     )}
                 </div>
 
                 {previewImages.length > 1 && (
                   <div className="flex gap-2 mt-4 overflow-x-auto max-w-full">
                     {previewImages.map((img, idx) => (
-                      <button
+                      <Button
                         key={idx}
                         className={`flex-shrink-0 w-16 h-16 rounded-lg overflow-hidden border-2 transition-colors ${
                           idx === previewIndex
@@ -3120,7 +2175,7 @@ export default function AdminGenerationsPage() {
                             className="object-cover"
                           />
                         </div>
-                      </button>
+                      </Button>
                     ))}
                   </div>
                 )}
@@ -3146,7 +2201,7 @@ export default function AdminGenerationsPage() {
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <button
+                      <Button
                         type="button"
                         onClick={() =>
                           void copyText(detailCustomerSummary, "客服摘要已复制")
@@ -3154,8 +2209,8 @@ export default function AdminGenerationsPage() {
                         className="rounded-xl border border-white/12 bg-white/[0.055] px-3 py-2 text-xs text-white/70 transition hover:bg-white/[0.12] hover:text-white"
                       >
                         复制摘要
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         onClick={() =>
                           setDetailModal({ open: false, record: null })
                         }
@@ -3174,7 +2229,7 @@ export default function AdminGenerationsPage() {
                             d="M6 18L18 6M6 6l12 12"
                           />
                         </svg>
-                      </button>
+                      </Button>
                     </div>
                   </div>
 
@@ -3196,7 +2251,7 @@ export default function AdminGenerationsPage() {
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-2">
-                          <button
+                          <Button
                             type="button"
                             onClick={() =>
                               void copyText(
@@ -3207,8 +2262,8 @@ export default function AdminGenerationsPage() {
                             className="rounded-lg border border-white/12 bg-black/20 px-2.5 py-1.5 text-xs text-white/72 hover:bg-white/10 hover:text-white"
                           >
                             复制订单
-                          </button>
-                          <button
+                          </Button>
+                          <Button
                             type="button"
                             onClick={() =>
                               void copyText(
@@ -3219,8 +2274,9 @@ export default function AdminGenerationsPage() {
                             className="rounded-lg border border-white/12 bg-black/20 px-2.5 py-1.5 text-xs text-white/72 hover:bg-white/10 hover:text-white"
                           >
                             复制UID
-                          </button>
-                          <button
+                          </Button>
+                          {detailRecord.psdUrl && <Button type="button" className={styles.rowAction} onClick={() => void downloadRecordPsd(detailRecord)}>下载 PSD</Button>}
+                          <Button
                             type="button"
                             onClick={() =>
                               void downloadRecordResults(detailRecord)
@@ -3229,7 +2285,7 @@ export default function AdminGenerationsPage() {
                             className="rounded-lg border border-emerald-300/18 bg-emerald-500/[0.12] px-2.5 py-1.5 text-xs text-emerald-100 hover:bg-emerald-500/[0.18] disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             下载结果
-                          </button>
+                          </Button>
                         </div>
                       </div>
                       <pre className="mt-3 whitespace-pre-wrap rounded-lg border border-white/10 bg-black/20 p-3 text-xs leading-5 text-cyan-50/72">
@@ -3291,14 +2347,14 @@ export default function AdminGenerationsPage() {
                                   {detailDiagnostic.label}
                                 </div>
                               </div>
-                              <button
+                              <Button
                                 onClick={() =>
                                   handleDiagnosticShortcut(detailDiagnostic.key)
                                 }
                                 className="rounded-lg border border-white/12 px-2.5 py-1.5 text-xs text-white/70 hover:bg-white/10 hover:text-white transition-colors"
                               >
                                 查看同类订单
-                              </button>
+                              </Button>
                             </div>
                             <div
                               className={`mt-3 text-sm leading-6 ${detailDiagnostic.textClass}`}
@@ -3508,7 +2564,7 @@ export default function AdminGenerationsPage() {
                           <div className="mt-3 grid grid-cols-2 gap-3">
                             {detailResultImages.length > 0 ? (
                               detailResultImages.map((url, index) => (
-                                <button
+                                <Button
                                   type="button"
                                   key={`${url}-${index}`}
                                   onClick={() => {
@@ -3524,7 +2580,7 @@ export default function AdminGenerationsPage() {
                                     sizes="(max-width: 768px) 50vw, 320px"
                                     className="object-cover"
                                   />
-                                </button>
+                                </Button>
                               ))
                             ) : (
                               <div className="col-span-2 rounded-xl border border-dashed border-white/10 px-4 py-8 text-center text-sm text-white/40">
@@ -3546,7 +2602,7 @@ export default function AdminGenerationsPage() {
                           <div className="mt-3 grid grid-cols-2 gap-3">
                             {detailRequestImages.length > 0 ? (
                               detailRequestImages.map((url, index) => (
-                                <button
+                                <Button
                                   type="button"
                                   key={`${url}-${index}`}
                                   onClick={() => {
@@ -3562,7 +2618,7 @@ export default function AdminGenerationsPage() {
                                     sizes="(max-width: 768px) 50vw, 320px"
                                     className="object-cover"
                                   />
-                                </button>
+                                </Button>
                               ))
                             ) : (
                               <div className="col-span-2 rounded-xl border border-dashed border-white/10 px-4 py-8 text-center text-sm text-white/40">

@@ -233,9 +233,9 @@ class DispatchAutomation {
     return { status: "failed" as const };
   }
 
-  private async rows(jobId?: string) {
+  private async rows(jobId?: string, archive = false) {
     const db = await getDb();
-    await this.expireUnresponsiveJobs();
+    if (!archive) await this.expireUnresponsiveJobs();
     const rows = await db.select({ job: jobs, order: orders, artistName: users.username, artistAvatar: users.avatar, createdEpoch: sql<number>`UNIX_TIMESTAMP(${orders.createdAt})` }).from(jobs).innerJoin(orders, eq(orders.id, jobs.orderId))
       .leftJoin(users,sql`${users.id} = COALESCE(${jobs.productionArtistId}, ${orders.designerUserId})`)
       .where(jobId ? eq(jobs.id, jobId) : undefined)
@@ -254,7 +254,7 @@ class DispatchAutomation {
     }));
   }
 
-  async get(jobId: string) { return (await this.rows(jobId))[0] ?? null; }
+  async get(jobId: string, archive = false) { return (await this.rows(jobId, archive))[0] ?? null; }
   async list() { return this.rows(); }
 
   async reviewHistory(jobIds: string[]) {

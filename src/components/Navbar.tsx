@@ -1,5 +1,6 @@
 "use client";
 
+import Button from "@/components/ui/Button";
 import PointsIconLabel from "@/components/PointsIconLabel";
 import { formatDiamonds } from "@/lib/diamondWallet";
 import { useEffect, useRef, useState } from "react";
@@ -179,7 +180,7 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
       <nav className="fixed inset-x-0 top-0 z-[120] border-b border-white/[0.08] bg-[#030b14]/82 px-3 py-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-2xl sm:px-6 sm:py-2">
         <div className="mx-auto flex max-w-[92vw] items-center justify-between gap-2 2xl:max-w-[1780px]">
           <div className="flex min-w-0 items-center gap-2">
-          <button
+          <Button
             onClick={handleLogoClick}
             className="group flex shrink-0 items-center gap-2 rounded-full px-1.5 py-0.5 transition-colors hover:bg-white/[0.04] sm:gap-2.5 sm:px-2"
           >
@@ -193,7 +194,7 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
             <h1 className="whitespace-nowrap bg-gradient-to-r from-purple-400 to-blue-400 bg-clip-text text-lg font-bold text-transparent transition-all group-hover:from-purple-300 group-hover:to-blue-300 sm:text-xl">
               造梦AI
             </h1>
-          </button>
+          </Button>
 
             <div className="group/plugin relative">
             <Link href="/plugin" aria-label={`浏览器插件，${pluginStatus}`} aria-describedby="navbar-plugin-tip"
@@ -248,7 +249,7 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
               <NotificationBell mobileAlertHost={mobileAlertHost} key={user.id} onOpen={() => setAccountMenuOpen(false)} />
 
               {showUserMenu && <div ref={accountMenuRef} className={`group relative ${accountMenuOpen ? "account-menu-open" : ""}`}>
-                <button
+                <Button
                   type="button"
                   onClick={() => setAccountMenuOpen((current) => !current)}
                   aria-label={(user.vipCents ?? 0) > 0 ? "打开个人菜单，VIP 用户" : "打开个人菜单"}
@@ -269,7 +270,7 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
                   </span>
                   <span className="hidden max-w-[150px] truncate text-sm font-medium text-white/84 sm:inline">{user.username}</span>
                   <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className="mr-1 hidden h-3.5 w-3.5 text-white/38 transition-transform group-hover:rotate-180 group-focus-within:rotate-180 sm:block"><path d="m5 7.5 5 5 5-5" /></svg>
-                </button>
+                </Button>
                 <div className={`fixed right-2 top-[52px] z-[145] w-[min(calc(100vw-16px),320px)] transition duration-150 sm:absolute sm:right-0 sm:top-full sm:w-[min(90vw,320px)] sm:pt-2 ${accountMenuOpen ? "visible opacity-100" : "invisible opacity-0"} sm:group-hover:visible sm:group-hover:opacity-100 sm:group-focus-within:visible sm:group-focus-within:opacity-100`}>
                   <div role="menu" aria-label="个人菜单" className="max-h-[min(76vh,560px)] overflow-y-auto rounded-[1.25rem] border border-white/[0.12] bg-[#07111d]/96 text-white shadow-[0_22px_64px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
                     <div className="border-b border-white/10 px-4 py-3">
@@ -277,7 +278,7 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
                         <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs tabular-nums text-amber-200">
                           <span aria-hidden="true">积分</span><PointsIconLabel points={user.points} />
                         </span>
-                        <button type="button" aria-expanded={walletDetails} aria-controls="diamond-balance-help"
+                        <Button type="button" aria-expanded={walletDetails} aria-controls="diamond-balance-help"
                           onPointerEnter={e => { if (e.pointerType === "mouse") setWalletDetails(true); }}
                           onPointerLeave={e => { if (e.pointerType === "mouse") setWalletDetails(false); }}
                           onFocus={() => setWalletDetails(true)} onBlur={() => setWalletDetails(false)} onClick={() => setWalletDetails(true)}
@@ -285,7 +286,7 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
                           className="inline-flex items-center gap-1 whitespace-nowrap rounded py-1 text-xs tabular-nums text-cyan-200 hover:text-cyan-50">
                           钻石 <span>{formatDiamonds((user.ordinaryCents || 0) + (user.vipCents || 0))}</span>
                           <DiamondIcon className="h-3.5 w-3.5 shrink-0" />
-                        </button>
+                        </Button>
 
 
                       </div>
@@ -342,8 +343,8 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
                       ))}
                     </div>
                     <div className="grid grid-cols-2 gap-1.5 border-t border-white/[0.08] p-3">
-                      <button type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); setFeedbackOpen(true); }} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-white/[0.09] hover:text-white">反馈问题</button>
-                      <button type="button" role="menuitem" onClick={handleLogout} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-rose-400/[0.1] hover:text-rose-100">退出登录</button>
+                      <Button type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); setFeedbackOpen(true); }} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-white/[0.09] hover:text-white">反馈问题</Button>
+                      <Button type="button" role="menuitem" onClick={handleLogout} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-rose-400/[0.1] hover:text-rose-100">退出登录</Button>
                     </div>
                   </div>
                 </div>

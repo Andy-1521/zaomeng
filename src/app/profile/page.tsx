@@ -1,5 +1,6 @@
 "use client";
 
+import Button from "@/components/ui/Button";
 import { useState, useEffect, type ChangeEvent } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import Link from "next/link";
@@ -339,36 +340,36 @@ export default function ProfilePage() {
                         onChange={(e) => setEditUsername(e.target.value)}
                         className="zaomeng-input min-w-0 flex-1 rounded-xl px-3 py-2 text-sm"
                       />
-                      <button
+                      <Button variant="primary"
                         type="button"
                         onClick={handleUpdateUsername}
-                        className="zaomeng-primary-button rounded-xl px-4 py-2 text-sm font-medium"
+                        className="rounded-xl px-4 py-2 text-sm font-medium"
                       >
                         保存
-                      </button>
-                      <button
+                      </Button>
+                      <Button variant="secondary"
                         type="button"
                         onClick={() => {
                           setEditUsername(user.username);
                           setShowEditUsername(false);
                         }}
-                        className="zaomeng-ghost-button rounded-xl px-4 py-2 text-sm"
+                        className="rounded-xl px-4 py-2 text-sm"
                       >
                         取消
-                      </button>
+                      </Button>
                     </div>
                   ) : (
                     <div className="mt-1 flex items-center justify-between gap-3">
                       <p className="min-w-0 truncate text-base text-white">
                         {user.username}
                       </p>
-                      <button
+                      <Button
                         type="button"
                         onClick={() => setShowEditUsername(true)}
                         className="text-sm text-cyan-100/72 transition hover:text-cyan-50"
                       >
                         修改
-                      </button>
+                      </Button>
                     </div>
                   )}
                 </div>
@@ -383,14 +384,14 @@ export default function ProfilePage() {
                 <div className="mx-4 h-px bg-white/10" />
                 <div className="flex items-center justify-between gap-4 px-4 py-3.5">
                   <span className="text-sm text-white/44">用户 ID</span>
-                  <button
+                  <Button
                     type="button"
                     onClick={() => void copyText(user.id)}
                     className="min-w-0 rounded-full border border-white/10 bg-white/[0.045] px-2.5 py-1 text-right font-mono text-xs text-white/62 transition hover:bg-white/[0.08] hover:text-white"
                     title="复制完整用户 ID"
                   >
                     {formatUserId(user.id)}
-                  </button>
+                  </Button>
                 </div>
                 <div className="mx-4 h-px bg-white/10" />
                 <div className="flex items-center justify-between gap-4 px-4 py-3.5">
@@ -461,13 +462,13 @@ export default function ProfilePage() {
                 </label>
               </section>
 
-              <button
+              <Button variant="primary"
                 type="button"
                 onClick={handleUpdatePassword}
-                className="zaomeng-primary-button w-full rounded-[1.15rem] py-3 text-sm font-semibold"
+                className="w-full rounded-[1.15rem] py-3 text-sm font-semibold"
               >
                 保存新密码
-              </button>
+              </Button>
             </div>
           )}
 

@@ -1,5 +1,6 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import WorkspaceSelect from "./WorkspaceSelect";
 import { useEffect, useState } from 'react';
 import { formatDiamonds, type DiamondAdjustment } from '@/lib/diamondWallet';
@@ -55,9 +56,9 @@ export default function AdminDiamondEditor({ userId }: { userId: string }) {
   }
   return <section className="rounded-xl border border-cyan-200/15 bg-cyan-300/[.045] p-3 text-sm">
     <div className="flex items-center justify-between"><strong className="flex items-center gap-1.5"><DiamondIcon className="h-4 w-4" />钻石余额</strong>
-      {!editing && balance && <button type="button" className="rounded-lg px-2 py-1 text-xs text-cyan-200 hover:bg-white/10" onClick={() => {
+      {!editing && balance && <Button type="button" className="rounded-lg px-2 py-1 text-xs text-cyan-200 hover:bg-white/10" onClick={() => {
         setAmount(String(balance[pocket] / 100)); setEditing(true); setMessage(''); setRequestId(crypto.randomUUID());
-      }}>调整钻石</button>}</div>
+      }}>调整钻石</Button>}</div>
     {balance && <div className="mt-2 flex flex-wrap gap-x-4 text-xs text-white/70">普通 {formatDiamonds(balance.ordinaryCents)} 钻 <span>VIP {formatDiamonds(balance.vipCents)} 钻</span></div>}
     {balance && editing && <form className="mt-3 grid gap-2" onSubmit={e => { e.preventDefault(); void save(); }}>
       <div className="grid gap-1 text-xs text-white/70">余额类型
@@ -72,10 +73,10 @@ export default function AdminDiamondEditor({ userId }: { userId: string }) {
       <label className="grid gap-1 text-xs text-white/70">调整后余额（钻）<input autoFocus required disabled={saving} inputMode="decimal" value={amount}
         onChange={e => { setAmount(e.target.value); setRequestId(crypto.randomUUID()); }}
         className="zaomeng-input rounded-lg px-3 py-2 text-base text-white" /></label>
-      <div className="flex justify-end gap-2"><button type="button" disabled={saving} onClick={() => setEditing(false)}>取消</button>
-        <button disabled={!valid || saving || cents === balance[pocket]} className="zaomeng-primary-button rounded-lg px-3 py-1.5 disabled:opacity-40">{saving ? '保存中…' : '保存余额'}</button></div>
+      <div className="flex justify-end gap-2"><Button type="button" disabled={saving} onClick={() => setEditing(false)}>取消</Button>
+        <Button variant="primary" disabled={!valid || saving || cents === balance[pocket]} className="rounded-lg px-3 py-1.5 disabled:opacity-40">{saving ? '保存中…' : '保存余额'}</Button></div>
     </form>}
     {message && <p role="status" className="mt-2 text-xs text-white/75">{message}</p>}
-    {!balance && message && <button type="button" onClick={() => setRevision(n => n + 1)}>重新读取</button>}
+    {!balance && message && <Button type="button" onClick={() => setRevision(n => n + 1)}>重新读取</Button>}
   </section>;
 }

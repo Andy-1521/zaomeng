@@ -1,7 +1,9 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { artistCheckIds, artistCheckInstructions } from "@/lib/dispatchArtistChecks";
+import WorkspaceSelect from "./WorkspaceSelect";
 import DispatchImageField from './DispatchImageField';
 import ReviewScreenshotEditor from './ReviewScreenshotEditor';
 import { MAX_DISPATCH_REVISION_ATTACHMENTS as maxFiles, isPsdName, revisionFileError } from '@/lib/dispatchRevision';
@@ -47,17 +49,16 @@ export function ArtworkRevisionComposer({ disabled, submit, submitLabel = '提�
   }
   return <form aria-label={chat ? "画师对话" : "退回修改工单"} onSubmit={send} className="mt-3 space-y-2">
     <label htmlFor="artwork-revision-note" className={chat ? "sr-only" : "text-sm font-medium"}>修改要求</label>
-    {artistName && <label className="block text-sm">给{artistName}下次接单的提醒
-      <select value={artistCheck} onChange={event => setArtistCheck(event.target.value)} disabled={disabled}
-        className="mt-1 block w-full rounded border border-white/20 bg-transparent p-2 text-sm">
-        <option value="">仅反馈本单</option>
-        {artistCheckIds.map(key => <option key={key} value={key}>{artistCheckInstructions[key]}</option>)}
-      </select>
-    </label>}
+    {artistName && <details className="text-xs text-white/65">
+      <summary className="w-fit cursor-pointer py-1">后续接单提醒{artistCheck ? " · 已选择" : "（可选）"}</summary>
+      <p className="my-2">发送时保存所选核对项，{artistName}以后接单时也会收到。</p>
+      <WorkspaceSelect label="后续接单提醒" value={artistCheck} disabled={disabled} onChange={setArtistCheck}
+        options={[{value:"", label:"仅反馈本单"}, ...artistCheckIds.map(key => ({value:key, label:artistCheckInstructions[key]}))]} />
+    </details>}
     <DispatchImageField revisionFiles label="附件" files={files} busy={disabled} limit={maxFiles} onUpload={add}
       onRemove={i=>{release(files[i].url);setFiles(files.filter((_,index)=>i!==index));}}
       onPreview={url=>setEditing(url)}
-      footerAction={<button type="submit" disabled={disabled || (!note.trim() && !files.length)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-40">{submitLabel}</button>}>
+      footerAction={<Button variant="primary" type="submit" disabled={disabled || (!note.trim() && !files.length)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-40">{submitLabel}</Button>}>
       <textarea id="artwork-revision-note" value={note} onChange={e=>setNote(e.target.value)} maxLength={2000} rows={chat ? 2 : 3}
         onKeyDown={e=>{if(chat && !e.nativeEvent.isComposing && e.key==='Enter' && !e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}
         placeholder="写下要改的地方，粘贴截图或拖入图片、PSD…" disabled={disabled}

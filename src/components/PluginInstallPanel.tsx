@@ -1,5 +1,6 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import ContactAdminCard from '@/components/ContactAdminCard';
 import { showToast } from '@/lib/toast';
@@ -153,7 +154,7 @@ export default function PluginInstallPanel({ version, storeInstallOptions = [] }
         </div>
       ) : null}
 
-      <button
+      <Button
         type="button"
         onClick={startDownload}
         className="group flex w-full min-h-[5.3rem] items-center gap-4 rounded-3xl border border-cyan-300/18 bg-white/[0.045] px-5 py-4 text-left text-white shadow-[0_18px_55px_rgba(0,0,0,0.22)] transition hover:-translate-y-0.5 hover:bg-white/[0.07] sm:px-6"
@@ -172,27 +173,27 @@ export default function PluginInstallPanel({ version, storeInstallOptions = [] }
         <span className="hidden shrink-0 rounded-full border border-white/12 bg-white/[0.06] px-4 py-2 text-sm font-semibold text-white transition group-hover:bg-white/[0.1] sm:inline-flex">
           点击下载
         </span>
-      </button>
+      </Button>
 
-      <button
+      <Button
         type="button"
         onClick={startDownload}
         className="mt-3 inline-flex w-full min-h-11 items-center justify-center rounded-2xl bg-white text-sm font-semibold text-black shadow-[0_14px_36px_rgba(255,255,255,0.12)] transition hover:bg-cyan-50 sm:hidden"
       >
         下载插件包
-      </button>
+      </Button>
 
       <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-white/45">
         <span>
           浏览器限制：未上架商店前，网页不能静默一键安装扩展，需要下载后手动加载。
         </span>
-        <button
+        <Button
           type="button"
           onClick={() => setGuideOpen((current) => !current)}
           className="rounded-full border border-white/10 bg-white/[0.045] px-3 py-1.5 text-white/66 transition hover:bg-white/[0.1] hover:text-white"
         >
           {guideOpen ? '收起安装步骤' : '展开安装步骤'}
-        </button>
+        </Button>
       </div>
 
       <div className="mt-4 rounded-2xl border border-white/10 bg-black/24 px-4 py-3">
@@ -211,13 +212,13 @@ export default function PluginInstallPanel({ version, storeInstallOptions = [] }
             <span
               className={`h-2.5 w-2.5 rounded-full ${connection.ready ? 'bg-emerald-300 shadow-[0_0_14px_rgba(110,231,183,0.75)]' : 'bg-white/32'}`}
             />
-            <button
+            <Button
               type="button"
               onClick={pingExtension}
               className="rounded-full border border-white/12 bg-white/[0.055] px-3 py-1.5 text-xs font-semibold text-white/64 transition hover:bg-white/[0.1] hover:text-white"
             >
               重新检测
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -235,18 +236,18 @@ export default function PluginInstallPanel({ version, storeInstallOptions = [] }
                   : '如果已经下载过插件包，也可以直接按下面步骤安装。'}
               </p>
             </div>
-            <button
+            <Button
               type="button"
               onClick={startDownload}
               className="rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-black transition hover:bg-cyan-50"
             >
               重新下载
-            </button>
+            </Button>
           </div>
 
           <div className="grid gap-2 sm:grid-cols-2">
             {extensionUrls.map((item) => (
-              <button
+              <Button
                 key={item.value}
                 type="button"
                 onClick={() => copyText(item.value, `${item.label}已复制`)}
@@ -255,7 +256,7 @@ export default function PluginInstallPanel({ version, storeInstallOptions = [] }
                 <span className="block text-sm font-medium text-white/88">{item.label}</span>
                 <span className="mt-1 block font-mono text-xs text-cyan-100/76">{item.value}</span>
                 <span className="mt-1 block text-xs leading-5 text-white/38">{item.description}</span>
-              </button>
+              </Button>
             ))}
           </div>
 

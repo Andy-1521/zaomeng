@@ -11,9 +11,9 @@
   width: 100%;
   min-height: 38px;
   padding: 8px 32px 8px 12px;
-  border: 1px solid #414148;
-  border-radius: 8px;
-  background: #222226;
+  border: 1px solid var(--zm-control-line);
+  border-radius: var(--zm-control-radius);
+  background: var(--zm-control);
   color: #f1f0f3;
   font: inherit;
   font-size: 13px;
@@ -25,7 +25,7 @@
 .control:hover:enabled { border-color: #65636e; }
 .control:focus-visible, .control:open {
   border-color: #ad9ed5;
-  outline: 2px solid #b6a1ef52;
+  outline: 2px solid var(--zm-focus);
   outline-offset: 1px;
 }
 .control:disabled { opacity: .5; cursor: default; }

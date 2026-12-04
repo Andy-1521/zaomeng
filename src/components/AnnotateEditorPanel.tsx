@@ -1,5 +1,6 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import { forwardRef, useCallback, useRef, useState } from 'react';
 import Image, { type ImageLoaderProps, type ImageProps } from 'next/image';
 import { showToast } from '@/lib/toast';
@@ -117,11 +118,11 @@ export default function AnnotateEditorPanel({ imageUrl, onClose, onComplete }: P
             <h3 className="text-2xl font-semibold text-white">画笔标注</h3>
             <p className="text-white/50 mt-1">前端直接标注，支持颜色、粗细和清空</p>
           </div>
-          <button onClick={onClose} className="text-white/55 hover:text-white transition-colors">
+          <Button onClick={onClose} className="text-white/55 hover:text-white transition-colors">
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
-          </button>
+          </Button>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-6">
@@ -156,16 +157,16 @@ export default function AnnotateEditorPanel({ imageUrl, onClose, onComplete }: P
             </div>
 
             <div className="flex gap-3 pt-2">
-              <button onClick={clearAnnotation} className="flex-1 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/16 text-white/75 transition-colors">
+              <Button onClick={clearAnnotation} className="flex-1 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/16 text-white/75 transition-colors">
                 清空标注
-              </button>
-              <button
+              </Button>
+              <Button variant="primary"
                 onClick={exportAnnotatedImage}
                 disabled={isExporting}
-                className="flex-1 px-4 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex-1 px-4 py-2.5 rounded-xl text-white transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isExporting ? '导出中...' : '完成并生成'}
-              </button>
+              </Button>
             </div>
           </div>
 

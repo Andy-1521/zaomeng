@@ -1,5 +1,6 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -75,9 +76,9 @@ function LedgerRows({ wallet, filter, copy }: { wallet: LedgerTab; filter: Ledge
       </li>)}
     </ul>
     {busy ? <p className="p-5 text-center text-sm text-white/60">正在加载…</p>
-      : error ? <div className="p-5 text-center text-sm text-white/60">明细暂时无法加载。<button className="ml-2 text-cyan-200" onClick={() => { setBusy(true); setError(false); setAttempt(n => n + 1); }}>重试</button></div>
+      : error ? <div className="p-5 text-center text-sm text-white/60">明细暂时无法加载。<Button className="ml-2 text-cyan-200" onClick={() => { setBusy(true); setError(false); setAttempt(n => n + 1); }}>重试</Button></div>
       : rows.length === 0 ? <p className="p-8 text-center text-sm text-white/60">暂无{filter === 'all' ? title : '符合条件的记录'}</p>
-      : next && <button type="button" className="w-full border-t border-white/10 py-3 text-sm text-cyan-200" onClick={() => { setBusy(true); setCursor(next); }}>加载更多</button>}
+      : next && <Button type="button" className="w-full border-t border-white/10 py-3 text-sm text-cyan-200" onClick={() => { setBusy(true); setCursor(next); }}>加载更多</Button>}
   </section>;
 }
 
@@ -89,22 +90,22 @@ export default function AccountLedger({ copy }: { copy: (value: string) => void 
   return <div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       {showHistory ? <h2 className="text-lg font-semibold text-white">兑换/充值记录</h2> : <div role="group" aria-label="明细账户" className="inline-flex rounded-2xl border border-white/12 bg-white/[0.035] p-1">
-        {(['diamonds', 'points'] as const).map(key => <button type="button" key={key} aria-pressed={wallet === key}
+        {(['diamonds', 'points'] as const).map(key => <Button type="button" key={key} aria-pressed={wallet === key}
           onClick={() => { setWallet(key); setFilter('all'); }}
           className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-sm font-medium sm:px-4 ' + (key === wallet ? 'bg-white/12 text-white' : 'text-white/55 hover:text-white')}>
           {key === 'diamonds' && <DiamondIcon className="h-4 w-4" />}
           {key === 'points' && <Image src="/points-icon.png" alt="" width={16} height={16} />}
           {key === 'diamonds' ? '钻石明细' : '积分明细'}
-        </button>)}
+        </Button>)}
       </div>}
-      <button type="button" className="zaomeng-ghost-button rounded-full px-4 py-2 text-sm" onClick={() => setShowHistory(open => !open)}>
+      <Button variant="secondary" type="button" className="rounded-full px-4 py-2 text-sm" onClick={() => setShowHistory(open => !open)}>
         {showHistory ? '返回账户明细' : '查看兑换/充值记录'}
-      </button>
+      </Button>
     </div>
     {!showHistory && <div role="group" aria-label="交易筛选" className="flex flex-wrap items-center gap-2">
       {filters.map(item =>
-        <button type="button" key={item.key} aria-pressed={filter === item.key} onClick={() => setFilter(item.key)}
-          className={'rounded-full border px-3 py-1.5 text-xs font-medium ' + (filter === item.key ? 'border-cyan-200/28 bg-cyan-300/[0.14] text-cyan-50' : 'border-white/10 text-white/60 hover:text-white')}>{!isDiamonds && item.key !== 'all' ? (item.key === 'income' ? '积分入账' : '积分消耗') : item.label}</button>)}
+        <Button type="button" key={item.key} aria-pressed={filter === item.key} onClick={() => setFilter(item.key)}
+          className={'rounded-full border px-3 py-1.5 text-xs font-medium ' + (filter === item.key ? 'border-cyan-200/28 bg-cyan-300/[0.14] text-cyan-50' : 'border-white/10 text-white/60 hover:text-white')}>{!isDiamonds && item.key !== 'all' ? (item.key === 'income' ? '积分入账' : '积分消耗') : item.label}</Button>)}
     </div>}
     <LedgerRows key={showHistory ? 'redemptions' : wallet + filter} wallet={showHistory ? 'redemptions' : wallet} filter={showHistory ? 'all' : filter} copy={copy} />
     <Link href="/profile/recharge" className="inline-block text-sm text-cyan-200">前往充值中心 →</Link>

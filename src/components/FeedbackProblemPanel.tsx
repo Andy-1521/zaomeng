@@ -1,5 +1,6 @@
 "use client";
 
+import Button from "@/components/ui/Button";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -307,10 +308,10 @@ export default function FeedbackProblemPanel({
   return (
     <>
       {showTrigger && (
-        <button type="button" onClick={() => setIsOpen(!isOpen)} aria-haspopup="dialog" aria-expanded={isOpen}
+        <Button type="button" onClick={() => setIsOpen(!isOpen)} aria-haspopup="dialog" aria-expanded={isOpen}
           className={triggerClassName || "rounded-full px-3 py-1 text-xs text-white/60 hover:bg-white/5 hover:text-white"}>
           {triggerLabel}
-        </button>
+        </Button>
       )}
       {isOpen && (
         <dialog ref={dialog} aria-labelledby={headingId} className={modal.panel + " " + styles.dialog}
@@ -325,9 +326,9 @@ export default function FeedbackProblemPanel({
               <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M5.5 4.5h13a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8L5 21v-3.5a2 2 0 0 1-1.5-2v-9a2 2 0 0 1 2-2Z"/><path d="M8 9h8m-8 4h5"/></svg>
             </span>
             <h2 id={headingId}>反馈问题</h2>
-            <button type="button" aria-label="关闭反馈问题" className={modal.close} onClick={() => setIsOpen(false)}>
+            <Button type="button" aria-label="关闭反馈问题" className={modal.close} onClick={() => setIsOpen(false)}>
               <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
-            </button>
+            </Button>
           </header>
           {!user?.id ? (
             <div className={styles.guest + " " + modal.body}>
@@ -338,8 +339,8 @@ export default function FeedbackProblemPanel({
           ) : (
             <>
               <nav className={styles.tabs} aria-label="反馈视图">
-                <button type="button" aria-pressed={view === "form"} onClick={() => selectView("form")}>提交问题</button>
-                <button type="button" aria-pressed={view === "history"} onClick={() => selectView("history")}>我的反馈</button>
+                <Button type="button" aria-pressed={view === "form"} onClick={() => selectView("form")}>提交问题</Button>
+                <Button type="button" aria-pressed={view === "history"} onClick={() => selectView("history")}>我的反馈</Button>
               </nav>
               {view === "form" ? (
                 <form className={styles.form} onSubmit={(event) => { event.preventDefault(); void submitTicket(); }}>
@@ -367,16 +368,16 @@ export default function FeedbackProblemPanel({
                       <div className={styles.label}>附件 <span>选填</span></div>
                       {attachments.length > 0 && <ul className={styles.files} aria-label="已选截图">
                         {attachments.map((item) => <li key={item.preview}>
-                          <button type="button" className={styles.thumbButton} aria-label={`预览 ${item.file.name}`}
+                          <Button type="button" className={styles.thumbButton} aria-label={`预览 ${item.file.name}`}
                             onClick={() => setPreview({ url: item.preview, name: item.file.name })}>
                             <Image src={item.preview} alt={item.file.name} width={150} height={90} unoptimized />
-                          </button>
-                          <button type="button" className={styles.remove} disabled={isSubmitting} aria-label={`移除 ${item.file.name}`} onClick={() => removeImage(item)}>
+                          </Button>
+                          <Button type="button" className={styles.remove} disabled={isSubmitting} aria-label={`移除 ${item.file.name}`} onClick={() => removeImage(item)}>
                             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
-                          </button>
+                          </Button>
                           <div className={styles.caption}>
                             <span title={item.file.name}>{item.file.name}</span>
-                            {item.error ? <button type="button" className={styles.retry} title={item.error} aria-label={`重新上传 ${item.file.name}`} onClick={() => void uploadImage(item)}>失败 · 重试</button>
+                            {item.error ? <Button type="button" className={styles.retry} title={item.error} aria-label={`重新上传 ${item.file.name}`} onClick={() => void uploadImage(item)}>失败 · 重试</Button>
                               : <small>{item.uploaded ? formatSize(item.file.size) : "上传中…"}</small>}
                           </div>
                         </li>)}
@@ -393,16 +394,16 @@ export default function FeedbackProblemPanel({
                   </div>
                   <footer className={modal.footer + " " + styles.footer}>
                     <span>反馈将关联当前账号</span>
-                    <button className={modal.primary + " zaomeng-primary-button disabled:opacity-50"} disabled={isSubmitting || attachmentsIncomplete} type="submit">{isSubmitting ? "提交中…" : "提交反馈"}</button>
+                    <Button variant="primary" className={modal.primary + " disabled:opacity-50"} disabled={isSubmitting || attachmentsIncomplete} type="submit">{isSubmitting ? "提交中…" : "提交反馈"}</Button>
                   </footer>
                 </form>
               ) : (
                 <section className={styles.history + " " + modal.body} aria-label="我的反馈">
                   {message && <p role="status" className={styles.notice}>{message}</p>}
-                  {historyError && <div className={styles.notice} role="alert">{historyError}<button type="button" onClick={() => setReloadHistory((current) => current + 1)}>重新加载</button></div>}
+                  {historyError && <div className={styles.notice} role="alert">{historyError}<Button type="button" onClick={() => setReloadHistory((current) => current + 1)}>重新加载</Button></div>}
                   {isLoadingPanelData && <p role="status" className={styles.historyState}>正在加载反馈记录…</p>}
                   {tickets.length === 0 && !isLoadingPanelData && !historyError && <div className={styles.empty}>
-                    <h3>暂无反馈记录</h3><button type="button" onClick={() => selectView("form")}>提交第一个问题</button>
+                    <h3>暂无反馈记录</h3><Button type="button" onClick={() => selectView("form")}>提交第一个问题</Button>
                   </div>}
                   {tickets.map((ticket) => <TicketEntry key={ticket.id} ticket={ticket} targeted={ticket.id === ticketId} onPreview={setPreview} />)}
                 </section>
@@ -432,9 +433,9 @@ function TicketEntry({ ticket, targeted, onPreview }: { ticket: SupportTicket; t
       <div className={styles.ticketDetails}>{typeOptions.find((item) => item.value === ticket.type)?.label || ticket.type}{ticket.pageUrl && <> · {ticket.pageUrl}</>}</div>
       <p className={styles.description}>{ticket.description}</p>
       {ticket.attachments && ticket.attachments.length > 0 && <div className={styles.thumbnails} aria-label="工单图片附件">
-        {ticket.attachments.map((file, index) => <button type="button" key={index} aria-label={`预览 ${file.name}`} onClick={() => onPreview(file)}>
+        {ticket.attachments.map((file, index) => <Button type="button" key={index} aria-label={`预览 ${file.name}`} onClick={() => onPreview(file)}>
           <Image src={file.url} alt={file.name} width={90} height={66} unoptimized />
-        </button>)}
+        </Button>)}
       </div>}
       {ticket.adminNote && <div className={styles.reply}><strong>客服回复</strong><p>{ticket.adminNote}</p></div>}
     </article>

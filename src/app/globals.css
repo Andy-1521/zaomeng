@@ -8,6 +8,14 @@
   --zm-border: rgba(255, 255, 255, 0.1);
   --zm-border-strong: rgba(165, 180, 252, 0.22);
   --zm-text-muted: rgba(255, 255, 255, 0.56);
+  --zm-action: #d7c9fa;
+  --zm-action-hover: #e4dafa;
+  --zm-on-action: #241c34;
+  --zm-control: #262630;
+  --zm-control-hover: #33323e;
+  --zm-control-line: #46444f;
+  --zm-control-radius: 8px;
+  --zm-focus: #c1adef;
   --zm-cyan: rgba(103, 232, 249, 0.18);
   --zm-violet: rgba(139, 92, 246, 0.18);
 }
@@ -103,43 +111,38 @@ body::selection {
   box-shadow: 0 0 0 3px rgba(103, 232, 249, 0.08);
 }
 
-.zaomeng-primary-button {
-  background: linear-gradient(135deg, #8b5cf6, #2563eb);
-  color: #fff;
-  box-shadow: 0 14px 34px rgba(37, 99, 235, 0.22);
-  transition:
-    filter 160ms ease,
-    transform 160ms ease;
+[data-ui-button] { -webkit-tap-highlight-color: transparent; }
+:where([data-ui-button]:enabled) { cursor: pointer; }
+:where([data-ui-button]:disabled) { cursor: default; opacity: .5; }
+:where([data-ui-button]:focus-visible), .zaomeng-primary-button:focus-visible, .zaomeng-ghost-button:focus-visible {
+  outline: 2px solid var(--zm-focus);
+  outline-offset: 2px;
 }
-
-.zaomeng-primary-button:focus-visible, .zaomeng-ghost-button:focus-visible {
-  outline: 2px solid #c4b5fd;
-  outline-offset: 3px;
+[data-ui-button="primary"], [data-ui-button="secondary"], .zaomeng-primary-button, .zaomeng-ghost-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  border: 1px solid var(--zm-control-line);
+  border-radius: var(--zm-control-radius);
+  background: var(--zm-control);
+  color: #eeebf3;
+  line-height: 1.4;
+  box-shadow: none;
+  transition: background-color .15s, border-color .15s;
 }
-
-.zaomeng-primary-button:hover:not(:disabled) {
-  filter: brightness(1.08);
+:where([data-ui-button="primary"], [data-ui-button="secondary"]) { min-height: 32px; padding: 5px 12px; font-size: 13px; }
+.zaomeng-ghost-button:hover:not(:disabled), [data-ui-button="secondary"]:hover:enabled { background: var(--zm-control-hover); }
+.zaomeng-primary-button, [data-ui-button="primary"] {
+  border-color: transparent;
+  background: var(--zm-action);
+  color: var(--zm-on-action);
+  font-weight: 600;
 }
-
-.zaomeng-primary-button:active:not(:disabled) {
-  transform: translateY(1px);
-}
-
-.zaomeng-ghost-button {
-  border: 1px solid var(--zm-border);
-  background: rgba(255, 255, 255, 0.055);
-  color: rgba(255, 255, 255, 0.74);
-  transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease;
-}
-
-.zaomeng-ghost-button:hover {
-  border-color: rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-}
+.zaomeng-primary-button:hover:not(:disabled), [data-ui-button="primary"]:hover:enabled { background: var(--zm-action-hover); }
+[data-ui-button="primary"] del { color: currentColor; opacity: .72; }
+[data-ui-button="icon"] { display: inline-grid; place-items: center; border-radius: 50%; }
+[data-ui-button="icon"]:hover:enabled { background-color: var(--zm-control-hover); }
 
 /* 自定义滚轮样式 */
 ::-webkit-scrollbar {

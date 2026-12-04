@@ -1,0 +1,108 @@
+// Read-only browser fixtures exercise the order archive on a local build.
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { chromium, expect } from '@playwright/test';
+
+const origin = new URL(process.env.PREVIEW_ORIGIN || 'http://127.0.0.1:5001');
+assert.ok(['127.0.0.1','localhost'].includes(origin.hostname));
+const output = process.env.SCREENSHOT_DIR || '.cache/admin-dispatch-record-ui';
+await mkdir(output, {recursive:true});
+const admin = {id:'fixture-admin', username:'测试管理员', isAdmin:true};
+const photo = '/assets/phone-case-demo.jpg';
+const at = '2026-12-04T04:30:00Z';
+const base = '/api/dispatch/orders/fixture-record';
+const versions = [0,1].map(version => ({version, deliveredAt:at, hasSourceFile:true, comparisonImageUrl:base + '/delivery-image?version=' + version}));
+const order = {id:'fixture-record', title:'透明壳彩绘打样', orderNumber:'DP20261204036', userId:'buyer', buyerName:'晓荷',
+  designerUserId:'artist', designerName:'山雀', status:'completed', deliveryHours:24, material:'透明壳', customMaterial:null, hollow:true, hollowDetails:'保留边框的透明效果。',
+  payment:{ordinaryCents:0, vipCents:441, paidCents:441, listCents:490, savedCents:49, refundCents:0},
+  marketSubmissions:[{title:'透明壳彩绘',status:'approved',version:1,artist:'山雀',rejectionReason:null}],
+  sourceImageUrl:photo, sourceImageUrls:[photo], note:'保留原图案的轮廓。', deliveryVersions:versions,
+  comparisonImageUrl:versions[1].comparisonImageUrl, deliveryAccess:'original', createdAt:at, deliveredAt:at, confirmedAt:at, reviewJobId:'fixture-job',
+  revisionCount:1, hasOpenTickets:false, hasAfterSale:true, revisionAwaitingReview:false};
+const review = { ...order, orderId:order.id, jobId:'fixture-job', artist:{name:'山雀'}, status:'delivered', version:2, currentDraftVersion:2,
+  decisions:[{version:2,selected:2,at,by:'小禾'}],
+  drafts:[{version:2, label:'第 1 次修改', round:1, source:'artist', createdAt:at, status:'approved', decidedAt:at,
+    effectUrl:photo, effectDownload:{url:photo,name:'效果图.jpg'}, psdUrl:'/fixture/draft.psd'}],
+  reviewHistory:[{kind:'revise',version:1,reviewerName:'小禾',createdAt:at,note:'复核透明边缘。',attachments:[]}]};
+const message = {id:'fixture-message', role:'buyer', isOwn:false,sender:{name:'晓荷'},ticketNo:1,ticketState:'resolved',ticketDelivery:1,
+  text:'请把右侧边缘再收窄一点。',attachments:[],createdAt:at};
+const timeline = [{kind:'delivery',version:0,at,image:versions[0].comparisonImageUrl,designer:'山雀'}, {kind:'message',id:message.id,version:0},
+  {kind:'delivery',version:1,at,image:versions[1].comparisonImageUrl,designer:'山雀'}, {kind:'receipt',at,buyer:'晓荷'}];
+
+const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || 'chrome'});
+try {
+  for (const width of [1365,390]) {
+    const context = await browser.newContext({viewport:{width,height:width<600?844:900},hasTouch:width<600});
+    const errors = [];
+    await context.addInitScript(profile => localStorage.setItem('user',JSON.stringify(profile)),admin);
+    await context.route('**/api/**', async route => {
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+      if (path === '/api/admin/dispatch-orders') return route.fulfill({json:{success:true,data:[order],hasMore:false,
+        counts:{all:1,completed:1,pending_assignment:0,in_progress:0,delivered:0,aftersale:0,cancelled:0}}});
+      if (path === '/api/admin/dispatch-reviews') return route.fulfill({json:{items:[review]}});
+      if (path === base+'/revision') return route.fulfill({json:{success:true,data:{messages:[message],timeline,canHandle:true,canSend:true}}});
+      if (path === base+'/delivery-image' || (path === base+'/psd-preview' && url.searchParams.has('layer'))) {
+        return route.fulfill({path:'public/assets/phone-case-demo.jpg'});
+      }
+      if (path === base+'/psd-preview') return route.fulfill({json:{width:1080,height:1920,layers:[]}});
+      if (path === '/api/notifications') return route.fulfill({json:{success:true,data:{userId:admin.id,items:[]}}});
+      return route.fulfill({json:{success:true,data:['/api/auth/refresh','/api/user/profile'].includes(path)?admin:[]}});
+    });
+    const page = await context.newPage();
+    page.on('pageerror', e=>errors.push(e.message));
+    await page.goto(new URL('/admin/generations?tab=dispatch',origin).href);
+    const list = page.getByRole('region',{name:'外派订单'});
+    await list.getByLabel('派单状态').selectOption('completed');
+    const search = list.getByRole('searchbox');
+    await search.fill('打样');
+    await search.press('Enter');
+    await list.getByRole('button',{name:'查看订单档案'}).click();
+    const record = page.getByRole('dialog',{name:'订单档案',exact:true});
+    async function capture(label) {
+      const problems = await record.evaluate(el => {
+        const bounds = el.getBoundingClientRect();
+        const visible = [...el.querySelectorAll('button,a,summary')].filter(control => control.getClientRects().length > 0);
+        return {overflow:el.scrollWidth-el.clientWidth, outOfViewport:bounds.left<0 || bounds.right>innerWidth+1,
+          clipped:visible.filter(control => control.scrollWidth > control.clientWidth+2 && getComputedStyle(control).overflowX === 'hidden').map(control => control.textContent)};
+      });
+      assert.deepEqual(problems,{overflow:0,outOfViewport:false,clipped:[]});
+      await page.screenshot({path:output+'/'+width+'-'+label+'.png'});
+    }
+    await expect(record.getByRole('heading',{name:'支付明细'})).toBeVisible();
+    await expect(record.getByText('4.41 钻',{exact:true})).toBeVisible();
+    await expect(record.getByText('图市已上架')).toBeVisible();
+    await expect(record.getByText('投稿画师 山雀 · 第 1 次返稿')).toBeVisible();
+    await expect(record.getByText('交付期限')).toBeVisible();
+    await capture('订单与支付');
+    await record.getByRole('button',{name:'交付文件',exact:true}).click();
+    const files = record.getByRole('region',{name:'交付版本记录'}).getByRole('listitem');
+    await expect(files).toHaveCount(2);
+    await expect(files.first().getByRole('link',{name:'下载 PSD'})).toHaveAttribute('href',base+'/source?version=1');
+    await expect(files.last().getByRole('link',{name:'下载效果图'})).toHaveAttribute('href',base+'/delivery-image?version=0&download=1');
+    await capture('交付版本');
+    await files.first().getByRole('button',{name:'PSD 图层'}).click();
+    await expect(record.getByText('整图预览',{exact:true}).last()).toBeVisible();
+    await files.first().getByRole('button',{name:'查看效果图'}).click();
+    await expect(page.getByRole('dialog',{name:'第 1 次返稿效果图预览'})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(record.getByRole('button',{name:'交付文件',exact:true})).toHaveAttribute('aria-pressed','true');
+    await record.getByRole('button',{name:'审核记录',exact:true}).click();
+    await expect(record.getByText('复核透明边缘。')).toBeVisible();
+    await expect(record.getByRole('link',{name:'下载 PSD'})).toHaveAttribute('href','/fixture/draft.psd');
+    await capture('审核记录');
+    await record.getByRole('button',{name:'买家工单',exact:true}).click();
+    await expect(record.getByRole('log')).toContainText('已确认收货');
+    await expect(record.getByText('请把右侧边缘再收窄一点。',{exact:true})).toBeVisible();
+    await expect(record.getByRole('textbox')).toHaveCount(0);
+    await capture('买家工单');
+    await record.getByRole('button',{name:'关闭订单档案'}).click();
+    await expect(list.getByLabel('派单状态')).toHaveValue('completed');
+    await expect(search).toHaveValue('打样');
+    assert.deepEqual(errors,[]);
+    await context.close();
+    console.log('PASS '+width+'px order archive and return to filtered queue');
+  }
+} finally {
+  await browser.close();
+}

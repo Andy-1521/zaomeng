@@ -1,5 +1,6 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
@@ -126,29 +127,29 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
           {alert.item.kind === 'admin-artwork' && <span className="mt-1 block text-xs text-white/65">{alert.item.description}</span>}
           <span className="mt-1 block text-xs text-cyan-200">{alert.item.actionLabel || (alert.type === 'chat' ? '打开工单' : '查看订单')} ›</span>
         </Link>
-        <button type="button" aria-label="收起这条提醒" onClick={() => dismiss(alert.key)}
-          className="grid size-8 shrink-0 place-items-center rounded-full text-lg text-white/60 hover:bg-white/10">×</button>
+        <Button type="button" aria-label="收起这条提醒" onClick={() => dismiss(alert.key)}
+          className="grid size-8 shrink-0 place-items-center rounded-full text-lg text-white/60 hover:bg-white/10">×</Button>
       </div>
     </aside>;
   return <div className="relative" ref={root}>
-    <button type="button" ref={trigger} aria-label={['通知', ...counts, unread.length && unread.length + ' 条未读'].filter(Boolean).join('，')} aria-expanded={open}
+    <Button type="button" ref={trigger} aria-label={['通知', ...counts, unread.length && unread.length + ' 条未读'].filter(Boolean).join('，')} aria-expanded={open}
       onClick={() => { if (!open) { onOpen(); setFilter(tasks.length ? 'todo' : 'all'); } setOpen(!open); }}
       className={'relative inline-flex h-9 items-center justify-center gap-1 rounded-full border ' + (label
         ? 'border-amber-300/45 bg-amber-300/10 px-2.5 text-amber-200' : 'w-9 border-white/10 bg-white/[0.05] text-white/75 hover:bg-white/10')}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 4-1 5-3 8h18c-2-3-3-4-3-8ZM10 20a2.1 2.1 0 0 0 4 0"/></svg>
       {label && <span className="whitespace-nowrap text-xs font-semibold">{label}</span>}
       <UnreadBadge count={unread.length} className="absolute -right-1 -top-1 ring-2 ring-[#101722]" />
-    </button>
+    </Button>
     {mobileAlertHost && inlineAlert ? createPortal(alertCard, mobileAlertHost) : alertCard}
     {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
-      <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</button></header>
+      <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><Button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</Button></header>
       <div className="mt-3 flex gap-1 border-b border-white/10 px-3 pb-2">
         {([['all','全部',groups.length],['todo','需我处理',tasks.length],['unread','未读',unread.length]] as const).map(([key,label,count]) =>
-          <button type="button" key={key} aria-label={label + ' ' + count} aria-pressed={filter === key} onClick={() => setFilter(key)} className={'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs ' + (filter === key ? 'bg-white/10 text-white' : 'text-white/55')}>
+          <Button type="button" key={key} aria-label={label + ' ' + count} aria-pressed={filter === key} onClick={() => setFilter(key)} className={'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs ' + (filter === key ? 'bg-white/10 text-white' : 'text-white/55')}>
             {label}{key === 'unread' && count > 0 ? <UnreadBadge count={count} /> : <span className="tabular-nums">{count}</span>}
-          </button>)}
+          </Button>)}
       </div>
-      {warning && <div role="status" className="flex justify-between px-4 py-2 text-xs text-amber-200">{warning}<button onClick={() => void refresh()}>重试</button></div>}
+      {warning && <div role="status" className="flex justify-between px-4 py-2 text-xs text-amber-200">{warning}<Button onClick={() => void refresh()}>重试</Button></div>}
       <div className="max-h-[min(62dvh,470px)] overflow-y-auto overscroll-contain px-3 pb-2">
         {!visible.length && (!warning || !loaded) && <p className="p-8 text-center text-sm text-white/55">{!loaded ? '正在加载通知…' : filter === 'todo' ? '没有需要你处理的事项' : filter === 'unread' ? '未读消息已看完' : '暂无通知'}</p>}
         {sections.map(section => {
@@ -175,14 +176,14 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
                   {orderTitle || item.actionLabel ? <span className={'mt-0.5 block text-xs leading-5 ' + (item.actionable && !item.handled ? 'text-amber-200' : 'text-white/65')}>{label} ›</span> : null}
                   {(!orderTitle || item.chat || item.pendingClaim || item.kind === 'admin-artwork') && <span className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-white/55">{item.description}</span>}
                 </Link>
-                <button type="button" disabled={saving} aria-label={'忽略当前通知：' + title}
+                <Button type="button" disabled={saving} aria-label={'忽略当前通知：' + title}
                   className="float-right mx-2 rounded px-2 py-1 text-xs text-white/55 hover:bg-white/10 hover:text-white disabled:opacity-40"
                   onClick={async () => {
                     setSaving(true);
                     try { await ignore(group.items.map(event => event.key)); }
                     catch { showToast('忽略通知失败，请重试', 'error'); }
                     finally { setSaving(false); }
-                  }}>忽略</button>
+                  }}>忽略</Button>
                 {unreadMessage && !item.chat && <Link href={unreadMessage.href} prefetch={false} onClick={() => openEvent(unreadMessage)} className="mx-2 mb-1 inline-flex items-center gap-1.5 rounded-md py-1 text-xs text-rose-200">
                   <span aria-hidden="true" className="size-1.5 rounded-full bg-rose-400" />工单新消息 · 打开对话 ›
                 </Link>}

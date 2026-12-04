@@ -1,5 +1,7 @@
 "use client";
 
+import Button from "@/components/ui/Button";
+import WorkspaceSelect from "@/components/WorkspaceSelect";
 import { workerStageLabel, type WorkerStage } from "@/lib/dispatchWorkerStage";
 import dynamic from "next/dynamic";
 import DispatchArtistPicker from "@/components/DispatchArtistPicker";
@@ -74,22 +76,22 @@ function MaterialPicker({ value, customMaterial, onSelect, onCustomChange }: {
     }
   }}>
     <label htmlFor="dispatch-material" className="mb-1.5 block text-xs font-medium text-white/60">手机壳材质 <span className="text-rose-200">必填</span></label>
-    <button ref={trigger} id="dispatch-material" type="button" aria-expanded={open} aria-controls={open ? "dispatch-material-options" : undefined}
+    <Button ref={trigger} id="dispatch-material" type="button" aria-expanded={open} aria-controls={open ? "dispatch-material-options" : undefined}
       onClick={() => setOpen(!open)}
       className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-white/15 bg-white/[.035] px-3 py-2 text-sm hover:border-white/30 focus-visible:outline-violet-300 aria-expanded:border-violet-300/45">
       <span className={`min-w-0 truncate ${value ? "text-white/90" : "text-white/55"}`}>{value === "自定义" ? customMaterial.trim() || "自定义" : value || "请选择材质"}</span>
       <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={`h-4 w-4 text-white/50 transition-transform ${open ? "rotate-180" : ""}`}><path d="m4 6 4 4 4-4" /></svg>
-    </button>
+    </Button>
     {open && <div role="group" aria-label="选择手机壳材质" id="dispatch-material-options"
       className="mt-1.5 grid max-h-52 grid-cols-2 gap-1 overflow-y-auto overscroll-contain rounded-xl border border-white/15 bg-[#16212c] p-1.5 shadow-lg">
       {dispatchMaterials.map((material) =>
-        <button key={material} type="button" aria-pressed={material === value} onClick={() => {
+        <Button key={material} type="button" aria-pressed={material === value} onClick={() => {
           onSelect(material);
           trigger.current?.focus();
           setOpen(false);
         }} className="flex min-h-9 items-center justify-between gap-1 rounded-md px-2.5 py-2 text-left text-xs text-white/80 hover:bg-white/[.08] focus-visible:outline-violet-300 aria-pressed:bg-violet-400/15 aria-pressed:text-violet-100">
           {material}{material === value && <span aria-hidden="true">✓</span>}
-        </button>
+        </Button>
       )}
     </div>}
     {value === "自定义" && <input aria-label="自定义材质" placeholder="填写材质名称" maxLength={60} value={customMaterial}
@@ -190,11 +192,11 @@ function DeliveryTimeBadge({ hours }: { hours: number }) {
 
 function HallReviewButton({job, open, records = false}: {records?: boolean; job: NonNullable<DispatchOrder["artworkReview"]>; open: (id: string) => void}) {
   const labels = { approved: "查看审稿记录", review: "待审核", failed: job.awaitingReply ? "等待审核员回复" : job.isRevision ? "返修异常" : "处理制作异常", queued: job.isRevision ? "等待返修" : "等待制作", processing: job.isRevision ? "正在返修" : "查看制作进度" };
-  return <button type="button" aria-haspopup="dialog" onClick={() => open(job.id)}
-    className="zaomeng-ghost-button rounded-full px-3 py-1.5 text-xs">
-    {records ? "内部审稿与画师对接" : <>
+  return <Button variant="secondary" type="button" aria-haspopup="dialog" onClick={() => open(job.id)}
+    className="rounded-full px-3 py-1.5 text-xs">
+    {records ? "审核记录" : <>
     {job.round != null && job.round > 0 && job.status !== "approved" && job.status !== "review" ? `第 ${job.round} 次修改 · ` : ""}{job.connectionWarning || (job.stage && workerStageLabel[job.stage]) || labels[job.status]}</>}
-  </button>;
+  </Button>;
 }
 
 function OrderImage({ url, label, onView, onDownload }: {
@@ -219,7 +221,7 @@ function ImagePreview({ image, close }: { image: { url: string; title: string };
   return <dialog ref={dialog} aria-label={image.title + "预览"} onCancel={event => { event.preventDefault(); close(); }}
     className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none bg-black/90 p-4 text-white backdrop:bg-black/50"
     onClick={event => { if (event.target === event.currentTarget) close(); }}>
-    <button type="button" aria-label="关闭图片预览" onClick={close} className="absolute right-4 top-4 z-10 grid h-11 w-11 place-items-center rounded-full border border-white/20 bg-black/65 text-2xl text-white">×</button>
+    <Button type="button" aria-label="关闭图片预览" onClick={close} className="absolute right-4 top-4 z-10 grid h-11 w-11 place-items-center rounded-full border border-white/20 bg-black/65 text-2xl text-white">×</Button>
     <Image src={image.url} alt={image.title} width={1600} height={1600} unoptimized className="pointer-events-none h-full w-full object-contain" />
   </dialog>;
 }
@@ -268,7 +270,7 @@ function ArtworkReviewDialog({ jobId, close, upload }: { jobId: string; close: (
     <div className="flex max-h-[inherit] min-h-0 flex-col">
       <header className={`${modal.header} border-b border-white/10`}>
         <h2 id="artwork-review-title">彩绘审稿</h2>
-        <button type="button" aria-label="关闭审稿" onClick={close} className={modal.close}>×</button>
+        <Button type="button" aria-label="关闭审稿" onClick={close} className={modal.close}>×</Button>
       </header>
       <div className={`${modal.body} px-4 py-4 sm:px-6`}><ArtworkReviews jobId={jobId} upload={upload} /></div>
     </div>
@@ -379,8 +381,8 @@ function DispatchPageContent() {
 
   const deliveryFilesButton = (order: DispatchOrder) => {
     if (!user || !(order.hasSourceFile || order.comparisonImageUrl) || !dispatchDeliveryAccess(order, user)) return null;
-    return <button type="button" onClick={() => openOverlay("order", { order: order.id, files: "1" })}
-      className="zaomeng-ghost-button shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold">查看交付文件</button>;
+    return <Button variant="secondary" type="button" onClick={() => openOverlay("order", { order: order.id, files: "1" })}
+      className="shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold">查看交付文件</Button>;
   };
 
   const downloadOrderImage = async (rawUrl: string, fileStem: string) => {
@@ -669,13 +671,13 @@ function DispatchPageContent() {
   function chatAction(order: DispatchOrder, inCard = false, label?: string) {
     if (order.userId !== user?.id && !reviewStaff) return null;
     const unread = unreadByOrder[order.id] || 0;
-    return <button type="button" onClick={event => {
+    return <Button variant="secondary" type="button" onClick={event => {
       ticketTrigger.current = event.currentTarget;
       openOverlay("ticket", selectedOrderId === order.id ? { order: order.id, chat: "1", detail: "1" } : { order: order.id, chat: "1" });
     }}
       className={`zaomeng-ghost-button ${inCard ? getDispatchCardDeliveryActionClassName() : "rounded-full px-3 py-2 text-xs"}`}>
       {unread ? <span className="inline-flex items-center gap-1.5">售后新消息<UnreadBadge count={unread} /></span> : label ?? (order.hasAfterSale ? "售后工单" : reviewStaff && order.userId !== user?.id ? "订单工单" : "申请售后工单")}
-    </button>;
+    </Button>;
   }
 
   const claimHallOrder = async (order: DispatchOrder) => {
@@ -823,8 +825,8 @@ function DispatchPageContent() {
       </div>
       {deliveryErrors[order.id] && <p role="alert" className="mt-3 text-xs text-rose-200">{deliveryErrors[order.id]}</p>}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
-        {showCancel && <button type="button" disabled={busy} onClick={() => closeDelivery()} className="zaomeng-ghost-button rounded-full px-4 py-2 text-xs">取消</button>}
-        <button type="button" disabled={busy || !ready} onClick={() => void submitHallDelivery(order)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40">{sendingDelivery && busyOrderId === order.id ? "提交中…" : order.status === "delivered" ? "提交修改稿" : "提交交付"}</button>
+        {showCancel && <Button variant="secondary" type="button" disabled={busy} onClick={() => closeDelivery()} className="rounded-full px-4 py-2 text-xs">取消</Button>}
+        <Button variant="primary" type="button" disabled={busy || !ready} onClick={() => void submitHallDelivery(order)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40">{sendingDelivery && busyOrderId === order.id ? "提交中…" : order.status === "delivered" ? "提交修改稿" : "提交交付"}</Button>
       </div>
     </>;
   }
@@ -883,9 +885,9 @@ function DispatchPageContent() {
           <div>
             <h1 className="mt-1 text-2xl font-semibold text-white">{user.isDesigner && !user.isAdmin ? "接单大厅" : "手机壳彩绘派单"}</h1>
           </div>
-          {(!user.isDesigner || user.isAdmin) ? <button type="button" onClick={() => openOverlay("publish", { compose: "1" })} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold">
+          {(!user.isDesigner || user.isAdmin) ? <Button variant="primary" type="button" onClick={() => openOverlay("publish", { compose: "1" })} className="inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold">
             <Icon name="plus" /> 发布需求
-          </button> : null}
+          </Button> : null}
         </div>
 
         <div ref={setMobileAlertHost} />
@@ -896,9 +898,9 @@ function DispatchPageContent() {
               ...(canAccessDispatchView({ isAdmin, isDesigner, isReviewer }, "mine") ? [["mine", "我的派单"]] : []),
               ...(canAccessDispatchView({ isAdmin, isDesigner, isReviewer }, "accepted") ? [["accepted", "我接的单"]] : []),
             ] as [DispatchView, string][]).map(([value, label]) => (
-              <button key={value} type="button" role="tab" aria-selected={view === value} onClick={() => changeView(value)} className={`rounded-full px-3 py-2 text-xs font-medium transition sm:px-3.5 ${view === value ? "bg-white/[0.12] text-white" : "text-white/45 hover:text-white/75"}`}>
+              <Button key={value} type="button" role="tab" aria-selected={view === value} onClick={() => changeView(value)} className={`rounded-full px-3 py-2 text-xs font-medium transition sm:px-3.5 ${view === value ? "bg-white/[0.12] text-white" : "text-white/45 hover:text-white/75"}`}>
                 {label}
-              </button>
+              </Button>
             ))}
           </div>
           {view === "hall" && (isAdmin ? <DispatchAutoClaimSwitch/> : <span className="text-[11px] text-white/45">{isReviewer ? "审核员 · 全部用户的订单" : DISPATCH_HALL_HINT}</span>)}
@@ -907,13 +909,13 @@ function DispatchPageContent() {
         {view !== "hall" ? <section aria-label={view === "mine" ? "我的派单" : "我接的单"} className={getDispatchOrderListClassName()}>
           <div role="group" aria-label="订单状态" className="mb-4 flex flex-wrap gap-x-1 gap-y-2 border-b border-white/10 pb-3">
             {(Object.entries(dispatchGroupLabels) as [DispatchOrderGroup, string][]).filter(([key]) => key !== "cancelled" || view === "mine").map(([key,label]) =>
-              <button key={key} type="button" aria-pressed={group === key} onClick={() => changeGroup(key)}
-                className={`rounded-lg px-3 py-1.5 text-xs transition focus-visible:outline-2 focus-visible:outline-violet-300 ${group === key ? "bg-violet-300/12 font-medium text-violet-100" : "text-white/55 hover:bg-white/5 hover:text-white"}`}>{label}{counts && <span className="ml-1.5 tabular-nums opacity-75">{counts[key]}</span>}</button>)}
+              <Button key={key} type="button" aria-pressed={group === key} onClick={() => changeGroup(key)}
+                className={`rounded-lg px-3 py-1.5 text-xs transition focus-visible:outline-2 focus-visible:outline-violet-300 ${group === key ? "bg-violet-300/12 font-medium text-violet-100" : "text-white/55 hover:bg-white/5 hover:text-white"}`}>{label}{counts && <span className="ml-1.5 tabular-nums opacity-75">{counts[key]}</span>}</Button>)}
           </div>
-          {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载{view === "accepted" ? "接单记录" : "派单"}…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><button type="button" onClick={refreshOrders} className="zaomeng-ghost-button mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</button></div> : personalOrders.length === 0 ? (
+          {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载{view === "accepted" ? "接单记录" : "派单"}…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><Button variant="secondary" type="button" onClick={refreshOrders} className="mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</Button></div> : personalOrders.length === 0 ? (
             <div className="zaomeng-glass-panel rounded-2xl px-5 py-14 text-center">
               <p className="text-sm font-medium text-white/78">{group !== "all" ? `暂无${dispatchGroupLabels[group]}订单` : view === "accepted" ? "还没有接单记录" : "还没有派单需求"}</p>
-              {group !== "all" ? <button onClick={() => changeGroup("all")} className="mt-3 text-xs text-cyan-200">查看全部订单</button> : <p className="mt-1 text-xs text-white/38">{view === "accepted" ? "接单后可在这里跟进交付。" : "发布需求后，可在这里查看进度。"}</p>}
+              {group !== "all" ? <Button onClick={() => changeGroup("all")} className="mt-3 text-xs text-cyan-200">查看全部订单</Button> : <p className="mt-1 text-xs text-white/38">{view === "accepted" ? "接单后可在这里跟进交付。" : "发布需求后，可在这里查看进度。"}</p>}
             </div>
           ) : <div className="space-y-2">
             {personalOrders.map((order) => <article
@@ -939,33 +941,33 @@ function DispatchPageContent() {
                   {view !== "accepted" && order.designerName ? <p className="mt-0.5 text-[11px] text-white/68">接单设计师：<DesignerBadge order={order}/></p> : order.userId === user.id ? <p className="mt-2 text-xs text-white/48">你发布的需求</p> : null}
                 </div>
               </div>
-              {view === "accepted" && order.manualRevision && <button type="button" onClick={() => openOrder(order.id)} className={`zaomeng-ghost-button ${getDispatchCardDeliveryActionClassName()}`}>{order.manualRevision === "review" ? "稿件待审" : "查看制作任务"}</button>}
+              {view === "accepted" && order.manualRevision && <Button variant="secondary" type="button" onClick={() => openOrder(order.id)} className={`${getDispatchCardDeliveryActionClassName()}`}>{order.manualRevision === "review" ? "稿件待审" : "查看制作任务"}</Button>}
               {view === "accepted" && !order.manualRevision && (order.status === "completed" || order.status === "delivered") && chatAction(order, true)}
-              {view === "accepted" && !order.managedProduction && order.status === "in_progress" && (order.designerUserId ? order.designerUserId === user.id : order.designerName === user.username) ? <button type="button" title="提交交付" aria-label={`提交交付 ${order.orderNumber}`} onClick={(event) => { event.stopPropagation(); openOverlay("delivery", { delivery: order.id }); }} className={`zaomeng-primary-button ${getDispatchCardDeliveryActionClassName()}`}>交付</button> : null}
+              {view === "accepted" && !order.managedProduction && order.status === "in_progress" && (order.designerUserId ? order.designerUserId === user.id : order.designerName === user.username) ? <Button variant="primary" type="button" title="提交交付" aria-label={`提交交付 ${order.orderNumber}`} onClick={(event) => { event.stopPropagation(); openOverlay("delivery", { delivery: order.id }); }} className={`${getDispatchCardDeliveryActionClassName()}`}>交付</Button> : null}
               {view === "accepted" && (order.hasSourceFile || order.comparisonImageUrl) &&
                 <div className="mt-2">{deliveryFilesButton(order)}</div>}
               {view === "mine" && order.userId === user.id && (order.status === "delivered" || order.status === "completed") ? <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.07] pt-3">
-                {order.comparisonImageUrl ? <button type="button" onClick={(event) => { event.stopPropagation(); openOrder(order.id); }} className="group flex min-w-0 items-center gap-2 text-left" aria-label="查看交付效果图和原图对比">
+                {order.comparisonImageUrl ? <Button type="button" onClick={(event) => { event.stopPropagation(); openOrder(order.id); }} className="group flex min-w-0 items-center gap-2 text-left" aria-label="查看交付效果图和原图对比">
                   <span className="relative h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black/25"><Image src={order.comparisonImageUrl} alt={`${order.title}交付效果图缩略图`} fill unoptimized sizes="64px" className="object-cover transition group-hover:scale-105" /></span>
                   <span className="text-xs text-white/55">{order.revisionAwaitingReview ? "查看修改稿" : "查看交付效果"}</span>
-                </button> : <span className="text-xs text-white/42">PSD 源文件已交付</span>}
+                </Button> : <span className="text-xs text-white/42">PSD 源文件已交付</span>}
                 <div className="ml-auto flex shrink-0 items-center gap-2">
                   {chatAction(order)}
-                  {order.status === "completed" && <button type="button" className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold" onClick={() => openOrder(order.id)}>下载文件</button>}
-                  {order.status === "delivered" && <button type="button" disabled={Boolean(confirmingId) || order.revisionInProgress || order.hasOpenTickets} onClick={() => void confirmDelivery(order)} className="zaomeng-primary-button rounded-full px-3.5 py-2 text-xs font-semibold disabled:opacity-55">{order.revisionInProgress ? "修稿处理中" : order.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
+                  {order.status === "completed" && <Button variant="primary" type="button" className="rounded-full px-3.5 py-2 text-xs font-semibold" onClick={() => openOrder(order.id)}>下载文件</Button>}
+                  {order.status === "delivered" && <Button variant="primary" type="button" disabled={Boolean(confirmingId) || order.revisionInProgress || order.hasOpenTickets} onClick={() => void confirmDelivery(order)} className="rounded-full px-3.5 py-2 text-xs font-semibold disabled:opacity-55">{order.revisionInProgress ? "修稿处理中" : order.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
                 </div>
               </div> : null}
             </article>)}
           </div>}
         </section> : <section aria-label="接单大厅" className={getDispatchOrderListClassName()}>
           <div role="group" aria-label="大厅订单状态" className="mb-4 flex flex-wrap gap-1 border-b border-white/10 pb-3">
-            {hallStatuses.filter(status => reviewStaff || status === "pending_assignment").map(status => <button key={status} type="button" aria-pressed={hallStatus === status} onClick={() => changeGroup(status)}
-              className={`rounded-lg px-3 py-1.5 text-xs transition focus-visible:outline-2 focus-visible:outline-violet-300 ${hallStatus === status ? "bg-violet-300/12 font-medium text-violet-100" : "text-white/55 hover:bg-white/5 hover:text-white"}`}>{status === "all" ? "全部" : getDispatchStatusLabel(status)}{counts && <span className="ml-1.5 tabular-nums opacity-75">{counts[status]}</span>}</button>)}
+            {hallStatuses.filter(status => reviewStaff || status === "pending_assignment").map(status => <Button key={status} type="button" aria-pressed={hallStatus === status} onClick={() => changeGroup(status)}
+              className={`rounded-lg px-3 py-1.5 text-xs transition focus-visible:outline-2 focus-visible:outline-violet-300 ${hallStatus === status ? "bg-violet-300/12 font-medium text-violet-100" : "text-white/55 hover:bg-white/5 hover:text-white"}`}>{status === "all" ? "全部" : getDispatchStatusLabel(status)}{counts && <span className="ml-1.5 tabular-nums opacity-75">{counts[status]}</span>}</Button>)}
           </div>
-          {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载接单大厅…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><button type="button" onClick={refreshOrders} className="zaomeng-ghost-button mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</button></div> : listedOrders.length === 0 ? (
+          {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载接单大厅…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><Button variant="secondary" type="button" onClick={refreshOrders} className="mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</Button></div> : listedOrders.length === 0 ? (
             <div className="zaomeng-glass-panel rounded-2xl px-5 py-14 text-center">
               <p className="text-sm font-medium text-white/78">{reviewStaff ? "当前没有符合条件的订单" : "暂时没有可接的派单"}</p>
-              {reviewStaff && hallStatus !== "all" ? <button onClick={() => changeGroup("all")} className="mt-3 text-xs text-cyan-200">查看全部订单</button> : null}
+              {reviewStaff && hallStatus !== "all" ? <Button onClick={() => changeGroup("all")} className="mt-3 text-xs text-cyan-200">查看全部订单</Button> : null}
             </div>
           ) : <div className="space-y-2">
             {listedOrders.map((order) => <article
@@ -991,15 +993,15 @@ function DispatchPageContent() {
                 <div className={dispatchStyle.hallActions}><DispatchStatusBadge status={order.status} afterSale={order.hasOpenTickets ?? order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />
                   {reviewStaff && order.status !== "pending_assignment" && hallAction(order)}
                   {order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}
-                  {(isAdmin || isDesigner) && order.status === "pending_assignment" && order.userId !== user.id ? <button type="button" disabled={claimingOrderId === order.id} onClick={(event) => { event.stopPropagation(); void claimHallOrder(order); }} className={`zaomeng-primary-button disabled:cursor-not-allowed disabled:opacity-50 ${getDispatchCardHallClaimActionClassName()}`}>{claimingOrderId === order.id ? "接单中…" : "我要接单"}</button> : null}
+                  {(isAdmin || isDesigner) && order.status === "pending_assignment" && order.userId !== user.id ? <Button variant="primary" type="button" disabled={claimingOrderId === order.id} onClick={(event) => { event.stopPropagation(); void claimHallOrder(order); }} className={`disabled:cursor-not-allowed disabled:opacity-50 ${getDispatchCardHallClaimActionClassName()}`}>{claimingOrderId === order.id ? "接单中…" : "我要接单"}</Button> : null}
                 </div>
               </div>
             </article>)}
           </div>}
         </section>}
         {!loadingOrders && !ordersError && (page > 1 || hasMore) && <nav aria-label="订单分页" className="mt-4 flex items-center justify-center gap-5 text-xs text-white/65">
-            <button disabled={page <= 1} className="disabled:opacity-30" onClick={() => changeGroup(view === "hall" ? hallStatus : group, page - 1)}>上一页</button>
-            <span>第 {page} 页</span><button disabled={!hasMore} className="disabled:opacity-30" onClick={() => changeGroup(view === "hall" ? hallStatus : group, page + 1)}>下一页</button>
+            <Button disabled={page <= 1} className="disabled:opacity-30" onClick={() => changeGroup(view === "hall" ? hallStatus : group, page - 1)}>上一页</Button>
+            <span>第 {page} 页</span><Button disabled={!hasMore} className="disabled:opacity-30" onClick={() => changeGroup(view === "hall" ? hallStatus : group, page + 1)}>下一页</Button>
           </nav>}
 
         {selectedOrder && <DispatchDialog id={`dispatch-order-details-${selectedOrder.id}`} titleId="dispatch-order-detail-title" close={closeOrderDetail}
@@ -1010,17 +1012,17 @@ function DispatchPageContent() {
                 <h2 id="dispatch-order-detail-title" className="mt-2 truncate text-lg font-semibold text-white sm:text-xl">{selectedOrder.title}</h2>
                 <div className="mt-1 text-xs text-white/55">{selectedOrder.confirmedAt ? `收货于 ${formatDate(selectedOrder.confirmedAt)}` : selectedOrder.deliveredAt ? `交付于 ${formatDate(selectedOrder.deliveredAt)}` : `发布于 ${formatDate(selectedOrder.createdAt)}`}</div>
               </div>
-              <button type="button" aria-label="关闭订单详情" onClick={closeOrderDetail} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 transition hover:bg-white/[0.1] hover:text-white">×</button>
+              <Button type="button" aria-label="关闭订单详情" onClick={closeOrderDetail} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 transition hover:bg-white/[0.1] hover:text-white">×</Button>
             </header>
 
             <nav aria-label="本单操作与记录" className={dispatchStyle.recordNav}>
-              {fileAccess && !!selectedOrder.deliveryVersions?.length && <button type="button" aria-expanded={showDeliveryHistory}
+              {fileAccess && !!selectedOrder.deliveryVersions?.length && <Button type="button" aria-expanded={showDeliveryHistory}
                 onClick={() => {
                   const url = new URL(window.location.href);
                   if (showDeliveryHistory) url.searchParams.delete("files");
                   else url.searchParams.set("files", "1");
                   window.history.replaceState({ dispatchOverlay: window.history.state?.dispatchOverlay }, "", url);
-                }}>交付记录 <span>{selectedOrder.deliveryVersions.length} 版</span></button>}
+                }}>交付记录 <span>{selectedOrder.deliveryVersions.length} 版</span></Button>}
               {reviewDelivery && chatAction(selectedOrder, false, selectedOrder.hasAfterSale ? "买家工单" : undefined)}
               {reviewStaff && view === "hall" && selectedOrder.artworkReview && <HallReviewButton records job={selectedOrder.artworkReview} open={setReviewJob}/>}
             </nav>
@@ -1031,8 +1033,8 @@ function DispatchPageContent() {
                 const query = "?version=" + row.version;
                 return <li key={row.version} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-xs">
                   <div className="mr-auto"><strong>{title}</strong>{row.deliveredAt && <time className="ml-2 text-white/55">{formatDate(row.deliveredAt)}</time>}</div>
-                  {row.comparisonImageUrl && <button type="button" className="text-indigo-200" onClick={() => openImagePreview(row.comparisonImageUrl!, title+"效果图")}>查看效果图</button>}
-                  {row.comparisonImageUrl && fileAccess === "original" && <button type="button" className="text-indigo-200" onClick={() => void downloadOrderImage(row.comparisonImageUrl!, selectedOrder.orderNumber+"-"+title)}>下载效果图</button>}
+                  {row.comparisonImageUrl && <Button type="button" className="text-indigo-200" onClick={() => openImagePreview(row.comparisonImageUrl!, title+"效果图")}>查看效果图</Button>}
+                  {row.comparisonImageUrl && fileAccess === "original" && <Button type="button" className="text-indigo-200" onClick={() => void downloadOrderImage(row.comparisonImageUrl!, selectedOrder.orderNumber+"-"+title)}>下载效果图</Button>}
                   {row.hasSourceFile && fileAccess === "original" && <a href={base+"/source"+query} className="text-indigo-200">下载 PSD</a>}
                   {row.hasSourceFile && <div className="w-full"><DispatchPsdPreview endpoint={base+"/psd-preview"+query} compact /></div>}
                 </li>;
@@ -1040,20 +1042,21 @@ function DispatchPageContent() {
             </section>}
             {compareImages && earlierVersions.some(v => v.comparisonImageUrl) && <label className="mb-2 inline-flex items-center gap-2 text-xs text-white/65">
               左侧对照
-              <select value={previousImage ? previousVersionIndex : -1} onChange={event => setComparisonSelection({ orderId: selectedOrder.id, version: Number(event.target.value) })} className="max-w-full rounded-lg border border-white/15 bg-[#191c27] px-2 py-1.5 text-white">
-                <option value={-1}>需求原图</option>
-                {earlierVersions.map((v, i) => v.comparisonImageUrl && <option key={i} value={i}>{i === 0 ? "首版交付" : `第 ${i} 次修改`}{v.deliveredAt ? ` · ${formatDate(v.deliveredAt)}` : ""}</option>)}
-              </select>
+              <WorkspaceSelect label="左侧对照" value={String(previousImage ? previousVersionIndex : -1)}
+                onChange={value => setComparisonSelection({orderId:selectedOrder.id, version:Number(value)})}
+                options={[{value:"-1", label:"需求原图"}, ...earlierVersions.flatMap((v, i) => v.comparisonImageUrl ? [{
+                  value:String(i), label:(i === 0 ? "首版交付" : `第 ${i} 次修改`) + (v.deliveredAt ? ` · ${formatDate(v.deliveredAt)}` : ""),
+                }] : [])]} />
             </label>}
             <div className={compareImages ? "grid grid-cols-2 gap-2 sm:gap-3" : "grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(290px,0.9fr)]"}>
               <div className="min-w-0">
                 <OrderImage url={previousImage || sourceImages[sourceIndex]} label={previousImage ? previousTitle : sourceLabel} onView={openImagePreview}
                   onDownload={previousImage && fileAccess !== "original" ? undefined : () => downloadOrderImage(previousImage || sourceImages[sourceIndex], `dispatch-${selectedOrder.orderNumber}-${previousImage ? "version-" + (previousVersionIndex + 1) : "reference-" + (sourceIndex + 1)}`)} />
                 {!previousImage && sourceImages.length > 1 && <div role="group" aria-label="选择需求原图" className="mt-2 flex flex-wrap gap-1.5">
-                  {sourceImages.map((url, index) => <button key={url} type="button" aria-label={`切换到需求原图 ${index + 1}`} aria-pressed={sourceIndex === index}
+                  {sourceImages.map((url, index) => <Button key={url} type="button" aria-label={`切换到需求原图 ${index + 1}`} aria-pressed={sourceIndex === index}
                     onClick={() => setSourceSelection({ orderId: selectedOrder.id, url })} className={`relative h-10 w-10 overflow-hidden rounded-md border-2 ${sourceIndex === index ? "border-cyan-200" : "border-white/15"}`}>
                     <Image src={url} alt="" fill unoptimized sizes="40px" className="object-cover" />
-                  </button>)}
+                  </Button>)}
                 </div>}
               </div>
               {compareImages && selectedOrder.comparisonImageUrl && <OrderImage url={selectedOrder.comparisonImageUrl}
@@ -1109,14 +1112,14 @@ function DispatchPageContent() {
                 </p>
                 <div className="ml-auto flex gap-2">
                   {selectedOrderIsMine && selectedOrder.status === "delivered" &&
-                    <button type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => void confirmDelivery(selectedOrder)} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</button>}
+                    <Button variant="primary" type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => void confirmDelivery(selectedOrder)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
                 </div>
                 {fileAccess === "original" && selectedOrder.hasSourceFile &&
                   <a href={`/api/dispatch/orders/${selectedOrder.id}/source`} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"><Icon name="download" />下载 PSD 源文件</a>}
               </footer>
             )}
 
-            {(isAdmin || isDesigner) && view === "hall" && selectedOrder.status === "pending_assignment" && !selectedOrderIsMine ? <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4"><div><p className="text-sm font-medium text-white/82">自由接单</p><p className="mt-1 text-xs text-white/42">接单后即可开始制作，用户会看到你的画师用户名。</p></div><button type="button" disabled={claimingOrderId === selectedOrder.id} onClick={() => void claimHallOrder(selectedOrder)} className="zaomeng-primary-button shrink-0 rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50">{claimingOrderId === selectedOrder.id ? "接单中…" : "我要接单"}</button></div> : null}
+            {(isAdmin || isDesigner) && view === "hall" && selectedOrder.status === "pending_assignment" && !selectedOrderIsMine ? <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4"><div><p className="text-sm font-medium text-white/82">自由接单</p><p className="mt-1 text-xs text-white/42">接单后即可开始制作，用户会看到你的画师用户名。</p></div><Button variant="primary" type="button" disabled={claimingOrderId === selectedOrder.id} onClick={() => void claimHallOrder(selectedOrder)} className="shrink-0 rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50">{claimingOrderId === selectedOrder.id ? "接单中…" : "我要接单"}</Button></div> : null}
           </DispatchDialog>}
 
         {revisionOrder && <DispatchAfterSaleDialog onReview={setReviewJob} key={revisionOrder.id} order={revisionOrder}
@@ -1129,7 +1132,7 @@ function DispatchPageContent() {
 
         {deliveryOrder && <DispatchDialog titleId="dispatch-delivery-title" close={() => { if (busyOrderId !== deliveryOrder.id) closeDelivery(); }}
           className="zaomeng-glass-panel max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto rounded-2xl p-4 sm:p-5">
-            <div className="flex items-start justify-between gap-4"><div className="min-w-0"><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">{deliveryOrder.status === "delivered" ? "提交修改稿" : "提交交付"} · {deliveryOrder.title}</h2></div><button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => closeDelivery()} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</button></div>
+            <div className="flex items-start justify-between gap-4"><div className="min-w-0"><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">{deliveryOrder.status === "delivered" ? "提交修改稿" : "提交交付"} · {deliveryOrder.title}</h2></div><Button type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => closeDelivery()} className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 hover:bg-white/[0.1] disabled:opacity-40">×</Button></div>
             {deliveryControls(deliveryOrder, true)}
           </DispatchDialog>}
 
@@ -1141,7 +1144,7 @@ function DispatchPageContent() {
             <header className={modal.header + " border-b border-white/10"}>
               <span className={modal.icon} aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m14 5 5 5M4 20l4.5-1 12-12a2.1 2.1 0 0 0-4.5-4.5l-12 12z"/></svg></span>
               <h2 id="dispatch-publish-title">发布彩绘需求</h2>
-              <button type="button" aria-label="关闭发布需求窗口" onClick={() => closePublish()} disabled={submitting || uploading} className={modal.close + " disabled:opacity-40"}>×</button>
+              <Button type="button" aria-label="关闭发布需求窗口" onClick={() => closePublish()} disabled={submitting || uploading} className={modal.close + " disabled:opacity-40"}>×</Button>
             </header>
 
             <div className={modal.body + " px-[var(--dialog-inset)] py-4"}>
@@ -1176,11 +1179,11 @@ function DispatchPageContent() {
                   <fieldset><legend className="mb-1.5 text-xs font-medium text-white/60">期望交付</legend><div className="grid grid-cols-3 gap-1.5">
                     {deliveryTiers.map(tier => {
                       const active = form.deliveryHours === tier.hours;
-                      return <button key={tier.hours} type="button" aria-pressed={active} aria-label={`${tier.hours}小时内交付`}
+                      return <Button key={tier.hours} type="button" aria-pressed={active} aria-label={`${tier.hours}小时内交付`}
                         onClick={() => setForm(current => ({ ...current, deliveryHours: tier.hours }))}
                         className={`flex min-h-10 flex-col items-center justify-center rounded-lg border px-1 py-1.5 text-xs transition ${active ? tier.selected + " text-white" : "border-white/15 bg-white/[0.035] text-white/60 hover:bg-white/[0.08] hover:text-white/85"}`}>
                         <span className="text-[10px]">{tier.name}</span><span className="font-semibold">{tier.hours} 小时</span>
-                      </button>;
+                      </Button>;
                     })}
                   </div></fieldset>
                 </div>
@@ -1213,7 +1216,7 @@ function DispatchPageContent() {
             </div>
 
             <div className={modal.footer + " justify-end"}>
-              <button type="button" onClick={() => closePublish()} disabled={submitting || uploading} className="zaomeng-ghost-button rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</button>
+              <Button variant="secondary" type="button" onClick={() => closePublish()} disabled={submitting || uploading} className="rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</Button>
               <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel}
                 pendingLabel={submitting ? "提交中…" : undefined} disabled={uploading} onClick={() => void submitOrder()} />
             </div>

@@ -1,5 +1,6 @@
 "use client";
 
+import Button from "@/components/ui/Button";
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import styles from "./FeedbackImagePreview.module.css";
@@ -31,11 +32,11 @@ export default function FeedbackImagePreview({ image, close, zoomable = false }:
         <div className={styles.previewHeader}>
           <strong>{image.name}</strong>
           {zoomable ? <>
-            <button type="button" aria-label="缩小" disabled={zoom === 1} onClick={() => zoomBy(-0.5)}>−</button>
-            <button type="button" aria-label="适应窗口" title="适应窗口" onClick={() => setZoom(1)}>{zoom * 100}%</button>
-            <button type="button" aria-label="放大" disabled={zoom === 4} onClick={() => zoomBy(0.5)}>＋</button>
+            <Button type="button" aria-label="缩小" disabled={zoom === 1} onClick={() => zoomBy(-0.5)}>−</Button>
+            <Button type="button" aria-label="适应窗口" title="适应窗口" onClick={() => setZoom(1)}>{zoom * 100}%</Button>
+            <Button type="button" aria-label="放大" disabled={zoom === 4} onClick={() => zoomBy(0.5)}>＋</Button>
           </> : <a href={image.url} target="_blank" rel="noreferrer">打开原图</a>}
-          <button type="button" onClick={close} aria-label="关闭截图预览">关闭</button>
+          <Button type="button" onClick={close} aria-label="关闭截图预览">关闭</Button>
         </div>
         {zoomable ? <div ref={viewport} className={styles.zoomViewport} tabIndex={0} aria-label="图片预览区域">
           <img src={image.url} alt={image.name} onLoad={event => setNatural({width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight})}

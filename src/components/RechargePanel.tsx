@@ -1,5 +1,6 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { calculateRechargePoints, rechargeBonusPoints, RECHARGE_EXCHANGE_RATE, RECHARGE_PRESET_AMOUNTS } from '@/lib/recharge';
@@ -24,11 +25,11 @@ function VipBenefit({ amount }: { amount: number }) {
   const [open, setOpen] = useState(false);
   return <div className={styles.benefit} onPointerEnter={e => { if (e.pointerType === 'mouse') setOpen(true); }}
     onPointerLeave={e => { if (e.pointerType === 'mouse') setOpen(false); }}>
-    <button type="button" aria-label={amount + ' 钻的 VIP 权益'} aria-expanded={open}
+    <Button type="button" aria-label={amount + ' 钻的 VIP 权益'} aria-expanded={open}
       aria-describedby={open ? 'vip-tip-' + amount : undefined} onClick={() => setOpen(true)} onFocus={() => setOpen(true)}
       onBlur={() => setOpen(false)} onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }}>
       <VipShield />
-    </button>
+    </Button>
     {open && <span id={'vip-tip-' + amount} role="tooltip" className={styles.tooltip}>此档充入 VIP 余额。余额够付整单折后价时，派单、图市买图享九折。</span>}
   </div>;
 }
@@ -99,10 +100,10 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
   return <div className={styles.center} data-wallet={wallet}>
     <div className={styles.switcher} role="group" aria-label="充值账户">
       {(['diamonds', 'points'] as const).map(key =>
-        <button type="button" key={key} aria-pressed={wallet === key} disabled={busy}
+        <Button type="button" key={key} aria-pressed={wallet === key} disabled={busy}
           onClick={() => { if (key !== wallet) { setCode(''); setWallet(key); } }}>
           <WalletIcon wallet={key} />{key === 'diamonds' ? '钻石账户' : '积分账户'}
-        </button>
+        </Button>
       )}
     </div>
 
@@ -124,7 +125,7 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
             <div><span>获得积分</span><output htmlFor="wallet-exchange" className={styles.quantity}><WalletIcon wallet="points" />{validExchange ? (exchange * RECHARGE_EXCHANGE_RATE).toLocaleString('zh-CN') : '—'}</output></div>
           </div>
           <div className={styles.exchangeFoot}><small>可用 {formatDiamonds(balance)} 钻 · {validExchange && balance < exchange * 100 ? '余额不足' : '优先使用普通余额'}</small>
-            <button className={'zaomeng-primary-button ' + styles.action} disabled={busy || !validExchange || balance < exchange * 100}>{busy ? '处理中…' : '确认购买'}</button></div>
+            <Button variant="primary" className={styles.action} disabled={busy || !validExchange || balance < exchange * 100}>{busy ? '处理中…' : '确认购买'}</Button></div>
         </form>}
         <div className={styles.sectionHead}><h2>充值面额</h2>{!diamonds && <span>1 元兑 40 积分 · 商品待上架</span>}</div>
         <div className={diamonds ? styles.packs : styles.pointPacks}>
@@ -151,7 +152,7 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
             <label htmlFor="wallet-code">{unit}兑换码</label>
             <p>{diamonds ? <>在链动小铺已付款订单中，点击卡密旁的「复制」。确认当前账号后，每次粘贴一张完整卡密，点击「兑换到账」，再到下方「钻石明细」查看记录。 <a href="https://wzyp.cn/order" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2" title="用下单时的联系方式或订单号查询">查订单取卡 ↗</a></> : '已领取的积分兑换码可在这里使用。'}</p>
             <div className={styles.fields}><input id="wallet-code" value={code} onChange={e => setCode(e.target.value)} placeholder={'粘贴' + unit + '兑换码'} maxLength={64} autoComplete="off" required />
-              <button className={'zaomeng-primary-button ' + styles.action} disabled={busy || !code.trim()}>兑换到账</button></div>
+              <Button variant="primary" className={styles.action} disabled={busy || !code.trim()}>兑换到账</Button></div>
           </form>
 
         </div>
@@ -159,7 +160,7 @@ export default function RechargePanel({ onRechargeUpdated }: { onRechargeUpdated
     </section>
     <ContactAdminCard compact />
     <section className={styles.history}>
-      <div className={styles.sectionHead}><h2>{diamonds ? '钻石明细' : '积分充值记录'}</h2><button type="button" onClick={() => void loadHistory()}>刷新</button></div>
+      <div className={styles.sectionHead}><h2>{diamonds ? '钻石明细' : '积分充值记录'}</h2><Button type="button" onClick={() => void loadHistory()}>刷新</Button></div>
       {historyError ? <p>记录暂时无法加载，请刷新。</p> : records.length === 0 ? <p>暂无{diamonds ? '钻石交易' : '积分充值'}记录</p> : records.map(row =>
         <div key={row.id} className={styles.row}><span>{row.label}</span><b>{row.value}</b></div>
       )}

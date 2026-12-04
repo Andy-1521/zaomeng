@@ -1,5 +1,6 @@
 "use client";
 
+import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState } from "react";
 import DispatchDraftFiles from "./DispatchDraftFiles";
 import { ArtworkRevisionComposer } from "./ArtworkRevisionTicket";
@@ -89,28 +90,28 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
     onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!inFlight.current) onClose(); }}
     onDragEnter={e => e.stopPropagation()} onDragOver={e => e.stopPropagation()} onDrop={e => e.stopPropagation()}>
     <header className="mb-3 flex items-center justify-between gap-2"><h3 className="font-medium">内部修稿工单{ticketNo && ` · #${ticketNo}`}</h3>
-      <button type="button" aria-label="关闭内部修稿" disabled={sending} onClick={onClose} className="rounded-lg px-2 py-1 text-sm text-white/65">关闭</button></header>
-    {success ? <p role="status" className="text-sm text-emerald-200">{success} {reviewJob && <button type="button" className="underline" onClick={()=>onReview(reviewJob)}>打开审稿</button>}</p> : <>
-      {conflict ? <button type="button" className="text-sm underline" onClick={onClose}>返回工单查看最新状态</button> : status ? available.length > 0 ? <>
+      <Button type="button" aria-label="关闭内部修稿" disabled={sending} onClick={onClose} className="rounded-lg px-2 py-1 text-sm text-white/65">关闭</Button></header>
+    {success ? <p role="status" className="text-sm text-emerald-200">{success} {reviewJob && <Button type="button" className="underline" onClick={()=>onReview(reviewJob)}>打开审稿</Button>}</p> : <>
+      {conflict ? <Button type="button" className="text-sm underline" onClick={onClose}>返回工单查看最新状态</Button> : status ? available.length > 0 ? <>
         <div className="mb-3 flex flex-wrap gap-2 text-xs" role="group" aria-label="修稿方式">
-          {available.map(choice => <button key={choice} type="button" aria-pressed={method === choice} disabled={sending}
+          {available.map(choice => <Button key={choice} type="button" aria-pressed={method === choice} disabled={sending}
             className="rounded-full border border-white/20 px-3 py-1.5 aria-pressed:border-indigo-300 aria-pressed:bg-indigo-300/15"
-            onClick={()=>{setMethod(choice);setError("");}}>{{upload:"上传手改稿",artist:status.route === "automation" ? "交给画师修改" : "交给接单画师",automation:"转交自动画师"}[choice]}</button>)}
+            onClick={()=>{setMethod(choice);setError("");}}>{{upload:"上传手改稿",artist:status.route === "automation" ? "交给画师修改" : "交给接单画师",automation:"转交自动画师"}[choice]}</Button>)}
         </div>
         {method === "automation" && queuedHandoff ? <div>
           <p className="text-sm text-white/70">接手画师会收到上版交付文件和本轮修改要求，返稿后由你审核。</p>
-          <button type="button" disabled={sending} className="zaomeng-primary-button mt-3 rounded-full px-4 py-2 text-xs" onClick={()=>void submit(new FormData())}>{sending ? "转交中…" : "确认转交"}</button>
+          <Button variant="primary" type="button" disabled={sending} className="mt-3 rounded-full px-4 py-2 text-xs" onClick={()=>void submit(new FormData())}>{sending ? "转交中…" : "确认转交"}</Button>
         </div> : direct ? <form onSubmit={e => {
           e.preventDefault(); if (!effect || !psd) return;
           const form = new FormData(); form.set("effect",effect); form.set("psd",psd); void submit(form);
         }}>
           <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={sending}/>
-          <button type="submit" disabled={sending || !effect || !psd} className="zaomeng-primary-button mt-3 rounded-full px-4 py-2 text-xs disabled:opacity-40">{sending ? "正在上传…" : "提交审核"}</button>
+          <Button variant="primary" type="submit" disabled={sending || !effect || !psd} className="mt-3 rounded-full px-4 py-2 text-xs disabled:opacity-40">{sending ? "正在上传…" : "提交审核"}</Button>
         </form> : <ArtworkRevisionComposer disabled={sending} submitLabel={method === "automation" ? "提交并转交自动画师" : "提交修稿要求"} submit={submit} />}
 
       </> : <p className="text-sm text-white/70">{status.reason || "当前订单无法发起修稿"}</p>
         : !error && <p role="status" className="text-sm text-white/60">正在读取工单…</p>}
-      {error && <div role="alert" className="mt-2 text-xs text-rose-200">{error} {!status && <button type="button" onClick={() => setRetry(value => value + 1)}>重试</button>}</div>}
+      {error && <div role="alert" className="mt-2 text-xs text-rose-200">{error} {!status && <Button type="button" onClick={() => setRetry(value => value + 1)}>重试</Button>}</div>}
     </>}
   </dialog>;
 }

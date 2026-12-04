@@ -1,5 +1,6 @@
 "use client";
 
+import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DispatchThumbnails } from "./DispatchImageField";
 import DispatchDraftFiles from "./DispatchDraftFiles";
@@ -73,18 +74,18 @@ export default function DispatchManualRevision({orderId, status, onSubmitted}: {
   return <section aria-label="画师制作任务" className="mt-4 rounded-xl border border-violet-200/20 bg-violet-300/[.035] p-4">
     <h3 className="text-sm font-semibold">制作要求</h3>
     {!task && !error && <p role="status" className="mt-2 text-xs text-white/60">正在读取制作要求…</p>}
-    {error && <div role="alert" className="mt-2 text-sm text-rose-200">{error}{!task && <button type="button" onClick={() => {clientId.current = ""; setEffect(null); setPsd(null); setAttempt(value => value + 1);}} className="ml-2 underline">重新加载</button>}</div>}
+    {error && <div role="alert" className="mt-2 text-sm text-rose-200">{error}{!task && <Button type="button" onClick={() => {clientId.current = ""; setEffect(null); setPsd(null); setAttempt(value => value + 1);}} className="ml-2 underline">重新加载</Button>}</div>}
     {task && <>
       {task.note && <p className="my-2 whitespace-pre-wrap break-words text-sm">{task.note}</p>}
       {(task.effectUrl || task.psdUrl) && <div className="my-2 flex gap-3 text-xs text-violet-200">
-        {task.effectUrl && <button type="button" onClick={()=>setPreview({url:task.effectUrl!,name:"上版效果图"})}>查看上版效果图</button>}
+        {task.effectUrl && <Button type="button" onClick={()=>setPreview({url:task.effectUrl!,name:"上版效果图"})}>查看上版效果图</Button>}
         {task.psdUrl && <a href={task.psdUrl}>下载上版 PSD</a>}
       </div>}
       <DispatchThumbnails files={task.attachments} onPreview={(url,name) => setPreview({url,name})} />
       {task.canSubmit ? <form aria-label="提交稿件审核" onSubmit={submit} className="mt-3 space-y-3">
         <DispatchDraftFiles effect={effect} psd={psd} disabled={busy}
           setEffect={file => {clientId.current=""; setEffect(file);}} setPsd={file => {clientId.current=""; setPsd(file);}}/>
-        <button type="submit" disabled={busy || !effect || !psd} className="zaomeng-primary-button rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-40">{busy ? "正在提交…" : "提交稿件审核"}</button>
+        <Button variant="primary" type="submit" disabled={busy || !effect || !psd} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-40">{busy ? "正在提交…" : "提交稿件审核"}</Button>
       </form> : <p role="status" className="mt-3 text-xs text-violet-200">稿件已提交，等待审核。</p>}
     </>}
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}

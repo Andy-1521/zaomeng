@@ -1,5 +1,6 @@
 'use client';
 
+import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 
 type Point = { x: number; y: number };
@@ -61,7 +62,7 @@ export default function ReviewScreenshotEditor({ url, onSave, onClose }: {
   }
   return <dialog ref={dialog} aria-label="标注截图" onCancel={e => { e.preventDefault(); e.stopPropagation(); onClose(); }}
     className="fixed inset-0 m-auto max-h-[92dvh] max-w-[94vw] rounded-xl border border-white/15 bg-[#141320] p-4 text-white backdrop:bg-black/75">
-    <header className="mb-3 flex items-center justify-between gap-6"><strong>标注截图</strong><button type="button" onClick={onClose} aria-label="关闭截图标注">关闭</button></header>
+    <header className="mb-3 flex items-center justify-between gap-6"><strong>标注截图</strong><Button type="button" onClick={onClose} aria-label="关闭截图标注">关闭</Button></header>
     <canvas ref={canvas} className="mx-auto block h-auto max-h-[65dvh] w-auto max-w-full touch-none cursor-crosshair"
       onPointerDown={e => {
         if (!background.current || active.current !== null || e.button !== 0 || saving) return;
@@ -73,14 +74,14 @@ export default function ReviewScreenshotEditor({ url, onSave, onClose }: {
       onLostPointerCapture={() => { active.current = null; }} />
     {error && <p role="alert" className="text-xs text-rose-200">{error}</p>}
     <footer className="mt-3 flex items-center justify-between gap-3 text-sm">
-      <button type="button" disabled={!count || saving} className="disabled:opacity-40" onClick={() => { paths.current.pop(); setCount(paths.current.length); repaint(); }}>撤销一笔</button>
-      <button type="button" disabled={!count || saving} className="zaomeng-primary-button rounded-full px-4 py-2 disabled:opacity-40" onClick={() => {
+      <Button type="button" disabled={!count || saving} className="disabled:opacity-40" onClick={() => { paths.current.pop(); setCount(paths.current.length); repaint(); }}>撤销一笔</Button>
+      <Button variant="primary" type="button" disabled={!count || saving} className="rounded-full px-4 py-2 disabled:opacity-40" onClick={() => {
         setSaving(true);
         canvas.current!.toBlob(blob => {
           if (blob) onSave(blob);
           else { setSaving(false); setError('保存标注失败，请重试'); }
         }, 'image/webp', .94);
-      }}>使用标注图</button>
+      }}>使用标注图</Button>
     </footer>
   </dialog>;
 }
