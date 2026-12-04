@@ -232,6 +232,12 @@ export class DispatchOrderManager {
       .limit(Math.max(1, Math.min(200, options.limit || 80))).offset(options.offset || 0);
   }
 
+  async deliverySources(id: string) {
+    const db = await getDb();
+    return db.select({ version: dispatchDeliveryVersions.version, sourceFileKey: dispatchDeliveryVersions.sourceFileKey })
+      .from(dispatchDeliveryVersions).where(eq(dispatchDeliveryVersions.orderId, id));
+  }
+
   async deliveryImages(id: string) {
     const db = await getDb();
     return db.select({ version: dispatchDeliveryVersions.version, comparisonImageUrl: dispatchDeliveryVersions.comparisonImageUrl })

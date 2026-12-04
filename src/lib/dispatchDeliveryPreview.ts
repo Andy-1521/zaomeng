@@ -14,10 +14,11 @@ export function deliveryImageUrl(id: string, version: number, image: string | nu
 
 export function deliveryPreviewFields<
   T extends { id: string; comparisonImageUrl: string | null },
-  H extends { revisionCount: number; deliveryVersions: { comparisonImageUrl: string | null; deliveredAt: string | null }[] },
+  H extends { revisionCount: number; deliveryVersions: { version?: number; comparisonImageUrl: string | null; deliveredAt: string | null }[] },
 >(order: T, history: H | undefined) {
   const seen = new Map<string, string>();
-  const deliveryVersions = history?.deliveryVersions.map((row, version) => {
+  const deliveryVersions = history?.deliveryVersions.map((row, index) => {
+    const version = row.version ?? index;
     const image = row.comparisonImageUrl;
     const url = image && (seen.get(image) || deliveryImageUrl(order.id, version, image));
     if (image && url) seen.set(image, url);

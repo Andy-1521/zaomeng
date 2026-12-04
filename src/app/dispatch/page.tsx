@@ -110,7 +110,7 @@ type DispatchOrder = {
   revisionCount?: number;
   revisionAwaitingReview?: boolean;
   hasOpenTickets?: boolean;
-  deliveryVersions?: { comparisonImageUrl: string | null; deliveredAt: string | null }[];
+  deliveryVersions?: { version:number; hasSourceFile:boolean; comparisonImageUrl: string | null; deliveredAt: string | null }[];
   buyerName?: string;
   id: string;
   orderNumber: string;
@@ -984,6 +984,21 @@ function DispatchPageContent() {
               <button type="button" aria-label="关闭订单详情" onClick={() => setSelectedOrderId(null)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.05] text-lg text-white/55 transition hover:bg-white/[0.1] hover:text-white">×</button>
             </header>
 
+            {fileAccess && !!selectedOrder.deliveryVersions?.length && <section aria-label="交付版本记录" className="mb-3 rounded-xl border border-white/10 px-3 py-2.5">
+              <h3 className="mb-1 text-sm font-semibold">交付记录 <span className="ml-1 text-xs font-normal text-white/55">共 {selectedOrder.deliveryVersions.length} 版</span></h3>
+              <ol className="max-h-64 divide-y divide-white/10 overflow-y-auto">{[...selectedOrder.deliveryVersions].reverse().map(row => {
+                const title = row.version === 0 ? "首次交付" : "第 " + row.version + " 次返稿";
+                const base = "/api/dispatch/orders/" + encodeURIComponent(selectedOrder.id);
+                const query = "?version=" + row.version;
+                return <li key={row.version} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-xs">
+                  <div className="mr-auto"><strong>{title}</strong>{row.deliveredAt && <time className="ml-2 text-white/55">{formatDate(row.deliveredAt)}</time>}</div>
+                  {row.comparisonImageUrl && <button type="button" className="text-indigo-200" onClick={() => openImagePreview(row.comparisonImageUrl!, title+"效果图")}>查看效果图</button>}
+                  {row.comparisonImageUrl && fileAccess === "original" && <button type="button" className="text-indigo-200" onClick={() => void downloadOrderImage(row.comparisonImageUrl!, selectedOrder.orderNumber+"-"+title)}>下载效果图</button>}
+                  {row.hasSourceFile && fileAccess === "original" && <a href={base+"/source"+query} className="text-indigo-200">下载 PSD</a>}
+                  {row.hasSourceFile && <div className="w-full"><DispatchPsdPreview endpoint={base+"/psd-preview"+query} compact /></div>}
+                </li>;
+              })}</ol>
+            </section>}
             {compareImages && earlierVersions.some(v => v.comparisonImageUrl) && <label className="mb-2 inline-flex items-center gap-2 text-xs text-white/65">
               左侧对照
               <select value={previousImage ? previousVersionIndex : -1} onChange={event => setComparisonSelection({ orderId: selectedOrder.id, version: Number(event.target.value) })} className="max-w-full rounded-lg border border-white/15 bg-[#191c27] px-2 py-1.5 text-white">

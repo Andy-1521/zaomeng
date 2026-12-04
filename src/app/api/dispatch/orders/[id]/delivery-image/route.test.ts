@@ -43,6 +43,11 @@ test("delivery history, reviewer original access, receipt and general downloads 
     return req;
   }
   const ctx = { params: Promise.resolve({ id: "order" }) };
+  t.mock.method(dispatchOrderManager,"deliverySources",async()=>[{version:0,sourceFileKey:"dispatch-source/artist/first.psd"}]);
+  const firstSource = await source(request("reviewer","?version=0"),ctx);
+  assert.equal(new URL(firstSource.headers.get("location")!).pathname,"/dispatch-source/artist/first.psd");
+  assert.equal((await source(request("buyer","?version=0"),ctx)).status,403);
+  assert.equal((await source(request("reviewer","?version=1"),ctx)).status,404);
   for (const route of [manual, approved]) {
     assert.equal((await route(request("", "?version=0"), ctx)).status, 401);
     assert.equal((await route(request("other", "?version=0"), ctx)).status, 404);

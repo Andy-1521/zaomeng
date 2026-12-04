@@ -18,6 +18,7 @@ test("order participants can inspect the delivered PSD and only the unconfirmed 
   const order = { userId: "buyer", designerUserId: "artist", status: "delivered", sourceFileKey: manualKey };
   t.mock.method(userManager, "getUserById", async (id: string) => ({ id, isActive: true, isAdmin: id === "staff", isReviewer: id === "reviewer", isDesigner: id === "artist" || id === "designer" }));
   t.mock.method(dispatchOrderManager, "getById", async (id: string) => id === "order" ? order : null);
+  t.mock.method(dispatchOrderManager, "deliverySources", async () => []);
   const pixel = { width: 600, height: 300, data: new Uint8ClampedArray(600 * 300 * 4).fill(255) };
   const reads: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string) => {
@@ -72,5 +73,12 @@ test("order participants can inspect the delivered PSD and only the unconfirmed 
     assert.equal((await preview("buyer", "?layer=-1")).status, 400);
     assert.equal((await preview("buyer", "?layer=999")).status, 404);
   }
-  assert.deepEqual(reads, [manualKey, approvedKey]);
+  t.mock.method(dispatchOrderManager, "deliverySources", async () => [
+    {version:0,sourceFileKey:manualKey},{version:1,sourceFileKey:approvedKey},{version:2,sourceFileKey:null},
+  ]);
+  assert.equal((await (await preview("buyer","?version=0")).json()).layers[0].name,"人工交付");
+  assert.equal((await (await preview("buyer","?version=1")).json()).layers[0].name,"审核通过");
+  for (const version of [2,3]) assert.equal((await preview("buyer","?version="+version)).status,404);
+  assert.equal((await preview("buyer","?version=bad")).status,400);
+  assert.deepEqual(reads, [manualKey, approvedKey, manualKey, approvedKey]);
 });

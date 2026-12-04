@@ -54,6 +54,6 @@ export function deliverySummary(order: DeliveryOrder, history: DeliveryVersion[]
   return {
     revisionCount: latest?.version ?? 0,
     revisionAwaitingReview: !!latest && latest.version > 0 && order.status === "delivered" && latest.buyerMessages === buyerMessages,
-    deliveryVersions: versions.map(({ comparisonImageUrl, deliveredAt }) => ({ comparisonImageUrl: comparisonImageUrl ?? null, deliveredAt: deliveryIsoTime(deliveredAt) })),
+    deliveryVersions: versions.map(({ version, comparisonImageUrl, deliveredAt, sourceFileKey }) => ({ version, hasSourceFile: Boolean(sourceFileKey), comparisonImageUrl: comparisonImageUrl ?? null, deliveredAt: deliveryIsoTime(deliveredAt) })),
   };
 }
