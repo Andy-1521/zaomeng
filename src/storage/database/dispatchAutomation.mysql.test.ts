@@ -1,3 +1,4 @@
+import { changeDispatchReviewer } from "./dispatchReviewer";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -29,6 +30,8 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
       VALUES ('custom','6','buyer','自绘模板','src','磁吸翻盖皮套',JSON_OBJECT('key','custom.psd'),24),
              ('unknown','7','buyer','自定义材质','src','自定义',NULL,24),
              ('wrong','8','buyer','无效模板','src','磁吸翻盖皮套',JSON_OBJECT('id','unknown'),24)`);
+    await pool.query("INSERT INTO users(id,username,password,is_reviewer) VALUES ('admin','审核员','x',1)");
+    await changeDispatchReviewer("order","admin",{action:"claim"});
     delete process.env.DISPATCH_AUTOMATION_DESIGNER_ID;
     await assert.rejects(jobs.claim());
     process.env.DISPATCH_AUTOMATION_DESIGNER_ID = "artist";
@@ -66,7 +69,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(await jobs.claim(), null);
     const interrupted = (await jobs.get(jobId))!;
     assert.equal(interrupted.status, "failed");
-    await jobs.decide(jobId, interrupted.version, "retry");
+    await jobs.decide(jobId, interrupted.version, "retry", undefined, undefined, "admin");
     assert.ok(await jobs.claim());
     await expire();
     const recovered = (await jobs.claim())!;
@@ -74,7 +77,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     await jobs.fail(jobId, recovered.lease, "测试错误");
     const failed = (await jobs.get(jobId))!;
     assert.equal(failed.status, "failed");
-    await jobs.decide(jobId, failed.version, "retry");
+    await jobs.decide(jobId, failed.version, "retry", undefined, undefined, "admin");
     const [failures] = await pool.query<mysql.RowDataPacket[]>("SELECT reason,action, review_version FROM dispatch_artwork_failures WHERE job_id=? ORDER BY review_version",[jobId]);
     assert.deepEqual(failures.map(f=>[f.reason,f.action,f.review_version]),[
       ["制作端连续三次失联，请检查连接后重试","retry",interrupted.version],["测试错误","retry",failed.version],
@@ -98,7 +101,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.deepEqual(archived.map(row => [row.draft.round,row.draft.fileVersion]), [[0,1],[1,1]]);
     assert.equal(archived[0].returnNote,"保留镂空");
     const effectKey = `dispatch-review/${jobId}/effect-${randomUUID()}.webp`;
-    const replace = await jobs.decide(jobId, review.version, "replace", "", { effectKey });
+    const replace = await jobs.decide(jobId, review.version, "replace", "", { effectKey }, "admin");
     await assert.rejects(jobs.decide(jobId, review.version, "approve"));
     await Promise.all([jobs.decide(jobId, replace.version, "approve", undefined, undefined, "admin"), jobs.decide(jobId, replace.version, "approve", undefined, undefined, "admin")]);
     const [audits] = await pool.query<mysql.RowDataPacket[]>("SELECT reviewer_id, approved_at FROM dispatch_automation_approvals WHERE order_id='order'");

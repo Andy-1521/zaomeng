@@ -1,5 +1,6 @@
 'use client';
 
+import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import Image, { type ImageLoaderProps } from 'next/image';
@@ -1379,7 +1380,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
               <h2 className="text-base font-medium tracking-[-0.02em] text-white/92">智能改图</h2>
               <p className="mt-0.5 text-[11px] text-white/34">先选择工具，再用画笔圈选修改范围或用标记定位目标区域。</p>
             </div>
-            <Button onClick={onClose} disabled={isSubmitting} className="flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-black/20 text-xl leading-none text-white/80 transition-colors hover:bg-black/30 hover:text-white disabled:cursor-not-allowed disabled:opacity-50" title="关闭">×</Button>
+            <CloseButton onClick={onClose} disabled={isSubmitting} aria-label="关闭" />
           </div>
 
           <div className="flex-1 overflow-hidden p-2">

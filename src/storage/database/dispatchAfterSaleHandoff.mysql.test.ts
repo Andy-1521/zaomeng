@@ -1,3 +1,4 @@
+import { changeDispatchReviewer } from "./dispatchReviewer";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -38,6 +39,7 @@ test("staff can route a new ticket or its existing queued manual job to automati
     const effect = "https://fixture.oss-cn-hangzhou.aliyuncs.com/"+effectKey;
     const seed = async (order:string) => {
       await pool.query("INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,designer_user_id,designer_name,status,comparison_image_url,source_file_key) VALUES (?,?, 'buyer','测试','/photo','菲林壳',24,'artist','手工画师','delivered',?,?)",[order,"DP"+order,effect,psdKey]);
+      await changeDispatchReviewer(order,"staff",{action:"claim"});
       await pool.query("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,ticket_no,ticket_state,attachments,created_at) VALUES (?,?,'buyer','buyer','请调整底色',1,'open','[]',UTC_TIMESTAMP())",[randomUUID(),order]);
     }
     await seed("queued"); await seed("new");

@@ -319,28 +319,18 @@ export class DispatchOrderManager {
   }
 
   async claim(id: string, actorId: string, designerName: string) {
-    const current = await this.getById(id);
-    if (!current) throw new Error("派单不存在");
-    const claimError = getDispatchClaimError(current, actorId);
-    if (claimError) throw new Error(claimError);
-    const db = await getDb();
-    const result = await db.update(dispatchOrders).set({
-      status: "in_progress",
-      designerName: designerName.trim().slice(0, 80),
-      designerUserId: actorId,
-      updatedAt: sql`UTC_TIMESTAMP()` as unknown as string,
-    }).where(and(
-      eq(dispatchOrders.id, id),
-      eq(dispatchOrders.status, "pending_assignment"),
-      sql`${dispatchOrders.userId} <> ${actorId}`,
-    ));
-    if (!result[0]?.affectedRows) {
-      const latest = await this.getById(id);
-      if (!latest) throw new Error("派单不存在");
-      const latestError = getDispatchClaimError(latest, actorId);
-      throw new Error(latestError || "该需求已被其他设计师接单");
-    }
-    return this.getById(id);
+    return (await getDb()).transaction(async tx => {
+      const [order] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id)).for("update");
+      if (!order) throw new Error("派单不存在");
+      const error = getDispatchClaimError(order, actorId);
+      if (error) throw new Error(error);
+      const assignment = { status: "in_progress" as const, designerUserId: actorId, designerName: designerName.trim().slice(0, 80) };
+      await tx.update(dispatchOrders).set({ ...assignment, updatedAt: sql`UTC_TIMESTAMP()` }).where(eq(dispatchOrders.id, id));
+      await tx.update(automationJobs).set({ status: "queued", mode: "manual", productionArtistId: null, leaseRound: 0,
+        version: sql`${automationJobs.version} + 1`, error: null, issue: null, updatedAt: sql`UTC_TIMESTAMP(3)` })
+        .where(and(eq(automationJobs.orderId, id), eq(automationJobs.status, "closed")));
+      return { ...order, ...assignment };
+    });
   }
 }
 

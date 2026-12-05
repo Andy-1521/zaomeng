@@ -1,5 +1,6 @@
 'use client';
 
+import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image, { type ImageLoaderProps, type ImageProps } from 'next/image';
@@ -495,15 +496,7 @@ export default function CropEditorPanel({ imageUrl, destination = 'gallery', ord
               <span>导出 {resolvedOutputSize.width || '--'} x {resolvedOutputSize.height || '--'} px</span>
             </div>
           </div>
-          <Button
-            onClick={closeWithConfirm}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.06] text-white/55 transition-colors hover:bg-white/[0.12] hover:text-white"
-            title="关闭"
-          >
-            <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </Button>
+          <CloseButton onClick={closeWithConfirm} aria-label="关闭" />
         </div>
 
         <div className="grid flex-1 grid-cols-1 overflow-y-auto md:min-h-0 md:grid-cols-[280px_minmax(0,1fr)] md:overflow-hidden">

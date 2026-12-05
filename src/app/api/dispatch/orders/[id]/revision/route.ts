@@ -5,6 +5,7 @@ import { getMarketPreviewImage } from "@/lib/marketPreviewImage";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, isConfiguredAliyunOSSUrl } from "@/lib/aliyunOSS";
 import { DISPATCH_REVISION_PSD_FOLDER, isRevisionPsd, normalizeDispatchRevisionSubmission } from "@/lib/dispatchRevision";
+import { DispatchAutomationError } from "@/lib/dispatchAutomationError";
 import { RevisionAccessError } from "@/lib/dispatchRevisionConversation";
 import { previewRevisionConversation } from "@/lib/localPreviewRevisionMessages";
 import { databaseRevisionConversation } from "@/storage/database/dispatchRevisionManager";
@@ -70,7 +71,7 @@ async function handleConversation(request: NextRequest, context: Context) {
       })));
     return NextResponse.json({ success: true, data }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
-    if (error instanceof RevisionAccessError) {
+    if (error instanceof RevisionAccessError || error instanceof DispatchAutomationError) {
       return NextResponse.json({ success: false, message: error.message }, { status: error.status });
     }
     console.error("[Dispatch] 处理售后对话失败", error);

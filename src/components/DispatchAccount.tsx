@@ -11,6 +11,6 @@ export default function DispatchAccount({ profile, compact = true }: { profile: 
     className={"inline-flex min-w-0 max-w-full items-center gap-2 align-middle " + (compact
       ? badge.account + " rounded-2xl border border-white/10 bg-white/[.06] py-1 pl-1.5 pr-2 text-xs" : "py-1 text-sm")}>
     <AccountAvatar account={profile} size={compact ? 24 : 30}/>
-    <AccountName name={profile.name} account={profile}/>
+    <AccountName name={profile.name}/>
   </span>;
 }

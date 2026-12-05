@@ -69,8 +69,8 @@ try {
     await expect(detail.getByRole('region',{name:'积分余额'}).locator('strong')).toContainText('120');
     const wallet = detail.getByRole('region',{name:'钻石余额'});
     await expect(wallet.locator('strong')).toContainText('18.01');
-    await expect(wallet.getByText('普通 12.34 钻')).toBeVisible();
-    await expect(wallet.getByText('VIP 5.67 钻')).toBeVisible();
+    await expect(wallet).toContainText('普通 12.34钻石');
+    await expect(wallet).toContainText('VIP 5.67钻石');
     assert.equal(walletReads,0);
     for(const total of ['18.07','18.77']) {
       await wallet.getByRole('button',{name:'调整钻石'}).click();

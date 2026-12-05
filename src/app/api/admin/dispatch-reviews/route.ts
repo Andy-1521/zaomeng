@@ -1,3 +1,5 @@
+import { reviewOwnership, mayReviewOrder } from "@/lib/dispatchReviewer";
+import { accountProfiles } from "@/lib/dispatchAccountBadges";
 import { NextRequest } from "next/server";
 import { eq, asc } from "drizzle-orm";
 import { getDb } from "@/storage/database/client";
@@ -62,11 +64,20 @@ export async function GET(request: NextRequest) {
       targeted ? (await getDb()).select().from(artworkFailures)
         .where(eq(artworkFailures.jobId,targeted.jobId)).orderBy(asc(artworkFailures.version)) : [],
       targeted ? (await getDb()).select({ version: afterSaleWork.jobVersion, ticketNo: afterSaleWork.ticketNo, deliveryVersion: afterSaleWork.deliveryVersion,
-        reviewerName: users.username, note: afterSaleWork.note, attachments: afterSaleWork.attachments, createdAt: afterSaleWork.createdAt })
+        reviewerId:afterSaleWork.actorId, reviewerName: users.username, note: afterSaleWork.note, attachments: afterSaleWork.attachments, createdAt: afterSaleWork.createdAt })
         .from(afterSaleWork).leftJoin(users, eq(users.id, afterSaleWork.actorId))
         .where(eq(afterSaleWork.jobId, targeted.jobId)).orderBy(asc(afterSaleWork.jobVersion)) : [],
-      targeted ? (await getDb()).select({version:automationApprovals.version,selected:automationApprovals.selectedVersion,by:users.username,at:automationApprovals.approvedAt})
+      targeted ? (await getDb()).select({version:automationApprovals.version,selected:automationApprovals.selectedVersion,reviewerId:automationApprovals.reviewerId,by:users.username,at:automationApprovals.approvedAt})
         .from(automationApprovals).leftJoin(users,eq(users.id,automationApprovals.reviewerId)).where(eq(automationApprovals.orderId,targeted.orderId)).orderBy(asc(automationApprovals.version)) : []]);
+    const participantIds = new Set<string>();
+    for (const row of rows) {
+      if (row.reviewerId) participantIds.add(row.reviewerId);
+      if (row.artistId) participantIds.add(row.artistId);
+    }
+    for (const entry of [...Array.from(history.values()).flat(), ...work, ...decisions]) {
+      if (entry.reviewerId) participantIds.add(entry.reviewerId);
+    }
+    const profiles = await accountProfiles([...participantIds]);
     const queue = targeted?.mode === "automation" && targeted.status === "queued" ? await dispatchAutomation.queueContact() : null;
     const items = await Promise.all(rows.map(async row => {
       const sources = [...new Set([row.sourceImageUrl, ...row.sourceImageUrls].filter(Boolean))];
@@ -92,11 +103,11 @@ export async function GET(request: NextRequest) {
       }));
       const sourceImageUrls = sourceImages.map(image => image.url);
       const reviewHistory = await Promise.all((history.get(row.jobId) || []).map(async message => ({
-        ...message, draftVersion: drafts.find(draft => draft.version === message.version)?.version ?? null,
+        ...message, reviewerAccount:profiles.get(message.reviewerId), draftVersion: drafts.find(draft => draft.version === message.version)?.version ?? null,
         round: drafts.find(draft => draft.version === message.version)?.round ?? null, attachments: await Promise.all(message.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
       const workHistory = await Promise.all(work.map(async entry => ({
-        version: entry.version, ticketNo:entry.ticketNo, deliveryVersion: entry.deliveryVersion, reviewerName: entry.reviewerName || "接待人员",
+        reviewerAccount:profiles.get(entry.reviewerId), version: entry.version, ticketNo:entry.ticketNo, deliveryVersion: entry.deliveryVersion, reviewerName: entry.reviewerName || "接待人员",
         note: entry.note, createdAt: deliveryIsoTime(entry.createdAt),
         attachments: await Promise.all(entry.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
@@ -112,7 +123,7 @@ export async function GET(request: NextRequest) {
       } : null;
       const approved=decisions.filter(d=>d.version<=row.version).at(-1);
       const currentDraftVersion = row.status === "approved" ? approved?.selected ?? approved?.version ?? row.version : row.status === "review" ? row.version : null;
-      return { decisions:decisions.filter(d=>d.version<=row.version).map(d=>({version:d.version,selected:d.selected??d.version,by:d.by,at:deliveryIsoTime(d.at)})), artist: {name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:row.psdKey ? currentDraftVersion : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
+      return { reviewOwnership:reviewOwnership(row,actor,row.reviewerId ? profiles.get(row.reviewerId) : undefined), decisions:decisions.filter(d=>d.version<=row.version).map(d=>({version:d.version,selected:d.selected??d.version,by:d.by,reviewerAccount:profiles.get(d.reviewerId),at:deliveryIsoTime(d.at)})), artist: {...(row.artistId ? profiles.get(row.artistId) : undefined), name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:row.psdKey ? currentDraftVersion : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
         sourcePreviewUrls: sourceImages.map(image => image.previewUrl), sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, issue: targeted ? await signIssue(row.jobId, row.issue) : null, revisionNote: row.revisionNote, updatedAt: row.updatedAt };
@@ -131,6 +142,7 @@ export async function POST(request: NextRequest) {
       const { jobId, version } = pin.parse({ jobId: data.get("jobId"), version: data.has("version") ? Number(data.get("version")) : null });
       const action = z.enum(["revise", "replace", "supplement"]).parse(data.get("action"));
       const existing = await dispatchAutomation.get(jobId);
+      if (existing && !mayReviewOrder(existing,actor)) throw new ReviewInputError("请先接手此订单的审核",403);
       if (!existing || existing.version !== version || !(action === "supplement" ? ["queued","processing"] : ["review","failed"]).includes(existing.status))
         throw new ReviewInputError("稿件已更新，请刷新后重试", 409);
       if (action === "revise" || action === "supplement") {
@@ -149,7 +161,7 @@ export async function POST(request: NextRequest) {
       const assets: { effectKey?: string; psdKey?: string } = {};
       if (effect) assets.effectKey = await uploadReviewFile(jobId, "effect", effect);
       if (psd) assets.psdKey = await uploadReviewFile(jobId, "psd", psd);
-      return reviewJson({ success: true, ...await dispatchAutomation.decide(jobId, version, "replace", undefined, assets) });
+      return reviewJson({ success: true, ...await dispatchAutomation.decide(jobId, version, "replace", undefined, assets, actor.id) });
     }
     if (!request.headers.get("content-type")?.includes("application/json")) throw new ReviewInputError("请求格式无效", 415);
     const { jobId, version, action, note, selectedVersion } = decision.parse(await request.json());

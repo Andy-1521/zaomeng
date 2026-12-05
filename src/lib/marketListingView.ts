@@ -8,6 +8,10 @@ export function marketListingView(item: Record<string, unknown>, viewerId: strin
   const layers = Array.isArray(item.psdLayers) ? item.psdLayers : [];
   return {
     id, title: item.title, description: item.description, category: item.category,
+    sellerAccount: typeof item.sellerName === 'string' ? {
+      name: item.sellerName, avatar: typeof item.sellerAvatar === 'string' ? item.sellerAvatar : null,
+      isAdmin: !!item.sellerAdmin, isDesigner: !!item.sellerDesigner, isReviewer: !!item.sellerReviewer, isVip: !!item.sellerVip,
+    } : undefined,
     sellerId: item.sellerId, sellerName: item.sellerName, status: item.status === 'archived' ? 'delisted' : item.status,
     tags: Array.isArray(item.tags) ? item.tags.filter((tag) => typeof tag === 'string') : [],
     priceCents: item.priceCents, pricePoints: item.pricePoints,

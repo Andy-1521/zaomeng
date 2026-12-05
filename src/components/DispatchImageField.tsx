@@ -1,9 +1,9 @@
 import Button from "@/components/ui/Button";
 import { isRevisionPsd, REVISION_FILE_ACCEPT } from "@/lib/dispatchRevision";
-import Image from "next/image";
+import DispatchThumbnail from "./DispatchThumbnail";
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 
-type Attachment = { url: string; name: string };
+type Attachment = { url: string; name: string; previewUrl?: string | null };
 
 export function PsdAttachment({ file }: { file: Attachment }) {
   return <a href={file.url} download={file.name} aria-label={`下载 PSD ${file.name}`} title={file.name}
@@ -79,7 +79,7 @@ export function DispatchThumbnails({ files, onPreview, onRemove, onMove, cover =
           blockClick.current = false;
         }}
         className={`relative block h-full w-full select-none overflow-hidden rounded-lg border border-white/15 bg-black/25 focus-visible:ring-2 focus-visible:ring-violet-300 ${sortable ? "touch-none cursor-grab active:cursor-grabbing" : "cursor-zoom-in"} ${target === index ? "ring-2 ring-cyan-300" : ""}`}>
-        <Image src={file.url} alt={file.name} fill sizes="64px" unoptimized draggable={false} className="pointer-events-none object-contain" />
+        <DispatchThumbnail preview={file.previewUrl} original={file.url} alt={file.name} loading="lazy" className="pointer-events-none absolute inset-0 h-full w-full object-contain" />
         {cover && index === 0 && <span className="absolute bottom-0 inset-x-0 bg-black/65 text-[10px] text-white">封面</span>}
       </Button>}
       {onRemove && <Button type="button" aria-label={`移除${file.name}`} onClick={() => onRemove(index)} disabled={disabled}

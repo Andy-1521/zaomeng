@@ -29,6 +29,9 @@ export function previewRevisionConversation(orderId: string, actor: DispatchActo
     const order = orders?.find(order => order.id === orderId);
     if (!order) throw new RevisionAccessError(404, "派单不存在");
     const role = getRevisionRole(order, actor);
+    // Offline preview orders have no database-backed reviewer assignment.
+    const readOnly = role === "admin" && !actor.isAdmin;
+    if (submission && readOnly) throw new RevisionAccessError(403,"请先接手审核");
     const [messages, tickets, versions] = await Promise.all([listPreviewRevisionMessages(), listLegacyDispatchPreviewTickets(), previewPublishedVersions(orderId)]);
     const stored = messages.filter(message => message.orderId === orderId);
     const legacy = tickets.filter(ticket => ticket.userId === order.userId && ticket.relatedOrderNumber === order.orderNumber && ticket.pageUrl === "/dispatch");
@@ -51,6 +54,6 @@ export function previewRevisionConversation(orderId: string, actor: DispatchActo
       await writeFile(temp, JSON.stringify({ messages: [...messages, added] }), "utf8");
       await rename(temp, path);
     }
-    return { ...data, protectDelivery: role === "buyer" && order.status !== "completed", timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
+    return { ...data, ...(readOnly && {canSend:false,canHandle:false}), protectDelivery: role === "buyer" && order.status !== "completed", timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
   });
 }

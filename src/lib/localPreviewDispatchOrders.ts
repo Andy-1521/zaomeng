@@ -22,6 +22,7 @@ export type PreviewDispatchOrder = NormalizedDispatchOrderInput & {
   sourceFileKey: string | null;
   deliveredAt: string | null;
   confirmedAt: string | null;
+  artistReleases?: {requestId:string; artistId:string; artistName:string; reason:string; createdAt:string}[];
   createdAt: string;
   updatedAt: string | null;
 };
@@ -185,6 +186,20 @@ export function cancelPreviewDispatchOrder(id:string, userId:string) {
         kind:"dispatch-refund", ordinary_delta:ordinary, vip_delta:vip, list_cents:charge.list_cents});
     }
     return pending ? ordinary + vip : 0;
+  });
+}
+
+export function releasePreviewArtistOrder(id:string, actor:{id:string; username:string}, reason:string, requestId:string) {
+  return mutate(state => {
+    const order = state.orders.find(item => item.id === id);
+    if (!order) return 404;
+    if (order.artistReleases?.some(entry => entry.requestId === requestId && entry.artistId === actor.id)) return 200;
+    if (order.status !== "in_progress") return 409;
+    if (!isDispatchTransitionAllowed(order,{status:"in_progress",designer:actor})) return 403;
+    const now = new Date().toISOString();
+    (order.artistReleases ??= []).push({requestId, artistId:actor.id, artistName:actor.username, reason, createdAt:now});
+    Object.assign(order, {status:"pending_assignment",designerName:null,designerUserId:null,updatedAt:now});
+    return 200;
   });
 }
 

@@ -1,4 +1,6 @@
+import { getAliyunOSSThumbnailUrlFromUrl } from "@/lib/aliyunOSS";
 import { deliveryPreviewFields } from "@/lib/dispatchDeliveryPreview";
+import { reviewOwnership } from "@/lib/dispatchReviewer";
 import { accountBadges } from "@/lib/dispatchAccountBadges";
 import { NextRequest, NextResponse } from "next/server";
 import { readDevPreviewUsers } from "@/lib/devPreviewUser";
@@ -71,7 +73,7 @@ async function marketSubmissions(ids: string[]) {
 export async function GET(request: NextRequest) {
   try {
     const actor = await getDispatchActor(request);
-    if (!actor?.isAdmin) return NextResponse.json({ message: "无权限访问" }, { status: 403 });
+    if (!(actor?.isAdmin || actor?.isReviewer)) return NextResponse.json({ message: "无权限访问" }, { status: 403 });
     const params = request.nextUrl.searchParams;
     if (params.get("view") === "artists") {
       const [artists] = await (await getMysqlPool()).query<RowDataPacket[]>(
@@ -79,6 +81,12 @@ export async function GET(request: NextRequest) {
          FROM users WHERE is_active=1 AND (is_designer=1 OR (id=? AND is_admin=1))
          ORDER BY isSelf DESC,username,id`, [actor.id,actor.id]);
       return reviewJson({ artists: artists.map(artist=>({...artist, isDesigner:!!artist.isDesigner, isReviewer:!!artist.isReviewer, isAdmin:!!artist.isAdmin, isVip:Boolean(artist.isVip), isSelf:Boolean(artist.isSelf)})) });
+    }
+    if (!actor.isAdmin) return reviewJson({message:"无权限访问"},403);
+    if (params.get("view") === "reviewers") {
+      const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(
+        "SELECT id,username AS name,avatar,(vip_cents>0) AS isVip FROM users WHERE is_active=1 AND is_reviewer=1 ORDER BY username,id");
+      return reviewJson({reviewers:rows.map(row=>({...row,isReviewer:true,isVip:!!row.isVip}))});
     }
     const status = params.get("status") || "all";
     const page = Number(params.get("page") || 1);
@@ -103,11 +111,13 @@ export async function GET(request: NextRequest) {
         assignmentStates(orders.map(order => order.id)),
         marketSubmissions(orders.map(order => order.id)),
       ]);
-      const data = orders.map(({ sourceFileKey, ...order }) => ({
-        ...order, ...assignments.get(order.id), marketSubmissions: submissions.get(order.id) ?? [],
+      const expiry = 1800 - Math.floor(Date.now() / 1000) % 900;
+      const data = await Promise.all(orders.map(async ({ sourceFileKey, ...order }) => ({
+        sourcePreviewUrls: await Promise.all([...new Set([order.sourceImageUrl, ...(order.sourceImageUrls ?? [])])].map(url => getAliyunOSSThumbnailUrlFromUrl(url, 960, expiry))),
+        ...order, ...assignments.get(order.id), reviewOwnership:reviewOwnership(order,actor,accounts.get(order.reviewerId || "")), marketSubmissions: submissions.get(order.id) ?? [],
         hasSourceFile: !!sourceFileKey, designerAccount: order.designerUserId ? accounts.get(order.designerUserId) : undefined, buyerAccount: accounts.get(order.userId), buyerName: accounts.get(order.userId)?.name || order.userId,
         payment: payments.get(order.id) ?? null, hasAfterSale: afterSale.has(order.id), ...deliveryPreviewFields(order, summaries.get(order.id)), deliveryAccess: dispatchDeliveryAccess(order, actor),
-      }));
+      })));
       return NextResponse.json({ success: true, counts: getDispatchCounts(countRows), hasMore: rows.length > pageSize, data });
     } catch (error) {
       if (!isDatabaseUnavailable(error) || !isLocalDispatchPreviewRequest(request.nextUrl)) throw error;
@@ -154,7 +164,7 @@ const assignment = z.object({
 export async function PATCH(request: NextRequest) {
   try {
     const actor = await getDispatchActor(request);
-    if (!actor?.isAdmin || request.headers.get("sec-fetch-site")==="cross-site") return reviewJson({message:"无权限操作"},403);
+    if (!(actor?.isAdmin || actor?.isReviewer) || request.headers.get("sec-fetch-site")==="cross-site") return reviewJson({message:"无权限操作"},403);
     await assignDispatchArtist(actor.id,assignment.parse(await request.json()));
     return reviewJson({success:true});
   } catch(error) {return reviewError(error);}

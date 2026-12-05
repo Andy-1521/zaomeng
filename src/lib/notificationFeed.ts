@@ -1,3 +1,4 @@
+import type { AccountProfile } from "./accountIdentity";
 import { dispatchDraftLabel } from "./dispatchDraftLabel";
 import { dispatchReviewsHref } from "./dispatchView";
 
@@ -6,6 +7,7 @@ export type NotificationItem = {
   kind: 'wallet' | 'market' | 'support' | 'dispatch' | 'admin-market' | 'admin-support' | 'admin-artwork';
   title: string;
   description: string;
+  artist?: AccountProfile;
   href: string;
   status?: string;
   tone: 'info' | 'success' | 'warning' | 'danger';

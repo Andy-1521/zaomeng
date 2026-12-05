@@ -1,5 +1,6 @@
 "use client";
 
+import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState } from "react";
 import DispatchDraftFiles from "./DispatchDraftFiles";
@@ -90,7 +91,7 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
     onCancel={e => { e.preventDefault(); e.stopPropagation(); if (!inFlight.current) onClose(); }}
     onDragEnter={e => e.stopPropagation()} onDragOver={e => e.stopPropagation()} onDrop={e => e.stopPropagation()}>
     <header className="mb-3 flex items-center justify-between gap-2"><h3 className="font-medium">内部修稿工单{ticketNo && ` · #${ticketNo}`}</h3>
-      <Button type="button" aria-label="关闭内部修稿" disabled={sending} onClick={onClose} className="rounded-lg px-2 py-1 text-sm text-white/65">关闭</Button></header>
+      <CloseButton type="button" aria-label="关闭内部修稿" disabled={sending} onClick={onClose} /></header>
     {success ? <p role="status" className="text-sm text-emerald-200">{success} {reviewJob && <Button type="button" className="underline" onClick={()=>onReview(reviewJob)}>打开审稿</Button>}</p> : <>
       {conflict ? <Button type="button" className="text-sm underline" onClick={onClose}>返回工单查看最新状态</Button> : status ? available.length > 0 ? <>
         <div className="mb-3 flex flex-wrap gap-2 text-xs" role="group" aria-label="修稿方式">

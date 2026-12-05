@@ -27,10 +27,12 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
     const original = access === "original";
     if (download && !original) return reviewJson({ message: "确认收货后即可下载效果图" }, 403);
     const key = getDispatchComparisonKey(image) || getAliyunOSSKeyFromUrl(image);
-    if (key) return await respondWithDispatchEffect(key, original, download, version);
+    if (key) return await respondWithDispatchEffect(key, original, download, version, request.nextUrl.searchParams.get("preview") === "1");
 
     // Legacy files on the previous project bucket and local preview fixtures.
     if (!original) return dispatchPreviewResponse(await getMarketPreviewImage(image, "image", String(version), !!actor.preview));
+    if (!download && request.nextUrl.searchParams.get("preview") === "1")
+      return dispatchPreviewResponse(await getMarketPreviewImage(image, "image", String(version), !!actor.preview, undefined, false));
     const bytes = await readMarketPreviewSource(image, null, !!actor.preview);
     const format = (await sharp(bytes).metadata()).format;
     if (!["jpeg", "webp", "png", "gif"].includes(format)) return reviewJson({ message: "交付文件格式无效" }, 422);

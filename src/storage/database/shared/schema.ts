@@ -264,6 +264,8 @@ export const dispatchOrders = mysqlTable(
     status: varchar("status", { length: 30 }).default("pending_assignment").notNull(),
     designerName: varchar("designer_name", { length: 80 }),
     designerUserId: varchar("designer_user_id", { length: 36 }),
+    reviewerId: varchar("reviewer_id", { length: 36 }),
+    reviewerClaimedAt: datetime("reviewer_claimed_at", {mode:"string", fsp:3}),
     comparisonImageUrl: text("comparison_image_url"),
     sourceFileKey: varchar("source_file_key", { length: 500 }),
     deliveredAt: timestamp("delivered_at", { mode: "string" }),

@@ -3,8 +3,8 @@
 import Button from "@/components/ui/Button";
 import WorkspaceSelect from "./WorkspaceSelect";
 import { useState } from 'react';
-import { formatDiamonds, type DiamondAdjustment, type DiamondBalance } from '@/lib/diamondWallet';
-import DiamondIcon from './DiamondIcon';
+import type { DiamondAdjustment, DiamondBalance } from '@/lib/diamondWallet';
+import DiamondAmount from './DiamondAmount';
 
 type Props = { userId: string; balance: DiamondBalance; canEdit: boolean; onBalance: (balance: DiamondBalance) => void };
 export default function AdminDiamondEditor({ userId, balance, canEdit, onBalance }: Props) {
@@ -54,11 +54,11 @@ export default function AdminDiamondEditor({ userId, balance, canEdit, onBalance
     finally { setSaving(false); }
   }
   return <section aria-label="钻石余额" className="rounded-xl border border-cyan-200/15 bg-cyan-300/[.045] p-3 text-sm">
-    <div className="flex items-center justify-between"><strong className="flex items-center gap-1.5">钻石余额 <span>{formatDiamonds(balance.ordinaryCents + balance.vipCents)}</span><DiamondIcon className="h-4 w-4" /></strong>
+    <div className="flex items-center justify-between"><strong className="flex items-center gap-1.5">钻石余额 <DiamondAmount cents={balance.ordinaryCents + balance.vipCents}/></strong>
       {canEdit && !editing && !needsRefresh && <Button type="button" disabled={saving} className="rounded-lg px-2 py-1 text-xs text-cyan-200 hover:bg-white/10" onClick={() => {
         setExpected(balance[pocket]); setAmount(String(balance[pocket] / 100)); setEditing(true); setMessage(''); setRequestId(crypto.randomUUID());
       }}>调整钻石</Button>}</div>
-    <div className="mt-2 flex flex-wrap gap-x-4 text-xs text-white/70"><span>普通 {formatDiamonds(balance.ordinaryCents)} 钻</span><span>VIP {formatDiamonds(balance.vipCents)} 钻</span></div>
+    <div className="mt-2 flex flex-wrap gap-x-4 text-xs text-white/70"><span>普通 <DiamondAmount cents={balance.ordinaryCents}/></span><span>VIP <DiamondAmount cents={balance.vipCents}/></span></div>
     {canEdit && editing && <form className="mt-3 grid gap-2" onSubmit={e => { e.preventDefault(); void save(); }}>
       <div className="grid gap-1 text-xs text-white/70">余额类型
         <WorkspaceSelect label="余额类型" disabled={saving} value={pocket}

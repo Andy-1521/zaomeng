@@ -52,7 +52,7 @@ test("delivery history, reviewer original access, receipt and general downloads 
     assert.equal((await route(request("", "?version=0"), ctx)).status, 401);
     assert.equal((await route(request("other", "?version=0"), ctx)).status, 404);
     assert.equal((await route(request("buyer", "?version=0&download=1"), ctx)).status, 403);
-    const res = await route(request("buyer", "?version=0"), ctx);
+    const res = await route(request("buyer", "?version=0&preview=1"), ctx);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("location"), null);
     assert.equal(res.headers.get("cache-control"), "private, no-store");
@@ -62,6 +62,9 @@ test("delivery history, reviewer original access, receipt and general downloads 
     const stats = await sharp(bytes).stats();
     assert.ok(stats.channels[0].max - stats.channels[0].min > 50);
     for (const id of ["staff", "reviewer", "artist"]) {
+      const preview = await route(request(id, "?version=0&preview=1"), ctx);
+      assert.equal(preview.status, 307);
+      assert.match(new URL(preview.headers.get("location")!).searchParams.get("x-oss-process") ?? "", /w_960,h_960/);
       assert.equal((await route(request(id, "?version=0&download=1"), ctx)).status, 307);
     }
     assert.equal((await route(request("other-artist", "?version=0&download=1"), ctx)).status, 404);

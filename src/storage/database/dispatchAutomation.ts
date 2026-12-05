@@ -1,3 +1,5 @@
+import { DispatchAutomationError } from "@/lib/dispatchAutomationError";
+import { requireReviewOwner } from "./dispatchReviewer";
 import type { WorkerStage } from "@/lib/dispatchWorkerStage";
 import { randomInt, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
@@ -14,9 +16,7 @@ import { buyerMessages } from "./dispatchOrderManager";
 type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
 type Job = typeof jobs.$inferSelect;
 export type DraftAssets = { effectKey: string; psdKey: string; comparisonKey?: string | null; checks?: Record<string, unknown> | null };
-export class DispatchAutomationError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
-}
+export { DispatchAutomationError } from "@/lib/dispatchAutomationError";
 
 const now = sql`UTC_TIMESTAMP(3)`;
 const leaseExpiry = sql`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE)`;
@@ -160,11 +160,19 @@ class DispatchAutomation {
         const artist = candidates[randomInt(candidates.length)];
         const designerId = artist.id;
         const designerName = getDispatchDesignerName(artist.name);
-        const id = randomUUID();
+        const [previous] = await tx.select().from(jobs).where(eq(jobs.orderId, order.id)).for("update");
+        if (previous && previous.status !== "closed") throw conflict();
+        const id = previous?.id ?? randomUUID();
         await tx.update(orders).set({ status: "in_progress", designerUserId: designerId, designerName, updatedAt: now })
           .where(eq(orders.id, order.id));
-        await tx.insert(jobs).values({ id, orderId: order.id, status: "processing", version: 1,
-          round: 0, attempt: 1, leaseRound: 1, lease, leaseExpiresAt: leaseExpiry, revisionNote: "", updatedAt: now });
+        if (previous) {
+          await tx.update(jobs).set({status:"processing", mode:"automation", productionArtistId:null, attempt:previous.attempt + 1,
+            leaseRound:1, lease, leaseExpiresAt:leaseExpiry, version:previous.version + 1, error:null, issue:null, updatedAt:now})
+            .where(eq(jobs.id,id));
+        } else {
+          await tx.insert(jobs).values({ id, orderId: order.id, status: "processing", version: 1,
+            round: 0, attempt: 1, leaseRound: 1, lease, leaseExpiresAt: leaseExpiry, revisionNote: "", updatedAt: now });
+        }
         [job] = await tx.select().from(jobs).where(eq(jobs.id, id));
         Object.assign(order, { status: "in_progress", designerUserId: designerId, designerName });
       }
@@ -241,8 +249,8 @@ class DispatchAutomation {
       .where(jobId ? eq(jobs.id, jobId) : undefined)
       .orderBy(asc(sql`${jobs.status} = 'approved'`), desc(jobs.updatedAt), desc(jobs.id)).limit(jobId ? 1 : 500);
     return rows.map(({ job, order, artistName, artistAvatar, createdEpoch }) => ({
-      artistName: artistName || order.designerName || "画师", artistAvatar,
-      jobId: job.id, orderId: order.id, orderStatus: order.status, orderNumber: order.orderNumber, title: order.title, material: order.material,
+      artistId:job.productionArtistId || order.designerUserId, artistName: artistName || order.designerName || "画师", artistAvatar,
+      reviewerId:order.reviewerId, reviewerClaimedAt:order.reviewerClaimedAt, jobId: job.id, orderId: order.id, orderStatus: order.status, orderNumber: order.orderNumber, title: order.title, material: order.material,
       customMaterial: order.customMaterial, materialTemplate: order.materialTemplate, sourceImageUrl: order.sourceImageUrl,
       sourceImageUrls: order.sourceImageUrls ?? [order.sourceImageUrl], note: order.note, hollow: order.hollow,
       hollowDetails: order.hollowDetails, hollowAttachments: order.hollowAttachments, noteAttachments: order.noteAttachments,
@@ -258,7 +266,7 @@ class DispatchAutomation {
   async list() { return this.rows(); }
 
   async reviewHistory(jobIds: string[]) {
-    const byJob = new Map<string, { kind:string; artistCheck?: string; version: number; note: string; attachments: ReviewScreenshot[]; reviewerName: string; createdAt: string }[]>();
+    const byJob = new Map<string, { kind:string; artistCheck?: string; version: number; note: string; attachments: ReviewScreenshot[]; reviewerName: string; reviewerId:string; createdAt: string }[]>();
     if (!jobIds.length) return byJob;
     const db = await getDb();
     const history = await db.select({ message: messages, username: users.username }).from(messages)
@@ -266,7 +274,7 @@ class DispatchAutomation {
     for (const { message, username } of history) {
       const entries = byJob.get(message.jobId) ?? [];
       entries.push({ kind:message.kind, artistCheck: message.artistCheck ? artistCheckInstructions[message.artistCheck] : undefined, version: message.version, note: message.note, attachments: message.attachments,
-        reviewerName: username || "审稿人", createdAt: deliveryIsoTime(message.createdAt)! });
+        reviewerId:message.reviewerId, reviewerName: username || "审稿人", createdAt: deliveryIsoTime(message.createdAt)! });
       byJob.set(message.jobId, entries);
     }
     return byJob;
@@ -307,6 +315,7 @@ class DispatchAutomation {
       const [order] = await tx.select().from(orders).where(eq(orders.id, ref.orderId)).for("update");
       const [job] = await tx.select().from(jobs).where(eq(jobs.id, jobId)).for("update");
       if (!order || !job) throw new DispatchAutomationError(404, "审核任务不存在");
+      await requireReviewOwner(tx,order,reviewerId);
       if (action === "approve") {
         const [prior] = await tx.select().from(approvals).where(and(eq(approvals.orderId, order.id), eq(approvals.version, version)));
         if (prior && (prior.selectedVersion ?? prior.version) !== selectedVersion) throw conflict();

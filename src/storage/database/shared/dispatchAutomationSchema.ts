@@ -103,3 +103,12 @@ export const afterSaleWork = mysqlTable("dispatch_after_sale_work", {
   buyerMessages:int("buyer_messages").notNull(), note:text("note").notNull(), attachments:json("attachments").$type<ReviewScreenshot[]>().notNull(),
   fingerprint:varchar("fingerprint",{length:64}).notNull(), createdAt:datetime("created_at",{mode:"string",fsp:3}).notNull(),
 }, t=>[uniqueIndex("dispatch_after_sale_round").on(t.orderId,t.deliveryVersion,t.jobVersion), uniqueIndex("dispatch_after_sale_request").on(t.orderId,t.clientId)]);
+
+export const artistReleases = mysqlTable("dispatch_artist_releases", {
+  id: varchar("id", { length: 36 }).primaryKey(),
+  orderId: varchar("order_id", { length: 36 }).notNull(),
+  artistId: varchar("artist_id", { length: 96 }).notNull(),
+  artistName: varchar("artist_name", { length: 100 }).notNull(),
+  reason: varchar("reason", { length: 300 }).notNull(),
+  createdAt: datetime("created_at", { mode: "string", fsp: 3 }),
+}, table => [index("dispatch_release_order").on(table.orderId, table.createdAt)]);

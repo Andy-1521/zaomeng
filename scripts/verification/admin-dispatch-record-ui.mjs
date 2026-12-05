@@ -47,7 +47,7 @@ try {
       if (path === '/api/admin/dispatch-reviews') return route.fulfill({json:{items:[review]}});
       if (path === base+'/revision') return route.fulfill({json:{success:true,data:{messages:[message,reply],timeline,canHandle:true,canSend:true}}});
       if (path === base+'/delivery-image' || (path === base+'/psd-preview' && url.searchParams.has('layer'))) {
-        if (path === base+'/delivery-image' && failEffect && !url.searchParams.has('retry')) return route.fulfill({status:404});
+        if (path === base+'/delivery-image' && failEffect && url.searchParams.has('preview') && !url.searchParams.has('retry')) return route.fulfill({status:404});
         return route.fulfill({path:'public/assets/phone-case-demo.jpg'});
       }
       if (path === base+'/psd-preview') return route.fulfill({json:{width:1080,height:1920,layers:[]}});
@@ -75,10 +75,12 @@ try {
       await page.screenshot({path:output+'/'+width+'-'+label+'.png'});
     }
     await expect(record.getByRole('heading',{name:'支付明细'})).toBeVisible();
-    await expect(record.getByText('4.41 钻',{exact:true})).toBeVisible();
+    await expect(record.getByText('实付金额',{exact:true}).locator('..')).toContainText('4.41钻石');
+    await expect(record.getByText('查看分账户扣款')).toHaveCount(0);
     await expect(record.getByText('图市已上架')).toBeVisible();
     await expect(record.getByText('投稿画师 山雀 · 第 1 次返稿')).toBeVisible();
     await expect(record.getByText('交付期限')).toBeVisible();
+    await record.getByRole('heading',{name:'支付明细'}).scrollIntoViewIfNeeded();
     await capture('订单与支付');
     await record.getByRole('button',{name:'交付文件',exact:true}).click();
     const files = record.getByRole('region',{name:'交付版本记录'}).getByRole('listitem');
@@ -95,6 +97,7 @@ try {
     await capture('交付版本');
     await files.first().getByRole('button',{name:'PSD 图层'}).click();
     await expect(record.getByText('整图预览',{exact:true}).last()).toBeVisible();
+    await capture('PSD图层');
     await firstThumb.click();
     const zoom = page.getByRole('dialog',{name:'第 1 次返稿效果图预览'});
     await zoom.getByRole('button',{name:'放大',exact:true}).click();
@@ -144,14 +147,23 @@ try {
     await retry.click();
     await expect(firstThumb).toBeEnabled();
     await firstThumb.click();
+    await expect(zoom.locator('img')).toHaveAttribute('src',base+'/delivery-image?version=1');
     await expect.poll(() => zoom.locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
     await page.keyboard.press('Escape');
     await expect(files.first().getByRole('button',{name:'PSD 图层'})).toBeVisible();
-    currentOrder = {...order,deliveryVersions:[]};
+    currentOrder = {...order,payment:{...order.payment,ordinaryCents:141,vipCents:300},deliveryVersions:[]};
     await page.reload();
     await list.getByRole('button',{name:'查看订单档案'}).click();
     await record.getByRole('button',{name:'交付文件',exact:true}).click();
     await expect(record.getByText('暂无交付版本')).toBeVisible();
+    await record.getByRole('button',{name:'订单详情',exact:true}).click();
+    const split = record.locator('details').filter({hasText:'查看分账户扣款'});
+    await expect(split).not.toHaveAttribute('open','');
+    await split.locator('summary').click();
+    await expect(split).toContainText('普通余额 1.41钻石');
+    await expect(split).toContainText('VIP 余额 3钻石');
+    await split.scrollIntoViewIfNeeded();
+    await capture('分账户扣款');
     assert.deepEqual(errors,[]);
     await context.close();
     console.log('PASS '+width+'px order archive and return to filtered queue');

@@ -4,9 +4,10 @@ import Button from "@/components/ui/Button";
 import { useEffect, useState } from "react";
 import type { DispatchCounts } from "@/lib/dispatchOrderGroup";
 import { hallStatuses } from "@/lib/dispatchPermissions";
+import DispatchReviewerControl from "./DispatchReviewerControl";
 import DispatchAccount from "./DispatchAccount";
 import DispatchArtistPicker from "./DispatchArtistPicker";
-import { formatDiamonds } from "@/lib/diamondWallet";
+import DiamondAmount from "@/components/DiamondAmount";
 import WorkspaceSelect from "./WorkspaceSelect";
 import OrderNumber from "./OrderNumber";
 import AdminDispatchRecord, { type AdminOrder, copyOrderNumber, OrderStatus, orderTime, statusLabels } from "./AdminDispatchRecord";
@@ -23,6 +24,11 @@ export default function AdminDispatchQueue() {
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    const changed = () => setAttempt(n=>n+1);
+    window.addEventListener("dispatchOrdersChanged",changed);
+    return () => window.removeEventListener("dispatchOrdersChanged",changed);
+  },[]);
+  useEffect(() => {
     const controller = new AbortController();
     setState("loading");
     async function load() {
@@ -33,6 +39,7 @@ export default function AdminDispatchQueue() {
         const json = await res.json();
         if (controller.signal.aborted) return;
         setRows(json.data);
+        setSelected(old=>old ? json.data.find((row:AdminOrder)=>row.id===old.id) ?? old : null);
         setMore(json.hasMore);
         setCounts(json.counts);
         setState("ready");
@@ -57,11 +64,11 @@ export default function AdminDispatchQueue() {
           <h3 className="min-w-0 break-words font-semibold"><Button type="button" className="text-left hover:text-violet-200" onClick={() => setSelected(order)}>{order.title}</Button></h3>
           <OrderStatus order={order}/>
         </div>
-        <p className="my-1 flex flex-wrap gap-x-4 text-xs leading-6 text-white/65"><span>买家 <DispatchAccount profile={order.buyerAccount ?? {name:order.buyerName}}/></span><span>画师 {order.canAssign ? <DispatchArtistPicker order={order} onSaved={()=>setAttempt(n=>n+1)}/> : (order.assignmentArtist || order.designerName) ? <DispatchAccount profile={order.assignmentArtist ?? order.designerAccount ?? {name:order.designerName || "画师"}}/> : "未接单"}</span><span>{order.deliveryHours} 小时</span><time>下单 {orderTime(order.createdAt)}</time></p>
+        <p className="my-1 flex flex-wrap gap-x-4 text-xs leading-6 text-white/65"><span>买家 <DispatchAccount profile={order.buyerAccount ?? {name:order.buyerName}}/></span><span>画师 {order.canAssign ? <DispatchArtistPicker order={order}/> : (order.assignmentArtist || order.designerName) ? <DispatchAccount profile={order.assignmentArtist ?? order.designerAccount ?? {name:order.designerName || "画师"}}/> : "未接单"}</span>{order.reviewOwnership && <span>审核员 <DispatchReviewerControl orderId={order.id} title={order.title} state={order.reviewOwnership}/></span>}<span>{order.deliveryHours} 小时</span><time>下单 {orderTime(order.createdAt)}</time></p>
         <p className="mb-2 flex flex-wrap gap-x-3 text-xs text-white/70">
-          {order.payment ? <><span>实付 {formatDiamonds(order.payment.paidCents)} 钻</span>
-            {order.payment.refundCents > 0 && <span>已退 {formatDiamonds(order.payment.refundCents)} 钻</span>}
-            {order.payment.savedCents > 0 && <span className="text-amber-200">VIP 已省 {formatDiamonds(order.payment.savedCents)} 钻</span>}</> : <span>暂无扣款记录</span>}
+          {order.payment ? <><span>实付 <DiamondAmount cents={order.payment.paidCents}/></span>
+            {order.payment.refundCents > 0 && <span>已退 <DiamondAmount cents={order.payment.refundCents}/></span>}
+            {order.payment.savedCents > 0 && <span className="text-amber-200">VIP 已省 <DiamondAmount cents={order.payment.savedCents}/></span>}</> : <span>暂无扣款记录</span>}
           {order.revisionCount > 0 && <span>已交付 {order.revisionCount} 次修改稿</span>}
         </p>
         <OrderNumber orderNumber={order.orderNumber} onCopy={copyOrderNumber}/>

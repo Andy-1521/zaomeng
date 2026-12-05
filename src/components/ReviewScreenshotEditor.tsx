@@ -1,5 +1,6 @@
 'use client';
 
+import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 
@@ -62,7 +63,7 @@ export default function ReviewScreenshotEditor({ url, onSave, onClose }: {
   }
   return <dialog ref={dialog} aria-label="标注截图" onCancel={e => { e.preventDefault(); e.stopPropagation(); onClose(); }}
     className="fixed inset-0 m-auto max-h-[92dvh] max-w-[94vw] rounded-xl border border-white/15 bg-[#141320] p-4 text-white backdrop:bg-black/75">
-    <header className="mb-3 flex items-center justify-between gap-6"><strong>标注截图</strong><Button type="button" onClick={onClose} aria-label="关闭截图标注">关闭</Button></header>
+    <header className="mb-3 flex items-center justify-between gap-6"><strong>标注截图</strong><CloseButton type="button" onClick={onClose} aria-label="关闭截图标注" /></header>
     <canvas ref={canvas} className="mx-auto block h-auto max-h-[65dvh] w-auto max-w-full touch-none cursor-crosshair"
       onPointerDown={e => {
         if (!background.current || active.current !== null || e.button !== 0 || saving) return;

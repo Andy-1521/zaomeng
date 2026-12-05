@@ -1,5 +1,6 @@
 'use client';
 
+import type { AccountProfile } from "@/lib/accountIdentity";
 import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { artistCheckIds, artistCheckInstructions } from "@/lib/dispatchArtistChecks";
@@ -9,7 +10,7 @@ import ReviewScreenshotEditor from './ReviewScreenshotEditor';
 import { MAX_DISPATCH_REVISION_ATTACHMENTS as maxFiles, isPsdName, revisionFileError } from '@/lib/dispatchRevision';
 
 export type ArtworkRevisionEntry = {
-  version: number; kind?:string; artistCheck?: string; ticketNo?: number | null; deliveryVersion?: number; draftVersion?: number | null; round?: number | null; reviewerName: string; note: string; attachments: {name: string; size: number; url: string}[]; createdAt: string;
+  version: number; kind?:string; artistCheck?: string; ticketNo?: number | null; deliveryVersion?: number; draftVersion?: number | null; round?: number | null; reviewerAccount?: AccountProfile; reviewerName: string; note: string; attachments: {name: string; size: number; url: string}[]; createdAt: string;
 };
 
 export function ArtworkRevisionComposer({ disabled, submit, submitLabel = '提交工单并重新制作', chat = false, artistName }: { artistName?: string; disabled: boolean; submitLabel?: string; chat?: boolean; submit: (data: FormData) => Promise<void | boolean> }) {

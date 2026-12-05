@@ -1,6 +1,6 @@
 import Button from "@/components/ui/Button";
 import { formatDiamonds } from "@/lib/diamondWallet";
-import DiamondIcon from "./DiamondIcon";
+import DiamondAmount from "./DiamondAmount";
 import form from "./FormDialog.module.css";
 import { VipShield } from "./VipAvatarBadge";
 
@@ -22,9 +22,8 @@ export default function DiamondPaymentButton({ payable, listPrice, label, pendin
         aria-label={pendingLabel || description} title={description}
         className={form.primary + " min-w-24 gap-1.5 tabular-nums disabled:opacity-45"}>
         {pendingLabel || <>
-          <DiamondIcon className="size-[19px]" />
-          <span className="text-[15px] leading-none">{formatDiamonds(payable)}</span>
-          {discounted && <del className="text-[11px] leading-none text-white/80">{formatDiamonds(listPrice)}</del>}
+          <span className="text-[15px] leading-none"><DiamondAmount cents={payable}/></span>
+          {discounted && <del className="text-[11px] leading-none text-white/80"><DiamondAmount cents={listPrice}/></del>}
         </>}
       </Button>
       {discounted && <span aria-hidden="true" className="pointer-events-none absolute -right-2 -top-3 inline-flex items-center drop-shadow-sm"><span className="relative z-10"><VipShield /></span><b className="-ml-2 rounded-r-md border border-l-0 border-[#aa9db6] bg-[#382f41] py-0.5 pl-2.5 pr-1.5 text-[10px] leading-none text-[#f6effa]">9折</b></span>}

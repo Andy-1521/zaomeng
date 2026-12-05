@@ -14,7 +14,7 @@ test('only whole-image previews carry visible marks; thumbnails and layer previe
     const out = await renderMarketPreviewImage(source, kind);
     assert.equal((await sharp(out).metadata()).format, 'webp');
     const { data, info } = await sharp(out).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-    assert.equal(info.width, kind === 'image' ? 960 : kind === 'thumb' ? 240 : 360);
+    assert.equal(info.width, kind === 'image' ? 960 : kind === 'thumb' ? 256 : 360);
     assert.equal(info.height, info.width * .75);
     const markedPixels = [0, 0, 0, 0];
     for (let y = 0; y < info.height; y++) {
@@ -56,7 +56,7 @@ test('the preview route rechecks listing and PSD access even when a derivative i
   const etag = thumbnail.headers.get('etag');
   assert.ok(etag);
   assert.equal((await request('thumb', undefined, 0, etag)).status, 304);
-  assert.equal((await sharp(Buffer.from(await thumbnail.arrayBuffer())).metadata()).height, 240);
+  assert.equal((await sharp(Buffer.from(await thumbnail.arrayBuffer())).metadata()).height, 256);
   assert.equal((await request('layer')).status, 401);
   assert.equal((await request('layer', 'member')).status, 200);
   assert.equal((await request('layer', 'member', 1)).status, 404);

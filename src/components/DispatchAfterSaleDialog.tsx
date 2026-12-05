@@ -1,5 +1,6 @@
 "use client";
 
+import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
 import DispatchAfterSaleWork from "./DispatchAfterSaleWork";
@@ -8,6 +9,8 @@ import DispatchImageField, { PsdAttachment } from "./DispatchImageField";
 import FeedbackImagePreview from "./FeedbackImagePreview";
 import { AccountAvatar, AccountName } from "@/components/AccountIdentity";
 import type { AfterSaleEvent } from "@/lib/dispatchAfterSaleTimeline";
+import type { ReviewOwnership } from "@/lib/dispatchReviewer";
+import DispatchReviewerControl from "./DispatchReviewerControl";
 import type { RevisionMessage } from "@/lib/dispatchRevisionConversation";
 import { getDispatchStatusLabel } from "@/lib/dispatchCardState";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -19,7 +22,7 @@ import {
 type WorkingTask = {ticketNo:number; jobId:string; jobVersion:number; mode:"automation"|"manual"; status:string};
 type Thread = { workingTask?: WorkingTask | null; canApply?: boolean; canHandle: boolean; messages: RevisionMessage[]; canSend: boolean; timeline: AfterSaleEvent[] };
 type Props = {
-  order: { id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean };
+  order: { reviewOwnership?:ReviewOwnership; id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean };
   messageId?: string | null;
   onReview?: (id: string) => void;
   onMessagesRendered?: (orderId: string, renderedMessageIds: string[]) => void;
@@ -28,7 +31,6 @@ type Props = {
   readOnly?: false; embedded?: never; onSent: () => void;
   upload: (file: File, folder: string) => Promise<Attachment>;
 });
-const roleNames = { buyer: "买家", designer: "画师", admin: "客服" };
 
 function ticketStatus(message: RevisionMessage) {
   if (message.ticketState === "working") return "修稿中";
@@ -278,8 +280,11 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
         {readOnly && thread?.canHandle && ["delivered", "completed"].includes(order.status) && <a href={"/dispatch?view=hall&chat=1&order="+encodeURIComponent(order.id)}
           className="shrink-0 rounded-lg border border-indigo-300/30 px-3 py-1.5 text-xs text-indigo-200">处理工单</a>}
         {!readOnly && thread?.canHandle && !tickets.length && <Button type="button" onClick={() => openWork(undefined,"artist")} className="shrink-0 rounded-lg border border-violet-200/25 px-2.5 py-1.5 text-xs text-violet-200">发起修稿</Button>}
-        <Button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" className="grid size-9 shrink-0 place-items-center rounded-full border border-white/10 text-white/65 hover:bg-white/10 focus-visible:outline-indigo-300"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m4 4 8 8m0-8-8 8" /></svg></Button>
+        <CloseButton type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" />
       </header>}
+      {!readOnly && order.reviewOwnership && <div className="flex items-center gap-2 border-b border-white/10 px-5 py-2 text-xs text-white/65">
+        审核员 <DispatchReviewerControl orderId={order.id} title={order.title} state={order.reviewOwnership} onSaved={()=>void refresh()}/>
+      </div>}
       {(tickets.length > 0 || (!readOnly && thread?.canApply && inChat)) && <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 px-4 py-2 text-xs">
         {tickets.length > 0 && <details className="min-w-0 grow"><summary className="cursor-pointer py-1.5">工单记录 · {tickets.length}{outstanding > 0 && <span className="ml-2 text-amber-200">{outstanding} 张未结</span>}</summary>
           <ol className="max-h-36 space-y-1 overflow-y-auto">{tickets.map(m=><li key={m.id}><Button type="button" className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-white/5" onClick={e=>{e.currentTarget.closest("details")?.removeAttribute("open");jump(m.ticketNo!);}}><span className="min-w-0 flex-1 truncate">#{m.ticketNo} · {summary(m)}</span><TicketStatus message={m}/></Button></li>)}</ol></details>}
@@ -309,14 +314,14 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           if (!message) return null;
           const own = message.isOwn;
           const alignRight = embedded ? message.role !== "buyer" : own;
-          const roleLabel = roleNames[message.role];
+          const roleLabel = message.role === "buyer" ? "买家" : undefined;
           const origin = tickets.find(m=>m.ticketNo === message.quotedTicket);
           return <article key={message.id} data-message-id={message.id} data-incoming-id={own ? undefined : message.id} id={message.ticketNo ? dialogId + "-ticket-" + message.ticketNo : undefined} tabIndex={-1} className={`flex items-start gap-2.5 ${alignRight ? "flex-row-reverse" : ""}`}>
             <AccountAvatar account={message.sender} size={32}/>
             <div className={`flex min-w-0 max-w-[calc(100%_-_3rem)] flex-col ${alignRight ? "items-end" : "items-start"}`}>
               <div className={`mb-1 flex max-w-full flex-wrap items-baseline gap-1.5 text-xs text-white/65 ${alignRight ? "flex-row-reverse text-right" : ""}`}>
-                <span className="min-w-0 break-all font-medium text-white/90"><AccountName name={message.sender.name} account={message.sender}/></span>
-                {(own || message.sender.name !== roleLabel) && <span className="shrink-0 whitespace-nowrap">{own ? `我 · ${roleLabel}` : roleLabel}</span>}
+                <span className="min-w-0 break-all font-medium text-white/90"><AccountName name={message.sender.name}/></span>
+                {(own || (roleLabel && message.sender.name !== roleLabel)) && <span className="shrink-0 whitespace-nowrap">{own ? "我" : roleLabel}</span>}
                 <EventTime value={message.createdAt} />
               </div>
               <div className="flex max-w-full items-end gap-1">

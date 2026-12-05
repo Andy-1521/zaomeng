@@ -3,8 +3,9 @@
 import Button from "@/components/ui/Button";
 import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS } from "@/lib/recharge";
 import type { CodeCounts, CodeGroup } from "@/storage/database/rechargeCodeManager";
-import { diamondPackages, formatDiamonds } from "@/lib/diamondWallet";
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import DiamondAmount from "@/components/DiamondAmount";
+import { diamondPackages } from "@/lib/diamondWallet";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter } from "next/navigation";
 import { dispatchReviewsHref } from "@/lib/dispatchView";
@@ -12,6 +13,7 @@ import AdminDispatchQueue from "@/components/AdminDispatchQueue";
 import AdminSupportDesk, { type SupportTicketRecord, type SupportTicketStatusFilter, type SupportTicketPriorityFilter, type SupportTicketTypeFilter } from "@/components/AdminSupportDesk";
 import DispatchAccount, { type DispatchProfile } from "@/components/DispatchAccount";
 import AdminUsersPanel from "@/components/AdminUsersPanel";
+import selectStyles from "@/components/WorkspaceSelect.module.css";
 import WorkspaceSelect from "@/components/WorkspaceSelect";
 import styles from "./AdminWorkspace.module.css";
 import MarketPurchaseTrend from "./MarketPurchaseTrend";
@@ -622,7 +624,7 @@ function SafeImage({ alt, ...props }: Omit<ImageProps, "loader">) {
   );
 }
 
-function ReportFigures({ items }: { items: { label: string; value: string | number; hint?: string }[] }) {
+function ReportFigures({ items }: { items: { label: string; value: React.ReactNode; hint?: string }[] }) {
   return <dl className={styles.figures}>{items.map(item => <div key={item.label}>
     <dt>{item.label}</dt><dd>{item.value}</dd>{item.hint && <small>{item.hint}</small>}
   </div>)}</dl>;
@@ -1648,10 +1650,10 @@ export default function AdminGenerationsPage() {
                   <section className={styles.surface} aria-label="钻石结算">
                     <header className={styles.panelHead}><h2>钻石结算</h2><span>累计 · 钻石</span></header>
                     <ReportFigures items={[
-                      {label:"买家实付", value:marketStats.paidCents == null ? "—" : formatDiamonds(marketStats.paidCents)},
-                      {label:"卖家收益", value:marketStats.sellerCents == null ? "—" : formatDiamonds(marketStats.sellerCents)},
-                      {label:"平台补贴", value:marketStats.subsidyCents == null ? "—" : formatDiamonds(marketStats.subsidyCents)},
-                      {label:"平台净收益", value:marketStats.paidCents == null || marketStats.sellerCents == null ? "—" : formatDiamonds(marketStats.paidCents - marketStats.sellerCents),hint:"买家实付 − 卖家收益"},
+                      {label:"买家实付", value:marketStats.paidCents == null ? "—" : <DiamondAmount cents={marketStats.paidCents}/>},
+                      {label:"卖家收益", value:marketStats.sellerCents == null ? "—" : <DiamondAmount cents={marketStats.sellerCents}/>},
+                      {label:"平台补贴", value:marketStats.subsidyCents == null ? "—" : <DiamondAmount cents={marketStats.subsidyCents}/>},
+                      {label:"平台净收益", value:marketStats.paidCents == null || marketStats.sellerCents == null ? "—" : <DiamondAmount cents={marketStats.paidCents - marketStats.sellerCents}/>,hint:"买家实付 − 卖家收益"},
                     ]}/>
                   </section>
                   <details className={styles.surface}><summary className={styles.disclosure}>历史积分交易</summary>
@@ -1976,18 +1978,16 @@ export default function AdminGenerationsPage() {
                     <WorkspaceSelect label="时间范围" value={filterTimeRange} options={timeRangeFilterOptions} onChange={handleTimeRangeChange} />
                     {filterTimeRange === "custom" && (
                       <>
-                        <input
-                          type="date" aria-label="开始日期"
-                          value={filterStartDate}
-                          onChange={(e) => setFilterStartDate(e.target.value)}
-                          className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-500 transition-colors sm:w-auto"
-                        />
-                        <input
-                          type="date" aria-label="结束日期"
-                          value={filterEndDate}
-                          onChange={(e) => setFilterEndDate(e.target.value)}
-                          className="w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-500 transition-colors sm:w-auto"
-                        />
+                        <div className={selectStyles.dateFields}>
+                          <label className={selectStyles.dateField}>开始
+                            <input type="date" aria-label="开始日期" max={filterEndDate || undefined} value={filterStartDate}
+                              onChange={e => setFilterStartDate(e.target.value)}/>
+                          </label>
+                          <label className={selectStyles.dateField}>结束
+                            <input type="date" aria-label="结束日期" min={filterStartDate || undefined} value={filterEndDate}
+                              onChange={e => setFilterEndDate(e.target.value)}/>
+                          </label>
+                        </div>
                         <Button variant="primary"
                           onClick={() => {
 

@@ -16,6 +16,6 @@ export async function GET(request: NextRequest, context: { params: Promise<{id: 
     const access = approved && dispatchDeliveryAccess(approved, actor);
     if (!approved || !access) return reviewJson({ message: "交付文件不存在" }, 404);
     const original = access === "original";
-    return await respondWithDispatchEffect(approved.effectKey, original, request.nextUrl.searchParams.get("download") === "1", Number(version));
+    return await respondWithDispatchEffect(approved.effectKey, original, request.nextUrl.searchParams.get("download") === "1", Number(version), request.nextUrl.searchParams.get("preview") === "1");
   } catch (error) { return reviewError(error); }
 }

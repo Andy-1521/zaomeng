@@ -1,5 +1,6 @@
 "use client";
 
+import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import {
   Suspense,
@@ -13,6 +14,9 @@ import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import DiamondPaymentButton from "@/components/DiamondPaymentButton";
 import { VipShield } from "@/components/VipAvatarBadge";
+import { AccountIdentity } from "@/components/AccountIdentity";
+import type { AccountProfile } from "@/lib/accountIdentity";
+import DiamondAmount from "@/components/DiamondAmount";
 import DiamondIcon from "@/components/DiamondIcon";
 import MarketIcon from "@/components/MarketIcon";
 import form from "@/components/FormDialog.module.css";
@@ -44,6 +48,7 @@ type MarketItem = {
   id: string;
   sellerId: string;
   sellerName?: string | null;
+  sellerAccount?: AccountProfile;
   sourceOrderNumber?: string | null;
   previewImageUrl: string | null;
   thumbnailUrl?: string | null;
@@ -57,6 +62,7 @@ type MarketItem = {
   hasPsd: boolean;
   psdLayerCount: number;
   psdLayers?: MarketLayer[];
+  psdPreviewFetched?: boolean;
   rejectionReason?: string | null;
   purchased?: boolean;
   purchaseCount?: number;
@@ -71,6 +77,11 @@ type ApiResponse<T> = {
   success?: boolean;
   message?: string;
   data?: T;
+  total?: number;
+  statusCounts?: Record<string, number>;
+  searchId?: string;
+  processing?: boolean;
+  scanned?: number;
 };
 
 type MarketStats = {
@@ -88,7 +99,7 @@ type DirectMarketListingDraft = {
   priceDiamonds: number;
 };
 
-const PUBLIC_MARKET_PREVIEW_LIMIT = 36;
+const MARKET_PAGE_SIZE = 36;
 const DIRECT_LISTING_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const DIRECT_LISTING_MAX_PSD_BYTES = 120 * 1024 * 1024;
 const MARKET_ITEM_STATUS_LABEL: Record<MarketItem["status"], string> = {
@@ -125,9 +136,8 @@ function imageSearchSummary(results: MarketItem[]) {
 function MarketPrice({ cents, original }: { cents: number; original?: number }) {
   return <span className={styles.amount}>
     {original !== undefined && original > cents && <span className={styles.cardVip} title="VIP 九折" aria-label="VIP 九折" role="img"><VipShield /></span>}
-    <DiamondIcon className="h-4 w-4" />
-    <span>{formatDiamonds(cents)}<span className="sr-only">钻石</span></span>
-    {original !== undefined && original > cents && <del className={styles.oldPrice}><span className="sr-only">原价</span>{formatDiamonds(original)}<span className="sr-only">钻石</span></del>}
+    <DiamondAmount cents={cents}/>
+    {original !== undefined && original > cents && <del className={styles.oldPrice}><span className="sr-only">原价</span><DiamondAmount cents={original}/></del>}
   </span>;
 }
 
@@ -232,6 +242,12 @@ function MarketPageContent() {
   const [purchaseFilter, setPurchaseFilter] = useState<"all" | "bought" | "unbought">("all");
   const [mineStatus, setMineStatus] = useState<"all" | MarketItem["status"]>("all");
   const [keyword, setKeyword] = useState("");
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [statusCounts, setStatusCounts] = useState<Record<string,number>>({});
+  const searchId = useRef("");
+  const searchController = useRef<AbortController | null>(null);
+  const [scanCount, setScanCount] = useState(0);
   const [items, setItems] = useState<MarketItem[]>([]);
   const [selectedItem, setSelectedItem] = useState<MarketItem | null>(null);
   const [removalItem, setRemovalItem] = useState<MarketItem | null>(
@@ -287,21 +303,8 @@ function MarketPageContent() {
 
   const publicMarketLocked = !user?.id && activeTab === "market";
   const marketPurchase = activeTab === "market" && user?.id ? purchaseFilter : "all";
-  const mineMatches = useMemo(() => {
-    if (activeTab !== "mine") return [];
-    const query = keyword.trim().toLowerCase();
-    return query ? items.filter(item => [item.title, item.category, item.description, ...(item.tags ?? [])]
-      .some(text => text?.toLowerCase().includes(query))) : items;
-  }, [activeTab, items, keyword]);
-  const visibleItems = useMemo(() => {
-    if (activeTab === "mine") return mineStatus === "all" ? mineMatches : mineMatches.filter(item => item.status === mineStatus);
-    if (marketPurchase === "bought") return items.filter(item => item.purchased);
-    if (marketPurchase === "unbought") return items.filter(item => !item.purchased && item.sellerId !== user?.id);
-    return publicMarketLocked ? items.slice(0, PUBLIC_MARKET_PREVIEW_LIMIT) : items;
-  }, [activeTab, mineStatus, mineMatches, publicMarketLocked, items, marketPurchase, user?.id]);
+  const visibleItems = items;
   const filteredEmpty = marketPurchase !== "all" || (activeTab === "mine" && (mineStatus !== "all" || Boolean(keyword.trim())));
-  const hasMorePublicItems =
-    publicMarketLocked && items.length > visibleItems.length;
 
   const marketMasonryColumns = useMemo(() => {
     const displayColumnCount = marketColumnCount;
@@ -346,13 +349,25 @@ function MarketPageContent() {
   useEffect(() => {
     if (!requestedItem) { openedLink.current = null; return; }
     if (!user?.id || openedLink.current === requestedItem) return;
-    const target = items.find(item => item.id === requestedItem);
-    if (target) {
-      openedLink.current = requestedItem;
-      setSelectedLayerPreviewId("source");
-      setSelectedItem(target);
-    }
-  }, [requestedItem, items, user?.id]);
+    const mode = searchParams.get("tab") || "approved";
+    const controller = new AbortController();
+    const params = new URLSearchParams({ id: requestedItem, mode });
+    void (async () => {
+      try {
+        const response = await fetch('/api/market/listings?' + params, { signal: controller.signal });
+        const result = await parseJsonApiResponse<ApiResponse<MarketItem[]>>(response, "读取素材失败");
+        if (controller.signal.aborted) return;
+        const target = result.data?.[0];
+        if (!response.ok || !target) throw new Error(result.message || "素材已不可查看");
+        openedLink.current = requestedItem;
+        setSelectedLayerPreviewId("source");
+        setSelectedItem(target);
+      } catch (error) {
+        if (!controller.signal.aborted) showToast(toUserFacingErrorFromUnknown(error, "读取素材失败"), "error");
+      }
+    })();
+    return () => controller.abort();
+  }, [requestedItem, searchParams, user?.id]);
   const loadMarketStats = useCallback(async () => {
     if (!user?.isAdmin) {
       setPendingCount(0);
@@ -376,13 +391,14 @@ function MarketPageContent() {
   }, [user?.isAdmin]);
 
   const listingRequest = useRef(0);
-  const serverKeyword = activeTab === "mine" ? "" : keyword.trim();
-  const loadItems = useCallback(async () => {
+  const serverKeyword = keyword.trim();
+  const loadItems = useCallback(async (nextPage = 1) => {
     const request = ++listingRequest.current;
     setLoading(true);
     try {
       const mode = activeTab === "market" ? "approved" : activeTab;
-      const params = new URLSearchParams({ mode });
+      const params = new URLSearchParams({ mode, page: String(nextPage), pageSize: String(MARKET_PAGE_SIZE) });
+      if (activeTab === "mine" && mineStatus !== "all") params.set("status", mineStatus);
       if (marketPurchase !== "all") params.set("purchase", marketPurchase);
       if (serverKeyword) params.set("keyword", serverKeyword);
       const response = await fetch(
@@ -398,19 +414,23 @@ function MarketPageContent() {
       }
       if (request !== listingRequest.current) return;
       setItems(data.data);
-      if (activeTab === "pending") {
-        setPendingCount(data.data.length);
-      }
+      setTotal(data.total ?? data.data.length);
+      setPage(nextPage);
+      setStatusCounts(data.statusCounts ?? {});
     } catch (error) {
       if (request !== listingRequest.current) return;
       showToast(toUserFacingErrorFromUnknown(error, "加载图市失败"), "error");
       setItems([]);
+      setTotal(0);
     } finally {
       if (request === listingRequest.current) setLoading(false);
     }
-  }, [activeTab, serverKeyword, marketPurchase, user?.id]);
+  }, [activeTab, serverKeyword, marketPurchase, mineStatus, user?.id]);
 
   const resetImageSearchState = useCallback(() => {
+    searchController.current?.abort();
+    searchId.current = "";
+    setScanCount(0);
     setImageSearchPreviewUrl((current) => {
       if (current) URL.revokeObjectURL(current);
       return "";
@@ -425,13 +445,12 @@ function MarketPageContent() {
 
   const clearImageSearch = useCallback(() => {
     resetImageSearchState();
-    void loadItems();
-  }, [loadItems, resetImageSearchState]);
+  }, [resetImageSearchState]);
 
   const runKeywordSearch = useCallback(() => {
     resetImageSearchState();
-    void loadItems();
-  }, [loadItems, resetImageSearchState]);
+    if (!imageSearchActive) void loadItems();
+  }, [imageSearchActive, loadItems, resetImageSearchState]);
 
   const scrollToBrowseMarket = useCallback(() => {
     browseSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -590,6 +609,12 @@ function MarketPageContent() {
         return;
       }
 
+      searchController.current?.abort();
+      const controller = new AbortController();
+      searchController.current = controller;
+      searchId.current = "";
+      listingRequest.current++;
+      setScanCount(0);
       setActiveTab("market");
       setImageSearchLoading(true);
       setLoading(true);
@@ -605,20 +630,29 @@ function MarketPageContent() {
         if (source instanceof File) formData.append("image", source);
         else formData.append("imageUrl", source);
         if (keyword.trim()) formData.append("keyword", keyword.trim());
-        const response = await fetch("/api/market/image-search", {
+        formData.set("purchase", purchaseFilter);
+        let response = await fetch("/api/market/image-search", {
+          signal: controller.signal,
           method: "POST",
           credentials: "include",
           body: formData,
         });
-        const data = await parseJsonApiResponse<ApiResponse<MarketItem[]>>(
-          response,
-          "以图搜图失败",
-        );
+        let data = await parseJsonApiResponse<ApiResponse<MarketItem[]>>(response, "以图搜图失败");
+        while (response.ok && data.processing && data.searchId && !controller.signal.aborted) {
+          setScanCount(data.scanned ?? 0);
+          const params = new URLSearchParams({ searchId: data.searchId, purchase: purchaseFilter });
+          response = await fetch('/api/market/image-search?' + params, { signal: controller.signal });
+          data = await parseJsonApiResponse<ApiResponse<MarketItem[]>>(response, "以图搜图失败");
+        }
+        if (controller.signal.aborted) return;
         if (!response.ok || !data.success || !Array.isArray(data.data)) {
           throw new Error(
             toUserFacingErrorMessage(data.message, "以图搜图失败"),
           );
         }
+        searchId.current = data.searchId || "";
+        setTotal(data.total ?? data.data.length);
+        setPage(1);
         setItems(data.data);
         showToast(
           imageSearchSummary(data.data),
@@ -628,9 +662,11 @@ function MarketPageContent() {
           scrollToBrowseMarket();
         }, 120);
       } catch (error) {
+        if (controller.signal.aborted) return;
         showToast(toUserFacingErrorFromUnknown(error, "以图搜图失败"), "error");
         resetImageSearchState();
       } finally {
+        if (searchController.current !== controller || controller.signal.aborted) return;
         setImageSearchLoading(false);
         setLoading(false);
         if (imageSearchInputRef.current) {
@@ -638,15 +674,37 @@ function MarketPageContent() {
         }
       }
     },
-    [keyword, resetImageSearchState, scrollToBrowseMarket],
+    [keyword, purchaseFilter, resetImageSearchState, scrollToBrowseMarket],
   );
 
+  const loadImagePage = useCallback(async (nextPage: number, filter: string) => {
+    const id = searchId.current;
+    if (!id) return;
+    const request = ++listingRequest.current;
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ searchId: id, page: String(nextPage), purchase: filter });
+      const response = await fetch('/api/market/image-search?' + params);
+      const data = await parseJsonApiResponse<ApiResponse<MarketItem[]>>(response, "读取搜索结果失败");
+      if (request !== listingRequest.current || id !== searchId.current) return;
+      if (!response.ok || !data.data) throw new Error(data.message || "读取搜索结果失败");
+      setItems(data.data);
+      setPage(nextPage);
+      setTotal(data.total ?? data.data.length);
+    } catch (error) {
+      if (request === listingRequest.current && id === searchId.current) showToast(toUserFacingErrorFromUnknown(error, "读取搜索结果失败"), "error");
+    } finally {
+      if (request === listingRequest.current && id === searchId.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => () => searchController.current?.abort(), []);
   useEffect(() => {
     const imageUrl = searchParams.get("searchImage");
-    if (!imageUrl || imageSearchUrlRef.current === imageUrl) return;
+    if (isLoading || !imageUrl || imageSearchUrlRef.current === imageUrl) return;
     imageSearchUrlRef.current = imageUrl;
     void runImageSearch(imageUrl, "图库素材");
-  }, [runImageSearch, searchParams]);
+  }, [isLoading, runImageSearch, searchParams]);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -677,9 +735,10 @@ function MarketPageContent() {
   );
 
   useEffect(() => {
-    if (imageSearchActive || imageSearchLoading) return;
-    void loadItems();
-  }, [imageSearchActive, imageSearchLoading, loadItems]);
+    if (imageSearchActive || imageSearchLoading || isLoading) return;
+    const timer = setTimeout(() => { void loadItems(); }, 150);
+    return () => clearTimeout(timer);
+  }, [imageSearchActive, imageSearchLoading, isLoading, loadItems]);
 
   useEffect(() => {
     return () => {
@@ -737,13 +796,12 @@ function MarketPageContent() {
     return () => window.removeEventListener("resize", updateColumnCount);
   }, [marketThumbnailGap, marketThumbnailSize]);
 
-  const attemptedPsdPreviews = useRef(new Set<string>());
+  const pendingPsdPreviews = useRef(new Set<string>());
   const requestPsdPreview = useCallback(
     async (item: MarketItem, force = false) => {
       if (!item.hasPsd) return;
-      if (!force && (hasCompleteLayerList(item) || attemptedPsdPreviews.current.has(item.id))) return;
-      attemptedPsdPreviews.current.add(item.id);
-      if (psdPreviewingItemId === item.id) return;
+      if (pendingPsdPreviews.current.has(item.id) || (!force && (hasCompleteLayerList(item) || item.psdPreviewFetched))) return;
+      pendingPsdPreviews.current.add(item.id);
 
       setPsdPreviewingItemId(item.id);
       setPsdPreviewErrorByItemId((current) => ({ ...current, [item.id]: "" }));
@@ -767,11 +825,11 @@ function MarketPageContent() {
 
         setItems((current) =>
           current.map((entry) =>
-            entry.id === item.id ? { ...entry, ...data.data } : entry,
+            entry.id === item.id ? { ...entry, ...data.data, psdPreviewFetched: true } : entry,
           ),
         );
         setSelectedItem((current) =>
-          current?.id === item.id ? { ...current, ...data.data } : current,
+          current?.id === item.id ? { ...current, ...data.data, psdPreviewFetched: true } : current,
         );
       } catch (error) {
         const message = toUserFacingErrorFromUnknown(
@@ -784,15 +842,16 @@ function MarketPageContent() {
         }));
         showToast(message, "error");
       } finally {
-        setPsdPreviewingItemId("");
+        pendingPsdPreviews.current.delete(item.id);
+        setPsdPreviewingItemId(current => current === item.id ? "" : current);
       }
     },
-    [psdPreviewingItemId],
+    [],
   );
 
   useEffect(() => {
     if (!selectedItem?.hasPsd) return;
-    if (hasCompleteLayerList(selectedItem)) return;
+    if (hasCompleteLayerList(selectedItem) || selectedItem.psdPreviewFetched) return;
     if (psdPreviewErrorByItemId[selectedItem.id]) return;
     void requestPsdPreview(selectedItem);
   }, [psdPreviewErrorByItemId, requestPsdPreview, selectedItem]);
@@ -824,6 +883,7 @@ function MarketPageContent() {
         }
         await refreshUser();
         showToast("购买成功，可直接下载素材", "success");
+        if (imageSearchActive && marketPurchase === "unbought") await loadImagePage(1, marketPurchase);
         if (!imageSearchActive) await loadItems();
         setItems((current) =>
           current.map((entry) =>
@@ -840,7 +900,7 @@ function MarketPageContent() {
         setBusyItemId("");
       }
     },
-    [imageSearchActive, loadItems, quoteItem, refreshUser],
+    [imageSearchActive, loadImagePage, loadItems, marketPurchase, quoteItem, refreshUser],
   );
 
   const downloadItem = useCallback(
@@ -1039,11 +1099,11 @@ function MarketPageContent() {
               </div>
               {activeTab === "market" && user?.id && <div role="group" aria-label="购买状态筛选" className={styles.statusFilters}>
                 {([["all", "全部"], ["bought", "已购"], ["unbought", "未购"]] as const).map(([value, label]) =>
-                  <Button key={value} type="button" aria-pressed={purchaseFilter === value} onClick={() => setPurchaseFilter(value)}>{label}</Button>)}
+                  <Button key={value} type="button" aria-pressed={purchaseFilter === value} disabled={imageSearchLoading} onClick={() => { setPurchaseFilter(value); if (imageSearchActive) void loadImagePage(1, value); }}>{label}</Button>)}
               </div>}
               {activeTab === "mine" && <div role="group" aria-label="上架状态筛选" className={styles.statusFilters}>
                 {(["all", "pending", "approved", "rejected", "delisted"] as const).map(status => {
-                  const count = status === "all" ? mineMatches.length : mineMatches.filter(item => item.status === status).length;
+                  const count = statusCounts[status] ?? 0;
                   return <Button key={status} type="button" aria-pressed={mineStatus === status} onClick={() => setMineStatus(status)}>
                     {status === "all" ? "全部" : MARKET_ITEM_STATUS_LABEL[status]}<span>{loading ? "…" : count}</span>
                   </Button>;
@@ -1064,7 +1124,7 @@ function MarketPageContent() {
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-cyan-50">
                         {imageSearchLoading
-                          ? "正在识别主图里的手机壳图案"
+                          ? (scanCount ? `已比对 ${scanCount} 个素材` : "正在识别主图里的手机壳图案")
                           : imageSearchSummary(items)}
                       </p>
                       <p className="mt-1 truncate text-xs text-cyan-100/42">
@@ -1173,7 +1233,7 @@ function MarketPageContent() {
                               <div className={styles.cardInfo}>
                                 <h3>{item.title}</h3>
                                 <div className={styles.cardMeta}>
-                                  <span className={styles.byline}>{showListingStatus ? `已售 ${item.purchaseCount ?? 0} 次` : item.sellerName || "创作者"}</span>
+                                  <span className={styles.byline}>{showListingStatus ? `已售 ${item.purchaseCount ?? 0} 次` : <AccountIdentity account={item.sellerAccount ?? {name:item.sellerName || "创作者"}} size={20}/>}</span>
                                   <span className="inline-flex text-xs"><MarketPrice cents={cardPrice} original={original} /></span>
                                 </div>
                               </div>
@@ -1191,7 +1251,14 @@ function MarketPageContent() {
                 </div>
               )}
 
-              {hasMorePublicItems ? (
+              {!loading && total > MARKET_PAGE_SIZE && !publicMarketLocked && (
+                <nav aria-label="素材分页" className="mt-8 flex items-center justify-center gap-4">
+                  <Button disabled={page <= 1} onClick={() => imageSearchActive ? void loadImagePage(page - 1, marketPurchase) : void loadItems(page - 1)}>上一页</Button>
+                  <span aria-live="polite">{page} / {Math.ceil(total / MARKET_PAGE_SIZE)}</span>
+                  <Button disabled={page * MARKET_PAGE_SIZE >= total} onClick={() => imageSearchActive ? void loadImagePage(page + 1, marketPurchase) : void loadItems(page + 1)}>下一页</Button>
+                </nav>
+              )}
+              {!loading && publicMarketLocked && total > MARKET_PAGE_SIZE ? (
                 <div className="mt-8 flex justify-center">
                   <Button
                     type="button"
@@ -1302,28 +1369,12 @@ function MarketPageContent() {
                     上传自己的图案素材，提交后进入待审核，审核通过后用户可用钻石购买。
                   </p>
                 </div>
-                <Button
+                <CloseButton
                   type="button"
                   onClick={closeDirectListingDialog}
                   disabled={isSubmittingDirectListing}
-                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.045] text-white/58 transition hover:bg-white/[0.09] hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                   aria-label="关闭上架弹窗"
-                >
-                  <svg
-                    className="h-4 w-4"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth={1.8}
-                      d="M6 6l12 12M18 6 6 18"
-                    />
-                  </svg>
-                </Button>
+                />
               </div>
 
               <div className="mt-6 space-y-4">
@@ -1545,9 +1596,9 @@ function MarketPageContent() {
           <span className={form.icon}><MarketIcon /></span>
           <div className="min-w-0 flex-1">
             <h2 id="market-preview-title">{selectedItem.title}</h2>
-            <p>{[selectedItem.category, selectedItem.sellerName || "创作者", formatDate(selectedItem.createdAt)].filter(Boolean).join(" · ")}</p>
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1"><span>{selectedItem.category}</span><AccountIdentity account={selectedItem.sellerAccount ?? {name:selectedItem.sellerName || "创作者"}} size={22}/><time>{formatDate(selectedItem.createdAt)}</time></p>
           </div>
-          <Button variant="icon" type="button" className={form.close} onClick={() => setSelectedItem(null)} aria-label="关闭详情">×</Button>
+          <CloseButton type="button" onClick={() => setSelectedItem(null)} aria-label="关闭详情" />
         </header>
         <div className={form.body}>
           <div className={styles.detailsBody}>

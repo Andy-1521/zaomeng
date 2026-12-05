@@ -1,3 +1,4 @@
+import { changeDispatchReviewer } from "@/storage/database/dispatchReviewer";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -51,6 +52,15 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     const intake = await inbox('staff');
     assert.ok(intake.some(n => n.alertType==='review-ready'));
     assert.ok(intake.some(n => n.status==='待接待' && n.actionable && n.href.includes('view=hall')));
+    await pool.query("INSERT INTO users(id,username,password,is_reviewer) VALUES ('colleague','其他审核员','x',1)");
+    for (const id of ["work","chat"]) await changeDispatchReviewer(id,"staff",{action:"claim"});
+    const other = await inbox("colleague");
+    assert.ok(!other.some(n=>n.alertType==="review-ready" || n.status==="待接待" || n.chat?.messageId==="question"),"已接手订单仅通知负责审核员和管理员");
+    assert.ok((await inbox("staff")).some(n=>n.alertType==="review-ready"));
+    await changeDispatchReviewer("work","admin",{action:"assign",reviewerId:"colleague",expectedReviewerId:"staff"});
+    assert.ok(!(await inbox("staff")).some(n=>n.alertType==="review-ready"));
+    assert.ok((await inbox("colleague")).some(n=>n.alertType==="review-ready"));
+    await changeDispatchReviewer("work","admin",{action:"assign",reviewerId:"staff",expectedReviewerId:"colleague"});
     assert.ok(!intake.some(n => n.pendingClaim || n.kind==='admin-support' || n.kind==='admin-market'));
     await pool.query("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES ('answer','chat','staff','admin','已收到','[]',DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 1 SECOND))");
     assert.ok(!(await inbox('staff')).some(n => n.status==='待接待'));

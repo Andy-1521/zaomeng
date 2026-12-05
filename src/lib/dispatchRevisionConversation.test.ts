@@ -18,7 +18,7 @@ test("order revision API persists private conversations, atomically retries send
   const users = [
     { id: "buyer", username: "小雨", avatar: "/buyer.png", email: "buyer@example.test" },
     { id: "designer", username: "小林", avatar: "/artist.png", isDesigner: true },
-    { id: "admin", username: "管理员", isAdmin: true }, { id: "reviewer", username: "小林", avatar: "/staff.png", isReviewer: true }, { id: "stranger", username: "其他", isDesigner: true },
+    { id: "admin", username: "管理员", avatar: "/admin.png", isAdmin: true }, { id: "reviewer", username: "小林", avatar: "/staff.png", isReviewer: true }, { id: "stranger", username: "其他", isDesigner: true },
   ];
   const mysql = process.env.MYSQL_URL;
   const database = process.env.DATABASE_URL;
@@ -38,7 +38,7 @@ test("order revision API persists private conversations, atomically retries send
     process.chdir(root);
     await mkdir(cache);
     await save("dev-users-preview.json", { users });
-    const entries = [{ userId: "reviewer", vip_delta: 500, ordinary_delta: 100 }];
+    const entries = [{ userId: "admin", vip_delta: 500, ordinary_delta: 100 }];
     await save("dispatch-orders-preview.json", { orders: [order], entries });
     assert.equal((await call(null)).status, 401);
     assert.equal((await call("stranger")).status, 403);
@@ -53,8 +53,14 @@ test("order revision API persists private conversations, atomically retries send
     const retries = await Promise.all(Array.from({ length: 4 }, () => call("buyer", payload)));
     assert.ok(retries.every(r => r.status === 200 && r.data.messages.length === 1));
     assert.equal((await call("buyer", { ...payload, description: "其他" })).status, 409);
-    await Promise.all([call("reviewer", { description: "收到", clientId: "reply" }), call("buyer", { description: "谢谢" })]);
-    const result = await call("reviewer");
+    const unclaimed = await call("reviewer");
+    assert.equal(unclaimed.status,200);
+    assert.equal(unclaimed.data.canHandle,false);
+    assert.equal(unclaimed.data.canSend,false);
+    assert.equal((await call("reviewer",{description:"接待回复",clientId:"forbidden"})).status,403);
+    const replies = await Promise.all([call("admin", { description: "收到", clientId: "reply" }), call("buyer", { description: "谢谢" })]);
+    assert.ok(replies.every(reply=>reply.status===200));
+    const result = await call("admin");
     assert.equal(result.data.canHandle, true);
     assert.equal((await call("buyer")).data.canHandle, false);
     assert.equal(result.data.messages.length, 3);
@@ -73,7 +79,7 @@ test("order revision API persists private conversations, atomically retries send
     assert.equal(result.data.messages.find((message: { role: string }) => message.role === "admin").isOwn, true);
     assert.deepEqual(result.data.messages[0].sender, { name: "小雨", avatar: "/buyer.png", isVip: false });
     assert.deepEqual(result.data.messages.find((message: { role: string }) => message.role === "admin").sender,
-      { name: "小林", avatar: "/staff.png", isVip: true, isReviewer: true });
+      { name: "管理员", avatar: "/admin.png", isVip: true, isAdmin: true });
     assert.ok(file.messages.every((message: object) => !("sender" in message)));
     await assert.rejects(readFile(join(cache, "support-tickets-preview.json")), { code: "ENOENT" });
     assert.equal((await call("admin")).data.canSend, true);
@@ -97,7 +103,8 @@ test("order revision API persists private conversations, atomically retries send
     assert.deepEqual(history.messages[1].sender, { name: "客服", avatar: null, isVip: false });
     assert.equal(history.messages.find((message: { role: string; text: string }) => message.text === "收到").sender.isVip, false);
     assert.deepEqual(history.timeline.at(-1), { kind: "receipt", at: null, buyer: "小雨" });
-    assert.equal((await call("reviewer", { description: "新消息" })).status, 200);
+    assert.equal((await call("reviewer", { description: "新消息" })).status, 403);
+    assert.equal((await call("admin", { description: "新消息" })).status, 200);
     assert.equal((await call("buyer", payload)).status, 200);
   } finally {
     process.chdir(cwd);

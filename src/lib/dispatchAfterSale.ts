@@ -89,7 +89,7 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
       SELECT id, user_id, order_number, title,
         CASE WHEN user_id = ? THEN 'mine' ELSE 'hall' END AS view
       FROM dispatch_orders
-      WHERE (user_id = ? OR ?)
+      WHERE (user_id = ? OR ? OR (? AND (reviewer_id IS NULL OR reviewer_id=?)))
         ${orderId ? "AND id = ?" : ""}
     ), events AS (
       SELECT m.id, m.id AS messageId, d.id AS orderId, d.title, d.view, m.message_text AS text, m.created_at AS createdAt
@@ -113,6 +113,6 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
       WHERE r.user_id = ? AND r.event_key = SHA2(CONCAT('dispatch-chat-', events.id), 256))
       ${unreadOnly ? "" : "OR id IN (SELECT id FROM recent)"}
     ORDER BY createdAt DESC, id`,
-    [actor.id, actor.id, Boolean(actor.isAdmin || actor.isReviewer), ...(orderId ? [orderId] : []), actor.id, actor.id, actor.id]);
+    [actor.id, actor.id, actor.isAdmin, Boolean(actor.isReviewer), actor.id, ...(orderId ? [orderId] : []), actor.id, actor.id, actor.id]);
   return rows.map(row => notification({ ...row, createdAt: new Date(row.createdAt).toISOString() }));
 }

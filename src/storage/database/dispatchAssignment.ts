@@ -1,4 +1,5 @@
 import type { AccountProfile } from "@/lib/accountIdentity";
+import { requireReviewOwner } from "./dispatchReviewer";
 import { previousDelivery } from "@/lib/dispatchDeliveryHistory";
 import { inAfterSale } from "./dispatchOrderManager";
 import { randomUUID } from "node:crypto";
@@ -41,6 +42,7 @@ export async function assignDispatchArtist(actorId:string, input:Assignment) {
   return db.transaction(async tx => {
     const [order] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id,input.orderId)).for("update");
     if (!order) throw new DispatchAutomationError(404,"订单不存在");
+    await requireReviewOwner(tx,order,actorId);
     const [job] = await tx.select().from(automationJobs).where(eq(automationJobs.orderId,order.id)).for("update");
     if (order.designerUserId !== input.expectedDesignerId || order.status !== input.expectedStatus || (job?.version ?? null) !== input.expectedVersion)
       throw new DispatchAutomationError(409,"接单信息已变化，请刷新后重新选择");

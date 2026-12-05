@@ -9,6 +9,8 @@ import type { MarketPreviewKind } from '@/lib/marketPreviewImageUrl';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { marketManager, userManager } from '@/storage/database';
 
+const thumbnailEtags = new WeakMap<Buffer, string>();
+
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 
 function failure(status: number) {
@@ -77,9 +79,13 @@ export async function GET(request: NextRequest) {
     const mark = kind === 'image' && !entitled;
     const bytes = await getMarketPreviewImage(source, kind, String(item.updatedAt || ''), localPreview, original, mark);
     if (kind === 'thumb') {
-      const etag = '"' + createHash('sha256').update(bytes).digest('base64url') + '"';
+      let etag = thumbnailEtags.get(bytes);
+      if (!etag) {
+        etag = '"' + createHash('sha256').update(bytes).digest('base64url') + '"';
+        thumbnailEtags.set(bytes, etag);
+      }
       const cacheHeaders = { ...headers, 'Cache-Control': 'private, no-cache', ETag: etag };
-      const matches = request.headers.get('if-none-match')?.split(',').some(value => value.trim().replace(/^W\//, '') === etag);
+      const matches = request.headers.get('if-none-match')?.split(',').some(value => value.trim() === '*' || value.trim().replace(/^W\//, '') === etag);
       if (matches) return new NextResponse(null, { status: 304, headers: cacheHeaders });
       return new NextResponse(new Uint8Array(bytes), { headers: { ...cacheHeaders, 'Content-Type': 'image/webp' } });
     }

@@ -77,6 +77,20 @@ test("admin assignment transfers ownership, suspends an old lease, and requires 
         FROM users u JOIN dispatch_orders o ON o.designer_user_id=u.id JOIN dispatch_automation_jobs j ON j.order_id=o.id WHERE o.id='self'`);
       assert.deepEqual({...state[0]}, {is_designer:0,designer_user_id:"admin",status:"in_progress",source_file_key:null,production_mode:"manual"});
     });
+    await t.test("only the current reviewer or admin may assign an artist",async()=>{
+      const {changeDispatchReviewer} = await import("./dispatchReviewer");
+      await pool.query("INSERT INTO users(id,username,password,is_reviewer) VALUES ('r1','一审','t',1),('r2','二审','t',1)");
+      await pool.query("INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours) VALUES ('review-own','DP-review-own','buyer','审核单','/cover','菲林壳',24)");
+      const order={...pending,orderId:"review-own",designerId:"artist"};
+      for (const actor of ["artist","r1","r2"]) assert.equal((await PATCH(req(actor,order))).status,403);
+      await changeDispatchReviewer(order.orderId,"r1",{action:"claim"});
+      assert.equal((await PATCH(req("r2",order))).status,403);
+      assert.equal((await PATCH(req("r1",order))).status,200);
+      const hall = async (id:string) => (await (await acceptedOrders(req(id,undefined,"http://localhost/api/dispatch/orders?view=hall"))).json()).data.find((row:{id:string})=>row.id===order.orderId);
+      assert.equal((await hall("r1")).canAssign,true);
+      assert.equal((await hall("r2")).canAssign,false);
+      assert.equal((await hall("r2")).reviewOwnership.reviewer.name,"一审");
+    });
     for (const designerId of ["buyer","disabled"]) assert.equal((await PATCH(req("admin",{...pending,designerId}))).status,400);
     assert.equal((await PATCH(req("admin",pending))).status,200);
     const job=await dispatchAutomation.claim();assert.ok(job);

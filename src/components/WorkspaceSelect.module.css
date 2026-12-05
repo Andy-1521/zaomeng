@@ -9,10 +9,10 @@
   color-scheme: dark;
   appearance: none;
   width: 100%;
-  min-height: 38px;
+  min-height: 40px;
   padding: 8px 32px 8px 12px;
   border: 1px solid var(--zm-control-line);
-  border-radius: var(--zm-control-radius);
+  border-radius: 9px;
   background: var(--zm-control);
   color: #f1f0f3;
   font: inherit;
@@ -44,7 +44,8 @@
   .control::picker(select) {
     margin-block: 4px;
     min-width: anchor-size(width);
-    max-height: min(320px, 56dvh);
+    max-height: min(350px, 56dvh);
+    max-width: calc(100vw - 24px);
     padding: 4px;
     color: #efedf4;
     background: #26262b;
@@ -59,7 +60,8 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 8px 9px;
+    min-height: 36px;
+    padding: 8px 11px;
     gap: 10px;
     border-radius: 5px;
     font-size: 13px;
@@ -82,4 +84,13 @@
     color: #bcb7c4;
     white-space: normal;
   }
+}
+
+.dateFields { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dateField { display: inline-flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 8px; min-height: 40px; border: 1px solid var(--zm-control-line); border-radius: 9px; background: var(--zm-control); padding: 3px 9px; color: #bbb8c6; font-size: 12px; }
+.dateField input { flex: 1; min-width: 0; max-width: 100%; color-scheme: dark; color: #eeedf4; background: transparent; font: inherit; outline: none; }
+.dateField:focus-within { border-color: #ad9ed5; outline: 2px solid var(--zm-focus); outline-offset: 1px; }
+@media (max-width: 520px) {
+  .dateFields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .dateField { flex-direction: column; align-items: stretch; gap: 2px; padding-block: 5px; }
 }

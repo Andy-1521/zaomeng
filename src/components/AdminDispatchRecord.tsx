@@ -1,12 +1,17 @@
 "use client";
 
+import CloseButton from "@/components/ui/CloseButton";
+import DispatchReviewerHistory from "./DispatchReviewerHistory";
+import DispatchReviewerControl from "@/components/DispatchReviewerControl";
+import type { ReviewOwnership } from "@/lib/dispatchReviewer";
+import DispatchArtistPicker from "./DispatchArtistPicker";
 import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState } from "react";
 import type { HallStatus } from "@/lib/dispatchPermissions";
 import { dispatchTimestamp } from "@/lib/dispatchCardState";
 import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
 import type { MaterialTemplate } from "@/lib/dispatchTemplates";
-import { formatDiamonds } from "@/lib/diamondWallet";
+import DiamondAmount from "@/components/DiamondAmount";
 import { showToast } from "@/lib/toast";
 import AdminArtworkReviews from "./AdminArtworkReviews";
 import DispatchAccount, { type DispatchProfile } from "./DispatchAccount";
@@ -31,11 +36,12 @@ type Payment = { paidCents: number; savedCents: number; listCents: number; ordin
 export type AdminOrder = {
   id: string; title: string; orderNumber: string; userId: string; buyerName: string; designerName: string | null; designerUserId: string | null;
   assignmentVersion: number | null; assignmentArtist?: DispatchProfile | null; buyerAccount?: DispatchProfile; designerAccount?: DispatchProfile;
+  reviewOwnership?:ReviewOwnership;
   canAssign?: boolean; status: Exclude<HallStatus, "all" | "aftersale">; deliveryHours: number;
   marketSubmissions?: {title:string; status:string; version:number|null; artist:string|null; rejectionReason:string|null}[];
   payment: Payment | null; reviewJobId?: string | null; hasAfterSale: boolean; hasOpenTickets?: boolean; revisionAwaitingReview: boolean;
   revisionCount: number; createdAt: string; deliveredAt: string | null; confirmedAt: string | null;
-  sourceImageUrl: string; sourceImageUrls?: string[] | null; material: string; customMaterial: string | null; materialTemplate: MaterialTemplate | null;
+  sourceImageUrl: string; sourcePreviewUrls?: (string | null)[]; sourceImageUrls?: string[] | null; material: string; customMaterial: string | null; materialTemplate: MaterialTemplate | null;
   hollow: boolean; hollowDetails: string | null; note: string | null; noteAttachments: ImageFile[] | null; hollowAttachments: ImageFile[] | null;
   comparisonImageUrl: string | null; deliveryAccess: "original" | "preview" | null;
   deliveryVersions: { version: number; hasSourceFile: boolean; comparisonImageUrl: string | null; deliveredAt: string | null }[];
@@ -93,7 +99,7 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
           <h2 className="mt-2 break-words text-lg font-semibold">{order.title}</h2>
           <OrderNumber orderNumber={order.orderNumber} onCopy={copyOrderNumber}/>
         </div>
-        <Button type="button" onClick={onClose} aria-label="关闭订单档案" className="shrink-0 rounded-lg border border-white/15 px-3 py-1.5 text-xs text-white/75 hover:bg-white/10">关闭</Button>
+        <CloseButton type="button" onClick={onClose} aria-label="关闭订单档案" />
       </header>
       <nav aria-label="订单档案栏目" className="mt-3 grid grid-cols-4 border-b border-white/10 px-2 sm:flex sm:gap-4 sm:px-6">
         {sections.map(item => <Button type="button" aria-pressed={section === item} onClick={() => setSection(item)} key={item}
@@ -112,14 +118,15 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
               {order.note && <p>{order.note}</p>}<DispatchThumbnails files={order.noteAttachments ?? []} onPreview={showImage}/>
             </div>}
             {images.length > 0 && <div className={styles.references}><h4>需求原图</h4>
-              <DispatchThumbnails files={images.map((url,index) => ({url,name:"需求原图 " + (index + 1)}))} onPreview={showImage}/>
+              <DispatchThumbnails files={images.map((url,index) => ({url,previewUrl:order.sourcePreviewUrls?.[index],name:"需求原图 " + (index + 1)}))} onPreview={showImage}/>
             </div>}
             <DispatchMaterialTemplate orderId={order.id} material={order.material} value={order.materialTemplate} allowDownload onPreview={showImage}/>
           </section>
           <section className="border-b border-white/10 pb-5"><h3 className={heading}>订单信息</h3>
             <dl className={facts}>
               <div><dt>下单用户</dt><dd><DispatchAccount profile={order.buyerAccount ?? {name:order.buyerName}}/></dd></div>
-              <div><dt>当前画师</dt><dd>{artist ? <DispatchAccount profile={artist}/> : "未接单"}</dd></div>
+              <div><dt>当前画师</dt><dd>{order.canAssign ? <DispatchArtistPicker order={order}/> : artist ? <DispatchAccount profile={artist}/> : "未接单"}</dd></div>
+              {order.reviewOwnership && <div><dt>当前审核员</dt><dd><DispatchReviewerControl orderId={order.id} title={order.title} state={order.reviewOwnership}/></dd></div>}
               <div><dt>下单时间</dt><dd>{orderTime(order.createdAt)}</dd></div>
               <div><dt>交付期限</dt><dd>{Number.isFinite(deadline) && dateFormat.format(deadline)} <span className="text-xs text-white/55">（{order.deliveryHours} 小时）</span></dd></div>
               {order.deliveredAt && <div><dt>最近交付</dt><dd>{orderTime(order.deliveredAt)}</dd></div>}
@@ -127,12 +134,16 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
             </dl>
           </section>
           <section className="border-b border-white/10 pb-5"><h3 className={heading}>支付明细</h3>
-            {payment ? <dl className={facts}>
-              <div><dt>实付金额</dt><dd className="font-semibold">{formatDiamonds(payment.paidCents)} 钻</dd></div>
-              <div><dt>原价</dt><dd>{formatDiamonds(payment.listCents)} 钻{payment.savedCents > 0 && <span className="ml-2 text-xs text-amber-200">VIP 已省 {formatDiamonds(payment.savedCents)} 钻</span>}</dd></div>
-              <div><dt>扣款账户</dt><dd>{[payment.ordinaryCents > 0 && `普通钻 ${formatDiamonds(payment.ordinaryCents)}`, payment.vipCents > 0 && `VIP 钻 ${formatDiamonds(payment.vipCents)}`].filter(Boolean).join(" · ") || "无扣款"}</dd></div>
-              {(payment.refundCents > 0 || order.status === "cancelled") && <div><dt>退款</dt><dd>{payment.refundCents > 0 ? `已退 ${formatDiamonds(payment.refundCents)} 钻` : "暂无退款记录"}</dd></div>}
-            </dl> : <p className="text-sm text-white/60">暂无扣款记录</p>}
+            {payment ? <><dl className={facts}>
+              <div><dt>实付金额</dt><dd className="font-semibold"><DiamondAmount cents={payment.paidCents}/></dd></div>
+              <div><dt>原价</dt><dd><DiamondAmount cents={payment.listCents}/>{payment.savedCents > 0 && <span className="ml-2 text-xs text-amber-200">VIP 已省 <DiamondAmount cents={payment.savedCents}/></span>}</dd></div>
+              {(payment.refundCents > 0 || order.status === "cancelled") && <div><dt>退款</dt><dd>{payment.refundCents > 0 ? <>已退 <DiamondAmount cents={payment.refundCents}/></> : "暂无退款记录"}</dd></div>}
+            </dl>
+              {payment.ordinaryCents > 0 && payment.vipCents > 0 && <details className="mt-3 text-xs text-white/65">
+                <summary className="w-fit cursor-pointer py-1">查看分账户扣款</summary>
+                <p className="mt-1 flex flex-wrap gap-x-4 gap-y-2"><span>普通余额 <DiamondAmount cents={payment.ordinaryCents}/></span><span>VIP 余额 <DiamondAmount cents={payment.vipCents}/></span></p>
+              </details>}
+            </> : <p className="text-sm text-white/60">暂无扣款记录</p>}
           </section>
           {!!order.marketSubmissions?.length && <section className="border-b border-white/10 pb-5"><h3 className={heading}>图市投稿</h3>
             <ul className="space-y-2">{order.marketSubmissions.map((entry,index) => <li key={index} className="rounded-lg bg-white/[.035] px-3 py-2 text-sm">
@@ -161,7 +172,10 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
             </li>;
           })}</ol> : <p className={empty}>暂无交付版本</p>}
         </section>}
-        {section === "审核记录" && (order.reviewJobId ? <AdminArtworkReviews jobId={order.reviewJobId} archive/> : <p className={empty}>暂无审核记录</p>)}
+        {section === "审核记录" && <div className="space-y-3">
+          {order.reviewOwnership && <DispatchReviewerHistory orderId={order.id}/>}
+          {order.reviewJobId ? <AdminArtworkReviews jobId={order.reviewJobId} archive/> : <p className={empty}>暂无稿件审核记录</p>}
+        </div>}
         {section === "买家工单" && <DispatchAfterSaleDialog order={order} readOnly embedded close={onClose}/>}
       </div>
     </div>

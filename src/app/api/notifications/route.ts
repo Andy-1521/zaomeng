@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { marketManager, userManager } from '@/storage/database';
+import { accountProfiles } from "@/lib/dispatchAccountBadges";
+import type { AccountProfile } from "@/lib/accountIdentity";
 import { getCookieUser } from '@/lib/serverAuth';
 import { readDevPreviewUserById } from '@/lib/devPreviewUser';
 import { isLocalSupportPreviewRequest, listDevPreviewSupportTickets } from '@/lib/devPreviewSupportTickets';
@@ -35,7 +37,7 @@ type MarketNotificationSource = {
 
 type DispatchNotificationSource = {
   id: string; orderNumber: string; userId: string; title: string; status: string;
-  confirmedAt?: string | null; deliveryHours: number; designerName: string | null; createdAt: string; updatedAt: string | null;
+  confirmedAt?: string | null; deliveryHours: number; designerUserId?: string | null; designerName: string | null; createdAt: string; updatedAt: string | null;
 };
 
 function isDatabaseUnavailable(error: unknown) {
@@ -86,23 +88,22 @@ function orderDeadline(createdAt: string | Date, hours: number) {
 
 type DispatchNotificationHistory = { revisionAwaitingReview: boolean; revisionCount: number; hasOpenTickets?: boolean };
 
-function toDispatchNotification(order: DispatchNotificationSource, designer: boolean, afterSale: boolean, history?: DispatchNotificationHistory): NotificationItem | null {
+function toDispatchNotification(order: DispatchNotificationSource, designer: boolean, afterSale: boolean, history?: DispatchNotificationHistory, artist?: AccountProfile): NotificationItem | null {
   const { id, status } = order;
   if (!id || !status || status === 'pending_assignment' || status === 'cancelled') return null;
   const group = getDispatchGroup(status, history?.hasOpenTickets ?? afterSale, history?.revisionAwaitingReview);
   if (designer && (group === 'review' || group === 'aftersale')) return null;
   const title = order.title?.trim() || '手机壳彩绘派单';
   const label = group === 'aftersale' ? '售后中' : dispatchStatusLabel(status);
-  const artist = order.designerName ? `画师：${order.designerName}` : '';
   const actionLabel = designer
     ? (status === 'in_progress' ? '交付作品' : undefined)
     : (group === 'review' ? (history?.revisionAwaitingReview ? '确认修改稿' : '确认交付') : undefined);
   const description = group === 'review'
-    ? `${title} 已提交交付，请确认收货${artist ? `，${artist}` : ''}`
-    : `${title} 当前${label}${artist ? `，${artist}` : ''}`;
+    ? `${title} 已提交交付，请确认收货`
+    : `${title} 当前${label}`;
   const href = `/dispatch?view=${designer ? 'accepted' : 'mine'}&order=${encodeURIComponent(id)}`;
   return {
-    id: `dispatch-${id}`, kind: 'dispatch', orderId: id, orderTitle: title,
+    id: `dispatch-${id}`, kind: 'dispatch', orderId: id, orderTitle: title, artist:artist ?? (order.designerName ? {name:order.designerName} : undefined),
     title: designer ? (status === 'completed' ? '客户已确认收货' : '接单待交付') : (status === 'in_progress' ? '画师已接单' : group === 'review' ? '画师已提交交付' : `派单${label}`),
     description: designer ? title : description,
     href,
@@ -198,8 +199,9 @@ async function listUserDispatchNotifications(request: NextRequest, userId: strin
     summaries: (orders: T[]) => Promise<Map<string, DispatchNotificationHistory>>) {
     const orders = designer ? rows.filter(order => order.userId !== userId) : rows;
     const delivered = orders.filter(order => order.status === 'delivered');
-    const [afterSale, histories] = await Promise.all([getOrdersWithAfterSale(delivered, preview), summaries(delivered)]);
-    return orders.map(order => toDispatchNotification(order, designer, afterSale.has(order.id), histories.get(order.id)))
+    const artistIds = [...new Set(orders.flatMap(order => order.designerUserId ? [order.designerUserId] : []))];
+    const [afterSale, histories, artists] = await Promise.all([getOrdersWithAfterSale(delivered, preview), summaries(delivered), accountProfiles(artistIds, preview)]);
+    return orders.map(order => toDispatchNotification(order, designer, afterSale.has(order.id), histories.get(order.id), order.designerUserId ? artists.get(order.designerUserId) : undefined))
       .filter((item): item is NotificationItem => !!item);
   }
   try {
@@ -388,7 +390,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
     (async () => {
       const user = await actor;
       if (!(user?.isAdmin || user?.isReviewer)) return [];
-      return (await Promise.all([listArtworkNotifications(), listAfterSaleIntake(userId)])).flat();
+      return (await Promise.all([listArtworkNotifications(user), listAfterSaleIntake(user)])).flat();
     })(),
   ]);
   for (const [index, source] of sources.entries()) {
@@ -463,9 +465,9 @@ async function deliverySignal(request: NextRequest, actor: NonNullable<Awaited<R
           OR (d.status IN ('in_progress','delivered') AND (d.designer_user_id=? OR (d.designer_user_id IS NULL AND BINARY d.designer_name=BINARY ?)))` : ''}
        ${claim ? `UNION ALL SELECT 'manual',j.id,j.status,j.version FROM dispatch_automation_jobs j
          JOIN dispatch_orders d ON d.id=j.order_id WHERE j.production_mode='manual' AND d.designer_user_id=? AND d.status IN ('in_progress','delivered','completed') AND j.status IN ('queued','failed','review')` : ''}
-       ${actor.isAdmin || actor.isReviewer ? `UNION ALL SELECT 'artwork',j.id,j.status,j.version FROM dispatch_automation_jobs j
-         WHERE j.status IN ('review','failed')` : ''}
-       ORDER BY source,id`, [actor.id,...(claim ? [actor.id,actor.id,actor.username,actor.id] : [])]);
+       ${actor.isAdmin || actor.isReviewer ? `UNION ALL SELECT 'artwork',j.id,j.status,j.version FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
+         WHERE j.status IN ('review','failed') AND (? OR d.reviewer_id IS NULL OR d.reviewer_id=?)` : ''}
+       ORDER BY source,id`, [actor.id,...(claim ? [actor.id,actor.id,actor.username,actor.id] : []), ...(actor.isAdmin || actor.isReviewer ? [actor.isAdmin,actor.id] : [])]);
     versions = rows.map(row => [row.source, row.id, row.status, Number(row.version)]);
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;

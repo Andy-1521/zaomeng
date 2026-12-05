@@ -44,7 +44,7 @@
 .cardInfo { padding: 10px 12px 12px; }
 .cardInfo h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
 .cardMeta { display: flex; align-items: center; justify-content: space-between; gap: 7px; margin-top: 6px; }
-.byline { font-size: 11px; color: #aab2c1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.byline { min-width: 0; padding-block: 4px; font-size: 11px; color: #aab2c1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .amount { display: inline-flex; flex: none; align-items: center; gap: 4px; color: #e4f2ff; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .backdrop { position: fixed; inset: 0; z-index: 9998; display: grid; place-items: center; background: #03070ecf; backdrop-filter: blur(5px); }
 .preview { width: min(1030px, calc(100% - 32px)); }

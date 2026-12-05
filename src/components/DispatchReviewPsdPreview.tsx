@@ -92,7 +92,8 @@ export function DispatchPsdPreview({ endpoint, compact = false }: { endpoint: st
   const [open, setOpen] = useState(false);
   const id = useId();
   return <div className={compact ? "contents" : "my-3"}>
-    <Button type="button" className={compact ? undefined : market.button} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id}>
+    <Button type="button" className={styles.toggle} onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id}>
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"><path d="m1.5 5 6.5-3.5L14.5 5 8 8.5 1.5 5Zm0 3L8 11.5 14.5 8m-13 3L8 14.5l6.5-3.5"/></svg>
       {open ? "收起 PSD 图层" : compact ? "PSD 图层" : "查看 PSD 图层"}
     </Button>
     {open && <div id={id} className="w-full min-w-0"><LayerInspector key={endpoint} endpoint={endpoint} /></div>}

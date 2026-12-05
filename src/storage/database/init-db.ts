@@ -443,6 +443,14 @@ export async function initializeDatabase() {
   await ensureColumn('dispatch_orders', 'designer_user_id', 'ALTER TABLE dispatch_orders ADD COLUMN designer_user_id VARCHAR(36) NULL');
 
   await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_artist_releases (
+      id VARCHAR(36) PRIMARY KEY, order_id VARCHAR(36) NOT NULL, artist_id VARCHAR(96) NOT NULL,
+      artist_name VARCHAR(100) NOT NULL, reason VARCHAR(300) NOT NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), KEY dispatch_release_order(order_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_delivery_versions (
       order_id VARCHAR(36) NOT NULL, version INT NOT NULL,
       designer_id VARCHAR(36) NULL, designer_name VARCHAR(80) NULL,
@@ -495,6 +503,15 @@ export async function initializeDatabase() {
 
   await initializeReviewConversation();
   await initializeWorkerProgress();
+  await ensureColumn('dispatch_orders','reviewer_id','ALTER TABLE dispatch_orders ADD COLUMN reviewer_id VARCHAR(36) NULL');
+  await ensureColumn('dispatch_orders','reviewer_claimed_at','ALTER TABLE dispatch_orders ADD COLUMN reviewer_claimed_at DATETIME(3) NULL');
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_reviewer_history (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, order_id VARCHAR(36) NOT NULL,
+      previous_reviewer_id VARCHAR(36), reviewer_id VARCHAR(36), actor_id VARCHAR(36) NOT NULL,
+      action VARCHAR(12) NOT NULL, created_at DATETIME(3) NOT NULL, INDEX dispatch_reviewer_order(order_id,id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
   await initializeArtworkDraftArchive();
   await initializeArtworkFailureHistory();
   await initializeArtworkIssueColumns();

@@ -1,5 +1,7 @@
 'use client';
 
+import { AccountIdentity } from "@/components/AccountIdentity";
+import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -124,11 +126,12 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
             {alert.stage && <span className="rounded bg-rose-400/15 px-1.5 py-0.5 text-rose-200">{deadlineLabel(alert.item, now)}</span>}
           </span>
           <span className="mt-1 block break-words text-sm font-semibold">{alert.item.orderTitle || alert.item.title}</span>
+          {alert.item.artist && <span className="mt-1 block text-xs text-white/65"><AccountIdentity account={alert.item.artist}/></span>}
           {alert.item.kind === 'admin-artwork' && <span className="mt-1 block text-xs text-white/65">{alert.item.description}</span>}
           <span className="mt-1 block text-xs text-cyan-200">{alert.item.actionLabel || (alert.type === 'chat' ? '打开工单' : '查看订单')} ›</span>
         </Link>
-        <Button type="button" aria-label="收起这条提醒" onClick={() => dismiss(alert.key)}
-          className="grid size-8 shrink-0 place-items-center rounded-full text-lg text-white/60 hover:bg-white/10">×</Button>
+        <CloseButton type="button" aria-label="收起这条提醒" onClick={() => dismiss(alert.key)}
+          />
       </div>
     </aside>;
   return <div className="relative" ref={root}>
@@ -173,6 +176,7 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
                     <UnreadBadge count={group.unreadCount} variant="text" />
                   </span>
                   <span className="mt-1 block break-words text-sm font-semibold text-white/90">{title}</span>
+                  {item.artist && <span className="mt-1 block text-xs text-white/65"><AccountIdentity account={item.artist}/></span>}
                   {orderTitle || item.actionLabel ? <span className={'mt-0.5 block text-xs leading-5 ' + (item.actionable && !item.handled ? 'text-amber-200' : 'text-white/65')}>{label} ›</span> : null}
                   {(!orderTitle || item.chat || item.pendingClaim || item.kind === 'admin-artwork') && <span className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-white/55">{item.description}</span>}
                 </Link>

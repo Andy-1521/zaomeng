@@ -1,5 +1,6 @@
 "use client";
 
+import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -326,9 +327,7 @@ export default function FeedbackProblemPanel({
               <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M5.5 4.5h13a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8L5 21v-3.5a2 2 0 0 1-1.5-2v-9a2 2 0 0 1 2-2Z"/><path d="M8 9h8m-8 4h5"/></svg>
             </span>
             <h2 id={headingId}>反馈问题</h2>
-            <Button type="button" aria-label="关闭反馈问题" className={modal.close} onClick={() => setIsOpen(false)}>
-              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
-            </Button>
+            <CloseButton type="button" aria-label="关闭反馈问题" className="ml-auto" onClick={() => setIsOpen(false)} />
           </header>
           {!user?.id ? (
             <div className={styles.guest + " " + modal.body}>

@@ -64,10 +64,10 @@ async function check(width) {
   const confirm = () => roleSection.getByRole('button',{name:'确认更改'}).click();
   const checkRole = async (scope, role) => {
     await expect(scope.getByRole('img',{name:'VIP',exact:true})).toBeVisible();
-    for (const label of ['画师','审核员']) {
+    for (const label of ['画师','审核员','管理员']) {
       const expected = label === role ? 1 : 0;
       await expect(scope.getByRole('img',{name:label,exact:true})).toHaveCount(expected);
-      await expect(scope.getByText(label,{exact:true})).toHaveCount(expected);
+      await expect(scope.getByText(label,{exact:true})).toHaveCount(0);
     }
   };
   try {
@@ -107,8 +107,7 @@ async function check(width) {
     await shot('审核员身份已保存');
     if(width>=600) await checkRole(accountRow,'审核员');
     await pick('admin'); await confirm();
-    await expect(header.getByText('管理员',{exact:true})).toBeVisible();
-    await checkRole(header,null);
+    await checkRole(header,'管理员');
     await expect(details.getByRole('region',{name:'可用工作入口'})).toContainText('管理员后台');
     await expect(select).toHaveValue('admin');
     await expect(page.getByText('账号身份已更新',{exact:true})).toHaveCount(0);

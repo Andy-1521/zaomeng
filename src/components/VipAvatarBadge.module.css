@@ -58,7 +58,7 @@
   vertical-align: middle;
   flex: none;
 }
-.artistMark, .reviewMark {
+.roleMark {
   position: absolute;
   top: -4px;
   right: -3px;
@@ -70,28 +70,10 @@
   border-radius: 50%;
   color: #fff;
 }
-.artistMark { background: #7c51ba; }
-.reviewMark { background: #19786e; }
-.artistMark svg, .reviewMark svg { width: 10px; height: 10px; }
-.nameLine {
-  display: inline-flex;
-  max-width: 100%;
-  min-width: 0;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 3px 5px;
-  vertical-align: middle;
-}
+.roleMark[data-role="designer"] { background: #7c51ba; }
+.roleMark[data-role="reviewer"] { background: #19786e; }
+.roleMark[data-role="admin"] { background: #465f9c; }
+.roleMark svg { width: 10px; height: 10px; }
 .name { min-width: 0; overflow-wrap: anywhere; }
-.artistPill, .reviewPill, .adminPill {
-  flex: none;
-  white-space: nowrap;
-  border-radius: 1rem;
-  padding: 1px 5px;
-  font: 500 10px/1.45 system-ui, sans-serif;
-}
-.artistPill { background: #3b2c51; color: #e8ceff; }
-.reviewPill { background: #163e3c; color: #b5f1e5; }
-.adminPill { background: #30354b; color: #d8e1ff; }
-.nameLine[data-single-line] { flex-wrap: nowrap; }
-.nameLine[data-single-line] .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name[data-single-line] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inlineIdentity { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 7px; vertical-align: middle; }

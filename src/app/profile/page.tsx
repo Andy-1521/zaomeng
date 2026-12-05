@@ -345,7 +345,7 @@ export default function ProfilePage() {
                   ) : (
                     <div className="mt-1 flex items-center justify-between gap-3">
                       <p className="min-w-0 truncate text-base text-white">
-                        <AccountName name={user.username} account={user}/>
+                        <AccountName name={user.username}/>
                       </p>
                       <Button
                         type="button"

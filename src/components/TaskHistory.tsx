@@ -1031,7 +1031,7 @@ export const updateTaskStatus = async (
   orderId: string,
   status: TaskStatus,
   imageUrl?: string,
-  duration?: number,
+  _duration?: number,
   imageUrls?: string[],
 ) => {
   // 【关键修复】直接调用 API 更新数据库，不依赖后端的延迟更新

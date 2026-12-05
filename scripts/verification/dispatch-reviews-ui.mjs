@@ -25,6 +25,7 @@ async function createFixtures(context, page, account = reviewer) {
     { jobId: 'b', orderId: 'order-b', orderNumber: 'K2802', title: '银色彩绘', status: 'intervention', reason: '图层文件读取失败' },
   ].map(row => ({
     artist:{name:'山雀',avatar:'/images/avatar.png'}, drafts: [], currentDraftVersion:null, round:0, version: 1, sourceImageUrl: '/fixture/source.jpg', comparisonUrl: '/fixture/comparison.jpg',
+    reviewOwnership:{reviewer:null,claimedAt:null,canWrite:true,canClaim:false,canReassign:true},
     sourceDownloads:[{url:'/assets/phone-case-demo.jpg',name:'原照.jpg'}], effectDownload:{url:'/assets/phone-case-demo.jpg',name:'效果图.jpg'}, material: '透明壳', reviewHistory: [],
     orderStatus:'delivered', deliveryHours:24, customMaterial:null, notes: '保留漫画分格和底部英文字样。', deadline: new Date(Date.now() + 3600000).toISOString(),
     effectUrl: row.status === 'review' ? '/fixture/effect.jpg' : null,

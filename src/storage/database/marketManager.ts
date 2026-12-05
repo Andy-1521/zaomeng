@@ -3,9 +3,9 @@ import { marketDiamondPrice } from '@/lib/diamondWallet';
 import { payDiamonds, postDiamonds } from './diamondWallet';
 import { randomUUID } from 'crypto';
 import type { RowDataPacket } from 'mysql2/promise';
-import { and, desc, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { getDb, getMysqlPool } from './client';
-import { marketItems, marketPurchases, users } from './shared/schema';
+import { marketItems } from './shared/schema';
 import type { InsertMarketItem, MarketItem } from './shared/schema';
 
 export class MarketApprovalConflict extends Error {}
@@ -36,6 +36,9 @@ export type MarketAdminStats = {
   dailyPurchases: { date: string; purchases: number }[];
 };
 
+const MARKET_SELLER_SELECT = `u.username AS sellerName, u.avatar AS sellerAvatar, u.is_admin AS sellerAdmin,
+  u.is_designer AS sellerDesigner, u.is_reviewer AS sellerReviewer, (u.vip_cents > 0) AS sellerVip`;
+
 const MARKET_ITEM_SELECT = `
   mi.id,
   mi.seller_id AS sellerId,
@@ -63,6 +66,14 @@ const MARKET_ITEM_SELECT = `
   mi.created_at AS createdAt,
   mi.updated_at AS updatedAt
 `;
+
+const MARKET_CARD_SELECT = MARKET_ITEM_SELECT.replace('mi.psd_layers AS psdLayers', 'NULL AS psdLayers');
+const marketKeywordCondition = '(LOCATE(?, mi.title) OR LOCATE(?, mi.category) OR LOCATE(?, mi.description) OR LOCATE(?, CAST(mi.tags AS CHAR)))';
+
+export type MarketSearchSource = {
+  id: string; thumbnailUrl?: string | null; previewImageUrl?: string | null;
+  sourceImageUrl?: string | null; sellerId?: string; purchased?: boolean | number; updatedAt?: string | Date | null;
+};
 
 function normalizeTags(value: unknown) {
   if (!Array.isArray(value)) return [];
@@ -135,7 +146,7 @@ export class MarketManager {
   async getItemById(id: string, viewerId?: string | null) {
     const pool = await getMysqlPool();
     const [rows] = await pool.query<(RowDataPacket & MarketItem & { sellerName?: string | null; purchased?: number })[]>(
-      `SELECT ${MARKET_ITEM_SELECT}, u.username AS sellerName,
+      `SELECT ${MARKET_ITEM_SELECT}, ${MARKET_SELLER_SELECT},
         CASE WHEN mp.id IS NULL THEN 0 ELSE 1 END AS purchased
        FROM market_items mi
        LEFT JOIN users u ON u.id = mi.seller_id
@@ -149,38 +160,71 @@ export class MarketManager {
     return item ? sanitizeItem({ ...item, purchased: Boolean(item.purchased) }) : null;
   }
 
-  async listApproved(viewerId?: string | null, options?: { keyword?: string; limit?: number; purchase?: "bought" | "unbought" }) {
+  async listingPage(userId: string | null, options: {
+    mode: string; keyword: string; status?: string; purchase?: string;
+    page: number; pageSize: number; ids?: string[];
+  }) {
     const pool = await getMysqlPool();
-    const keyword = options?.keyword?.trim();
-    const limit = Math.max(1, Math.min(options?.limit ?? 80, 120));
-    const params: unknown[] = [viewerId || ''];
-    let keywordSql = '';
-
-    if (keyword) {
-      keywordSql = ` AND (mi.title LIKE ? OR mi.category LIKE ? OR mi.description LIKE ?)`;
-      params.push(`%${keyword}%`, `%${keyword}%`, `%${keyword}%`);
+    const mine = options.mode === 'mine';
+    const bought = options.mode === 'purchased';
+    const params: unknown[] = [userId || ''];
+    const conditions: string[] = [];
+    if (mine) {
+      conditions.push("mi.seller_id = ? AND mi.status <> 'archived'");
+      params.push(userId);
+    } else if (!bought) {
+      conditions.push('mi.status = ?');
+      params.push(options.mode === 'pending' ? 'pending' : 'approved');
     }
-    let purchaseSql = '';
-    if (viewerId && options?.purchase === 'bought') purchaseSql = ' AND mp.id IS NOT NULL';
-    if (viewerId && options?.purchase === 'unbought') {
-      purchaseSql = ' AND mp.id IS NULL AND mi.seller_id <> ?';
-      params.push(viewerId);
+    if (options.keyword) {
+      conditions.push(marketKeywordCondition);
+      params.push(...Array(4).fill(options.keyword));
     }
-    params.push(limit);
+    if (options.ids) {
+      conditions.push('mi.id IN (?)');
+      params.push(options.ids);
+    }
+    if (options.purchase === 'bought') conditions.push('mp.id IS NOT NULL');
+    if (options.purchase === 'unbought') {
+      conditions.push('mp.id IS NULL AND mi.seller_id <> ?');
+      params.push(userId);
+    }
+    const from = `FROM market_items mi ${bought ? 'JOIN' : 'LEFT JOIN'} market_purchases mp
+      ON mp.item_id = mi.id AND mp.buyer_id = ?`;
+    const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : '';
+    const [groups] = await pool.query<RowDataPacket[]>(
+      `SELECT mi.status, COUNT(*) AS n ${from}${where} GROUP BY mi.status`, params);
+    const statusCounts: Record<string, number> = Object.fromEntries(groups.map(row => [row.status, Number(row.n)]));
+    statusCounts.all = groups.reduce((total, row) => total + Number(row.n), 0);
+    const status = mine && options.status ? options.status : null;
+    const total = status ? statusCounts[status] || 0 : statusCounts.all;
+    const order = bought ? 'mp.created_at' : 'mi.created_at';
+    const purchaseCount = mine ? ', (SELECT COUNT(*) FROM market_purchases sales WHERE sales.item_id = mi.id) AS purchaseCount' : '';
+    const purchaseDetails = bought ? ', mp.order_number AS orderNumber, mp.created_at AS purchasedAt' : '';
+    const [rows] = await pool.query<(RowDataPacket & MarketItem & { purchased: number })[]>(
+      `SELECT ${MARKET_CARD_SELECT}, ${MARKET_SELLER_SELECT}, (mp.id IS NOT NULL) AS purchased${purchaseCount}${purchaseDetails}
+       ${from} LEFT JOIN users u ON u.id = mi.seller_id${where}${status ? ' AND mi.status = ?' : ''}
+       ORDER BY ${order} DESC, mi.id DESC LIMIT ? OFFSET ?`,
+      [...params, ...(status ? [status] : []), options.pageSize, (options.page - 1) * options.pageSize]);
+    return { items: rows.map(row => sanitizeItem({ ...row, purchased: Boolean(row.purchased) })), total, statusCounts };
+  }
 
-    const [rows] = await pool.query<(RowDataPacket & MarketItem & { sellerName?: string | null; purchased?: number })[]>(
-      `SELECT ${MARKET_ITEM_SELECT}, u.username AS sellerName,
-        CASE WHEN mp.id IS NULL THEN 0 ELSE 1 END AS purchased
-       FROM market_items mi
-       LEFT JOIN users u ON u.id = mi.seller_id
-       LEFT JOIN market_purchases mp ON mp.item_id = mi.id AND mp.buyer_id = ?
-       WHERE mi.status = 'approved'${keywordSql}${purchaseSql}
-       ORDER BY mi.created_at DESC
-       LIMIT ?`,
-      params
-    );
+  async imageSearchCandidates(keyword: string, afterId: string, limit: number, viewer: string | null) {
+    const pool = await getMysqlPool();
+    const [rows] = await pool.query<(RowDataPacket & MarketSearchSource)[]>(
+      `SELECT mi.id, mi.thumbnail_url AS thumbnailUrl, mi.preview_image_url AS previewImageUrl,
+        mi.source_image_url AS sourceImageUrl, mi.updated_at AS updatedAt, mi.seller_id AS sellerId, (mp.id IS NOT NULL) AS purchased
+       FROM market_items mi LEFT JOIN market_purchases mp ON mp.item_id = mi.id AND mp.buyer_id = ?
+       WHERE mi.status = 'approved' AND mi.id > ? ${keyword ? ' AND ' + marketKeywordCondition : ''}
+       ORDER BY mi.id LIMIT ?`, [viewer || '', afterId, ...(keyword ? Array(4).fill(keyword) : []), limit]);
+    return rows;
+  }
 
-    return rows.map((row) => sanitizeItem({ ...row, purchased: Boolean(row.purchased) }));
+  async purchasedIdsSince(buyerId: string, since: Date) {
+    const pool = await getMysqlPool();
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT item_id FROM market_purchases WHERE buyer_id = ? AND created_at >= ?', [buyerId, since]);
+    return new Set(rows.map(row => String(row.item_id)));
   }
 
   async listRecentReviews(sellerId: string) {
@@ -190,35 +234,6 @@ export class MarketManager {
        FROM market_items WHERE seller_id=? AND status NOT IN ('pending', 'archived')
        ORDER BY COALESCE(updated_at,created_at) DESC LIMIT 24`, [sellerId]);
     return rows;
-  }
-
-  async listUserItems(sellerId: string) {
-    const db = await getDb();
-    const items = await db
-      .select({
-        item: marketItems,
-        purchaseCount: db.$count(marketPurchases, eq(marketPurchases.itemId, marketItems.id)),
-      })
-      .from(marketItems)
-      .where(and(eq(marketItems.sellerId, sellerId), ne(marketItems.status, 'archived')))
-      .orderBy(desc(marketItems.createdAt));
-    return items.map(({ item, purchaseCount }) => ({ ...sanitizeItem(item), purchaseCount }));
-  }
-
-  async listByStatus(status: MarketItemStatus, viewerId?: string | null) {
-    const pool = await getMysqlPool();
-    const [rows] = await pool.query<(RowDataPacket & MarketItem & { sellerName?: string | null; purchased?: number })[]>(
-      `SELECT ${MARKET_ITEM_SELECT}, u.username AS sellerName,
-        CASE WHEN mp.id IS NULL THEN 0 ELSE 1 END AS purchased
-       FROM market_items mi
-       LEFT JOIN users u ON u.id = mi.seller_id
-       LEFT JOIN market_purchases mp ON mp.item_id = mi.id AND mp.buyer_id = ?
-       WHERE mi.status = ?
-       ORDER BY mi.created_at DESC`,
-      [viewerId || '', status]
-    );
-
-    return rows.map((row) => sanitizeItem({ ...row, purchased: Boolean(row.purchased) }));
   }
 
   async countByStatus(status: MarketItemStatus) {
@@ -336,21 +351,6 @@ export class MarketManager {
       .where(eq(marketItems.id, id));
 
     return this.getItemById(id, viewerId);
-  }
-
-  async listPurchased(buyerId: string) {
-    const pool = await getMysqlPool();
-    const [rows] = await pool.query<(RowDataPacket & MarketItem & { sellerName?: string | null; orderNumber?: string | null; purchasedAt?: string | null; purchased?: number })[]>(
-      `SELECT ${MARKET_ITEM_SELECT}, u.username AS sellerName, mp.order_number AS orderNumber, mp.created_at AS purchasedAt, 1 AS purchased
-       FROM market_purchases mp
-       JOIN market_items mi ON mi.id = mp.item_id
-       LEFT JOIN users u ON u.id = mi.seller_id
-       WHERE mp.buyer_id = ?
-       ORDER BY mp.created_at DESC`,
-      [buyerId]
-    );
-
-    return rows.map((row) => sanitizeItem({ ...row, purchased: true }));
   }
 
   async reviewItem(id: string, status: MarketItemStatus, rejectionReason?: string) {

@@ -1,4 +1,6 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { requireReviewOwner } from "./dispatchReviewer";
+import { mayReviewOrder } from "@/lib/dispatchReviewer";
 import { afterSaleTimeline } from "@/lib/dispatchAfterSaleTimeline";
 import type { DispatchActor } from "@/lib/dispatchActor";
 import { getRevisionRole, RevisionAccessError, revisionConversation, revisionSenderIds, type RevisionSubmission } from "@/lib/dispatchRevisionConversation";
@@ -11,7 +13,7 @@ export async function databaseRevisionConversation(orderId: string, actor: Dispa
   const db = await getDb();
   return db.transaction(async tx => {
     const query = tx.select({
-      id: dispatchOrders.id, userId: dispatchOrders.userId, orderNumber: dispatchOrders.orderNumber,
+      reviewerId: dispatchOrders.reviewerId, id: dispatchOrders.id, userId: dispatchOrders.userId, orderNumber: dispatchOrders.orderNumber,
       deliveredAt: dispatchOrders.deliveredAt, confirmedAt: dispatchOrders.confirmedAt, comparisonImageUrl: dispatchOrders.comparisonImageUrl,
       designerName: dispatchOrders.designerName, designerUserId: dispatchOrders.designerUserId, status: dispatchOrders.status,
     }).from(dispatchOrders).where(eq(dispatchOrders.id, orderId)).limit(1);
@@ -19,6 +21,8 @@ export async function databaseRevisionConversation(orderId: string, actor: Dispa
     const [order] = submission ? await query.for("update") : await query;
     if (!order) throw new RevisionAccessError(404, "派单不存在");
     const role = getRevisionRole(order, actor);
+    const readOnly = role === "admin" && !mayReviewOrder(order,actor);
+    if (submission && role === "admin") await requireReviewOwner(tx,order,actor.id);
     const stored = await tx.select().from(dispatchRevisionMessages)
       .where(eq(dispatchRevisionMessages.orderId, orderId))
       .orderBy(asc(dispatchRevisionMessages.createdAt), asc(dispatchRevisionMessages.id));
@@ -66,6 +70,6 @@ export async function databaseRevisionConversation(orderId: string, actor: Dispa
         ...added, createdAt: added.createdAt.replace("T", " ").replace("Z", ""),
       });
     }
-    return { ...data, ...(role==="admin" ? {workingTask:mayClose && added ? null : workingTask} : {}), protectDelivery: role === "buyer" && order.status !== "completed", timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
+    return { ...data, ...(readOnly && {canSend:false,canHandle:false}), ...(role==="admin" ? {workingTask:mayClose && added ? null : workingTask} : {}), protectDelivery: role === "buyer" && order.status !== "completed", timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
   });
 }

@@ -1,3 +1,4 @@
+import { mayReviewOrder, reviewOwnership } from "@/lib/dispatchReviewer";
 import { assignmentStates } from "@/storage/database/dispatchAssignment";
 import { deliveryPreviewFields, deliveryImageUrl } from "@/lib/dispatchDeliveryPreview";
 import { assertAliyunOSSObjectExists, getAliyunOSSThumbnailUrlFromUrl } from "@/lib/aliyunOSS";
@@ -57,8 +58,8 @@ function safeMessage(error: unknown) {
   return /^(实付金额|钻石余额|请|手机壳材质|交付时效|图片地址|图片或附件|附件信息|未选择)/.test(message) ? message : "派单暂时无法处理，请稍后重试";
 }
 
-function hideSourceFileKey<T extends { sourceFileKey?: unknown }>(order: T) {
-  const { sourceFileKey: _sourceFileKey, ...safeOrder } = order;
+function hideSourceFileKey<T extends { sourceFileKey?: unknown; artistReleases?: unknown }>(order: T) {
+  const { sourceFileKey: _sourceFileKey, artistReleases: _internalHistory, ...safeOrder } = order;
   return { ...safeOrder, hasSourceFile: Boolean(_sourceFileKey) };
 }
 
@@ -110,10 +111,13 @@ export async function GET(request: NextRequest) {
         orders.push(extra);
       }
     }
-    const [afterSale, names, histories, reviewLinks, revisions, assignments] = await Promise.all([getOrdersWithAfterSale(orders), accountBadges(orders, staff), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall), activeRevisions(orders), actor.isAdmin ? assignmentStates(orders.map(order => order.id)) : undefined]);
+    const [afterSale, names, histories, reviewLinks, revisions, assignments] = await Promise.all([getOrdersWithAfterSale(orders), accountBadges(orders, staff), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall), activeRevisions(orders), staff ? assignmentStates(orders.map(order => order.id)) : undefined]);
     return NextResponse.json({ success: true, data: await Promise.all(orders.map(async order => ({
+      ...(target === order.id && { sourcePreviewUrls: await Promise.all([...new Set([order.sourceImageUrl,...(order.sourceImageUrls ?? [])])].map(url =>
+        getAliyunOSSThumbnailUrlFromUrl(url, 960, 1800 - Math.floor(Date.now() / 1000) % 900))) }),
       sourceThumbnailUrl: await getAliyunOSSThumbnailUrlFromUrl(order.sourceImageUrl, 256, 1800 - Math.floor(Date.now() / 1000) % 900),
-      ...hideSourceFileKey(order), ...assignments?.get(order.id), artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
+      ...hideSourceFileKey(order), ...assignments?.get(order.id),
+      ...(staff && {reviewOwnership:reviewOwnership(order,actor,names.get(order.reviewerId || "")),canAssign:!!assignments?.get(order.id)?.canAssign && mayReviewOrder(order,actor)}), artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
       manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...deliveryPreviewFields(order, histories.get(order.id)), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
     }))), counts: getDispatchCounts(countRows), detailOnlyId, hasMore, serverTime: new Date().toISOString() });
   } catch (error) {

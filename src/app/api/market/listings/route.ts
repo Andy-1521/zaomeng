@@ -205,6 +205,13 @@ export async function GET(request: NextRequest) {
   const selection = request.nextUrl.searchParams.get('purchase');
   const purchase = userId && (mode === 'approved' || mode === 'market') && (selection === 'bought' || selection === 'unbought') ? selection : undefined;
 
+  const params = request.nextUrl.searchParams;
+  const page = getPositiveInteger(params.get('page') || '1', 1, 1, Math.floor(Number.MAX_SAFE_INTEGER / 60));
+  const pageSize = getPositiveInteger(params.get('pageSize') || '36', 36, 1, 60);
+  const id = params.get('id');
+  const selectedStatus = params.get('status') || '';
+  const status = mode === 'mine' && ['approved','pending','rejected','delisted'].includes(selectedStatus) ? selectedStatus : undefined;
+
   if (mode === 'mine' || mode === 'purchased' || mode === 'pending') {
     if (!userId) {
       return NextResponse.json({ success: false, message: '未登录' }, { status: 401 });
@@ -212,26 +219,16 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    if (mode === 'mine' && userId) {
-      return NextResponse.json({ success: true, data: (await marketManager.listUserItems(userId)).map(view) });
-    }
-
-    if (mode === 'purchased' && userId) {
-      return NextResponse.json({ success: true, data: (await marketManager.listPurchased(userId)).map(view) });
-    }
-
     if (mode === 'pending' && userId) {
       const admin = await userManager.getUserById(userId);
       if (!admin?.isAdmin) {
         return NextResponse.json({ success: false, message: '无管理员权限' }, { status: 403 });
       }
-      return NextResponse.json({ success: true, data: (await marketManager.listByStatus('pending', userId)).map(view) });
     }
 
-    return NextResponse.json({
-      success: true,
-      data: (await marketManager.listApproved(userId, { keyword, limit: 120, purchase })).map(view),
-    });
+    const result = await marketManager.listingPage(userId, { mode, keyword, page, pageSize, status, purchase, ids: id ? [id] : undefined });
+    return NextResponse.json({ success: true, data: result.items.map(view), page, pageSize, total: result.total,
+      statusCounts: mode === 'mine' ? result.statusCounts : undefined });
   } catch (error) {
     const allowLocalPreview = isLocalPreviewRequest(request);
     const previewMode = mode === 'market' ? 'approved' : mode;
@@ -255,7 +252,15 @@ export async function GET(request: NextRequest) {
       });
       const matches = purchase === 'bought' ? listings.filter(item => item.purchased)
         : purchase === 'unbought' ? listings.filter(item => !item.purchased && item.sellerId !== userId) : listings;
-      return NextResponse.json({ success: true, data: matches, preview: true });
+      const statusCounts: Record<string, number> = { all: matches.length };
+      for (const item of matches) {
+        const key = String(item.status);
+        statusCounts[key] = (statusCounts[key] || 0) + 1;
+      }
+      const filtered = matches.filter(item => (!status || item.status === status) && (!id || item.id === id));
+      const start = (page - 1) * pageSize;
+      return NextResponse.json({ success: true, data: filtered.slice(start, start + pageSize), page, pageSize,
+        total: filtered.length, statusCounts: mode === 'mine' ? statusCounts : undefined, preview: true });
     }
     throw error;
   }
@@ -358,7 +363,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const thumbnailUrl = await getAliyunOSSThumbnailUrlFromUrl(sourceImageUrl, 512).catch(() => null);
+    const thumbnailUrl = await getAliyunOSSThumbnailUrlFromUrl(sourceImageUrl, 256).catch(() => null);
     const itemInput = {
       sellerId: userId,
       sourceOrderNumber: sourceOrderNumber || null,

@@ -8,8 +8,8 @@ import WorkspaceSelect from "./WorkspaceSelect";
 import { dispatchWorkLinks } from "@/lib/dispatchPermissions";
 import AdminDiamondEditor from './AdminDiamondEditor';
 import PointsIconLabel from './PointsIconLabel';
-import DiamondIcon from './DiamondIcon';
-import { formatDiamonds, type DiamondBalance } from '@/lib/diamondWallet';
+import DiamondAmount from './DiamondAmount';
+import type { DiamondBalance } from '@/lib/diamondWallet';
 import { validPoints } from '@/lib/adminPointAdjustment';
 import { showToast } from '@/lib/toast';
 
@@ -68,7 +68,7 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
   return <aside aria-label="用户详情" className="min-w-0 space-y-4 overflow-y-auto rounded-xl border border-white/12 bg-white/[0.045] p-4">
     <Button type="button" className={button+' lg:hidden'} onClick={back}>← 返回用户列表</Button>
     <header className="flex items-center gap-3"><AccountAvatar account={user} size={46}/>
-      <div className="min-w-0"><h2 className="break-all font-semibold"><AccountName name={user.username || user.id} account={user}/></h2><div className="flex flex-wrap gap-x-2 text-xs">{currentRole === 'user' && <span>{accountRoleLabels.user}</span>}
+      <div className="min-w-0"><h2 className="break-all font-semibold"><AccountName name={user.username || user.id}/></h2><div className="flex flex-wrap gap-x-2 text-xs">{currentRole === 'user' && <span>{accountRoleLabels.user}</span>}
         {typeof user.isActive === 'boolean' && <span className={user.isActive ? 'text-emerald-200' : 'text-amber-200'}>{user.isActive ? '已启用' : '已停用'}</span>}</div></div></header>
     <dl className="space-y-2 text-xs">{[['UID',user.id],['邮箱',user.email]].map(([label,text]) => <div key={label}><dt className="text-white/55">{label}</dt>
       <dd>{text ? <Button title={'复制'+label} onClick={()=>void copy(text)} className="max-w-full break-all py-1 text-left hover:text-cyan-200">{text}</Button> : '未绑定'}</dd></div>)}
@@ -144,10 +144,10 @@ export default function AdminUsersPanel({adminId}:{adminId:string}) {
          : users.length===0 ? <p className="p-5 text-sm text-white/55">未找到用户</p> : users.map(u=><Button type="button" key={u.id} aria-pressed={selection===u.id || (!selection && u===displayed) || undefined}
           onClick={()=>setSelection(u.id)} className={`flex w-full items-center gap-3 border-b border-white/[.08] px-3 py-3 text-left last:border-0 hover:bg-white/[.06] ${selection===u.id ? 'bg-violet-400/15' : u===displayed ? 'lg:bg-violet-400/15' : ''}`}>
           <AccountAvatar account={u} size={36}/>
-          <span className="min-w-0 flex-1"><span className="block text-sm font-semibold"><AccountName account={u} name={u.username || u.id}/>{u.isActive === false && <small className="ml-2 text-amber-200">已停用</small>}</span><span className="block truncate text-xs text-white/55">{u.email || u.id}</span></span>
+          <span className="min-w-0 flex-1"><span className="block text-sm font-semibold"><AccountName name={u.username || u.id}/>{u.isActive === false && <small className="ml-2 text-amber-200">已停用</small>}</span><span className="block truncate text-xs text-white/55">{u.email || u.id}</span></span>
           <span className="grid shrink-0 justify-items-end gap-1 text-xs tabular-nums">
             <PointsIconLabel points={u.points} className="text-amber-200" />
-            <span className="inline-flex items-center gap-1 text-cyan-200"><span>{formatDiamonds(u.ordinaryCents + u.vipCents)}</span><DiamondIcon className="h-3.5 w-3.5"/><span className="sr-only">钻石</span></span>
+            <span className="text-cyan-200"><DiamondAmount cents={u.ordinaryCents + u.vipCents}/></span>
           </span></Button>)}
       </div>
       <nav aria-label="用户分页" className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/60"><span>{total} 位用户 · {query.page} / {pages} 页</span>

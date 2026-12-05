@@ -27,10 +27,11 @@ export async function accountProfiles(ids: string[], preview = false) {
   return profiles;
 }
 
-export function accountBadges(orders: {userId:string; designerUserId?:string|null}[], staff:boolean, preview = false) {
+export function accountBadges(orders: {userId:string; designerUserId?:string|null; reviewerId?:string|null}[], staff:boolean, preview = false) {
   const ids = new Set<string>();
   for (const order of orders) {
     if (staff) ids.add(order.userId);
+    if (staff && order.reviewerId) ids.add(order.reviewerId);
     if (order.designerUserId) ids.add(order.designerUserId);
   }
   return accountProfiles([...ids], preview);

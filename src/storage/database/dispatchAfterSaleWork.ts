@@ -1,3 +1,5 @@
+import { requireReviewOwner } from "./dispatchReviewer";
+import { mayReviewOrder } from "@/lib/dispatchReviewer";
 import {randomUUID} from "node:crypto";
 import {and,desc,eq,inArray,isNotNull,ne,sql} from "drizzle-orm";
 import {automationArtistIds} from "@/lib/dispatchAutomationArtists";
@@ -18,8 +20,9 @@ async function context(tx:Transaction,orderId:string,actor:DispatchActor,write:b
   const [order] = write ? await query.for("update") : await query;
   if (!order) throw new DispatchAutomationError(404,"订单不存在");
   const staff = actor.id !== order.userId && !!(actor.isAdmin || actor.isReviewer);
-  const artist = actor.id !== order.userId && (order.designerUserId ? order.designerUserId===actor.id : actor.isDesigner && order.designerName===actor.username);
+  const artist = actor.id !== order.userId && (actor.isDesigner || actor.isAdmin) && (order.designerUserId ? order.designerUserId===actor.id : actor.isDesigner && order.designerName===actor.username);
   if (!staff && !artist) throw new DispatchAutomationError(403,"没有权限处理此售后工单");
+  if (staff && write) await requireReviewOwner(tx,order,actor.id);
   const jobQuery=tx.select().from(jobs).where(eq(jobs.orderId,order.id));
   const [job] = write ? await jobQuery.for("update") : await jobQuery;
   const [last]=await tx.select({version:deliveries.version,buyerMessages:deliveries.buyerMessages}).from(deliveries)
@@ -91,7 +94,8 @@ export async function readAfterSaleWork(orderId:string,actor:DispatchActor) {
   return (await getDb()).transaction(async tx=>{
     const ctx=await context(tx,orderId,actor,false);
     const {job,staff,artist,deliveryVersion,reason}=ctx;
-    return {automationHandoff:await automationHandoffState(tx,ctx),eligible:staff && !reason,route:job?.mode ?? "manual",deliveryVersion,jobId:job?.id ?? null,reason,
+    const mayHandle = staff && mayReviewOrder(ctx.order,actor);
+    return {automationHandoff:mayHandle ? await automationHandoffState(tx,ctx) : null,eligible:mayHandle && !reason,route:job?.mode ?? "manual",deliveryVersion,jobId:job?.id ?? null,reason,
       manualTask:artist && job?.mode==="manual" && !["approved","closed"].includes(job.status) ? {
         jobId:job.id,version:job.version,effectKey:job.effectKey,psdKey:job.psdKey,note:job.revisionNote,attachments:job.revisionAttachments ?? [],
         canSubmit:job.status==="queued" || job.status==="failed",

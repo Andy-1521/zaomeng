@@ -2,7 +2,7 @@ import { dispatchMarketCompositeKey, dispatchMarketFileKey } from './dispatchMar
 import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import { getAliyunOSSKeyFromUrl, getAliyunOSSUrl, getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
+import { getAliyunOSSKeyFromUrl, getAliyunOSSProcessedUrl, getAliyunOSSUrl, getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
 import { localUploadRoots } from '@/lib/localUploadStorage';
 import type { MarketPreviewKind } from '@/lib/marketPreviewImageUrl';
 import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
@@ -11,7 +11,7 @@ const historicalBuckets = new Set([
   'zaomengai-hk-20260527.oss-cn-hongkong.aliyuncs.com',
   'oss-pai-ka782xl0c1sqwpwipw-cn-shanghai.oss-cn-shanghai.aliyuncs.com',
 ]);
-const MAX_EDGE = { image: 960, thumb: 240, layer: 360 };
+const MAX_EDGE = { image: 960, thumb: 256, layer: 360 };
 const MAX_SOURCE_BYTES = 24 * 1024 * 1024;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const CACHE_TTL = 10 * 60_000;
@@ -66,10 +66,15 @@ export async function readMarketPreviewSource(source: string, edge: number | nul
   }
   const deliveredKey = dispatchMarketFileKey(source);
   if (deliveredKey) {
-    const image = await downloadSafeRemoteImage(await getAliyunOSSUrl(deliveredKey, 90), {
-      maxBytes: MAX_SOURCE_BYTES, maxRedirects: 0, timeoutMs: 12_000,
-    });
-    return image.buffer;
+    const limits = { maxBytes: MAX_SOURCE_BYTES, maxRedirects: 0, timeoutMs: 12_000 };
+    if (edge !== null) {
+      try {
+        const url = await getAliyunOSSProcessedUrl(deliveredKey,
+          `image/resize,m_lfit,w_${edge},h_${edge}/quality,q_78/format,webp`, 90);
+        return (await downloadSafeRemoteImage(url, limits)).buffer;
+      } catch { /* Some historical formats cannot be resized by OSS. */ }
+    }
+    return (await downloadSafeRemoteImage(await getAliyunOSSUrl(deliveredKey, 90), limits)).buffer;
   }
   if (source.startsWith('/') && !source.startsWith('//')) {
     return readLocalPreviewImage(source.split(/[?#]/, 1)[0]);

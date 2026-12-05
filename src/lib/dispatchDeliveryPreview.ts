@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getAliyunOSSDownloadUrl, getAliyunOSSUrl } from "./aliyunOSS";
+import { getAliyunOSSDownloadUrl, getAliyunOSSProcessedUrl, getAliyunOSSUrl } from "./aliyunOSS";
 import { cachedPreviewImage, renderMarketPreviewImage } from "./marketPreviewImage";
 import { readLimitedResponseBuffer } from "./safeRemoteImage";
 import { ReviewInputError } from "./dispatchReviewFiles";
@@ -29,10 +29,12 @@ export function deliveryPreviewFields<
 }
 
 const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
-export async function respondWithDispatchEffect(key: string, canReadOriginal: boolean, download: boolean, version: number) {
+export async function respondWithDispatchEffect(key: string, canReadOriginal: boolean, download: boolean, version: number, preview = false) {
   if (!canReadOriginal && download) throw new ReviewInputError("确认收货后即可下载效果图", 403);
   if (canReadOriginal) {
     const filename = "交付效果图-v" + (version + 1) + "." + key.split(".").at(-1);
+    if (preview && !download) return NextResponse.redirect(await getAliyunOSSProcessedUrl(key,
+      "image/resize,m_lfit,w_960,h_960/quality,q_80/format,webp", 600), { headers });
     const target = download ? await getAliyunOSSDownloadUrl(key, filename, 600) : await getAliyunOSSUrl(key, 600);
     return NextResponse.redirect(target, { headers });
   }

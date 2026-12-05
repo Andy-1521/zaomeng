@@ -1050,10 +1050,6 @@ async function uploadMaterialDirectToOSS(
   return completedData;
 }
 
-function getString(value: unknown): string | null {
-  return typeof value === "string" && value ? value : null;
-}
-
 function normalizeDuplicateKey(image: CapturedImageRecord): string {
   const normalizeUrl = (value?: string | null, keepSearch = false) => {
     if (!value) return "";
@@ -5915,9 +5911,6 @@ export default function QuickCreatePage() {
                         }}
                       >
                         {column.map((image, index) => {
-                          const displayImageUrl = getDisplayImageUrl(
-                            image.imageUrl,
-                          );
                           const displayThumbnailUrl = getDisplayImageUrl(
                             image.thumbnailUrl || image.imageUrl,
                           );

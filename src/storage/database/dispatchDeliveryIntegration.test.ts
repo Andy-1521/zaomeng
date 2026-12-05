@@ -1,3 +1,4 @@
+import { changeDispatchReviewer } from "./dispatchReviewer";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -46,6 +47,7 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,hollow,delivery_hours,
       designer_user_id,designer_name,status,comparison_image_url,source_file_key,delivered_at)
       VALUES ('order','DPTEST','buyer','测试','test','菲林壳',0,24,'artist','画师','delivered','old-image','private-old',UTC_TIMESTAMP())`);
+    await changeDispatchReviewer("order","reviewer",{action:"claim"});
     assert.equal((await group("review"))[0].revisionCount, 0);
     await chat("buyer", "请改色");
     const chatFixtureImage = "/assets/logo.png";
@@ -143,6 +145,7 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,hollow,delivery_hours,
       designer_user_id,designer_name,status,comparison_image_url,delivered_at)
       VALUES ('numbered','DPNUM','buyer','并行售后','test','菲林壳',0,24,'artist','画师','delivered','original',UTC_TIMESTAMP())`);
+    await changeDispatchReviewer(caseId,"reviewer",{action:"claim"});
     const post = (user:string, body:object) => message(request(user,path,body), caseContext);
     const application = {description:"调整颜色",newTicket:true,clientId:randomUUID()};
     for (const response of await Promise.all([post("buyer",application),post("buyer",application)])) {
