@@ -174,6 +174,12 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal(signedEffect.pathname, "/" + effectKey);
     assert.match(signedEffect.searchParams.get("response-content-disposition") || "", /^attachment;/);
     assert.match(first.effectDownload.name, /效果图\.png$/);
+    for (const [thumbnail, full] of [[first.sourcePreviewUrls[0], first.sourceImageUrl], [first.effectPreviewUrl, first.effectUrl]]) {
+      const preview = new URL(thumbnail);
+      assert.equal(preview.pathname, new URL(full).pathname);
+      assert.match(preview.searchParams.get("x-oss-process") || "", /w_960,h_960.*format,webp/);
+      assert.equal(new URL(full).searchParams.has("x-oss-process"), false);
+    }
     assert.equal(first.sourceDownloads.length, 1);
     assert.equal(new URL(first.sourceDownloads[0].url).pathname, "/test.png");
     assert.match(new URL(first.sourceDownloads[0].url).searchParams.get("response-content-disposition") || "", /^attachment;/);

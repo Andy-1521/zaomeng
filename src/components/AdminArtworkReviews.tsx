@@ -21,7 +21,7 @@ const statusLabel = { closed:'已结案', review: '待审稿', intervention: '�
 type ImageDownload = { url: string; name: string };
 type Issue = { nextStep:string; images:ImageDownload[] };
 type ReviewFiles = {
-  effectUrl?: string | null; effectDownload?: ImageDownload | null; psdUrl?: string | null;
+  effectPreviewUrl?: string | null; effectUrl?: string | null; effectDownload?: ImageDownload | null; psdUrl?: string | null;
   comparisonUrl?: string | null; checks?: Record<string, unknown> | null;
 };
 type Draft = ReviewFiles & {
@@ -35,7 +35,7 @@ type ArtworkReview = ReviewFiles & {
   orderStatus: string; customMaterial: string | null; deliveryHours: number;
   sourceDownloads?: (ImageDownload | null)[];
   jobId: string; orderId: string; orderNumber: string; title: string; version: number;
-  sourceImageUrl: string; sourceImageUrls?: string[]; material: string;
+  sourceImageUrl: string; sourceImageUrls?: string[]; sourcePreviewUrls?: (string | null)[]; material: string;
   round: number | null; currentDraftVersion: number | null; drafts: Draft[];
   notes?: string | null; deadline?: string | null; revisionNote?: string | null;
   decisions?: {version:number; selected:number; at:string; by:string|null}[];
@@ -48,6 +48,13 @@ type ArtworkReview = ReviewFiles & {
   workHistory?: ArtworkRevisionEntry[]; reviewHistory?: ArtworkRevisionEntry[]; reason?: string | null; status: keyof typeof statusLabel;
 };
 type Action = 'supplement' | 'approve' | 'retry' | 'revise' | 'replace';
+
+function ReviewThumbnail({ preview, original, alt }: { preview?: string | null; original: string; alt: string }) {
+  const [failedPreview, setFailedPreview] = useState<string | null>(null);
+  const usePreview = !!preview && preview !== failedPreview;
+  return <img className={market.checker} alt={alt} src={usePreview ? preview : original}
+    decoding="async" onError={usePreview ? () => setFailedPreview(preview) : undefined} />;
+}
 
 function isActionable(item: ArtworkReview) {
   return item.status === 'review' || item.status === 'intervention';
@@ -314,14 +321,14 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
       <figure>
         <figcaption>订单原照 {sources.length > 1 && <span>{sourceIndex + 1} / {sources.length}</span>}</figcaption>
         {sources[sourceIndex] ? <div className={`group relative ${styles.imageFrame}`}>
-          <img className={market.checker} src={sources[sourceIndex]} alt="订单原照" />
+          <ReviewThumbnail preview={item.sourcePreviewUrls?.[sourceIndex]} original={sources[sourceIndex]} alt="订单原照" />
           <OrderImageActions label="订单原照" download={item.sourceDownloads?.[sourceIndex] ?? null} onView={() => setPreview({ url: sources[sourceIndex], name: '订单原照' })} />
         </div> : <p>暂无原照</p>}
       </figure>
       <figure>
         <figcaption>最新效果图{draft && " · V"+draft.version}{item.status === 'delivered' && item.currentDraftVersion != null && item.currentDraftVersion !== draft?.version && "（已交付 V"+item.currentDraftVersion+"）"}</figcaption>
         {files.effectUrl ? <div className={`group relative ${styles.imageFrame}`}>
-          <img className={market.checker} src={files.effectUrl} alt="独立效果图" />
+          <ReviewThumbnail preview={files.effectPreviewUrl} original={files.effectUrl} alt="独立效果图" />
           <OrderImageActions label="独立效果图" download={files.effectDownload ?? null} onView={() => setPreview({ url: files.effectUrl!, name: '独立效果图' })} />
         </div> : <p>尚无效果图</p>}
       </figure>
@@ -366,7 +373,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
           label: `V${d.version} · ${d.label}` + (d.version === item.currentDraftVersion ? ' · 最新稿' : '') + (d.status === 'returned' ? ' · 曾退回' : ''),
         }))} /></label>
       {selected.effectUrl && <Button type="button" onClick={()=>setPreview({url:selected.effectUrl!,name:selected.label+'交付预览'})}>
-        <img className={market.checker} alt={selected.label+'交付预览'} src={selected.effectUrl}/></Button>}
+        <ReviewThumbnail preview={selected.effectPreviewUrl} original={selected.effectUrl} alt={selected.label+'交付预览'}/></Button>}
       <DispatchReviewPsdPreview jobId={item.jobId} version={selected.version} compact/>
       <div className={styles.actions}><Button type="button" disabled={busy} onClick={()=>setChoice(null)}>取消</Button>
         <Button variant="primary" className={styles.primary} type="button" disabled={disabled} onClick={()=>void submit(item,'approve',selected.version)}>确认交付 · V{selected.version}</Button></div>

@@ -6,7 +6,7 @@ import { automationApprovals, artworkFailures, afterSaleWork } from "@/storage/d
 import { z } from "zod";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
-import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, refreshAliyunOSSUrlFromUrl } from "@/lib/aliyunOSS";
+import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSProcessedUrl, getAliyunOSSUrl, refreshAliyunOSSUrlFromUrl } from "@/lib/aliyunOSS";
 import { dispatchDraftLabel } from "@/lib/dispatchDraftLabel";
 import { deliveryIsoTime } from "@/lib/dispatchDeliveryHistory";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
@@ -26,13 +26,20 @@ async function reviewImageDownload(key: string, label: string) {
   return { url: await getAliyunOSSDownloadUrl(key, name, 1800), name };
 }
 
+function reviewThumbnail(key: string) {
+  // Status polling should reuse the same image URL until the next signing window.
+  const now = Math.floor(Date.now() / 1000);
+  const expiresIn = 1800 - (now % 900);
+  return getAliyunOSSProcessedUrl(key, "image/resize,m_lfit,w_960,h_960/quality,q_80/format,webp", expiresIn);
+}
+
 async function signedDraft(jobId: string, title: string, files: { effectKey: string | null; psdKey: string | null; comparisonKey: string | null }) {
   const key = (kind: "effect" | "psd" | "comparison", value: string | null) => value && validReviewKey(jobId, kind, value) ? value : null;
   const effect = key("effect", files.effectKey), psd = key("psd", files.psdKey), comparison = key("comparison", files.comparisonKey);
-  const [effectUrl,effectDownload,psdUrl,comparisonUrl] = await Promise.all([effect && getAliyunOSSUrl(effect,1800),
+  const [effectUrl,effectDownload,psdUrl,comparisonUrl,effectPreviewUrl] = await Promise.all([effect && getAliyunOSSUrl(effect,1800),
     effect && reviewImageDownload(effect, title + "-效果图"), psd && getAliyunOSSDownloadUrl(psd,title + ".psd",1800),
-    comparison && getAliyunOSSUrl(comparison,1800)]);
-  return { effectUrl, effectDownload, psdUrl, comparisonUrl };
+    comparison && getAliyunOSSUrl(comparison,1800), effect && reviewThumbnail(effect)]);
+  return { effectUrl, effectPreviewUrl, effectDownload, psdUrl, comparisonUrl };
 }
 
 async function signIssue(jobId: string, issue?: import("@/storage/database/shared/dispatchAutomationSchema").ArtworkIssue | null) {
@@ -70,7 +77,7 @@ export async function GET(request: NextRequest) {
           const localAsset = /^\/assets\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp)$/i.test(source);
           const download = key ? await reviewImageDownload(key, label)
             : localAsset ? { url: source, name: imageFileName(label, source) } : null;
-          return { url: await refreshAliyunOSSUrlFromUrl(source, 1800), download };
+          return { url: await refreshAliyunOSSUrlFromUrl(source, 1800), previewUrl: key ? await reviewThumbnail(key) : null, download };
         })),
         signedDraft(row.jobId,row.title,row),
       ]);
@@ -106,7 +113,7 @@ export async function GET(request: NextRequest) {
       const approved=decisions.filter(d=>d.version<=row.version).at(-1);
       const currentDraftVersion = row.status === "approved" ? approved?.selected ?? approved?.version ?? row.version : row.status === "review" ? row.version : null;
       return { decisions:decisions.filter(d=>d.version<=row.version).map(d=>({version:d.version,selected:d.selected??d.version,by:d.by,at:deliveryIsoTime(d.at)})), artist: {name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:row.psdKey ? currentDraftVersion : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
-        sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
+        sourcePreviewUrls: sourceImages.map(image => image.previewUrl), sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, issue: targeted ? await signIssue(row.jobId, row.issue) : null, revisionNote: row.revisionNote, updatedAt: row.updatedAt };
     }));
