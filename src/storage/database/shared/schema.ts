@@ -1,4 +1,5 @@
 import {
+  check,
   mysqlTable,
   index,
   uniqueIndex,
@@ -12,6 +13,7 @@ import {
   decimal,
 } from "drizzle-orm/mysql-core";
 import { createSchemaFactory } from "drizzle-zod";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 const { createInsertSchema: createCoercedInsertSchema } = createSchemaFactory({
@@ -36,6 +38,7 @@ export const users = mysqlTable(
     updatedAt: timestamp("updated_at", { mode: "string" }),
   },
   (table) => [
+    check("users_single_work_role", sql`NOT (${table.isReviewer} AND ${table.isDesigner})`),
     index("users_phone_idx").on(table.phone),
     index("users_email_idx").on(table.email),
     uniqueIndex("users_phone_unique").on(table.phone),

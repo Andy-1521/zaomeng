@@ -26,8 +26,10 @@ const review = { ...order, orderId:order.id, jobId:'fixture-job', artist:{name:'
   reviewHistory:[{kind:'revise',version:1,reviewerName:'小禾',createdAt:at,note:'复核透明边缘。',attachments:[]}]};
 const message = {id:'fixture-message', role:'buyer', isOwn:false,sender:{name:'晓荷'},ticketNo:1,ticketState:'resolved',ticketDelivery:1,
   text:'请把右侧边缘再收窄一点。',attachments:[],createdAt:at};
+const reply = {id:'fixture-reply', role:'designer', isOwn:false, sender:{name:'山雀'},
+  text:'收到，我把右侧边缘再收窄一点。',attachments:[],createdAt:at};
 const timeline = [{kind:'delivery',version:0,at,image:versions[0].comparisonImageUrl,designer:'山雀'}, {kind:'message',id:message.id,version:0},
-  {kind:'delivery',version:1,at,image:versions[1].comparisonImageUrl,designer:'山雀'}, {kind:'receipt',at,buyer:'晓荷'}];
+  {kind:'message',id:reply.id,version:0}, {kind:'delivery',version:1,at,image:versions[1].comparisonImageUrl,designer:'山雀'}, {kind:'receipt',at,buyer:'晓荷'}];
 
 const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || 'chrome'});
 try {
@@ -43,7 +45,7 @@ try {
       if (path === '/api/admin/dispatch-orders') return route.fulfill({json:{success:true,data:[currentOrder],hasMore:false,
         counts:{all:1,completed:1,pending_assignment:0,in_progress:0,delivered:0,aftersale:0,cancelled:0}}});
       if (path === '/api/admin/dispatch-reviews') return route.fulfill({json:{items:[review]}});
-      if (path === base+'/revision') return route.fulfill({json:{success:true,data:{messages:[message],timeline,canHandle:true,canSend:true}}});
+      if (path === base+'/revision') return route.fulfill({json:{success:true,data:{messages:[message,reply],timeline,canHandle:true,canSend:true}}});
       if (path === base+'/delivery-image' || (path === base+'/psd-preview' && url.searchParams.has('layer'))) {
         if (path === base+'/delivery-image' && failEffect && !url.searchParams.has('retry')) return route.fulfill({status:404});
         return route.fulfill({path:'public/assets/phone-case-demo.jpg'});
@@ -110,7 +112,20 @@ try {
     await expect(record.getByRole('textbox')).toHaveCount(0);
     const log = record.getByRole('log');
     assert.equal(await log.evaluate(el => getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
-    assert.equal(await log.evaluate(el => getComputedStyle(el).overflowY),'visible');
+    const buyerRow = log.locator('[data-message-id="fixture-message"]');
+    const artistRow = log.locator('[data-message-id="fixture-reply"]');
+    const bubble = (row, content) => row.getByText(content,{exact:true})
+      .evaluate(p => getComputedStyle(p.parentElement).backgroundColor);
+    assert.equal(await buyerRow.evaluate(el => getComputedStyle(el).flexDirection),'row');
+    assert.equal(await artistRow.evaluate(el => getComputedStyle(el).flexDirection),'row-reverse');
+    const buyerColor = await bubble(buyerRow,message.text);
+    const artistColor = await bubble(artistRow,reply.text);
+    assert.notEqual(buyerColor, 'rgba(0, 0, 0, 0)');
+    assert.notEqual(artistColor, 'rgba(0, 0, 0, 0)');
+    assert.notEqual(buyerColor, artistColor);
+    await record.locator('summary').filter({hasText:'工单记录'}).click();
+    await record.locator('details[open]').getByRole('button',{name:/^#1/}).click();
+    await expect(buyerRow).toBeFocused();
     await capture('买家工单');
     await record.getByRole('button',{name:'关闭订单档案'}).click();
     await expect(list.getByLabel('派单状态')).toHaveValue('completed');

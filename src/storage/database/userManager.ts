@@ -1,9 +1,15 @@
+import { accountWorkRole, exclusiveWorkRolePatch } from "@/lib/accountIdentity";
 import { and, eq, inArray, like, or, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import type { ResultSetHeader } from "mysql2/promise";
 import { getDb } from "./client";
 import { users, insertUserSchema, updateUserSchema } from "./shared/schema";
 import type { User, InsertUser, UpdateUser } from "./shared/schema";
+
+// Apply the same effective job while an older database is being migrated.
+function effectiveUser(user: User | undefined): User | null {
+  return user ? { ...user, isReviewer: accountWorkRole(user) === "reviewer" } : null;
+}
 
 export class UserManager {
   async getUsersByIds(ids: string[]): Promise<Map<string, User>> {
@@ -59,19 +65,19 @@ export class UserManager {
   async getUserById(id: string): Promise<User | null> {
     const db = await getDb();
     const [user] = await db.select().from(users).where(eq(users.id, id)).limit(1);
-    return user ?? null;
+    return effectiveUser(user);
   }
 
   async getUserByEmail(email: string): Promise<User | null> {
     const db = await getDb();
     const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-    return user ?? null;
+    return effectiveUser(user);
   }
 
   async getUserByPhone(phone: string): Promise<User | null> {
     const db = await getDb();
     const [user] = await db.select().from(users).where(eq(users.phone, phone)).limit(1);
-    return user ?? null;
+    return effectiveUser(user);
   }
 
   async verifyUser(identifier: string, password: string): Promise<User | null> {
@@ -88,7 +94,7 @@ export class UserManager {
       )
       .limit(1);
 
-    return user ?? null;
+    return effectiveUser(user);
   }
 
   async updateUser(id: string, data: UpdateUser): Promise<User | null> {
@@ -97,7 +103,7 @@ export class UserManager {
 
     await db
       .update(users)
-      .set({ ...validated, updatedAt: sql`UTC_TIMESTAMP()` })
+      .set({ ...exclusiveWorkRolePatch(validated), updatedAt: sql`UTC_TIMESTAMP()` })
       .where(eq(users.id, id));
 
     return this.getUserById(id);

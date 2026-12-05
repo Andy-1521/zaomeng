@@ -1,3 +1,4 @@
+import { beijingOffsetMs, trendDayMs, type MarketTrendRange, type MarketPurchaseTrendData } from '@/lib/marketTrendRange';
 import { marketDiamondPrice } from '@/lib/diamondWallet';
 import { payDiamonds, postDiamonds } from './diamondWallet';
 import { randomUUID } from 'crypto';
@@ -227,6 +228,33 @@ export class MarketManager {
       [status]
     );
     return Number(rows[0]?.count || 0);
+  }
+
+  async getAdminPurchaseTrend(range: MarketTrendRange): Promise<MarketPurchaseTrendData> {
+    const first = new Date(range.startDate);
+    const last = new Date(range.endDate);
+    const interval = (last.getTime() - first.getTime()) / trendDayMs + 1 > 90 ? 'month' : 'day';
+    const pool = await getMysqlPool();
+    // TIMESTAMP values have an epoch independent of the SQL session time zone.
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT DATE_FORMAT(TIMESTAMPADD(DAY, FLOOR((UNIX_TIMESTAMP(created_at) + 28800) / 86400), '1970-01-01'), ?) AS period,
+              COUNT(*) AS purchases
+       FROM market_purchases WHERE created_at >= FROM_UNIXTIME(?) AND created_at < FROM_UNIXTIME(?)
+       GROUP BY period`,
+      [interval === 'month' ? '%Y-%m-01' : '%Y-%m-%d', Math.max(0, (first.getTime() - beijingOffsetMs) / 1000),
+        Math.max(0, (last.getTime() + trendDayMs - beijingOffsetMs) / 1000)]
+    );
+    const counts = new Map(rows.map(row => [String(row.period), Number(row.purchases)]));
+    const periods = [];
+    const cursor = new Date(first);
+    if (interval === 'month') cursor.setUTCDate(1);
+    while (cursor <= last) {
+      const date = cursor.toISOString().slice(0, 10);
+      periods.push({ date, purchases: counts.get(date) ?? 0 });
+      if (interval === 'month') cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+      else cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+    return { ...range, interval, periods };
   }
 
   async getAdminStats(now = new Date()): Promise<MarketAdminStats> {

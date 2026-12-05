@@ -14,5 +14,5 @@ export async function POST(request: NextRequest) {
   const user = actor.preview ? await updateDevPreviewUser(body.targetUserId, update)
     : await userManager.updateUser(body.targetUserId, update);
   if (!user) return NextResponse.json({ message: "用户不存在" }, { status: 404 });
-  return NextResponse.json({ success: true, data: { id: user.id, isReviewer: user.isReviewer } });
+  return NextResponse.json({ success: true, data: { id: user.id, isDesigner: user.isDesigner, isReviewer: user.isReviewer } });
 }

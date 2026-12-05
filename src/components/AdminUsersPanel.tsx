@@ -3,6 +3,7 @@
 import Button from "@/components/ui/Button";
 import { useEffect, useState } from 'react';
 import { AccountAvatar, AccountName } from './AccountIdentity';
+import { accountWorkRole } from "@/lib/accountIdentity";
 import { dispatchWorkLinks } from "@/lib/dispatchPermissions";
 import AdminDiamondEditor from './AdminDiamondEditor';
 import { validPoints } from '@/lib/adminPointAdjustment';
@@ -12,6 +13,10 @@ type Account = {id:string; username:string; email?:string|null; avatar?:string|n
 const button = 'rounded-lg border border-white/15 px-3 py-2 text-xs text-white/80 hover:bg-white/10 disabled:opacity-40';
 const input = 'zaomeng-input min-w-0 rounded-lg px-3 py-2 text-sm';
 
+const workRoles = { none: '无岗位', designer: '画师', reviewer: '审核员' } as const;
+type WorkRole = keyof typeof workRoles;
+const workRoleOptions = Object.entries(workRoles) as [WorkRole, string][];
+
 function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:string; back:()=>void; onUpdate:(patch:Partial<Account>)=>void}) {
   const [editing,setEditing] = useState<'points'|'avatar'|null>(null);
   const [value,setValue] = useState('');
@@ -20,21 +25,31 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
   const [requestId,setRequestId] = useState('');
   const [saving,setSaving] = useState(false);
   const [error,setError] = useState('');
+  const [pendingRole,setPendingRole] = useState<WorkRole|null>(null);
+  const currentRole = accountWorkRole(user) ?? 'none';
   function edit(field:'points'|'avatar') {
     setEditing(field); setExpected(user.points); setValue(field === 'points' ? String(user.points) : user.avatar || '');
     setReason(''); setError(''); setRequestId(crypto.randomUUID());
   }
-  async function changeRole(field:'isAdmin'|'isDesigner'|'isReviewer') {
-    const next = !user[field];
-    if (!confirm('确认' + (next ? '设置' : '取消') + user.username + '的' + (field === 'isAdmin' ? '管理员' : field === 'isReviewer' ? '审核员' : '画师') + '身份？')) return;
+  async function updateRole(field:'isAdmin'|'isDesigner'|'isReviewer', enabled:boolean) {
     setSaving(true); setError('');
     try {
-      const response = await fetch('/api/admin/' + (field === 'isAdmin' ? 'set-admin' : field === 'isReviewer' ? 'set-reviewer' : 'set-designer'), {
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targetUserId:user.id,[field]:next})});
+      const endpoint = field === 'isAdmin' ? 'set-admin' : field === 'isReviewer' ? 'set-reviewer' : 'set-designer';
+      const response = await fetch('/api/admin/' + endpoint, {
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targetUserId:user.id,[field]:enabled})});
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.message || '操作失败');
-      onUpdate({[field]:next}); showToast('用户角色已更新','success');
+      onUpdate(field === 'isAdmin' ? {isAdmin:enabled} : {isDesigner:result.data.isDesigner, isReviewer:result.data.isReviewer});
+      setPendingRole(null); showToast(field === 'isAdmin' ? '管理员身份已更新' : '工作岗位已更新','success');
     } catch(e) { setError(e instanceof Error ? e.message : '操作失败'); } finally { setSaving(false); }
+  }
+  function changeAdmin() {
+    if (confirm('确认' + (user.isAdmin ? '取消' : '设置') + user.username + '的管理员身份？')) void updateRole('isAdmin',!user.isAdmin);
+  }
+  function saveWorkRole() {
+    if (saving || pendingRole === null || pendingRole === currentRole) return;
+    const role = pendingRole === 'none' ? currentRole : pendingRole;
+    void updateRole(role === 'designer' ? 'isDesigner' : 'isReviewer', pendingRole !== 'none');
   }
   async function save() {
     if (!editing || saving) return;
@@ -70,10 +85,27 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
       <p className="text-xs leading-5 text-white/65">{user.isActive === false ? "账号已停用" :
         [...dispatchWorkLinks(user).map(link => link.label), ...(user.isAdmin ? ["管理员后台"] : [])].join(" · ")}</p>
     </section>
-    <section className="border-t border-white/10 pt-3"><h3 className="mb-2 text-sm font-semibold">账户设置</h3><div className="flex flex-wrap gap-2"><Button disabled={saving} className={button} onClick={()=>edit('avatar')}>修改头像</Button>
-      {user.id !== adminId && !user.isAdmin && <Button disabled={saving} className={button} onClick={()=>void changeRole('isDesigner')}>{user.isDesigner ? '取消画师' : '设为画师'}</Button>}
-      {user.id !== adminId && !user.isAdmin && <Button disabled={saving} className={button} onClick={()=>void changeRole('isReviewer')}>{user.isReviewer ? '取消审核员' : '设为审核员'}</Button>}
-      {user.id !== adminId && <Button disabled={saving} className={button} onClick={()=>void changeRole('isAdmin')}>{user.isAdmin ? '取消管理员' : '设为管理员'}</Button>}</div></section>
+    {user.id !== adminId && !user.isAdmin && <fieldset disabled={saving} className="min-w-0 border-t border-white/10">
+      <legend className="pr-2 text-sm font-semibold">工作岗位</legend>
+      <div className="mt-2 grid grid-cols-3 rounded-lg border border-white/10 bg-black/20 p-1">
+        {workRoleOptions.map(([role,label]) => <label key={role} className="min-w-0 cursor-pointer">
+          <input type="radio" name={'work-role-'+user.id} checked={(pendingRole ?? currentRole) === role}
+            onChange={()=>{setPendingRole(role === currentRole ? null : role);setError('');}} className="peer sr-only"/>
+          <span className="block rounded-md px-1 py-2 text-center text-xs text-white/65 peer-checked:bg-violet-400/25 peer-checked:font-semibold peer-checked:text-violet-100 peer-focus-visible:outline-2 peer-focus-visible:outline-violet-300">{label}</span>
+        </label>)}
+      </div>
+      {pendingRole !== null && <div className="mt-2 rounded-lg bg-white/[.045] p-2.5">
+        <p role="status" className="text-xs leading-5 text-white/80">{pendingRole === 'none'
+          ? `确认取消「${user.username}」的${workRoles[currentRole]}岗位？`
+          : currentRole === 'none' ? `确认将「${user.username}」设为${workRoles[pendingRole]}？`
+          : `确认将「${user.username}」切换为${workRoles[pendingRole]}？原${workRoles[currentRole]}岗位将同时取消。`}</p>
+        <div className="mt-2 flex justify-end gap-2"><Button type="button" className={button} onClick={()=>{setPendingRole(null);setError('');}}>取消</Button>
+          <Button type="button" variant="primary" className={button} onClick={saveWorkRole}>{saving ? '正在保存…' : '确认更改'}</Button></div>
+      </div>}
+    </fieldset>}
+    <section className="border-t border-white/10 pt-3"><h3 className="mb-2 text-sm font-semibold">账户设置</h3><div className="flex flex-wrap gap-2">
+      <Button disabled={saving} className={button} onClick={()=>edit('avatar')}>修改头像</Button>
+      {user.id !== adminId && <Button disabled={saving} className={button} onClick={changeAdmin}>{user.isAdmin ? '取消管理员' : '设为管理员'}</Button>}</div></section>
     {editing && <form aria-label={editing === 'points' ? '调整积分' : '修改头像'} className="grid gap-3 rounded-xl border border-violet-300/30 p-3 text-sm" onSubmit={e=>{e.preventDefault();void save();}}>
       {editing === 'points' && <p className="text-xs text-white/65">当前余额 {expected} 积分</p>}
       <label className="grid gap-1">{editing === 'points' ? '目标积分余额' : '头像地址'}<input autoFocus disabled={saving} className={input} value={value}

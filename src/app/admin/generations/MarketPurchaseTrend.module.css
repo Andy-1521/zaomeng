@@ -45,3 +45,32 @@
   .axis, .plot { height: 88px; }
   .date { font-size: 10px; }
 }
+.tools, .range, .presets, .summaryRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tools { justify-content: space-between; margin-bottom: 16px; }
+.presets { gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; }
+.tools button { min-height: 32px; padding: 4px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; }
+.presets button { color: #c7c1d1; }
+.presets button:hover, .presets button[aria-pressed='true'] { background: #363045; color: #eee4ff; }
+.range label { display: flex; align-items: center; gap: 5px; color: #b7b0c0; font-size: 12px; }
+.range input, .range button { min-width: 0; border: 1px solid var(--line); border-radius: 6px; }
+.range input { height: 33px; width: 132px; padding: 2px 6px; background: #13131b; color: #ece7f4; }
+.range button { border-color: #565062; color: #eee4ff; }
+.range button:hover { background: #302a3a; }
+.summaryRow { justify-content: space-between; gap: 3px 10px; }
+.summaryRow > span, .details { color: #b7b0c0; font-size: 12px; }
+.error { margin-bottom: 12px; color: #ffadb6; font-size: 13px; }
+.details { border-top: 1px solid var(--line); padding-top: 9px; }
+.details summary { cursor: pointer; width: fit-content; }
+.tableScroll { max-height: 260px; overflow: auto; margin-top: 8px; }
+.tableScroll table { width: 100%; border-collapse: collapse; }
+.tableScroll :is(th,td) { padding: 6px 8px; text-align: start; border-bottom: 1px solid var(--line); }
+.tableScroll tbody th { font-weight: 400; }
+.tableScroll thead { position: sticky; top: 0; background: var(--surface); }
+@media (max-width: 620px) {
+  .tools { align-items: flex-start; flex-direction: column; }
+  .range { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 6px; }
+  .range label { display: grid; }
+  .range input { width: 100%; font-size: 12px; padding-inline: 3px; }
+  .range button { padding-inline: 8px; }
+  .date { font-size: 10px; }
+}

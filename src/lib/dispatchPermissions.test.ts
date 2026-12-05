@@ -55,7 +55,7 @@ test("the after-sale filter is available only to hall supervisors", () => {
 });
 
 
-test("work navigation reflects combined roles and preserves the buyer entry for a reviewer", () => {
+test("work navigation reflects exclusive work roles and preserves the buyer entry for a reviewer", () => {
   for (const role of [{}, {isDesigner:true}, {isReviewer:true}, {isDesigner:true,isReviewer:true}, {isAdmin:true}]) {
     const links = dispatchWorkLinks(role);
     assert.equal(links[0].href, "/dispatch?view=" + dispatchLandingView(role));
@@ -65,7 +65,7 @@ test("work navigation reflects combined roles and preserves the buyer entry for 
       assert.ok(view === "accepted" || view === "mine" || view === "hall");
       assert.ok(canAccessDispatchView(role, view));
     }
-    assert.equal(links.some(link => link.href.endsWith("aftersale")), !!(role.isReviewer || role.isAdmin));
+    assert.equal(links.some(link => link.href.endsWith("aftersale")), !!((role.isReviewer && !role.isDesigner) || role.isAdmin));
     assert.equal(links.some(link => link.href.endsWith("accepted")), !!(role.isDesigner || role.isAdmin));
   }
 });

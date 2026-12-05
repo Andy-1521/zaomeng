@@ -5,6 +5,7 @@
 
 import { getDb, getMysqlPool } from "./client";
 import { sql } from "drizzle-orm";
+import type { RowDataPacket } from "mysql2/promise";
 
 let initialized = false;
 
@@ -150,6 +151,22 @@ export async function initializeArtworkDraftArchive() {
   `);
 }
 
+export async function initializeAccountWorkRole() {
+  const pool = await getMysqlPool();
+  const [workRoleChecks] = await pool.query<RowDataPacket[]>(
+    "SELECT 1 FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='users' AND constraint_name='users_single_work_role'"
+  );
+  if (workRoleChecks.length === 0) {
+    await pool.query("UPDATE users SET is_reviewer=0 WHERE is_reviewer=1 AND is_designer=1");
+    try {
+      await pool.query("ALTER TABLE users ADD CONSTRAINT users_single_work_role CHECK (NOT (is_reviewer AND is_designer))");
+    } catch (error) {
+      // Concurrent application starts can both reach the first migration.
+      if ((error as {code?: string}).code !== "ER_CHECK_CONSTRAINT_DUP_NAME") throw error;
+    }
+  }
+}
+
 export async function initializeDatabase() {
   if (initialized) {
     return;
@@ -194,6 +211,7 @@ export async function initializeDatabase() {
 
   await ensureColumn('users', 'is_reviewer', 'ALTER TABLE users ADD COLUMN is_reviewer BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn('users', 'is_designer', 'ALTER TABLE users ADD COLUMN is_designer BOOLEAN NOT NULL DEFAULT FALSE');
+  await initializeAccountWorkRole();
 
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS transactions (

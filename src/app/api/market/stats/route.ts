@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { marketManager, userManager } from '@/storage/database';
+import { marketRangeError, marketTrendToday } from '@/lib/marketTrendRange';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { readDevPreviewUserById } from '@/lib/devPreviewUser';
 import { countLocalPreviewMarketItemsByStatus, readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
@@ -23,7 +24,15 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, message: '无管理员权限' }, { status: 403 });
     }
 
-    if (request.nextUrl.searchParams.get('view') === 'overview') {
+    const params = request.nextUrl.searchParams;
+    if (params.get('view') === 'trend') {
+      const range = { startDate: params.get('startDate') ?? '', endDate: params.get('endDate') ?? '' };
+      const error = marketRangeError(range, marketTrendToday());
+      if (error) return NextResponse.json({ success: false, message: error }, { status: 400 });
+      const data = await marketManager.getAdminPurchaseTrend(range);
+      return NextResponse.json({ success: true, data }, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
+    if (params.get('view') === 'overview') {
       return NextResponse.json({ success: true, data: await marketManager.getAdminStats() }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
     const pendingCount = await marketManager.countByStatus('pending');
@@ -34,6 +43,9 @@ export async function GET(request: NextRequest) {
     const previewUser = userId ? await readDevPreviewUserById(userId, isLocalPreviewRequest(request)) : null;
 
     if (previewUser?.isAdmin) {
+      if (request.nextUrl.searchParams.get('view') === 'trend') {
+        return NextResponse.json({ success: false, message: '成交趋势暂时无法读取' }, { status: 503 });
+      }
       if (request.nextUrl.searchParams.get('view') === 'overview') {
         const items = (await readLocalPreviewMarketItems(true))?.filter(item => item.status !== 'archived');
         if (!items) return NextResponse.json({ success: false, message: '图市统计暂时无法读取' }, { status: 503 });

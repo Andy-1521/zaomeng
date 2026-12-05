@@ -172,8 +172,8 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   const located = useRef<string | null>(null);
   const latest = thread?.timeline.length;
   useLayoutEffect(() => {
-    if (!embedded && followLatest.current && history.current) history.current.scrollTop = history.current.scrollHeight;
-  }, [embedded, latest]);
+    if (followLatest.current && history.current) history.current.scrollTop = history.current.scrollHeight;
+  }, [latest]);
 
   useLayoutEffect(() => {
     if (!messageId || !latest || located.current === messageId) return;
@@ -264,7 +264,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   }
 
   const conversation = (
-    <div className={embedded ? undefined : "flex max-h-[90dvh] flex-col"}>
+    <div className="flex max-h-[90dvh] flex-col">
       {!embedded && <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-5 py-4">
         <Image src={order.sourceImageUrl} alt="" width={44} height={44} unoptimized className="h-11 w-11 rounded-lg border border-white/10 object-cover" />
         <div className="min-w-0 grow">
@@ -280,21 +280,21 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
         {!readOnly && thread?.canHandle && !tickets.length && <Button type="button" onClick={() => openWork(undefined,"artist")} className="shrink-0 rounded-lg border border-violet-200/25 px-2.5 py-1.5 text-xs text-violet-200">发起修稿</Button>}
         <Button type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" className="grid size-9 shrink-0 place-items-center rounded-full border border-white/10 text-white/65 hover:bg-white/10 focus-visible:outline-indigo-300"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="m4 4 8 8m0-8-8 8" /></svg></Button>
       </header>}
-      {(tickets.length > 0 || (!readOnly && thread?.canApply && inChat)) && <div className={"flex flex-wrap items-start justify-between gap-2 border-b border-white/10 text-xs " + (embedded ? "pb-2" : "px-4 py-2")}>
+      {(tickets.length > 0 || (!readOnly && thread?.canApply && inChat)) && <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 px-4 py-2 text-xs">
         {tickets.length > 0 && <details className="min-w-0 grow"><summary className="cursor-pointer py-1.5">工单记录 · {tickets.length}{outstanding > 0 && <span className="ml-2 text-amber-200">{outstanding} 张未结</span>}</summary>
           <ol className="max-h-36 space-y-1 overflow-y-auto">{tickets.map(m=><li key={m.id}><Button type="button" className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-white/5" onClick={e=>{e.currentTarget.closest("details")?.removeAttribute("open");jump(m.ticketNo!);}}><span className="min-w-0 flex-1 truncate">#{m.ticketNo} · {summary(m)}</span><TicketStatus message={m}/></Button></li>)}</ol></details>}
         {!readOnly && thread?.canApply && inChat && <Button type="button" disabled={!!action} className="ml-auto rounded-lg border border-indigo-300/30 px-3 py-1.5 text-indigo-200" onClick={()=>{setNewTicket(true);setQuote(null);setResolve(null);field.current?.focus();}}>申请新工单</Button>}
       </div>}
       {!!thread?.timeline.length && <div ref={history} role="log" tabIndex={0} aria-label="交付与售后时间线" aria-live="polite"
         onScroll={event => { const el = event.currentTarget; followLatest.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72; }}
-        className={(embedded ? "divide-y divide-white/10 [&>article]:py-4 [&>article:last-child]:pb-0" : "min-h-0 grow space-y-4 overflow-y-auto bg-[#0b101a] px-4 py-4 sm:px-5") + " focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-300"} style={embedded ? undefined : {height:"min(42dvh, 340px)"}}>
+        className={"min-h-0 grow space-y-4 overflow-y-auto px-4 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-300 sm:px-5 " + (embedded ? "bg-transparent" : "bg-[#0b101a]")} style={{height:"min(42dvh, 340px)"}}>
         {thread.timeline.map(event => {
-          if (event.kind === "receipt") return <article key="receipt" className={"text-xs text-white/65 " + (embedded ? "" : "border-t border-white/10 pt-3 text-center")}>
+          if (event.kind === "receipt") return <article key="receipt" className="border-t border-white/10 pt-3 text-center text-xs text-white/65">
             {event.buyer || "买家"} 已确认收货 {event.at && <EventTime value={event.at} />}
           </article>;
           if (event.kind === "delivery") {
             const title = event.version === 0 ? "首次交付" : `第 ${event.version} 次返稿`;
-            return <article key={"delivery-" + event.version} className={"flex items-center gap-3 " + (embedded ? "" : "rounded-xl border border-indigo-300/20 bg-indigo-200/[.045] p-3")}>
+            return <article key={"delivery-" + event.version} className="flex items-center gap-3 rounded-xl border border-indigo-300/20 bg-indigo-200/[.045] p-3">
               {event.image && (embedded
                 ? <DispatchEffectThumbnail key={event.image} url={event.image} name={title + "效果图"} compact onPreview={(url, name) => setPreview({ url, name })}/>
                 : <Button type="button" aria-label={"查看" + title + "效果图"} className="grid shrink-0 justify-items-center gap-1 rounded-lg text-xs text-indigo-200" onClick={() => setPreview({ url: event.image!, name: title + "效果图" })}>
@@ -308,7 +308,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           const message = messages.get(event.id);
           if (!message) return null;
           const own = message.isOwn;
-          const alignRight = own && !embedded;
+          const alignRight = embedded ? message.role !== "buyer" : own;
           const roleLabel = roleNames[message.role];
           const origin = tickets.find(m=>m.ticketNo === message.quotedTicket);
           return <article key={message.id} data-message-id={message.id} data-incoming-id={own ? undefined : message.id} id={message.ticketNo ? dialogId + "-ticket-" + message.ticketNo : undefined} tabIndex={-1} className={`flex items-start gap-2.5 ${alignRight ? "flex-row-reverse" : ""}`}>
@@ -320,10 +320,10 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                 <EventTime value={message.createdAt} />
               </div>
               <div className="flex max-w-full items-end gap-1">
-              <div className={`min-w-0 space-y-2 ${highlight === message.id ? "ring-2 ring-indigo-300" : ""} ${embedded ? "py-1" : "rounded-xl px-3 py-2 " + (own ? "rounded-tr-sm bg-indigo-400/20" : "rounded-tl-sm bg-white/[.08]")}`}>
+              <div className={`min-w-0 space-y-2 rounded-xl px-3 py-2 ${highlight === message.id ? "ring-2 ring-indigo-300" : ""} ${alignRight ? "rounded-tr-sm bg-indigo-400/20" : "rounded-tl-sm bg-white/[.08]"}`}>
                 {message.id.startsWith("ticket-") && <p className="text-xs font-medium text-indigo-100">历史售后申请</p>}
                 {message.role === "buyer" && event.version !== null && <p className="text-[11px] text-indigo-200/75">{event.version === 0 ? "首次交付反馈" : `第 ${event.version} 次返稿反馈`}</p>}
-                {message.ticketNo && <div className={"mb-1 flex flex-wrap items-baseline gap-2 text-xs " + (embedded ? "" : "border-b border-white/15 pb-1.5")}>
+                {message.ticketNo && <div className="mb-1 flex flex-wrap items-baseline gap-2 border-b border-white/15 pb-1.5 text-xs">
                   <strong>售后工单 #{message.ticketNo}</strong><TicketStatus message={message}/></div>}
                 {origin && <Button type="button" className="block max-w-full truncate border-l-2 border-indigo-300/65 pl-2 text-xs text-indigo-200" onClick={()=>jump(origin.ticketNo!)}>引用 #{origin.ticketNo} · {summary(origin)}</Button>}
                 {message.resolvesTicket && <p className="text-xs text-emerald-200">已解决工单 #{message.resolvesTicket}</p>}

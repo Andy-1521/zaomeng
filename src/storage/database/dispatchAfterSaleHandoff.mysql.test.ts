@@ -32,7 +32,7 @@ test("staff can route a new ticket or its existing queued manual job to automati
     await root.query("CREATE DATABASE "+dbName+" CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
     await initializeDatabase();
     const pool = await getMysqlPool();
-    await pool.query("INSERT INTO users(id,username,password,is_reviewer,is_designer,is_active) VALUES ('staff','审核员','x',1,0,1),('buyer','买家','x',1,1,1),('artist','手工画师','x',0,1,1),('robot','自动画师','x',0,1,1),('disabled','停用','x',0,1,0)");
+    await pool.query("INSERT INTO users(id,username,password,is_reviewer,is_designer,is_active) VALUES ('staff','审核员','x',1,0,1),('buyer','买家','x',0,1,1),('artist','手工画师','x',0,1,1),('robot','自动画师','x',0,1,1),('disabled','停用','x',0,1,0)");
     const effectKey = "dispatch-comparisons/artist/manual.png";
     const psdKey = "dispatch-source/artist/manual.psd";
     const effect = "https://fixture.oss-cn-hangzhou.aliyuncs.com/"+effectKey;

@@ -1,3 +1,4 @@
+import { accountWorkRole } from "./accountIdentity";
 import type { DispatchView } from "./dispatchView";
 
 export type DispatchRole = { isAdmin?: boolean; isDesigner?: boolean; isReviewer?: boolean };
@@ -13,7 +14,7 @@ export function canClaimDispatchOrders(role: DispatchRole) {
 }
 
 export function canReviewDispatchOrders(role: DispatchRole) {
-  return !!(role.isAdmin || role.isReviewer);
+  return !!(role.isAdmin || accountWorkRole(role) === "reviewer");
 }
 
 export function dispatchLandingView(role: DispatchRole): DispatchView {
@@ -52,7 +53,7 @@ type DeliveredOrder = {
 export function dispatchDeliveryAccess(order: DeliveredOrder, actor: DeliveryParticipant) {
   if (order.status !== "delivered" && order.status !== "completed") return null;
   if (order.userId === actor.id) return order.status === "completed" ? "original" : "preview";
-  if (actor.isAdmin || actor.isReviewer) return "original";
+  if (canReviewDispatchOrders(actor)) return "original";
   const assigned = order.designerUserId ? order.designerUserId === actor.id :
     Boolean(order.designerName && order.designerName === actor.username);
   return actor.isDesigner && assigned ? "original" : null;

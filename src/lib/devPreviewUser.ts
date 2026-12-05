@@ -1,3 +1,4 @@
+import { exclusiveWorkRolePatch } from './accountIdentity';
 import { mkdir, readFile, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
@@ -53,7 +54,7 @@ function normalizePreviewUser(user: MaterialPreviewUserCache['user'] | Partial<D
     password: typeof (user as Partial<DevPreviewUser>)?.password === 'string' ? (user as Partial<DevPreviewUser>).password : undefined,
     points: typeof user?.points === 'number' && Number.isFinite(user.points) ? user.points : 0,
     isAdmin: user?.isAdmin === true || user?.isAdmin === 1,
-    isReviewer: user?.isReviewer === true || user?.isReviewer === 1,
+    isReviewer: (user?.isReviewer === true || user?.isReviewer === 1) && !(user?.isDesigner === true || user?.isDesigner === 1),
     isDesigner: user?.isDesigner === true || user?.isDesigner === 1,
     createdAt: typeof user?.createdAt === 'string' ? user.createdAt : undefined,
   };
@@ -154,8 +155,7 @@ export async function createDevPreviewUser(data: {
     password: data.password,
     points: Number.isFinite(data.points) ? Number(data.points) : 100,
     isAdmin: data.isAdmin === true,
-    isReviewer: data.isReviewer === true,
-    isDesigner: data.isDesigner === true,
+    ...exclusiveWorkRolePatch({isDesigner: data.isDesigner === true, isReviewer: data.isReviewer === true}),
     createdAt: now,
   };
 
@@ -168,7 +168,7 @@ export async function updateDevPreviewUser(id: string, patch: Partial<Pick<DevPr
   const cacheUsers = await readDevUsersCache(true);
   const index = cacheUsers.findIndex((user) => user.id === id);
   if (index < 0) throw new Error('本地预览用户不存在');
-  const updated = { ...cacheUsers[index], ...patch };
+  const updated = { ...cacheUsers[index], ...exclusiveWorkRolePatch(patch) };
   const nextUsers = [...cacheUsers];
   nextUsers[index] = updated;
   await writeDevUsersCache(nextUsers);
