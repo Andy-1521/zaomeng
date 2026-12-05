@@ -90,7 +90,7 @@ export async function GET(request: NextRequest) {
           id: previewUser.id,
           username: previewUser.username,
           email: previewUser.email,
-          avatar: '/images/avatar.png',
+          avatar: previewUser.avatar || '/images/avatar.png',
           points: previewUser.points,
           ...(await previewWallet(userId!)).balance,
           isAdmin: previewUser.isAdmin,

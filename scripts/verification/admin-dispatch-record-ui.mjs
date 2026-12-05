@@ -34,15 +34,18 @@ try {
   for (const width of [1365,390]) {
     const context = await browser.newContext({viewport:{width,height:width<600?844:900},hasTouch:width<600});
     const errors = [];
+    let currentOrder = order;
+    let failEffect = false;
     await context.addInitScript(profile => localStorage.setItem('user',JSON.stringify(profile)),admin);
     await context.route('**/api/**', async route => {
       const url = new URL(route.request().url());
       const path = url.pathname;
-      if (path === '/api/admin/dispatch-orders') return route.fulfill({json:{success:true,data:[order],hasMore:false,
+      if (path === '/api/admin/dispatch-orders') return route.fulfill({json:{success:true,data:[currentOrder],hasMore:false,
         counts:{all:1,completed:1,pending_assignment:0,in_progress:0,delivered:0,aftersale:0,cancelled:0}}});
       if (path === '/api/admin/dispatch-reviews') return route.fulfill({json:{items:[review]}});
       if (path === base+'/revision') return route.fulfill({json:{success:true,data:{messages:[message],timeline,canHandle:true,canSend:true}}});
       if (path === base+'/delivery-image' || (path === base+'/psd-preview' && url.searchParams.has('layer'))) {
+        if (path === base+'/delivery-image' && failEffect && !url.searchParams.has('retry')) return route.fulfill({status:404});
         return route.fulfill({path:'public/assets/phone-case-demo.jpg'});
       }
       if (path === base+'/psd-preview') return route.fulfill({json:{width:1080,height:1920,layers:[]}});
@@ -80,11 +83,21 @@ try {
     await expect(files).toHaveCount(2);
     await expect(files.first().getByRole('link',{name:'下载 PSD'})).toHaveAttribute('href',base+'/source?version=1');
     await expect(files.last().getByRole('link',{name:'下载效果图'})).toHaveAttribute('href',base+'/delivery-image?version=0&download=1');
+    const firstThumb = files.first().getByRole('button',{name:'放大第 1 次返稿效果图'});
+    await expect.poll(() => firstThumb.locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+    assert.ok(await firstThumb.evaluate(el => {
+      const image = el.querySelector('img').getBoundingClientRect();
+      const bounds = el.getBoundingClientRect();
+      return image.top >= bounds.top && image.left >= bounds.left && image.bottom <= bounds.bottom && image.right <= bounds.right;
+    }), 'complete thumbnail within its frame');
     await capture('交付版本');
     await files.first().getByRole('button',{name:'PSD 图层'}).click();
     await expect(record.getByText('整图预览',{exact:true}).last()).toBeVisible();
-    await files.first().getByRole('button',{name:'查看效果图'}).click();
-    await expect(page.getByRole('dialog',{name:'第 1 次返稿效果图预览'})).toBeVisible();
+    await firstThumb.click();
+    const zoom = page.getByRole('dialog',{name:'第 1 次返稿效果图预览'});
+    await zoom.getByRole('button',{name:'放大',exact:true}).click();
+    await expect(zoom.getByRole('button',{name:'适应窗口'})).toHaveText('150%');
+    await page.screenshot({path:output+'/'+width+'-效果图放大.png'});
     await page.keyboard.press('Escape');
     await expect(record.getByRole('button',{name:'交付文件',exact:true})).toHaveAttribute('aria-pressed','true');
     await record.getByRole('button',{name:'审核记录',exact:true}).click();
@@ -95,10 +108,35 @@ try {
     await expect(record.getByRole('log')).toContainText('已确认收货');
     await expect(record.getByText('请把右侧边缘再收窄一点。',{exact:true})).toBeVisible();
     await expect(record.getByRole('textbox')).toHaveCount(0);
+    const log = record.getByRole('log');
+    assert.equal(await log.evaluate(el => getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+    assert.equal(await log.evaluate(el => getComputedStyle(el).overflowY),'visible');
     await capture('买家工单');
     await record.getByRole('button',{name:'关闭订单档案'}).click();
     await expect(list.getByLabel('派单状态')).toHaveValue('completed');
     await expect(search).toHaveValue('打样');
+    currentOrder = {...order, deliveryAccess:'preview', deliveryVersions:[
+      {...versions[0], hasSourceFile:false, comparisonImageUrl:null}, versions[1],
+    ]};
+    failEffect = true;
+    await page.reload();
+    await list.getByRole('button',{name:'查看订单档案'}).click();
+    await record.getByRole('button',{name:'交付文件',exact:true}).click();
+    await expect(files.last()).toHaveText(/此版本未记录交付文件/);
+    await expect(record.getByRole('link',{name:/^下载/})).toHaveCount(0);
+    const retry = files.first().getByRole('button',{name:'重新加载第 1 次返稿效果图'});
+    await expect(retry).toContainText('图片未载入');
+    await retry.click();
+    await expect(firstThumb).toBeEnabled();
+    await firstThumb.click();
+    await expect.poll(() => zoom.locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+    await expect(files.first().getByRole('button',{name:'PSD 图层'})).toBeVisible();
+    currentOrder = {...order,deliveryVersions:[]};
+    await page.reload();
+    await list.getByRole('button',{name:'查看订单档案'}).click();
+    await record.getByRole('button',{name:'交付文件',exact:true}).click();
+    await expect(record.getByText('暂无交付版本')).toBeVisible();
     assert.deepEqual(errors,[]);
     await context.close();
     console.log('PASS '+width+'px order archive and return to filtered queue');

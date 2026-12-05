@@ -43,19 +43,6 @@ export default function HomePage() {
     });
   }, [isLoading, refreshUser, user?.id]);
 
-  useEffect(() => {
-    if (!user?.id) return;
-
-    const handleFocus = () => {
-      void refreshUser();
-    };
-
-    window.addEventListener("focus", handleFocus);
-    return () => {
-      window.removeEventListener("focus", handleFocus);
-    };
-  }, [refreshUser, user?.id]);
-
   if (isLoading || !user) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-black text-white">

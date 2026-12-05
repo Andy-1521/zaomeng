@@ -2,10 +2,10 @@
 
 import Button from "@/components/ui/Button";
 import { useState, useEffect, type ChangeEvent } from "react";
-import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
+
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import VipAvatarBadge from "@/components/VipAvatarBadge";
+import { AccountAvatar, AccountName } from "@/components/AccountIdentity";
 import Navbar from "@/components/Navbar";
 import AccountLedger from "@/components/AccountLedger";
 import RechargePanel from "@/components/RechargePanel";
@@ -14,13 +14,6 @@ import { toUserFacingErrorMessage } from "@/lib/userFacingError";
 import { getProfileSectionFromLegacyTab, getProfileSectionHref } from "@/lib/profileSectionHref";
 
 type ProfileTab = "info" | "security" | "transactions" | "recharge";
-const passthroughImageLoader = ({ src }: ImageLoaderProps) => src;
-
-function SafeImage({ alt, ...props }: Omit<ImageProps, "loader">) {
-  return (
-    <Image {...props} alt={alt} loader={passthroughImageLoader} unoptimized />
-  );
-}
 
 export default function ProfilePage() {
   const router = useRouter();
@@ -305,16 +298,7 @@ export default function ProfilePage() {
             <div className="space-y-5">
               <section className="zaomeng-glass-panel overflow-hidden rounded-[1.4rem]">
                 <label className="flex cursor-pointer items-center gap-3 px-4 py-3.5 transition hover:bg-white/[0.05]">
-                  <div className="relative h-12 w-12 shrink-0">
-                    <SafeImage
-                      src={user.avatar || "/images/avatar.png"}
-                      alt="用户头像"
-                      fill
-                      sizes="48px"
-                      className="rounded-2xl object-cover"
-                    />
-                    <VipAvatarBadge vipCents={user.vipCents} roundedSquare />
-                  </div>
+                  <AccountAvatar account={user} size={48} square/>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-white">头像</p>
                     <p className="text-xs text-white/34">点击更换头像</p>
@@ -361,7 +345,7 @@ export default function ProfilePage() {
                   ) : (
                     <div className="mt-1 flex items-center justify-between gap-3">
                       <p className="min-w-0 truncate text-base text-white">
-                        {user.username}
+                        <AccountName name={user.username} account={user}/>
                       </p>
                       <Button
                         type="button"

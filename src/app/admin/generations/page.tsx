@@ -10,9 +10,12 @@ import { useRouter } from "next/navigation";
 import { dispatchReviewsHref } from "@/lib/dispatchView";
 import AdminDispatchQueue from "@/components/AdminDispatchQueue";
 import AdminSupportDesk, { type SupportTicketRecord, type SupportTicketStatusFilter, type SupportTicketPriorityFilter, type SupportTicketTypeFilter } from "@/components/AdminSupportDesk";
+import DispatchAccount, { type DispatchProfile } from "@/components/DispatchAccount";
 import AdminUsersPanel from "@/components/AdminUsersPanel";
 import WorkspaceSelect from "@/components/WorkspaceSelect";
 import styles from "./AdminWorkspace.module.css";
+import MarketPurchaseTrend from "./MarketPurchaseTrend";
+import type { MarketAdminStats } from "@/storage/database/marketManager";
 import Navbar from "@/components/Navbar";
 import { showToast } from "@/lib/toast";
 import {
@@ -25,6 +28,7 @@ interface GenerationRecord {
   userId: string;
   username: string;
   userAvatar: string;
+  account?: DispatchProfile;
   toolPage: string; // 彩绘提取
   description: string;
   points: number; // 预估积分
@@ -38,6 +42,10 @@ interface GenerationRecord {
   createdAt: string;
   orderNumber: string;
   uploadedImage?: string;
+}
+
+function generationAccount(record: GenerationRecord): DispatchProfile {
+  return record.account ?? { name: record.username || record.userId || "用户资料缺失", avatar: record.userAvatar };
 }
 
 type TabType = "dispatch" | "generations" | "market-stats" | "users" | "recharge-codes" | "support-tickets";
@@ -112,6 +120,7 @@ type StatsState = {
 };
 
 type MarketStatsState = {
+  dailyPurchases?: MarketAdminStats["dailyPurchases"];
   paidCents?: number; sellerCents?: number; subsidyCents?: number;
   totalItems: number;
   pendingItems: number;
@@ -1625,6 +1634,7 @@ export default function AdminGenerationsPage() {
                     {label:"含 PSD 素材", value:marketStats.psdItems, hint:"个"},
                   ]}/>
                 </section>
+                {marketStats.dailyPurchases && <MarketPurchaseTrend days={marketStats.dailyPurchases} />}
                 <section className={styles.surface} aria-label="素材状态">
                   <header className={styles.panelHead}><h2>素材状态</h2>
                     <Button variant="primary" type="button" className={styles.action} onClick={() => router.push(marketStats.pendingItems > 0 ? "/market?tab=pending" : "/market")}>
@@ -2052,7 +2062,8 @@ export default function AdminGenerationsPage() {
                         <div className={styles.recordIdentity}>
                           <div className="flex flex-wrap items-center gap-2">{renderToolBadge(record)}{getStatusBadge(record.status)}</div>
                           <h3 className="mt-2 break-all font-mono text-sm font-medium">{record.orderNumber || record.id}</h3>
-                          <p className={styles.secondary}>{record.username} · {formatTime(record.createdAt)}</p>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-white/65"><span>生成用户</span><DispatchAccount profile={generationAccount(record)}/></div>
+                          <p className={styles.secondary}>{formatTime(record.createdAt)}</p>
                           {diagnostic.key !== "healthy" && record.status !== "处理中" && <p className="mt-1 break-words text-xs text-amber-200">{diagnostic.label}</p>}
                         </div>
                         <div className={styles.previews}>
@@ -2406,29 +2417,9 @@ export default function AdminGenerationsPage() {
                         )}
 
                         <div className="rounded-xl border border-white/10 bg-white/[0.04] p-4">
-                          <div className="text-xs text-white/45">用户</div>
-                          <div className="mt-3 flex items-center gap-3">
-                            <div className="relative h-9 w-9 overflow-hidden rounded-full">
-                              <SafeImage
-                                src={
-                                  detailRecord.userAvatar ||
-                                  "/images/avatar.png"
-                                }
-                                alt={detailRecord.username}
-                                fill
-                                sizes="36px"
-                                className="object-cover"
-                              />
-                            </div>
-                            <div>
-                              <div className="text-sm font-medium">
-                                {detailRecord.username}
-                              </div>
-                              <div className="text-xs text-white/45">
-                                {detailRecord.userId}
-                              </div>
-                            </div>
-                          </div>
+                          <div className="text-xs text-white/55">生成用户</div>
+                          <div className="mt-2"><DispatchAccount compact={false} profile={generationAccount(detailRecord)}/></div>
+                          <div className="mt-1 break-all text-xs text-white/55">UID {detailRecord.userId}</div>
                         </div>
 
                         <div className="rounded-xl border border-white/10 bg-white/[0.04] p-4">

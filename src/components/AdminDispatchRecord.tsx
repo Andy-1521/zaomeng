@@ -17,6 +17,12 @@ import DispatchMaterialTemplate from "./DispatchMaterialTemplate";
 import { DispatchPsdPreview } from "./DispatchReviewPsdPreview";
 import FeedbackImagePreview from "./FeedbackImagePreview";
 import OrderNumber from "./OrderNumber";
+import DispatchEffectThumbnail from "./DispatchEffectThumbnail";
+import styles from "./AdminDispatchRecord.module.css";
+
+function DownloadIcon() {
+  return <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg>;
+}
 
 export const statusLabels: Record<HallStatus, string> = { all: "全部", pending_assignment: "待接单", in_progress: "制作中", delivered: "待确认", aftersale: "售后中", completed: "已完成", cancelled: "已取消" };
 
@@ -133,15 +139,17 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
             const label = version.version === 0 ? "首次交付" : `第 ${version.version} 次返稿`;
             const query = "?version=" + version.version;
             const url = version.comparisonImageUrl;
-            return <li key={version.version} className="flex flex-wrap items-center gap-3 py-3 text-xs first:pt-0 last:pb-0">
-              <div className="mr-auto"><h3 className="text-sm font-semibold">{label}</h3>{version.deliveredAt && <time className="mt-1 block text-white/55">{orderTime(version.deliveredAt)}</time>}</div>
-              <div className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-white/[.035] px-3 py-2 text-violet-200">
-                {url && <Button type="button" onClick={() => showImage(url,label + "效果图")}>查看效果图</Button>}
-                {url && original && <a href={url + "&download=1"}>下载效果图</a>}
-                {version.hasSourceFile && original && <a href={base + "/source" + query}>下载 PSD</a>}
-                {version.hasSourceFile && <DispatchPsdPreview endpoint={base + "/psd-preview" + query} compact/>}
-                {!url && !version.hasSourceFile && <span className="text-white/55">此版本未记录交付文件</span>}
+            return <li key={version.version} className={styles.delivery + (url ? "" : " " + styles.withoutImage)}>
+              {url && <DispatchEffectThumbnail key={url} url={url} name={label + "效果图"} onPreview={showImage}/>}
+              <div className={styles.deliveryHeader}><h3 className="text-sm font-semibold">{label}</h3>
+                {version.deliveredAt && <time dateTime={version.deliveredAt} className="mt-1 block text-xs text-white/60">{orderTime(version.deliveredAt)}</time>}
               </div>
+              {original && (url || version.hasSourceFile) && <div className={styles.downloads}>
+                {url && <a href={url + (url.includes("?") ? "&" : "?") + "download=1"}><DownloadIcon/>下载效果图</a>}
+                {version.hasSourceFile && <a href={base + "/source" + query}><DownloadIcon/>下载 PSD</a>}
+              </div>}
+              {version.hasSourceFile && <DispatchPsdPreview endpoint={base + "/psd-preview" + query} compact/>}
+              {!url && !version.hasSourceFile && <span className="text-xs text-white/55">此版本未记录交付文件</span>}
             </li>;
           })}</ol> : <p className={empty}>暂无交付版本</p>}
         </section>}

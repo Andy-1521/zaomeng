@@ -38,7 +38,7 @@ export async function databaseRevisionConversation(orderId: string, actor: Dispa
     const senderIds = revisionSenderIds(order, stored, tickets, submission && actor.id);
     if (order.status === "completed" && !senderIds.includes(order.userId)) senderIds.push(order.userId);
     const profiles = senderIds.length ? await tx.select({
-      id: users.id, name: users.username, avatar: users.avatar,
+      id: users.id, name: users.username, avatar: users.avatar, isDesigner: users.isDesigner, isReviewer: users.isReviewer, isAdmin: users.isAdmin,
       isVip: sql`vip_cents > 0`.mapWith(value => Number(value) > 0),
     }).from(users).where(inArray(users.id, senderIds)) : [];
     const senders = new Map(profiles.map(profile => [profile.id, profile]));

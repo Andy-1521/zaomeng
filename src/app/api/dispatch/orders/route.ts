@@ -154,7 +154,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: false, message: "派单暂时无法处理" }, { status: 500 });
   }
   if (!actor) return NextResponse.json({ success: false, message: "请先登录" }, { status: 401 });
-  if (actor.isDesigner && !actor.isAdmin) return NextResponse.json({ success: false, message: "画师账号不能发布派单需求" }, { status: 403 });
+  if (!canAccessDispatchView(actor, "mine")) return NextResponse.json({ success: false, message: "画师账号不能发布派单需求" }, { status: 403 });
   try {
     const body = await request.json().catch(() => ({}));
     if (!Number.isSafeInteger(body.expectedCents) || typeof body.requestId !== "string" || !/^[a-f0-9-]{36}$/i.test(body.requestId)) {

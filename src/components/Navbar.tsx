@@ -4,16 +4,16 @@ import Button from "@/components/ui/Button";
 import PointsIconLabel from "@/components/PointsIconLabel";
 import { formatDiamonds } from "@/lib/diamondWallet";
 import { useEffect, useRef, useState } from "react";
-import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
 import vipStyles from "@/components/VipAvatarBadge.module.css";
-import VipAvatarBadge from "@/components/VipAvatarBadge";
+import { AccountAvatar, AccountName } from "@/components/AccountIdentity";
 import DiamondIcon from "@/components/DiamondIcon";
 import NotificationBell from "@/components/NotificationBell";
-import { DISPATCH_HALL_HREF } from "@/lib/dispatchView";
+import { dispatchWorkLinks } from "@/lib/dispatchPermissions";
 import FeedbackProblemPanel from "@/components/FeedbackProblemPanel";
 
 interface NavbarProps {
@@ -21,13 +21,6 @@ interface NavbarProps {
   mobileAlertHost?: HTMLElement | null;
 }
 
-const passthroughImageLoader = ({ src }: ImageLoaderProps) => src;
-
-function SafeImage({ alt, ...props }: Omit<ImageProps, "loader">) {
-  return (
-    <Image {...props} alt={alt} loader={passthroughImageLoader} unoptimized />
-  );
-}
 
 function scheduleIdleTask(callback: () => void, timeout = 900) {
   if (typeof window === "undefined") return () => undefined;
@@ -109,9 +102,6 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
     router.prefetch("/profile/security");
     router.prefetch("/profile/transactions");
     router.prefetch("/profile/recharge");
-    router.prefetch("/dispatch?view=mine");
-    router.prefetch(DISPATCH_HALL_HREF);
-    router.prefetch("/admin/generations");
     router.prefetch("/market");
     router.prefetch("/market?tab=pending");
 
@@ -258,17 +248,10 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
                   data-vip={(user.vipCents ?? 0) > 0}
                   className={`${vipStyles.account} flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] p-0.5 backdrop-blur-md transition-all hover:border-white/18 hover:bg-white/[0.12] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200/60 sm:gap-3 sm:py-0.5 sm:pl-0.5 sm:pr-3`}
                 >
-                  <span className="relative inline-flex shrink-0">
-                    <SafeImage
-                      src={user.avatar || "/images/avatar.png"}
-                      alt="用户头像"
-                      width={36}
-                      height={36}
-                      className="h-8 w-8 rounded-full border border-cyan-100/20 object-cover"
-                    />
-                    <VipAvatarBadge vipCents={user.vipCents} />
+                  <AccountAvatar account={user} size={32}/>
+                  <span className="hidden max-w-[225px] text-sm font-medium text-white/85 sm:inline-flex">
+                    <AccountName name={user.username} account={user} singleLine/>
                   </span>
-                  <span className="hidden max-w-[150px] truncate text-sm font-medium text-white/84 sm:inline">{user.username}</span>
                   <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className="mr-1 hidden h-3.5 w-3.5 text-white/38 transition-transform group-hover:rotate-180 group-focus-within:rotate-180 sm:block"><path d="m5 7.5 5 5 5-5" /></svg>
                 </Button>
                 <div className={`fixed right-2 top-[52px] z-[145] w-[min(calc(100vw-16px),320px)] transition duration-150 sm:absolute sm:right-0 sm:top-full sm:w-[min(90vw,320px)] sm:pt-2 ${accountMenuOpen ? "visible opacity-100" : "invisible opacity-0"} sm:group-hover:visible sm:group-hover:opacity-100 sm:group-focus-within:visible sm:group-focus-within:opacity-100`}>
@@ -293,11 +276,8 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
                       {walletDetails && <div id="diamond-balance-help" className="mt-2 rounded-lg bg-white/[0.06] p-2.5 text-xs leading-5 text-white/75">VIP 余额 {formatDiamonds(user.vipCents || 0)} 钻 · 普通余额 {formatDiamonds(user.ordinaryCents || 0)} 钻<br />VIP 余额够付整单折后价时，派单、图市买图享九折。</div>}
                     </div>
                     <div data-vip={(user.vipCents ?? 0) > 0} className={`${vipStyles.identity} flex items-center gap-3 border-b border-white/[0.08] px-4 py-3`}>
-                      <span className="relative inline-flex shrink-0">
-                        <SafeImage src={user.avatar || "/images/avatar.png"} alt="" width={40} height={40} className="h-10 w-10 shrink-0 rounded-full border border-white/10 object-cover" />
-                        <VipAvatarBadge vipCents={user.vipCents} />
-                      </span>
-                      <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-white">{user.username}</p><p className="mt-1 truncate text-[11px] text-white/42">{user.email || "个人账户"}</p></div>
+                      <AccountAvatar account={user} size={40}/>
+                      <div className="min-w-0 flex-1"><p className="text-sm font-semibold text-white"><AccountName name={user.username} account={user}/></p><p className="mt-1 truncate text-[11px] text-white/42">{user.email || "个人账户"}</p></div>
                     </div>
                     <div className="space-y-2 px-3 py-2.5">
                       {[
@@ -306,8 +286,10 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
                           items: [
                             { href: "/profile", label: "个人信息" },
                             { href: "/profile/security", label: "安全中心" },
-                            { href: (user.isReviewer || user.isDesigner) && !user.isAdmin ? DISPATCH_HALL_HREF : "/dispatch?view=mine", label: "外派订单" },
                           ],
+                        },
+                        {
+                          label: "外派订单", items: dispatchWorkLinks(user),
                         },
                         {
                           label: "积分与账户",

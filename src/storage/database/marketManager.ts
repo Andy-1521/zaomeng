@@ -32,6 +32,7 @@ export type MarketAdminStats = {
   totalPlatformFeePoints: number;
   todayPurchases: number;
   todaySalesPoints: number;
+  dailyPurchases: { date: string; purchases: number }[];
 };
 
 const MARKET_ITEM_SELECT = `
@@ -228,7 +229,13 @@ export class MarketManager {
     return Number(rows[0]?.count || 0);
   }
 
-  async getAdminStats(): Promise<MarketAdminStats> {
+  async getAdminStats(now = new Date()): Promise<MarketAdminStats> {
+    const daySeconds = 86400;
+    const beijingOffset = 8 * 3600;
+    const today = Math.floor((now.getTime() / 1000 + beijingOffset) / daySeconds);
+    const firstDay = today - 6;
+    const start = firstDay * daySeconds - beijingOffset;
+    const end = (today + 1) * daySeconds - beijingOffset;
     const pool = await getMysqlPool();
     const [itemRows] = await pool.query<(RowDataPacket & {
       totalItems: number;
@@ -247,23 +254,22 @@ export class MarketManager {
          SUM(CASE WHEN psd_url IS NOT NULL AND psd_url <> '' THEN 1 ELSE 0 END) AS psdItems
        FROM market_items WHERE status <> 'archived'`
     );
-    const [purchaseRows] = await pool.query<(RowDataPacket & {
-      totalPurchases: number;
-      totalSalesPoints: number;
-      totalSellerPoints: number;
-      totalPlatformFeePoints: number;
-      todayPurchases: number;
-      todaySalesPoints: number;
-    })[]>(
-      `SELECT
-         COUNT(*) AS totalPurchases,
-         COALESCE(SUM(price_points), 0) AS totalSalesPoints,
-         COALESCE(SUM(seller_points), 0) AS totalSellerPoints,
-         COALESCE(SUM(platform_fee_points), 0) AS totalPlatformFeePoints,
-         SUM(CASE WHEN created_at >= DATE(UTC_TIMESTAMP() + INTERVAL 8 HOUR) - INTERVAL 8 HOUR THEN 1 ELSE 0 END) AS todayPurchases,
-         COALESCE(SUM(CASE WHEN created_at >= DATE(UTC_TIMESTAMP() + INTERVAL 8 HOUR) - INTERVAL 8 HOUR THEN price_points ELSE 0 END), 0) AS todaySalesPoints
-       FROM market_purchases`
+    // Keep older purchases in a single group. The rollup and daily counts share a snapshot.
+    const [purchaseRows] = await pool.query<RowDataPacket[]>(
+      `SELECT CASE WHEN created_at >= FROM_UNIXTIME(?) AND created_at < FROM_UNIXTIME(?)
+                   THEN FLOOR((UNIX_TIMESTAMP(created_at) - ?) / 86400) ELSE -1 END AS dayIndex,
+              COUNT(*) AS purchases, SUM(price_points) AS salesPoints,
+              SUM(seller_points) AS sellerPoints, SUM(platform_fee_points) AS platformFeePoints
+       FROM market_purchases GROUP BY dayIndex WITH ROLLUP`,
+      [start, end, start]
     );
+    const periodRows = new Map(purchaseRows.map(row => [row.dayIndex === null ? null : Number(row.dayIndex), row]));
+    const total = periodRows.get(null);
+    const todayRow = periodRows.get(6);
+    const dailyPurchases = Array.from({ length: 7 }, (_, index) => ({
+      date: new Date((firstDay + index) * daySeconds * 1000).toISOString().slice(0, 10),
+      purchases: Number(periodRows.get(index)?.purchases ?? 0),
+    }));
 
     const itemStats = itemRows[0] || {};
     const [[diamondStats]] = await pool.query<RowDataPacket[]>(
@@ -271,7 +277,6 @@ export class MarketManager {
               SUM(IF(kind='market-sale', ordinary_delta, 0)) AS seller,
               SUM(IF(kind='market-buy', list_cents+ordinary_delta+vip_delta, 0)) AS subsidy
        FROM diamond_entries WHERE kind IN ('market-buy','market-sale')`);
-    const purchaseStats = purchaseRows[0] || {};
 
     return {
       totalItems: Number(itemStats.totalItems || 0),
@@ -281,12 +286,13 @@ export class MarketManager {
       delistedItems: Number(itemStats.delistedItems || 0),
       psdItems: Number(itemStats.psdItems || 0),
       paidCents: Number(diamondStats.paid || 0), sellerCents: Number(diamondStats.seller || 0), subsidyCents: Number(diamondStats.subsidy || 0),
-      totalPurchases: Number(purchaseStats.totalPurchases || 0),
-      totalSalesPoints: Number(purchaseStats.totalSalesPoints || 0),
-      totalSellerPoints: Number(purchaseStats.totalSellerPoints || 0),
-      totalPlatformFeePoints: Number(purchaseStats.totalPlatformFeePoints || 0),
-      todayPurchases: Number(purchaseStats.todayPurchases || 0),
-      todaySalesPoints: Number(purchaseStats.todaySalesPoints || 0),
+      totalPurchases: Number(total?.purchases || 0),
+      totalSalesPoints: Number(total?.salesPoints || 0),
+      totalSellerPoints: Number(total?.sellerPoints || 0),
+      totalPlatformFeePoints: Number(total?.platformFeePoints || 0),
+      todayPurchases: Number(todayRow?.purchases || 0),
+      todaySalesPoints: Number(todayRow?.salesPoints || 0),
+      dailyPurchases,
     };
   }
 

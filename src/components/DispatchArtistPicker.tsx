@@ -2,17 +2,15 @@
 
 import Button from "@/components/ui/Button";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
 import DispatchAccount, { type DispatchProfile } from "./DispatchAccount";
 
-type Artist = DispatchProfile & { id: string; isSelf: boolean };
+type Artist = DispatchProfile & { id: string };
 type AssignmentOrder = { id: string; title: string; userId?: string; designerUserId?: string | null;
   assignmentArtist?: DispatchProfile | null; designerAccount?: DispatchProfile | null; productionArtistId?: string | null;
   assignmentVersion?: number | null; status: string; designerName: string | null };
 
 export default function DispatchArtistPicker({ order, onSaved }: { order: AssignmentOrder; onSaved?: () => void }) {
-  const { user } = useUser();
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLSpanElement>(null);
@@ -22,7 +20,6 @@ export default function DispatchArtistPicker({ order, onSaved }: { order: Assign
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const profile = order.assignmentArtist ?? order.designerAccount ?? (order.designerName ? {name:order.designerName} : null);
-  const assignedToMe = !!user && (order.productionArtistId ?? order.designerUserId) === user.id;
   const label = profile ? "更换画师" : "指派画师";
 
   useLayoutEffect(() => {
@@ -80,7 +77,7 @@ export default function DispatchArtistPicker({ order, onSaved }: { order: Assign
           expectedVersion:snapshot.assignmentVersion ?? null, expectedStatus:snapshot.status }) });
       const data = await response.json();
       if (!response.ok && response.status !== 409) throw new Error(data.message || "改派失败");
-      showToast(response.ok ? (artist.isSelf ? "已指派给你，可在「我接的单」中制作" : "已指派给" + artist.name) : data.message || "订单已变化，请重新选择画师", response.ok ? "success" : "error");
+      showToast(response.ok ? "已指派给" + artist.name : data.message || "订单已变化，请重新选择画师", response.ok ? "success" : "error");
       if (menu.current?.matches(":popover-open")) { menu.current.hidePopover(); trigger.current?.focus({preventScroll:true}); }
       onSaved?.();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
@@ -112,11 +109,11 @@ export default function DispatchArtistPicker({ order, onSaved }: { order: Assign
     setArtists(null); setError(""); setSnapshot({...order});
   }
   return <>
-    <Button ref={trigger} type="button" title={label} aria-label={label + " · " + (profile?.name || order.title) + (assignedToMe ? "（本人）" : "")}
+    <Button ref={trigger} type="button" title={label} aria-label={label + " · " + (profile?.name || order.title)}
       popoverTarget={id} aria-haspopup="menu" aria-expanded={!!snapshot} aria-controls={id} disabled={saving}
       className="inline-flex max-w-full items-center gap-1 rounded-full align-middle text-indigo-200 hover:bg-white/10 focus-visible:outline-indigo-300"
       onClick={event=>{event.preventDefault(); open();}} onKeyDown={e=>{if(e.key==="ArrowDown"){e.preventDefault();open();}}}>
-      {profile ? <DispatchAccount profile={profile}/> : "待指派"}{assignedToMe && <span className="shrink-0 text-xs">本人</span>}<span aria-hidden="true" className="pr-1 text-[10px]">{snapshot ? "▴" : "▾"}</span>
+      {profile ? <DispatchAccount profile={profile}/> : "待指派"}<span aria-hidden="true" className="pr-1 text-[10px]">{snapshot ? "▴" : "▾"}</span>
     </Button>
     <span id={id} ref={menu} popover="auto" role="menu" tabIndex={-1} aria-label="选择接单画师"
       onToggle={e=>{if (e.newState==="closed") setSnapshot(null);}}
@@ -126,7 +123,7 @@ export default function DispatchArtistPicker({ order, onSaved }: { order: Assign
         <span className="block px-2 py-1 text-[11px] font-medium text-white/55">{label}</span>
         {artists?.map(artist=><Button key={artist.id} type="button" role="menuitem" disabled={saving} onClick={()=>void assign(artist)}
           className="flex min-h-9 w-full items-center rounded-lg px-2 text-left hover:bg-white/10 focus:bg-white/10 focus:outline-none disabled:opacity-50">
-          <DispatchAccount profile={artist} compact={false}/>{artist.isSelf && <span className="ml-auto shrink-0 pl-2 text-xs text-indigo-200">指派给我</span>}</Button>)}
+          <DispatchAccount profile={artist} compact={false}/></Button>)}
         {error ? <span role="alert" className="block px-2 py-2 text-xs text-rose-200">{error}</span> :
           (!artists?.length || saving) && <span role="status" className="block px-2 py-2 text-xs text-white/60">{saving ? "正在改派…" : artists ? "暂无其他可接单画师" : "正在加载画师…"}</span>}
       </>}

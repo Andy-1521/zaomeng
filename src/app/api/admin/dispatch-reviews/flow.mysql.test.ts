@@ -68,6 +68,13 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await roleEndpoint(req(reviewer, grant))).status,403);
     assert.equal((await roleEndpoint(req(supervisor, grant))).status,200);
     assert.equal((await settings(req(reviewer))).status,403);
+    const orderTemplate = (await import("@/app/api/dispatch/templates/route")).GET;
+    const templateQuery = "?order=" + encodeURIComponent(order);
+    assert.equal((await orderTemplate(req(reviewer, undefined, templateQuery))).status,307);
+    assert.equal((await orderTemplate(req(artist, undefined, templateQuery))).status,404);
+    assert.equal((await roleEndpoint(req(supervisor, {...grant,isReviewer:false}))).status,200);
+    assert.equal((await orderTemplate(req(reviewer, undefined, templateQuery))).status,404);
+    assert.equal((await roleEndpoint(req(supervisor, grant))).status,200);
     const draft = async () => (await (await admin.GET(req(reviewer))).json()).items[0];
     assert.equal((await worker(req(buyer, {action:"claim"}))).status, 401);
     assert.equal((await admin.GET(req(buyer))).status, 403);

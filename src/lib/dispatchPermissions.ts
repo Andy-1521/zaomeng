@@ -1,15 +1,33 @@
 import type { DispatchView } from "./dispatchView";
 
-export type DispatchRole = { isAdmin: boolean; isDesigner: boolean; isReviewer?: boolean };
+export type DispatchRole = { isAdmin?: boolean; isDesigner?: boolean; isReviewer?: boolean };
 
 export function canAccessDispatchView(role: DispatchRole, view: DispatchView) {
   if (role.isAdmin || (view === "hall" && role.isReviewer)) return true;
   if (view === "mine") return !role.isDesigner;
-  return role.isDesigner;
+  return !!role.isDesigner;
 }
 
 export function canClaimDispatchOrders(role: DispatchRole) {
-  return role.isAdmin || role.isDesigner;
+  return !!(role.isAdmin || role.isDesigner);
+}
+
+export function canReviewDispatchOrders(role: DispatchRole) {
+  return !!(role.isAdmin || role.isReviewer);
+}
+
+export function dispatchLandingView(role: DispatchRole): DispatchView {
+  return canAccessDispatchView(role, "hall") ? "hall" : "mine";
+}
+
+export function dispatchWorkLinks(role: DispatchRole) {
+  const links = [];
+  if (canAccessDispatchView(role, "hall")) links.push({href:"/dispatch?view=hall", label:"接单大厅"});
+  if (canReviewDispatchOrders(role)) links.push({href:"/dispatch?view=hall&status=in_progress", label:"制作与审稿"},
+    {href:"/dispatch?view=hall&status=aftersale", label:"售后工单"});
+  if (canAccessDispatchView(role, "accepted")) links.push({href:"/dispatch?view=accepted", label:"我接的单"});
+  if (canAccessDispatchView(role, "mine")) links.push({href:"/dispatch?view=mine", label:"我的派单"});
+  return links;
 }
 
 export const hallStatuses = ["all", "pending_assignment", "in_progress", "delivered", "aftersale", "completed", "cancelled"] as const;

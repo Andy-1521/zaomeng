@@ -1,8 +1,9 @@
+import type { AccountRoles } from "@/lib/accountIdentity";
 import { randomUUID } from "node:crypto";
 import type { DispatchActor } from "./dispatchActor";
 import type { DispatchRevisionAttachment } from "./dispatchRevision";
 
-export type RevisionSender = { name: string; avatar: string | null; isVip: boolean };
+export type RevisionSender = AccountRoles & { name: string; avatar: string | null; isVip: boolean };
 
 export type RevisionMessage = {
   afterReceipt?: boolean;
@@ -118,7 +119,8 @@ export function revisionConversation(
 
   function sender(id: string | null | undefined, fallbackName: string): RevisionSender {
     const profile = id ? senders.get(id) : undefined;
-    return { name: profile?.name || fallbackName, avatar: profile?.avatar || null, isVip: profile?.isVip === true };
+    return { name: profile?.name || fallbackName, avatar: profile?.avatar || null, isVip: profile?.isVip === true,
+      ...(profile?.isDesigner && { isDesigner: true }), ...(profile?.isReviewer && { isReviewer: true }), ...(profile?.isAdmin && { isAdmin: true }) };
   }
 
   const messages: RevisionMessage[] = [];

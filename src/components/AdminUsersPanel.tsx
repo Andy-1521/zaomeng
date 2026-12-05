@@ -2,14 +2,15 @@
 
 import Button from "@/components/ui/Button";
 import { useEffect, useState } from 'react';
+import { AccountAvatar, AccountName } from './AccountIdentity';
+import { dispatchWorkLinks } from "@/lib/dispatchPermissions";
 import AdminDiamondEditor from './AdminDiamondEditor';
 import { validPoints } from '@/lib/adminPointAdjustment';
 import { showToast } from '@/lib/toast';
 
-type Account = {id:string; username:string; email?:string|null; avatar?:string|null; points:number; isActive?:boolean; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
+type Account = {id:string; username:string; email?:string|null; avatar?:string|null; isVip?:boolean; points:number; isActive?:boolean; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
 const button = 'rounded-lg border border-white/15 px-3 py-2 text-xs text-white/80 hover:bg-white/10 disabled:opacity-40';
 const input = 'zaomeng-input min-w-0 rounded-lg px-3 py-2 text-sm';
-const role = (user:Account) => [user.isAdmin && '管理员',user.isReviewer && '审核员', user.isDesigner && '画师'].filter(Boolean).join(' · ') || '普通用户';
 
 function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:string; back:()=>void; onUpdate:(patch:Partial<Account>)=>void}) {
   const [editing,setEditing] = useState<'points'|'avatar'|null>(null);
@@ -56,15 +57,19 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
   }
   return <aside aria-label="用户详情" className="min-w-0 space-y-4 overflow-y-auto rounded-xl border border-white/12 bg-white/[0.045] p-4">
     <Button type="button" className={button+' lg:hidden'} onClick={back}>← 返回用户列表</Button>
-    <header className="flex items-center gap-3"><img src={user.avatar || '/images/avatar.png'} alt="" className="h-12 w-12 rounded-full object-cover"/>
-      <div className="min-w-0"><h2 className="break-all font-semibold">{user.username}</h2><div className="flex flex-wrap gap-x-2 text-xs"><span className="text-violet-200">{role(user)}</span>
+    <header className="flex items-center gap-3"><AccountAvatar account={user} size={46}/>
+      <div className="min-w-0"><h2 className="break-all font-semibold"><AccountName name={user.username || user.id} account={user}/></h2><div className="flex flex-wrap gap-x-2 text-xs">{!user.isAdmin && !user.isReviewer && !user.isDesigner && <span>普通用户</span>}
         {typeof user.isActive === 'boolean' && <span className={user.isActive ? 'text-emerald-200' : 'text-amber-200'}>{user.isActive ? '已启用' : '已停用'}</span>}</div></div></header>
     <dl className="space-y-2 text-xs">{[['UID',user.id],['邮箱',user.email]].map(([label,text]) => <div key={label}><dt className="text-white/55">{label}</dt>
       <dd>{text ? <Button title={'复制'+label} onClick={()=>void copy(text)} className="max-w-full break-all py-1 text-left hover:text-cyan-200">{text}</Button> : '未绑定'}</dd></div>)}
       <div><dt className="text-white/55">注册时间</dt><dd className="mt-1">{user.createdAt ? new Date(user.createdAt).toLocaleString('zh-CN') : '暂无记录'}</dd></div></dl>
     <section className="rounded-xl border border-white/10 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-sm">积分余额 {user.points}</strong>
       <Button className={button} disabled={saving} onClick={()=>edit('points')}>调整积分</Button></div></section>
-    <AdminDiamondEditor key={user.id} userId={user.id}/>
+    <AdminDiamondEditor key={user.id} userId={user.id} onSaved={balance=>onUpdate({isVip:balance.vipCents>0})}/>
+    <section aria-label="可用工作入口" className="border-t border-white/10 pt-3"><h3 className="mb-1 text-sm font-semibold">可用工作入口</h3>
+      <p className="text-xs leading-5 text-white/65">{user.isActive === false ? "账号已停用" :
+        [...dispatchWorkLinks(user).map(link => link.label), ...(user.isAdmin ? ["管理员后台"] : [])].join(" · ")}</p>
+    </section>
     <section className="border-t border-white/10 pt-3"><h3 className="mb-2 text-sm font-semibold">账户设置</h3><div className="flex flex-wrap gap-2"><Button disabled={saving} className={button} onClick={()=>edit('avatar')}>修改头像</Button>
       {user.id !== adminId && !user.isAdmin && <Button disabled={saving} className={button} onClick={()=>void changeRole('isDesigner')}>{user.isDesigner ? '取消画师' : '设为画师'}</Button>}
       {user.id !== adminId && !user.isAdmin && <Button disabled={saving} className={button} onClick={()=>void changeRole('isReviewer')}>{user.isReviewer ? '取消审核员' : '设为审核员'}</Button>}
@@ -118,9 +123,9 @@ export default function AdminUsersPanel({adminId}:{adminId:string}) {
         {loading ? <p className="p-5 text-sm text-white/55">正在加载用户…</p> : error ? <p role="alert" className="p-5 text-sm">{error} <Button className={button} onClick={()=>setQuery({...query})}>重试</Button></p>
          : users.length===0 ? <p className="p-5 text-sm text-white/55">未找到用户</p> : users.map(u=><Button type="button" key={u.id} aria-pressed={selection===u.id || (!selection && u===displayed) || undefined}
           onClick={()=>setSelection(u.id)} className={`flex w-full items-center gap-3 border-b border-white/[.08] px-3 py-3 text-left last:border-0 hover:bg-white/[.06] ${selection===u.id ? 'bg-violet-400/15' : u===displayed ? 'lg:bg-violet-400/15' : ''}`}>
-          <img src={u.avatar || '/images/avatar.png'} alt="" className="h-9 w-9 shrink-0 rounded-full object-cover"/>
-          <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{u.username}{u.isActive === false && <small className="ml-2 text-amber-200">已停用</small>}</span><span className="block truncate text-xs text-white/55">{u.email || u.id}</span></span>
-          <span className="shrink-0 text-right text-xs"><span className="block text-white/80">{role(u)}</span><span className="text-amber-200">{u.points} 积分</span></span></Button>)}
+          <AccountAvatar account={u} size={36}/>
+          <span className="min-w-0 flex-1"><span className="block text-sm font-semibold"><AccountName account={u} name={u.username || u.id}/>{u.isActive === false && <small className="ml-2 text-amber-200">已停用</small>}</span><span className="block truncate text-xs text-white/55">{u.email || u.id}</span></span>
+          <span className="shrink-0 text-right text-xs"><span className="text-amber-200">{u.points} 积分</span></span></Button>)}
       </div>
       <nav aria-label="用户分页" className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/60"><span>{total} 位用户 · {query.page} / {pages} 页</span>
         <div className="flex gap-1"><Button className={button} disabled={loading || query.page===1} onClick={()=>show(query.keyword,query.page-1)}>上一页</Button>

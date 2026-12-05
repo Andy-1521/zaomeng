@@ -1,6 +1,7 @@
 "use client";
 
 import Button from "@/components/ui/Button";
+import { canAccessDispatchView } from "@/lib/dispatchPermissions";
 import WorkspaceSelect from "./WorkspaceSelect";
 import {
   useCallback,
@@ -6646,7 +6647,7 @@ export default function QuickCreatePage() {
                     <span className="text-[11px] text-white/32">快捷入口</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {businessActions.map(renderSelectionAction)}
+                    {businessActions.filter(action => action.id !== "dispatch" || (user && canAccessDispatchView(user, "mine"))).map(renderSelectionAction)}
                     {selectedImageList.length > 1 && (
                       <p
                         role="status"

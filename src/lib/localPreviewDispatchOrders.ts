@@ -77,6 +77,12 @@ export async function previewWallet(userId: string, limit = 50) {
   return wallet(await readState(), userId, limit);
 }
 
+export async function previewVipAccounts(ids: string[]) {
+  if (!isAllowed(LOCAL_PREVIEW_DEFAULT)) throw new Error("仅支持本地预览");
+  const state = await readState();
+  return new Set(ids.filter(id => wallet(state, id).balance.vipCents > 0));
+}
+
 export function setPreviewBalance(userId: string, reference: string, change: DiamondAdjustment) {
   return mutate(state => {
     const { balance } = wallet(state, userId);

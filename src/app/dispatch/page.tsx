@@ -33,7 +33,7 @@ import { toUserFacingErrorMessage } from "@/lib/userFacingError";
 import { dispatchGroupLabels, getDispatchGroup, parseDispatchGroup, type DispatchCounts, type DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
 import { useDispatchChatUnread } from "@/lib/useDispatchChatUnread";
 import { DISPATCH_HALL_HINT, getDispatchView, type DispatchView } from "@/lib/dispatchView";
-import { canAccessDispatchView, dispatchDeliveryAccess, getHallStatus, hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
+import { canAccessDispatchView, dispatchLandingView, canReviewDispatchOrders, dispatchDeliveryAccess, getHallStatus, hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
 import { dispatchTimestamp, estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel } from "@/lib/dispatchCardState";
 import DispatchAccount, { type DispatchProfile } from "@/components/DispatchAccount";
 import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
@@ -104,7 +104,7 @@ type DeliveryFile = { name: string; status: "uploading" | "ready" | "error"; val
 type DeliveryDraft = Partial<Record<DeliveryKind, DeliveryFile>>;
 
 type DispatchOrder = {
-  assignmentArtist?: {name:string; avatar:string | null; isVip:boolean} | null;
+  assignmentArtist?: DispatchProfile | null;
   canAssign?: boolean; assignmentVersion?: number | null; productionArtistId?: string | null;
   artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; connectionWarning?: string | null; stage?: WorkerStage | null; isRevision?: boolean; awaitingReply?:boolean; round?: number | null };
   revisionInProgress?: boolean;
@@ -132,7 +132,7 @@ type DispatchOrder = {
   deliveryHours: number;
   status: string;
   designerName: string | null;
-  designerAccount?: {name:string; avatar:string|null; isVip:boolean};
+  designerAccount?: DispatchProfile;
   designerUserId?: string | null;
   comparisonImageUrl: string | null;
   deliveredAt?: string | null;
@@ -289,12 +289,12 @@ function DispatchPageContent() {
   const searchParams = useSearchParams();
   const { user, isLoading, refreshUser } = useUser();
   const [mobileAlertHost,setMobileAlertHost] = useState<HTMLDivElement | null>(null);
-  const publishOpen = (!user?.isDesigner || !!user.isAdmin) && (searchParams.get("compose") === "1" || !!searchParams.get("image"));
+  const publishOpen = user && canAccessDispatchView(user, "mine") && (searchParams.get("compose") === "1" || !!searchParams.get("image"));
   const [orders, setOrders] = useState<DispatchOrder[]>([]);
-  const view = getDispatchView(searchParams.get("view"));
+  const view = searchParams.has("view") ? getDispatchView(searchParams.get("view")) : dispatchLandingView(user ?? {});
   const isAdmin = Number(user?.isAdmin) === 1;
   const isReviewer = Number(user?.isReviewer) === 1;
-  const reviewStaff = isAdmin || isReviewer;
+  const reviewStaff = canReviewDispatchOrders({isAdmin, isReviewer});
   const reviewJob = reviewStaff && searchParams.get("panel") === "reviews" ? searchParams.get("job") : null;
   const hallStatus = getHallStatus(reviewStaff, searchParams.get("status"));
   const group = parseDispatchGroup(searchParams.get("group"));
@@ -442,7 +442,7 @@ function DispatchPageContent() {
       return;
     }
     if (!canAccessDispatchView({ isAdmin, isDesigner, isReviewer }, view)) {
-      const nextView = isDesigner ? "hall" : "mine";
+      const nextView = dispatchLandingView({isDesigner, isAdmin, isReviewer});
       window.history.replaceState(null, "", `/dispatch?view=${nextView}`);
       return;
     }
@@ -464,6 +464,11 @@ function DispatchPageContent() {
         const response = await fetch(`/api/dispatch/orders?view=${view}${filterQuery}${orderQuery}`, { credentials: "include", signal: controller.signal });
         const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: DispatchOrder[]; counts: DispatchCounts; detailOnlyId?: string; hasMore?: boolean; serverTime?: string };
         if (controller.signal.aborted) return;
+        if (response.status === 401 || response.status === 403) {
+          loadedScope.current = "";
+          setOrders([]); setCountsResult(undefined); setDetailOnlyId(undefined);
+          await refreshUser();
+        }
         if (!response.ok || !result.success) throw new Error(result.message || "加载派单失败");
         const responseReceivedAt = Date.now();
         serverClockOffsetRef.current = estimateServerClockOffset(result.serverTime || "", requestStartedAt, responseReceivedAt);
@@ -499,7 +504,7 @@ function DispatchPageContent() {
       window.removeEventListener("dispatchDeliveriesChanged", refreshVisibleOrders);
       document.removeEventListener("visibilitychange", refreshVisibleOrders);
     };
-  }, [isLoading, router, user?.id, isAdmin, isDesigner, isReviewer, view, linkedOrder, deliveryOrderId, listRevision, group, hallStatus, page, unreadOrderIds, countsScope]);
+  }, [isLoading, router, user?.id, isAdmin, isDesigner, isReviewer, view, linkedOrder, deliveryOrderId, listRevision, group, hallStatus, page, unreadOrderIds, countsScope, refreshUser]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(Date.now() + serverClockOffsetRef.current), 30_000);
@@ -883,9 +888,9 @@ function DispatchPageContent() {
       <main onKeyDown={cycleDialogFocus} className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-9">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h1 className="mt-1 text-2xl font-semibold text-white">{user.isDesigner && !user.isAdmin ? "接单大厅" : "手机壳彩绘派单"}</h1>
+            <h1 className="mt-1 text-2xl font-semibold text-white">{view === "hall" ? "接单大厅" : view === "accepted" ? "我接的单" : "手机壳彩绘派单"}</h1>
           </div>
-          {(!user.isDesigner || user.isAdmin) ? <Button variant="primary" type="button" onClick={() => openOverlay("publish", { compose: "1" })} className="inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold">
+          {view === "mine" && canAccessDispatchView(user, "mine") ? <Button variant="primary" type="button" onClick={() => openOverlay("publish", { compose: "1" })} className="inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-sm font-semibold">
             <Icon name="plus" /> 发布需求
           </Button> : null}
         </div>
@@ -1077,7 +1082,7 @@ function DispatchPageContent() {
                 </dl>
 
                 <DispatchMaterialTemplate material={selectedOrder.material} value={selectedOrder.materialTemplate} orderId={selectedOrder.id}
-                  allowDownload={view !== "hall" || isAdmin} onPreview={openImagePreview} />
+                  allowDownload={view !== "hall" || reviewStaff || selectedOrder.userId === user.id || selectedOrder.designerUserId === user.id} onPreview={openImagePreview} />
                 {selectedOrder.hollow ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">镂空位置</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.hollowDetails || "已勾选镂空"}</p>{selectedOrder.hollowAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.hollowAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}
 
                 {(selectedOrder.note || selectedOrder.noteAttachments?.length) ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">需求备注</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.note}</p>{selectedOrder.noteAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.noteAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}

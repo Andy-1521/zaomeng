@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { canAccessDispatchView, canReviewDispatchOrders } from "@/lib/dispatchPermissions";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { caseTemplates, maxTemplateBytes } from "@/lib/dispatchTemplates";
 import { getAliyunOSSDownloadUrl, uploadToAliyunOSS } from "@/lib/aliyunOSS";
@@ -8,7 +9,7 @@ import { listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
 
 export async function POST(request: NextRequest) {
   const actor = await getDispatchActor(request);
-  if (!actor || (actor.isDesigner && !actor.isAdmin)) return NextResponse.json({ message: "需要派单用户账号" }, { status: 403 });
+  if (!actor || !canAccessDispatchView(actor, "mine")) return NextResponse.json({ message: "需要派单用户账号" }, { status: 403 });
   try {
     const file = (await request.formData()).get("file");
     if (!(file instanceof File) || !/^.{1,150}\.psd$/i.test(file.name) || file.size < 26 || file.size > maxTemplateBytes) {
@@ -41,7 +42,7 @@ export async function GET(request: NextRequest) {
     if (!id) return new Response(null, { status: 404 });
     const order = actor.preview ? (await listPreviewDispatchOrders())?.find(row => row.id === id) : await dispatchOrderManager.getById(id);
     const assigned = order?.designerUserId ? order.designerUserId === actor.id : actor.isDesigner && order?.designerName === actor.username;
-    if (!order || !(actor.isAdmin || order.userId === actor.id || assigned)) return new Response(null, { status: 404 });
+    if (!order || !(canReviewDispatchOrders(actor) || order.userId === actor.id || (actor.isDesigner && assigned))) return new Response(null, { status: 404 });
     const template = order.materialTemplate;
     if (!template || !("key" in template)) return new Response(null, { status: 404 });
     ({ key, name } = template);

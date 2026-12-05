@@ -197,6 +197,13 @@ export function UserProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  useEffect(() => {
+    if (!user?.id) return;
+    const refreshOnFocus = () => { void refreshUser(); };
+    window.addEventListener('focus', refreshOnFocus);
+    return () => window.removeEventListener('focus', refreshOnFocus);
+  }, [user?.id, refreshUser]);
+
   const logout = useCallback(async () => {
     setUserState(null);
     clearCachedUser();

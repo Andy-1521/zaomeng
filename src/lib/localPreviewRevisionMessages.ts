@@ -37,7 +37,7 @@ export function previewRevisionConversation(orderId: string, actor: DispatchActo
     const participants = ids.size ? (await readDevPreviewUsers(true)).filter(user => ids.has(user.id)) : [];
     const senders = new Map(await Promise.all(participants.map(async user => {
       const { balance } = await previewWallet(user.id);
-      return [user.id, { name: user.username, avatar: user.avatar || null, isVip: balance.vipCents > 0 }] as const;
+      return [user.id, { name: user.username, avatar: user.avatar || null, isReviewer: user.isReviewer, isDesigner: user.isDesigner, isAdmin: user.isAdmin, isVip: balance.vipCents > 0 }] as const;
     })));
     const { added, data } = revisionConversation(order, actor, role, stored, legacy, submission, senders);
     if (added) {

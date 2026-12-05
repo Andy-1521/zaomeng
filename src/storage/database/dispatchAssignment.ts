@@ -1,3 +1,4 @@
+import type { AccountProfile } from "@/lib/accountIdentity";
 import { previousDelivery } from "@/lib/dispatchDeliveryHistory";
 import { inAfterSale } from "./dispatchOrderManager";
 import { randomUUID } from "node:crypto";
@@ -15,17 +16,17 @@ type Assignment = {
 export async function assignmentStates(ids: string[]) {
   const result = new Map<string, {
     reviewJobId: string | null; canAssign: boolean; assignmentVersion: number | null; productionArtistId: string | null;
-    assignmentArtist: { name: string; avatar: string | null; isVip: boolean } | null;
+    assignmentArtist: AccountProfile | null;
   }>();
   if (!ids.length) return result;
   const rows = await (await getDb()).select({ id: dispatchOrders.id, status: dispatchOrders.status,
     jobId: automationJobs.id, jobStatus: automationJobs.status, version: automationJobs.version, artist: automationJobs.productionArtistId, tickets: inAfterSale,
-    name: users.username, avatar: users.avatar, vip: sql<number>`users.vip_cents > 0` })
+    name: users.username, avatar: users.avatar, isDesigner: users.isDesigner, isReviewer: users.isReviewer, isAdmin: users.isAdmin, vip: sql<number>`users.vip_cents > 0` })
     .from(dispatchOrders).leftJoin(automationJobs, eq(automationJobs.orderId, dispatchOrders.id))
     .leftJoin(users, eq(users.id, automationJobs.productionArtistId)).where(inArray(dispatchOrders.id, ids));
   for (const row of rows) result.set(row.id, { reviewJobId: row.jobId, canAssign: canAssign(row.status, row.jobStatus, Boolean(Number(row.tickets))),
     assignmentVersion: row.version, productionArtistId: row.artist,
-    assignmentArtist: row.name ? {name: row.name, avatar: row.avatar, isVip: Boolean(Number(row.vip))} : null });
+    assignmentArtist: row.name ? {name: row.name, avatar: row.avatar, isDesigner: !!row.isDesigner, isReviewer: !!row.isReviewer, isAdmin: !!row.isAdmin, isVip: Boolean(Number(row.vip))} : null });
   return result;
 }
 

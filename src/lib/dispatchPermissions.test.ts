@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canAccessDispatchView, canClaimDispatchOrders, getHallStatus, isDispatchHallOrder } from "./dispatchPermissions";
+import { canAccessDispatchView, canClaimDispatchOrders, dispatchWorkLinks, dispatchLandingView, getHallStatus, isDispatchHallOrder } from "./dispatchPermissions";
 
 test("ordinary accounts can only open their own dispatch view", () => {
   const user = { isAdmin: false, isDesigner: false };
@@ -52,4 +52,20 @@ test("reviewers can supervise the hall without receiving designer privileges", (
 test("the after-sale filter is available only to hall supervisors", () => {
   assert.equal(getHallStatus(true, "aftersale"), "aftersale");
   assert.equal(getHallStatus(false, "aftersale"), "pending_assignment");
+});
+
+
+test("work navigation reflects combined roles and preserves the buyer entry for a reviewer", () => {
+  for (const role of [{}, {isDesigner:true}, {isReviewer:true}, {isDesigner:true,isReviewer:true}, {isAdmin:true}]) {
+    const links = dispatchWorkLinks(role);
+    assert.equal(links[0].href, "/dispatch?view=" + dispatchLandingView(role));
+    for (const link of links) {
+      const params = new URL(link.href, "https://example.test").searchParams;
+      const view = params.get("view");
+      assert.ok(view === "accepted" || view === "mine" || view === "hall");
+      assert.ok(canAccessDispatchView(role, view));
+    }
+    assert.equal(links.some(link => link.href.endsWith("aftersale")), !!(role.isReviewer || role.isAdmin));
+    assert.equal(links.some(link => link.href.endsWith("accepted")), !!(role.isDesigner || role.isAdmin));
+  }
 });

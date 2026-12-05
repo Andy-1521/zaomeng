@@ -1,3 +1,4 @@
+import { accountProfiles } from "@/lib/dispatchAccountBadges";
 import { POINTS_CREDIT, POINTS_DEBIT } from '@/lib/adminPointAdjustment';
 import { NextRequest, NextResponse } from 'next/server';
 import { transactionManager } from '@/storage/database';
@@ -124,7 +125,7 @@ export async function GET(request: NextRequest) {
 
     // 【优化4】批量查询用户信息（替代N+1查询）
     const userIds = [...new Set(transactions.map(t => t.userId))];
-    const userMap = await userManager.getUsersByIds(userIds);
+    const userMap = await accountProfiles(userIds);
 
     // 组装返回数据
     const enrichedGenerations = transactions.map((transaction) => {
@@ -162,7 +163,8 @@ export async function GET(request: NextRequest) {
 
       return {
         ...transaction,
-        username: user?.username || '未知用户',
+        username: user?.name || transaction.userId || '用户资料缺失',
+        account: user,
         userAvatar: user?.avatar || '/images/avatar.png',
         uploadedImage,
         requestParams: parsedRequestParams,

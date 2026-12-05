@@ -75,10 +75,10 @@ export async function GET(request: NextRequest) {
     const params = request.nextUrl.searchParams;
     if (params.get("view") === "artists") {
       const [artists] = await (await getMysqlPool()).query<RowDataPacket[]>(
-        `SELECT id,username AS name,avatar,(vip_cents>0) AS isVip,(id=?) AS isSelf
+        `SELECT id,username AS name,avatar,is_designer AS isDesigner,is_reviewer AS isReviewer,is_admin AS isAdmin,(vip_cents>0) AS isVip,(id=?) AS isSelf
          FROM users WHERE is_active=1 AND (is_designer=1 OR (id=? AND is_admin=1))
          ORDER BY isSelf DESC,username,id`, [actor.id,actor.id]);
-      return reviewJson({ artists: artists.map(artist=>({...artist, isVip:Boolean(artist.isVip), isSelf:Boolean(artist.isSelf)})) });
+      return reviewJson({ artists: artists.map(artist=>({...artist, isDesigner:!!artist.isDesigner, isReviewer:!!artist.isReviewer, isAdmin:!!artist.isAdmin, isVip:Boolean(artist.isVip), isSelf:Boolean(artist.isSelf)})) });
     }
     const status = params.get("status") || "all";
     const page = Number(params.get("page") || 1);
@@ -130,11 +130,12 @@ export async function GET(request: NextRequest) {
       const userIds = [...new Set(batch.map(order => order.userId))];
       const wallets = await Promise.all(userIds.map(async id => [id, (await previewWallet(id, Infinity)).entries] as const));
       const byUser = new Map(wallets);
+      const accounts = await accountBadges(batch, true, true);
       const data = batch.map(({ sourceFileKey, ...order }) => {
         const charge = byUser.get(order.userId)?.find(entry => entry.kind === "dispatch" &&
           (entry.reference_id === order.orderNumber || "DP" + entry.reference_id === order.orderNumber));
         const refund = byUser.get(order.userId)?.find(entry => entry.kind === "dispatch-refund" && entry.reference_id === order.orderNumber);
-        return { ...order, hasSourceFile: !!sourceFileKey, buyerName: names.get(order.userId) || order.userId,
+        return { ...order, hasSourceFile: !!sourceFileKey, buyerAccount: accounts.get(order.userId), designerAccount: order.designerUserId ? accounts.get(order.designerUserId) : undefined, buyerName: names.get(order.userId) || order.userId,
           payment: charge ? receipt(charge, refund ? Number(refund.ordinary_delta) + Number(refund.vip_delta) : 0) : null, hasAfterSale: afterSale.has(order.id), ...deliveryPreviewFields(order, summaries.get(order.id)), deliveryAccess: dispatchDeliveryAccess(order, actor) };
       });
       return NextResponse.json({ success: true, preview: true, counts: getDispatchCounts(categories), hasMore: rows.length > offset + pageSize, data });

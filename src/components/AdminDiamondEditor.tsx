@@ -7,7 +7,7 @@ import { formatDiamonds, type DiamondAdjustment } from '@/lib/diamondWallet';
 import DiamondIcon from './DiamondIcon';
 
 type Balance = { ordinaryCents: number; vipCents: number };
-export default function AdminDiamondEditor({ userId }: { userId: string }) {
+export default function AdminDiamondEditor({ userId, onSaved }: { userId: string; onSaved?: (balance: Balance) => void }) {
   const endpoint = '/api/admin/diamonds?userId=' + encodeURIComponent(userId);
   const [balance, setBalance] = useState<Balance | null>(null);
   const [pocket, setPocket] = useState<DiamondAdjustment['pocket']>('ordinaryCents');
@@ -49,6 +49,7 @@ export default function AdminDiamondEditor({ userId }: { userId: string }) {
         throw new Error(data.message);
       }
       setBalance(data.balance);
+      onSaved?.(data.balance);
       setEditing(false);
       setMessage('钻石余额已保存');
     } catch (error) { setMessage(error instanceof Error ? error.message : '保存失败，请重试'); }
