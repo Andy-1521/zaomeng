@@ -266,14 +266,12 @@ function cycleDialogFocus(event: ReactKeyboardEvent<HTMLElement>) {
 
 function ArtworkReviewDialog({ jobId, close, upload }: { jobId: string; close: () => void; upload: (file: File, folder: string) => Promise<DispatchAttachment> }) {
   return <DispatchDialog titleId="artwork-review-title" close={close}
-    className={modal.panel + " w-[min(940px,calc(100%-1.5rem))] max-w-none p-0 [--line:#323745] [--surface:#181d28]"}>
-    <div className="flex max-h-[inherit] min-h-0 flex-col">
+    className={modal.panel + " " + modal.reviewPanel + " w-[min(940px,calc(100%-1.5rem))] max-w-none p-0 [--line:#323745] [--surface:#181d28]"}>
       <header className={`${modal.header} border-b border-white/10`}>
         <h2 id="artwork-review-title">彩绘审稿</h2>
         <Button type="button" aria-label="关闭审稿" onClick={close} className={modal.close}>×</Button>
       </header>
       <div className={`${modal.body} px-4 py-4 sm:px-6`}><ArtworkReviews jobId={jobId} upload={upload} /></div>
-    </div>
   </DispatchDialog>;
 }
 

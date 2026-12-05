@@ -38,7 +38,7 @@ export default function DispatchDraftFiles({effect, psd, setEffect, setPsd, disa
     {(["effect","psd"] as const).map(kind => {
       const file = kind === "effect" ? effect : psd;
       const title = kind === "effect" ? "效果图文件" : "PSD 文件";
-      return <label key={kind} htmlFor={id+kind} className="grid min-w-0 cursor-pointer gap-1 rounded-lg border border-dashed border-white/25 px-3 py-2 text-sm focus-within:ring-2 focus-within:ring-indigo-300">
+      return <label key={kind} htmlFor={id+kind} className="relative grid min-w-0 cursor-pointer gap-1 rounded-lg border border-dashed border-white/25 px-3 py-2 text-sm focus-within:ring-2 focus-within:ring-indigo-300">
         <span>{title}</span>
         <span className="truncate text-xs text-white/65" title={file?.name}>{file?.name || ("点击或拖入 · " + (kind === "effect" ? "15 MB" : "120 MB"))}</span>
         <input className="sr-only" type="file" aria-label={title} id={id+kind} disabled={disabled}

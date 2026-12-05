@@ -338,7 +338,12 @@ try {
     await panel.getByRole('button', { name:'手工替换文件' }).click();
     await panel.getByLabel('效果图文件').setInputFiles({ name:'effect.jpg', mimeType:'image/jpeg', buffer:await readFile(photo) });
     await panel.getByLabel('PSD 文件').setInputFiles({ name:'source.psd', mimeType:'application/octet-stream', buffer:Buffer.from('8BPS') });
-    await panel.getByRole('button', { name:'保存为新版本' }).click();
+    await panel.getByLabel('PSD 文件').focus();
+    const saveVersion = panel.getByRole('button', { name:'保存为新版本' });
+    await saveVersion.scrollIntoViewIfNeeded();
+    await expect(panel.getByRole('button', {name:'关闭审稿'})).toBeInViewport();
+    assert.equal(await panel.evaluate(dialog => dialog.scrollTop),0);
+    await saveVersion.click();
     await panel.getByRole('button', { name:'通过并交付', exact:true }).click();
     await panel.getByRole('button',{name:/^确认交付/}).click();
     await expect(panel.getByRole('status')).toContainText('稿件已交付');

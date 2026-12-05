@@ -338,7 +338,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     <section aria-label="审稿与返修">
       <ArtistStatus item={item} disconnected={disconnected} onPreview={(url,name)=>setPreview({url,name})}/>
       <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} onPreview={(url,name) => setPreview({url,name})}/>
-      {!['delivered','closed'].includes(item.status) && <ArtworkRevisionComposer chat artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || mode==='replace' || selecting}
+      {mode !== 'replace' && !['delivered','closed'].includes(item.status) && <ArtworkRevisionComposer chat artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || selecting}
         submitLabel={canAct ? '发送并重新制作' : '发送补充要求'}
         submit={async data=>{
           const sent=await submit(item,canAct ? 'revise' : 'supplement',data);
@@ -451,7 +451,9 @@ export default function AdminArtworkReviews({jobId, upload, archive = false}: {j
       const success = {supplement:'补充要求已保存，画师将在后续制作步骤读取。',approve:'稿件已交付，等待买家确认。', revise:item.status==='review' ? '已退回修改，返稿后会通知你。' : '回复已发送，画师将继续制作。', retry:'已重新加入制作队列。', replace:'已保存 V'+result.version+'。请核对最新稿件，再点「通过并交付」。'};
       setMessage(success[action]);
       window.dispatchEvent(new Event('dispatchOrdersChanged'));
-      await load(); setHistoryOpen(true); return true;
+      await load();
+      if (action !== 'replace') setHistoryOpen(true);
+      return true;
     } catch (err) {setError(err instanceof Error ? err.message : '审稿操作失败，请刷新后重试。'); return false;}
     finally {mutating.current = false; setBusy(false);}
   }
