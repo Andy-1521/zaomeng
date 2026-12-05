@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { hasCompleteLayerList } from '@/lib/marketLayerLimit';
 import { NextRequest, NextResponse } from 'next/server';
 import { localPsdLayerImage } from '@/lib/localMarketPsdPreview';
@@ -75,6 +76,13 @@ export async function GET(request: NextRequest) {
     const entitled = Boolean(viewerId && (item.purchased || item.sellerId === viewerId));
     const mark = kind === 'image' && !entitled;
     const bytes = await getMarketPreviewImage(source, kind, String(item.updatedAt || ''), localPreview, original, mark);
+    if (kind === 'thumb') {
+      const etag = '"' + createHash('sha256').update(bytes).digest('base64url') + '"';
+      const cacheHeaders = { ...headers, 'Cache-Control': 'private, no-cache', ETag: etag };
+      const matches = request.headers.get('if-none-match')?.split(',').some(value => value.trim().replace(/^W\//, '') === etag);
+      if (matches) return new NextResponse(null, { status: 304, headers: cacheHeaders });
+      return new NextResponse(new Uint8Array(bytes), { headers: { ...cacheHeaders, 'Content-Type': 'image/webp' } });
+    }
     return new NextResponse(new Uint8Array(bytes), { headers: { ...headers, 'Content-Type': 'image/webp' } });
   } catch (error) {
     return failure(error instanceof MarketPreviewBusyError ? 503 : 502);

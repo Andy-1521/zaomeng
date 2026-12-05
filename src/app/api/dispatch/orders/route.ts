@@ -1,6 +1,6 @@
 import { assignmentStates } from "@/storage/database/dispatchAssignment";
 import { deliveryPreviewFields, deliveryImageUrl } from "@/lib/dispatchDeliveryPreview";
-import { assertAliyunOSSObjectExists } from "@/lib/aliyunOSS";
+import { assertAliyunOSSObjectExists, getAliyunOSSThumbnailUrlFromUrl } from "@/lib/aliyunOSS";
 import { getDispatchCounts, getDispatchGroup, parseDispatchGroup } from "@/lib/dispatchOrderGroup";
 import { NextRequest, NextResponse } from "next/server";
 import { getOrdersWithAfterSale } from "@/lib/dispatchAfterSale";
@@ -111,10 +111,11 @@ export async function GET(request: NextRequest) {
       }
     }
     const [afterSale, names, histories, reviewLinks, revisions, assignments] = await Promise.all([getOrdersWithAfterSale(orders), accountBadges(orders, staff), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall), activeRevisions(orders), actor.isAdmin ? assignmentStates(orders.map(order => order.id)) : undefined]);
-    return NextResponse.json({ success: true, data: orders.map(order => ({
+    return NextResponse.json({ success: true, data: await Promise.all(orders.map(async order => ({
+      sourceThumbnailUrl: await getAliyunOSSThumbnailUrlFromUrl(order.sourceImageUrl, 256, 1800 - Math.floor(Date.now() / 1000) % 900),
       ...hideSourceFileKey(order), ...assignments?.get(order.id), artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
       manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...deliveryPreviewFields(order, histories.get(order.id)), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
-    })), counts: getDispatchCounts(countRows), detailOnlyId, hasMore, serverTime: new Date().toISOString() });
+    }))), counts: getDispatchCounts(countRows), detailOnlyId, hasMore, serverTime: new Date().toISOString() });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
       const orders = dispatchView === "hall"

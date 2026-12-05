@@ -5,6 +5,7 @@ import WorkspaceSelect from "@/components/WorkspaceSelect";
 import { workerStageLabel, type WorkerStage } from "@/lib/dispatchWorkerStage";
 import dynamic from "next/dynamic";
 import DispatchArtistPicker from "@/components/DispatchArtistPicker";
+import DispatchThumbnail from "@/components/DispatchThumbnail";
 import DispatchAutoClaimSwitch from "@/components/DispatchAutoClaimSwitch";
 import DispatchMarketSubmission from "@/components/DispatchMarketSubmission";
 import DispatchManualRevision from "@/components/DispatchManualRevision";
@@ -120,6 +121,7 @@ type DispatchOrder = {
   orderNumber: string;
   title: string;
   sourceImageUrl: string;
+  sourceThumbnailUrl?: string | null;
   sourceImageUrls?: string[] | null;
   material: string;
   customMaterial: string | null;
@@ -933,7 +935,7 @@ function DispatchPageContent() {
             >
               <div className={getDispatchCardContentClassName()}>
                 <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-black/20 sm:h-24 sm:w-24">
-                  <Image src={order.sourceImageUrl} alt={`${order.title}主图`} fill unoptimized sizes="112px" className="object-cover" />
+                  <DispatchThumbnail preview={order.sourceThumbnailUrl} original={order.sourceImageUrl} alt={`${order.title}主图`} loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
@@ -985,7 +987,7 @@ function DispatchPageContent() {
             >
               <div className={getDispatchCardContentClassName()}>
                 <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-black/20 sm:h-24 sm:w-24">
-                  <Image src={order.sourceImageUrl} alt={`${order.title}主图`} fill unoptimized sizes="112px" className="object-cover" />
+                  <DispatchThumbnail preview={order.sourceThumbnailUrl} original={order.sourceImageUrl} alt={`${order.title}主图`} loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="break-words text-sm font-semibold leading-snug text-white sm:text-base">{order.title}</h2>
