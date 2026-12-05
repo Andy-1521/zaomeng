@@ -319,7 +319,7 @@ try {
     await approve.click();
     await panel.getByLabel('交付版本').selectOption(String(item.drafts[0].version));
     await expect(panel.getByRole('img',{name:'初稿交付预览'})).toHaveAttribute('src','/fixture/effect.jpg');
-    await panel.getByRole('button',{name:'确认交付 · 初稿'}).click();
+    await panel.getByRole('button',{name:`确认交付 · V${item.drafts[0].version}`,exact:true}).click();
     await expect(panel.getByRole('status')).toContainText('稿件已交付');
     assert.equal(sent.at(-1).selectedVersion,item.drafts[0].version);
     await page.keyboard.press('Escape');

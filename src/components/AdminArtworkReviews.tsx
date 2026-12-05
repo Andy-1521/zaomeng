@@ -363,13 +363,13 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
         onChange={value => setChoice({review:item.version, selected:Number(value)})}
         options={[...drafts].reverse().filter(d => d.effectUrl && d.psdUrl).map(d => ({
           value: String(d.version),
-          label: d.label + (d.round == null ? ' · V' + d.version : '') + (d.version === item.currentDraftVersion ? ' · 最新稿' : '') + (d.status === 'returned' ? ' · 曾退回' : ''),
+          label: `V${d.version} · ${d.label}` + (d.version === item.currentDraftVersion ? ' · 最新稿' : '') + (d.status === 'returned' ? ' · 曾退回' : ''),
         }))} /></label>
       {selected.effectUrl && <Button type="button" onClick={()=>setPreview({url:selected.effectUrl!,name:selected.label+'交付预览'})}>
         <img className={market.checker} alt={selected.label+'交付预览'} src={selected.effectUrl}/></Button>}
       <DispatchReviewPsdPreview jobId={item.jobId} version={selected.version} compact/>
       <div className={styles.actions}><Button type="button" disabled={busy} onClick={()=>setChoice(null)}>取消</Button>
-        <Button variant="primary" className={styles.primary} type="button" disabled={disabled} onClick={()=>void submit(item,'approve',selected.version)}>确认交付 · {selected.label}</Button></div>
+        <Button variant="primary" className={styles.primary} type="button" disabled={disabled} onClick={()=>void submit(item,'approve',selected.version)}>确认交付 · V{selected.version}</Button></div>
     </section>}
     {canAct && mode === 'replace' && <form className={styles.form} onSubmit={saveReplacement}>
       <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={disabled}/>
