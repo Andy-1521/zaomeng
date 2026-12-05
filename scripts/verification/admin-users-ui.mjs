@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises';
 
 const origin = new URL(process.env.PREVIEW_ORIGIN || 'http://127.0.0.1:5001');
 assert.ok(['127.0.0.1','localhost'].includes(origin.hostname));
-const output = '.cache/admin-users-ui';
+const output = process.env.QA_OUTPUT || '.cache/admin-users-ui';
 await mkdir(output,{recursive:true});
 const browser = await chromium.launch();
 try {
@@ -13,8 +13,8 @@ try {
     const context = await browser.newContext({viewport:{width,height:820},hasTouch:width<600});
     const admin = {id:'fixture-admin',username:'测试管理员',isAdmin:true};
     await context.addInitScript(profile=>localStorage.setItem('user',JSON.stringify(profile)),admin);
-    const target = {id:'fixture-uid',username:'林晓',email:'lin@example.test',points:100,isAdmin:false,isDesigner:false,createdAt:'2026-10-01'};
-    let conflict = true;
+    const target = {id:'fixture-uid',username:'林晓',email:'lin@example.test',points:100,ordinaryCents:1234,vipCents:567,isVip:true,isAdmin:false,isDesigner:false,createdAt:'2026-10-01'};
+    let conflict = true; let walletConflict = true; let walletReads = 0;
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror',e=>errors.push(e.message));
@@ -34,7 +34,16 @@ try {
         if(conflict){conflict=false;return route.fulfill({status:409,json:{message:'余额已发生变化，请核对后重新提交',currentPoints:107}});}
         target.points=120;return route.fulfill({json:{success:true,data:{id:target.id,points:120}}});
       }
-      if(url.pathname==='/api/admin/diamonds')return route.fulfill({json:{balance:{ordinaryCents:200,vipCents:300}}});
+      if(url.pathname==='/api/admin/diamonds') {
+        if(route.request().method()==='GET')walletReads++;
+        else {
+          const change=route.request().postDataJSON();
+          assert.equal(change.pocket,'ordinaryCents');assert.equal(change.expected,walletConflict?1234:1240);assert.equal(change.target,1310);
+          if(walletConflict){walletConflict=false;target.ordinaryCents=1240;return route.fulfill({status:409,json:{message:'余额已变动'}});}
+          target.ordinaryCents=change.target;
+        }
+        return route.fulfill({json:{balance:{ordinaryCents:target.ordinaryCents,vipCents:target.vipCents}}});
+      }
       if(url.pathname==='/api/notifications')return route.fulfill({json:{success:true,data:{items:[]}}});
       return route.fulfill({json:{success:true,data:['/api/auth/refresh','/api/user/profile'].includes(url.pathname)?admin:[]}});
     });
@@ -57,9 +66,24 @@ try {
     await form.getByRole('button',{name:'保存'}).click();
     await expect(form.getByText('当前余额 107 积分')).toBeVisible();
     await form.getByRole('button',{name:'保存'}).click();
-    await expect(detail.getByText('积分余额 120')).toBeVisible();
+    await expect(detail.getByRole('region',{name:'积分余额'}).locator('strong')).toContainText('120');
+    const wallet = detail.getByRole('region',{name:'钻石余额'});
+    await expect(wallet.locator('strong')).toContainText('18.01');
+    await expect(wallet.getByText('普通 12.34 钻')).toBeVisible();
+    await expect(wallet.getByText('VIP 5.67 钻')).toBeVisible();
+    assert.equal(walletReads,0);
+    for(const total of ['18.07','18.77']) {
+      await wallet.getByRole('button',{name:'调整钻石'}).click();
+      await wallet.getByLabel('调整后余额（钻）').fill('13.1');
+      await wallet.getByRole('button',{name:'保存余额'}).click();
+      await expect(wallet.locator('strong')).toContainText(total);
+    }
+    assert.equal(walletReads,1);
+    await expect(page.getByText('账户已更新',{exact:true})).toBeHidden({timeout:10000});
     await page.screenshot({path:output+'/detail-'+width+'.png'});
     if(width<600) await detail.getByRole('button',{name:/返回用户列表/}).click();
+    const row=panel.getByRole('button',{name:/林晓.*lin@example/});
+    await expect(row).toContainText('120');await expect(row).toContainText('18.77');
     await panel.getByRole('button',{name:'重置'}).click();
     await expect(panel.getByText('26 位用户 · 1 / 2 页')).toBeVisible();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));

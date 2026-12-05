@@ -154,12 +154,13 @@ export async function initializeArtworkDraftArchive() {
 export async function initializeAccountWorkRole() {
   const pool = await getMysqlPool();
   const [workRoleChecks] = await pool.query<RowDataPacket[]>(
-    "SELECT 1 FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='users' AND constraint_name='users_single_work_role'"
+    "SELECT 1 FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='users' AND constraint_name='users_single_identity'"
   );
   if (workRoleChecks.length === 0) {
+    await pool.query("UPDATE users SET is_reviewer=0,is_designer=0 WHERE is_admin=1 AND (is_reviewer=1 OR is_designer=1)");
     await pool.query("UPDATE users SET is_reviewer=0 WHERE is_reviewer=1 AND is_designer=1");
     try {
-      await pool.query("ALTER TABLE users ADD CONSTRAINT users_single_work_role CHECK (NOT (is_reviewer AND is_designer))");
+      await pool.query("ALTER TABLE users ADD CONSTRAINT users_single_identity CHECK (is_admin + is_reviewer + is_designer <= 1)");
     } catch (error) {
       // Concurrent application starts can both reach the first migration.
       if ((error as {code?: string}).code !== "ER_CHECK_CONSTRAINT_DUP_NAME") throw error;

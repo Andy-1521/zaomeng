@@ -11,6 +11,7 @@ const {createAuthCookieValue} = require('../../src/lib/serverAuth');
 const {getMysqlPool} = require('../../src/storage/database/client');
 const {initializeDatabase} = require('../../src/storage/database/init-db');
 const {GET:list} = require('../../src/app/api/user/users/route');
+const {GET:diamonds,POST:adjustDiamonds} = require('../../src/app/api/admin/diamonds/route');
 const {POST:update} = require('../../src/app/api/admin/update-user/route');
 const {GET:ledger} = require('../../src/app/api/user/ledger/route');
 const request = (actor,path,body) => new NextRequest('http://fixture.invalid'+path,{method: body?'POST':'GET',
@@ -26,10 +27,19 @@ async function run(){
     rows.push(['admin','管理员','admin@example.test',randomUUID(),100,1,'2026-12-01']);
     rows.push(['target-uid','老账号','special_100%@example.test',randomUUID(),100,0,'2025-12-01']);
     await db.query('INSERT INTO users(id,username,email,password,points,is_admin,created_at) VALUES ?', [rows]);
+    await db.query("UPDATE users SET ordinary_cents=1250, vip_cents=305 WHERE id='target-uid'");
     for(const key of ['target-u','老账号','special_100%','100%@example']){
       const response=await list(request('admin','/api/user/users?keyword='+encodeURIComponent(key)));
       const {data,total}=await response.json(); assert.equal(total,1);assert.equal(data[0].id,'target-uid');assert.equal('password' in data[0],false);
+      assert.equal(data[0].ordinaryCents,1250);assert.equal(data[0].vipCents,305);assert.equal(data[0].isVip,true);
     }
+    const walletPath='/api/admin/diamonds?userId=target-uid';
+    const adjust={pocket:'vipCents',expected:305,target:0,requestId:randomUUID()};
+    assert.deepEqual((await (await diamonds(request('admin',walletPath))).json()).balance,{ordinaryCents:1250,vipCents:305});
+    assert.deepEqual((await (await adjustDiamonds(request('admin',walletPath,adjust))).json()).balance,{ordinaryCents:1250,vipCents:0});
+    assert.equal((await adjustDiamonds(request('admin',walletPath,{...adjust,target:300,requestId:randomUUID()}))).status,409);
+    const after=(await (await list(request('admin','/api/user/users?keyword=target-uid'))).json()).data[0];
+    assert.equal(after.ordinaryCents,1250);assert.equal(after.vipCents,0);assert.equal(after.isVip,false);
     const finalPage=await (await list(request('admin','/api/user/users?page=41'))).json();
     assert.equal(finalPage.total,1007);assert.equal(finalPage.data.length,7);assert.equal(finalPage.data.at(-1).id,'target-uid');
     const body={userId:'target-uid',points:130,expected:100,reason:'测试纠正余额',requestId:randomUUID()};

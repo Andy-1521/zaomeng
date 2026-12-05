@@ -38,7 +38,7 @@ export const users = mysqlTable(
     updatedAt: timestamp("updated_at", { mode: "string" }),
   },
   (table) => [
-    check("users_single_work_role", sql`NOT (${table.isReviewer} AND ${table.isDesigner})`),
+    check("users_single_identity", sql`${table.isAdmin} + ${table.isReviewer} + ${table.isDesigner} <= 1`),
     index("users_phone_idx").on(table.phone),
     index("users_email_idx").on(table.email),
     uniqueIndex("users_phone_unique").on(table.phone),

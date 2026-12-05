@@ -3,19 +3,21 @@
 import Button from "@/components/ui/Button";
 import { useEffect, useState } from 'react';
 import { AccountAvatar, AccountName } from './AccountIdentity';
-import { accountWorkRole } from "@/lib/accountIdentity";
+import { accountRole, accountRoleLabels, type AccountRole } from "@/lib/accountIdentity";
+import WorkspaceSelect from "./WorkspaceSelect";
 import { dispatchWorkLinks } from "@/lib/dispatchPermissions";
 import AdminDiamondEditor from './AdminDiamondEditor';
+import PointsIconLabel from './PointsIconLabel';
+import DiamondIcon from './DiamondIcon';
+import { formatDiamonds, type DiamondBalance } from '@/lib/diamondWallet';
 import { validPoints } from '@/lib/adminPointAdjustment';
 import { showToast } from '@/lib/toast';
 
-type Account = {id:string; username:string; email?:string|null; avatar?:string|null; isVip?:boolean; points:number; isActive?:boolean; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
+type Account = DiamondBalance & {id:string; username:string; email?:string|null; avatar?:string|null; isVip?:boolean; points:number; isActive?:boolean; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
 const button = 'rounded-lg border border-white/15 px-3 py-2 text-xs text-white/80 hover:bg-white/10 disabled:opacity-40';
 const input = 'zaomeng-input min-w-0 rounded-lg px-3 py-2 text-sm';
 
-const workRoles = { none: '无岗位', designer: '画师', reviewer: '审核员' } as const;
-type WorkRole = keyof typeof workRoles;
-const workRoleOptions = Object.entries(workRoles) as [WorkRole, string][];
+const roleOptions = Object.entries(accountRoleLabels).map(([value,label]) => ({value,label}));
 
 function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:string; back:()=>void; onUpdate:(patch:Partial<Account>)=>void}) {
   const [editing,setEditing] = useState<'points'|'avatar'|null>(null);
@@ -25,31 +27,24 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
   const [requestId,setRequestId] = useState('');
   const [saving,setSaving] = useState(false);
   const [error,setError] = useState('');
-  const [pendingRole,setPendingRole] = useState<WorkRole|null>(null);
-  const currentRole = accountWorkRole(user) ?? 'none';
+  const [pendingRole,setPendingRole] = useState<AccountRole|null>(null);
+  const currentRole = accountRole(user);
   function edit(field:'points'|'avatar') {
     setEditing(field); setExpected(user.points); setValue(field === 'points' ? String(user.points) : user.avatar || '');
     setReason(''); setError(''); setRequestId(crypto.randomUUID());
   }
-  async function updateRole(field:'isAdmin'|'isDesigner'|'isReviewer', enabled:boolean) {
+  async function saveRole() {
+    if (!pendingRole || pendingRole === currentRole || saving || user.id === adminId) return;
     setSaving(true); setError('');
     try {
-      const endpoint = field === 'isAdmin' ? 'set-admin' : field === 'isReviewer' ? 'set-reviewer' : 'set-designer';
-      const response = await fetch('/api/admin/' + endpoint, {
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targetUserId:user.id,[field]:enabled})});
+      const response = await fetch('/api/admin/account-role', {
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({targetUserId:user.id,role:pendingRole})});
       const result = await response.json();
-      if (!response.ok || !result.success) throw new Error(result.message || '操作失败');
-      onUpdate(field === 'isAdmin' ? {isAdmin:enabled} : {isDesigner:result.data.isDesigner, isReviewer:result.data.isReviewer});
-      setPendingRole(null); showToast(field === 'isAdmin' ? '管理员身份已更新' : '工作岗位已更新','success');
+      if (!response.ok || !result.success) throw new Error(result.message || '身份更新失败');
+      const {isAdmin,isDesigner,isReviewer} = result.data;
+      onUpdate({isAdmin,isDesigner,isReviewer});
+      setPendingRole(null); showToast('账号身份已更新','success');
     } catch(e) { setError(e instanceof Error ? e.message : '操作失败'); } finally { setSaving(false); }
-  }
-  function changeAdmin() {
-    if (confirm('确认' + (user.isAdmin ? '取消' : '设置') + user.username + '的管理员身份？')) void updateRole('isAdmin',!user.isAdmin);
-  }
-  function saveWorkRole() {
-    if (saving || pendingRole === null || pendingRole === currentRole) return;
-    const role = pendingRole === 'none' ? currentRole : pendingRole;
-    void updateRole(role === 'designer' ? 'isDesigner' : 'isReviewer', pendingRole !== 'none');
   }
   async function save() {
     if (!editing || saving) return;
@@ -73,39 +68,32 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
   return <aside aria-label="用户详情" className="min-w-0 space-y-4 overflow-y-auto rounded-xl border border-white/12 bg-white/[0.045] p-4">
     <Button type="button" className={button+' lg:hidden'} onClick={back}>← 返回用户列表</Button>
     <header className="flex items-center gap-3"><AccountAvatar account={user} size={46}/>
-      <div className="min-w-0"><h2 className="break-all font-semibold"><AccountName name={user.username || user.id} account={user}/></h2><div className="flex flex-wrap gap-x-2 text-xs">{!user.isAdmin && !user.isReviewer && !user.isDesigner && <span>普通用户</span>}
+      <div className="min-w-0"><h2 className="break-all font-semibold"><AccountName name={user.username || user.id} account={user}/></h2><div className="flex flex-wrap gap-x-2 text-xs">{currentRole === 'user' && <span>{accountRoleLabels.user}</span>}
         {typeof user.isActive === 'boolean' && <span className={user.isActive ? 'text-emerald-200' : 'text-amber-200'}>{user.isActive ? '已启用' : '已停用'}</span>}</div></div></header>
     <dl className="space-y-2 text-xs">{[['UID',user.id],['邮箱',user.email]].map(([label,text]) => <div key={label}><dt className="text-white/55">{label}</dt>
       <dd>{text ? <Button title={'复制'+label} onClick={()=>void copy(text)} className="max-w-full break-all py-1 text-left hover:text-cyan-200">{text}</Button> : '未绑定'}</dd></div>)}
       <div><dt className="text-white/55">注册时间</dt><dd className="mt-1">{user.createdAt ? new Date(user.createdAt).toLocaleString('zh-CN') : '暂无记录'}</dd></div></dl>
-    <section className="rounded-xl border border-white/10 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-sm">积分余额 {user.points}</strong>
+    <section aria-label="积分余额" className="rounded-xl border border-white/10 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="inline-flex items-center gap-2 text-sm">积分余额 <PointsIconLabel points={user.points} /></strong>
       <Button className={button} disabled={saving} onClick={()=>edit('points')}>调整积分</Button></div></section>
-    <AdminDiamondEditor key={user.id} userId={user.id} onSaved={balance=>onUpdate({isVip:balance.vipCents>0})}/>
+    <AdminDiamondEditor key={user.id} userId={user.id} balance={user} canEdit={user.isActive !== false} onBalance={balance=>onUpdate({...balance,isVip:balance.vipCents>0})}/>
     <section aria-label="可用工作入口" className="border-t border-white/10 pt-3"><h3 className="mb-1 text-sm font-semibold">可用工作入口</h3>
       <p className="text-xs leading-5 text-white/65">{user.isActive === false ? "账号已停用" :
         [...dispatchWorkLinks(user).map(link => link.label), ...(user.isAdmin ? ["管理员后台"] : [])].join(" · ")}</p>
     </section>
-    {user.id !== adminId && !user.isAdmin && <fieldset disabled={saving} className="min-w-0 border-t border-white/10">
-      <legend className="pr-2 text-sm font-semibold">工作岗位</legend>
-      <div className="mt-2 grid grid-cols-3 rounded-lg border border-white/10 bg-black/20 p-1">
-        {workRoleOptions.map(([role,label]) => <label key={role} className="min-w-0 cursor-pointer">
-          <input type="radio" name={'work-role-'+user.id} checked={(pendingRole ?? currentRole) === role}
-            onChange={()=>{setPendingRole(role === currentRole ? null : role);setError('');}} className="peer sr-only"/>
-          <span className="block rounded-md px-1 py-2 text-center text-xs text-white/65 peer-checked:bg-violet-400/25 peer-checked:font-semibold peer-checked:text-violet-100 peer-focus-visible:outline-2 peer-focus-visible:outline-violet-300">{label}</span>
-        </label>)}
+    <section aria-label="账号身份" className="min-w-0 border-t border-white/10 pt-3">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold">账号身份</h3>
+        <WorkspaceSelect label="账号身份" value={pendingRole ?? currentRole} options={roleOptions} disabled={saving || user.id === adminId}
+          className="min-w-28" onChange={value=>{setPendingRole(value === currentRole ? null : value as AccountRole);setError('');}}/>
       </div>
       {pendingRole !== null && <div className="mt-2 rounded-lg bg-white/[.045] p-2.5">
-        <p role="status" className="text-xs leading-5 text-white/80">{pendingRole === 'none'
-          ? `确认取消「${user.username}」的${workRoles[currentRole]}岗位？`
-          : currentRole === 'none' ? `确认将「${user.username}」设为${workRoles[pendingRole]}？`
-          : `确认将「${user.username}」切换为${workRoles[pendingRole]}？原${workRoles[currentRole]}岗位将同时取消。`}</p>
-        <div className="mt-2 flex justify-end gap-2"><Button type="button" className={button} onClick={()=>{setPendingRole(null);setError('');}}>取消</Button>
-          <Button type="button" variant="primary" className={button} onClick={saveWorkRole}>{saving ? '正在保存…' : '确认更改'}</Button></div>
+        <p role="status" className="break-words text-xs leading-5 text-white/80">将「{user.username || user.id}」从{accountRoleLabels[currentRole]}改为{accountRoleLabels[pendingRole]}？</p>
+        <div className="mt-2 flex justify-end gap-2"><Button type="button" className={button} disabled={saving} onClick={()=>{setPendingRole(null);setError('');}}>取消</Button>
+          <Button type="button" variant="primary" className={button} disabled={saving} onClick={()=>void saveRole()}>{saving ? '正在保存…' : '确认更改'}</Button></div>
       </div>}
-    </fieldset>}
+    </section>
     <section className="border-t border-white/10 pt-3"><h3 className="mb-2 text-sm font-semibold">账户设置</h3><div className="flex flex-wrap gap-2">
-      <Button disabled={saving} className={button} onClick={()=>edit('avatar')}>修改头像</Button>
-      {user.id !== adminId && <Button disabled={saving} className={button} onClick={changeAdmin}>{user.isAdmin ? '取消管理员' : '设为管理员'}</Button>}</div></section>
+      <Button disabled={saving} className={button} onClick={()=>edit('avatar')}>修改头像</Button></div></section>
     {editing && <form aria-label={editing === 'points' ? '调整积分' : '修改头像'} className="grid gap-3 rounded-xl border border-violet-300/30 p-3 text-sm" onSubmit={e=>{e.preventDefault();void save();}}>
       {editing === 'points' && <p className="text-xs text-white/65">当前余额 {expected} 积分</p>}
       <label className="grid gap-1">{editing === 'points' ? '目标积分余额' : '头像地址'}<input autoFocus disabled={saving} className={input} value={value}
@@ -157,7 +145,10 @@ export default function AdminUsersPanel({adminId}:{adminId:string}) {
           onClick={()=>setSelection(u.id)} className={`flex w-full items-center gap-3 border-b border-white/[.08] px-3 py-3 text-left last:border-0 hover:bg-white/[.06] ${selection===u.id ? 'bg-violet-400/15' : u===displayed ? 'lg:bg-violet-400/15' : ''}`}>
           <AccountAvatar account={u} size={36}/>
           <span className="min-w-0 flex-1"><span className="block text-sm font-semibold"><AccountName account={u} name={u.username || u.id}/>{u.isActive === false && <small className="ml-2 text-amber-200">已停用</small>}</span><span className="block truncate text-xs text-white/55">{u.email || u.id}</span></span>
-          <span className="shrink-0 text-right text-xs"><span className="text-amber-200">{u.points} 积分</span></span></Button>)}
+          <span className="grid shrink-0 justify-items-end gap-1 text-xs tabular-nums">
+            <PointsIconLabel points={u.points} className="text-amber-200" />
+            <span className="inline-flex items-center gap-1 text-cyan-200"><span>{formatDiamonds(u.ordinaryCents + u.vipCents)}</span><DiamondIcon className="h-3.5 w-3.5"/><span className="sr-only">钻石</span></span>
+          </span></Button>)}
       </div>
       <nav aria-label="用户分页" className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/60"><span>{total} 位用户 · {query.page} / {pages} 页</span>
         <div className="flex gap-1"><Button className={button} disabled={loading || query.page===1} onClick={()=>show(query.keyword,query.page-1)}>上一页</Button>

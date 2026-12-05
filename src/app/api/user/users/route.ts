@@ -1,4 +1,4 @@
-import { previewVipAccounts } from "@/lib/localPreviewDispatchOrders";
+import { previewAccountBalances } from "@/lib/localPreviewDispatchOrders";
 import { NextRequest, NextResponse } from 'next/server';
 import type { RowDataPacket } from 'mysql2/promise';
 import { getMysqlPool } from '@/storage/database/client';
@@ -24,9 +24,9 @@ export async function GET(request: NextRequest) {
     const where = keyword ? 'WHERE LOCATE(?,id)>0 OR LOCATE(?,email)>0 OR LOCATE(?,username)>0' : '';
     const args = keyword ? [keyword, keyword, keyword] : [];
     const [counts] = await db.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM users ' + where, args);
-    const [rows] = await db.query<RowDataPacket[]>(`SELECT id,username,email,avatar,points,(vip_cents>0) AS isVip,is_active AS isActive,is_admin AS isAdmin,is_designer AS isDesigner,is_reviewer AS isReviewer,created_at AS createdAt
+    const [rows] = await db.query<RowDataPacket[]>(`SELECT id,username,email,avatar,points,ordinary_cents AS ordinaryCents,vip_cents AS vipCents,is_active AS isActive,is_admin AS isAdmin,is_designer AS isDesigner,is_reviewer AS isReviewer,created_at AS createdAt
       FROM users ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...args,pageSize,start]);
-    return NextResponse.json({success: true, data: rows.map(u => ({...u, isVip: !!u.isVip, isActive: Boolean(u.isActive), isAdmin: Boolean(u.isAdmin), isDesigner: Boolean(u.isDesigner), isReviewer: Boolean(u.isReviewer)})), total: Number(counts[0].total), page, pageSize}, {headers});
+    return NextResponse.json({success: true, data: rows.map(u => ({...u, ordinaryCents: Number(u.ordinaryCents), vipCents: Number(u.vipCents), isVip: Number(u.vipCents) > 0, isActive: Boolean(u.isActive), isAdmin: Boolean(u.isAdmin), isDesigner: Boolean(u.isDesigner), isReviewer: Boolean(u.isReviewer)})), total: Number(counts[0].total), page, pageSize}, {headers});
   } catch (error) {
     const message = [error instanceof Error ? error.message : '', error instanceof Error && error.cause instanceof Error ? error.cause.message : ''].join(' ');
     if (/ECONNREFUSED|ETIMEDOUT|connect |缺少 MYSQL_URL/i.test(message) && isLocalDevPreviewHost(request.nextUrl.hostname)) {
@@ -35,8 +35,11 @@ export async function GET(request: NextRequest) {
       const matches = (await readDevPreviewUsers(true)).filter(u => [u.id,u.email,u.username].some(value => value?.toLowerCase().includes(term)))
         .sort((a,b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.id.localeCompare(a.id));
       const batch = matches.slice(start,start+pageSize);
-      const vip = await previewVipAccounts(batch.map(user => user.id));
-      const data = batch.map(({id,username,email,avatar,points,isAdmin,isDesigner,isReviewer,createdAt}) => ({id,username,email,avatar,points,isAdmin,isDesigner,isReviewer,isVip:vip.has(id),createdAt}));
+      const balances = await previewAccountBalances(batch.map(user => user.id));
+      const data = batch.map(({id,username,email,avatar,points,isAdmin,isDesigner,isReviewer,createdAt}) => {
+        const balance = balances.get(id)!;
+        return {id,username,email,avatar,points,isAdmin,isDesigner,isReviewer,...balance,isVip:balance.vipCents > 0,createdAt};
+      });
       return NextResponse.json({success:true,data,total:matches.length,page,pageSize,preview:true},{headers});
     }
     return NextResponse.json({success:false,message:'用户列表暂时无法读取，请重试'},{status:503});

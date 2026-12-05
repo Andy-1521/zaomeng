@@ -22,3 +22,17 @@
   .downloads { gap: 6px; }
   .downloads a { padding-inline: 8px; }
 }
+
+.brief {
+  display: grid;
+  gap: 16px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid rgb(255 255 255 / .1);
+}
+.briefHead { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; }
+.briefHead h3 { font-size: 17px; font-weight: 600; }
+.briefHead span, .brief small { color: #b9b3c3; font-size: 12px; }
+.instruction { display: grid; gap: 8px; border-left: 3px solid #b9a5e4; padding: 10px 14px; background: rgb(179 155 226 / .06); }
+.brief h4 { color: #c5becf; font-size: 12px; font-weight: 500; }
+.instruction p { margin: 0; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
+.references { display: grid; gap: 7px; }

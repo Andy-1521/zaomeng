@@ -9,15 +9,27 @@ export type AccountRoles = {
 
 export type AccountProfile = AccountRoles & { name: string; avatar?: string | null };
 
-// Older accounts could hold both jobs. Keep the artist job until an admin changes it.
-export function accountWorkRole(account: AccountRoles): "designer" | "reviewer" | null {
+export const accountRoleLabels = {user: "用户", admin: "管理员", designer: "画师", reviewer: "审核员"} as const;
+export type AccountRole = keyof typeof accountRoleLabels;
+
+export function accountRole(account: AccountRoles): AccountRole {
+  if (account.isAdmin) return "admin";
   if (account.isDesigner) return "designer";
-  return account.isReviewer ? "reviewer" : null;
+  return account.isReviewer ? "reviewer" : "user";
+}
+
+export function accountRoleFlags(role: AccountRole) {
+  return {isAdmin: role === "admin", isDesigner: role === "designer", isReviewer: role === "reviewer"};
+}
+
+export function accountWorkRole(account: AccountRoles): "designer" | "reviewer" | null {
+  const role = accountRole(account);
+  return role === "designer" || role === "reviewer" ? role : null;
 }
 
 export function exclusiveWorkRolePatch<T extends AccountRoles>(patch: T) {
-  if (patch.isDesigner && patch.isReviewer) throw new Error("画师和审核员只能选择一个");
-  if (patch.isDesigner) return { ...patch, isReviewer: false };
-  if (patch.isReviewer) return { ...patch, isDesigner: false };
+  const flags = [patch.isAdmin, patch.isDesigner, patch.isReviewer];
+  if (flags.filter(Boolean).length > 1) throw new Error("只能选择一个身份");
+  if (flags.some(Boolean)) return { ...patch, ...accountRoleFlags(accountRole(patch)) };
   return patch;
 }

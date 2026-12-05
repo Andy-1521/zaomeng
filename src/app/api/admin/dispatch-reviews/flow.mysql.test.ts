@@ -65,6 +65,16 @@ test("worker, reviewer and buyer see the same approved version across the public
     await pool.execute("INSERT INTO users(id,username,password,is_admin) VALUES (?,'管理员','test',1)", [supervisor]);
     await pool.execute("UPDATE users SET is_admin=0 WHERE id=?", [reviewer]);
     const grant = {targetUserId: reviewer, isReviewer: true};
+    const setIdentity = (await import("@/app/api/admin/account-role/route")).POST;
+    const set = (actor:string, targetUserId:string, role:string) => setIdentity(req(actor,{targetUserId,role}));
+    assert.equal((await set(supervisor,supervisor,"user")).status,403);
+    assert.equal((await set(buyer,reviewer,"admin")).status,403);
+    assert.equal((await set(supervisor,reviewer,"invalid")).status,400);
+    for (const role of ["admin","designer","reviewer","user"]) {
+      const response = await set(supervisor,reviewer,role);
+      assert.equal(response.status,200);
+      assert.deepEqual((await response.json()).data,{id:reviewer,isAdmin:role==="admin",isDesigner:role==="designer",isReviewer:role==="reviewer"});
+    }
     assert.equal((await roleEndpoint(req(reviewer, grant))).status,403);
     assert.equal((await roleEndpoint(req(supervisor, grant))).status,200);
     assert.equal((await settings(req(reviewer))).status,403);

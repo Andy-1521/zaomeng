@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { join } from "path";
 import { randomUUID } from "crypto";
 import type { NormalizedDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
-import { adjustmentDelta, dispatchPrice, quoteDiamonds, type DiamondAdjustment } from "./diamondWallet";
+import { adjustmentDelta, dispatchPrice, quoteDiamonds, type DiamondAdjustment, type DiamondBalance } from "./diamondWallet";
 import { canCancelPendingOrder } from "./dispatchCancellation";
 import { getDispatchClaimError } from "./dispatchClaim";
 import { isDispatchTransitionAllowed } from "./dispatchTransitions";
@@ -77,10 +77,22 @@ export async function previewWallet(userId: string, limit = 50) {
   return wallet(await readState(), userId, limit);
 }
 
-export async function previewVipAccounts(ids: string[]) {
+export async function previewAccountBalances(ids: string[]) {
   if (!isAllowed(LOCAL_PREVIEW_DEFAULT)) throw new Error("仅支持本地预览");
-  const state = await readState();
-  return new Set(ids.filter(id => wallet(state, id).balance.vipCents > 0));
+  const balances = new Map<string, DiamondBalance>(ids.map(id => [id, { ordinaryCents: 0, vipCents: 0 }]));
+  for (const entry of (await readState()).entries) {
+    const balance = balances.get(entry.userId);
+    if (balance) {
+      balance.ordinaryCents += entry.ordinary_delta;
+      balance.vipCents += entry.vip_delta;
+    }
+  }
+  return balances;
+}
+
+export async function previewVipAccounts(ids: string[]) {
+  const balances = await previewAccountBalances(ids);
+  return new Set(ids.filter(id => balances.get(id)!.vipCents > 0));
 }
 
 export function setPreviewBalance(userId: string, reference: string, change: DiamondAdjustment) {

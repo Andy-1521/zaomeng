@@ -33,6 +33,8 @@ export function quoteDiamonds(listPrice: number, ordinaryBalance: number, vipBal
   return { ordinary, vip, payable: listPrice, affordable: vipBalance >= vip };
 }
 
+export type DiamondBalance = { ordinaryCents: number; vipCents: number };
+
 export type DiamondAdjustment = {
   pocket: 'ordinaryCents' | 'vipCents';
   expected: number;

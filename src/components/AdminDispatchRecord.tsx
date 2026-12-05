@@ -101,6 +101,21 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
       </nav>
       <div key={section} className="min-h-0 overflow-y-auto p-4 sm:p-6">
         {section === "订单详情" && <div className="space-y-5">
+          <section aria-label="制作需求" className={styles.brief}>
+            <header className={styles.briefHead}><h3>制作需求</h3><span>{order.material === "自定义" ? order.customMaterial || "自定义材质" : order.material} · {order.hollow ? "镂空" : "实底"}</span></header>
+            {order.hollow && <div className={styles.instruction}><h4>镂空位置</h4>
+              {order.hollowDetails && <p>{order.hollowDetails}</p>}
+              <DispatchThumbnails files={order.hollowAttachments ?? []} onPreview={showImage}/>
+              {!order.hollowDetails && !order.hollowAttachments?.length && <small>未填写</small>}
+            </div>}
+            {(order.note || !!order.noteAttachments?.length) && <div className={styles.instruction}><h4>需求备注</h4>
+              {order.note && <p>{order.note}</p>}<DispatchThumbnails files={order.noteAttachments ?? []} onPreview={showImage}/>
+            </div>}
+            {images.length > 0 && <div className={styles.references}><h4>需求原图</h4>
+              <DispatchThumbnails files={images.map((url,index) => ({url,name:"需求原图 " + (index + 1)}))} onPreview={showImage}/>
+            </div>}
+            <DispatchMaterialTemplate orderId={order.id} material={order.material} value={order.materialTemplate} allowDownload onPreview={showImage}/>
+          </section>
           <section className="border-b border-white/10 pb-5"><h3 className={heading}>订单信息</h3>
             <dl className={facts}>
               <div><dt>下单用户</dt><dd><DispatchAccount profile={order.buyerAccount ?? {name:order.buyerName}}/></dd></div>
@@ -126,13 +141,6 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
               {entry.rejectionReason && <p className="mt-1 break-words text-xs text-amber-200">退回原因 {entry.rejectionReason}</p>}
             </li>)}</ul>
           </section>}
-          <section className="space-y-3"><h3 className={heading}>制作需求</h3>
-            <p className="text-sm">{order.material === "自定义" ? order.customMaterial || "自定义材质" : order.material} · {order.hollow ? "镂空" : "实底"}</p>
-            {images.length > 0 && <DispatchThumbnails files={images.map((url,index) => ({url,name:"需求原图 " + (index + 1)}))} onPreview={showImage}/>}
-            <DispatchMaterialTemplate orderId={order.id} material={order.material} value={order.materialTemplate} allowDownload onPreview={showImage}/>
-            {order.hollow && <div><h4 className="mb-1 text-xs text-white/55">镂空位置</h4><p className="mb-2 whitespace-pre-wrap break-words text-sm">{order.hollowDetails || "未填写"}</p><DispatchThumbnails files={order.hollowAttachments ?? []} onPreview={showImage}/></div>}
-            {(order.note || !!order.noteAttachments?.length) && <div><h4 className="mb-1 text-xs text-white/55">需求备注</h4><p className="mb-2 whitespace-pre-wrap break-words text-sm">{order.note}</p><DispatchThumbnails files={order.noteAttachments ?? []} onPreview={showImage}/></div>}
-          </section>
         </div>}
         {section === "交付文件" && <section aria-label="交付版本记录">
           {versions.length ? <ol className="divide-y divide-white/10">{[...versions].reverse().map(version => {

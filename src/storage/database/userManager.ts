@@ -1,4 +1,4 @@
-import { accountWorkRole, exclusiveWorkRolePatch } from "@/lib/accountIdentity";
+import { accountRole, accountRoleFlags, exclusiveWorkRolePatch } from "@/lib/accountIdentity";
 import { and, eq, inArray, like, or, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import type { ResultSetHeader } from "mysql2/promise";
@@ -8,7 +8,7 @@ import type { User, InsertUser, UpdateUser } from "./shared/schema";
 
 // Apply the same effective job while an older database is being migrated.
 function effectiveUser(user: User | undefined): User | null {
-  return user ? { ...user, isReviewer: accountWorkRole(user) === "reviewer" } : null;
+  return user ? { ...user, ...accountRoleFlags(accountRole(user)) } : null;
 }
 
 export class UserManager {

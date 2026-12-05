@@ -1,4 +1,4 @@
-import { exclusiveWorkRolePatch } from './accountIdentity';
+import { accountRole, accountRoleFlags, exclusiveWorkRolePatch } from './accountIdentity';
 import { mkdir, readFile, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
@@ -53,9 +53,11 @@ function normalizePreviewUser(user: MaterialPreviewUserCache['user'] | Partial<D
     email: typeof user?.email === 'string' ? user.email : undefined,
     password: typeof (user as Partial<DevPreviewUser>)?.password === 'string' ? (user as Partial<DevPreviewUser>).password : undefined,
     points: typeof user?.points === 'number' && Number.isFinite(user.points) ? user.points : 0,
-    isAdmin: user?.isAdmin === true || user?.isAdmin === 1,
-    isReviewer: (user?.isReviewer === true || user?.isReviewer === 1) && !(user?.isDesigner === true || user?.isDesigner === 1),
-    isDesigner: user?.isDesigner === true || user?.isDesigner === 1,
+    ...accountRoleFlags(accountRole({
+      isAdmin: user?.isAdmin === true || user?.isAdmin === 1,
+      isReviewer: user?.isReviewer === true || user?.isReviewer === 1,
+      isDesigner: user?.isDesigner === true || user?.isDesigner === 1,
+    })),
     createdAt: typeof user?.createdAt === 'string' ? user.createdAt : undefined,
   };
 }
@@ -154,8 +156,7 @@ export async function createDevPreviewUser(data: {
     email,
     password: data.password,
     points: Number.isFinite(data.points) ? Number(data.points) : 100,
-    isAdmin: data.isAdmin === true,
-    ...exclusiveWorkRolePatch({isDesigner: data.isDesigner === true, isReviewer: data.isReviewer === true}),
+    ...exclusiveWorkRolePatch({isAdmin: data.isAdmin === true, isDesigner: data.isDesigner === true, isReviewer: data.isReviewer === true}),
     createdAt: now,
   };
 
