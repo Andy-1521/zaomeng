@@ -1,5 +1,6 @@
 "use client";
 
+import FileAction from "@/components/ui/FileAction";
 import CloseButton from "@/components/ui/CloseButton";
 import DispatchReviewerHistory from "./DispatchReviewerHistory";
 import DispatchReviewerControl from "@/components/DispatchReviewerControl";
@@ -25,9 +26,6 @@ import OrderNumber from "./OrderNumber";
 import DispatchEffectThumbnail from "./DispatchEffectThumbnail";
 import styles from "./AdminDispatchRecord.module.css";
 
-function DownloadIcon() {
-  return <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg>;
-}
 
 export const statusLabels: Record<HallStatus, string> = { all: "全部", pending_assignment: "待接单", in_progress: "制作中", delivered: "待确认", aftersale: "售后中", completed: "已完成", cancelled: "已取消" };
 
@@ -163,9 +161,10 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
               <div className={styles.deliveryHeader}><h3 className="text-sm font-semibold">{label}</h3>
                 {version.deliveredAt && <time dateTime={version.deliveredAt} className="mt-1 block text-xs text-white/60">{orderTime(version.deliveredAt)}</time>}
               </div>
-              {original && (url || version.hasSourceFile) && <div className={styles.downloads}>
-                {url && <a href={url + (url.includes("?") ? "&" : "?") + "download=1"}><DownloadIcon/>下载效果图</a>}
-                {version.hasSourceFile && <a href={base + "/source" + query}><DownloadIcon/>下载 PSD</a>}
+              {(url || (original && version.hasSourceFile)) && <div className={styles.downloads}>
+                {url && <FileAction action="view" onClick={() => showImage(url, label + "效果图")} />}
+                {original && url && <FileAction action="effect" href={url + (url.includes("?") ? "&" : "?") + "download=1"} />}
+                {original && version.hasSourceFile && <FileAction action="psd" href={base + "/source" + query} />}
               </div>}
               {version.hasSourceFile && <DispatchPsdPreview endpoint={base + "/psd-preview" + query} compact/>}
               {!url && !version.hasSourceFile && <span className="text-xs text-white/55">此版本未记录交付文件</span>}

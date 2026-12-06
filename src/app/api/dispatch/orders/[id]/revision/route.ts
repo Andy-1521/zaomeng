@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { deliveryImageUrl, respondWithDispatchEffect, dispatchPreviewResponse } from "@/lib/dispatchDeliveryPreview";
 import { respondWithPsdPreview } from "@/lib/dispatchReviewPsd";
+import { buildAttachmentContentDisposition } from "@/lib/contentDisposition";
 import { getMarketPreviewImage } from "@/lib/marketPreviewImage";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, isConfiguredAliyunOSSUrl } from "@/lib/aliyunOSS";
-import { DISPATCH_REVISION_PSD_FOLDER, isRevisionPsd, normalizeDispatchRevisionSubmission } from "@/lib/dispatchRevision";
+import { DISPATCH_REVISION_PSD_FOLDER, DISPATCH_REVISION_UPLOAD_FOLDER, isRevisionPsd, normalizeDispatchRevisionSubmission } from "@/lib/dispatchRevision";
 import { DispatchAutomationError } from "@/lib/dispatchAutomationError";
 import { RevisionAccessError } from "@/lib/dispatchRevisionConversation";
 import { previewRevisionConversation } from "@/lib/localPreviewRevisionMessages";
@@ -48,18 +49,30 @@ async function handleConversation(request: NextRequest, context: Context) {
       if (!file) throw new RevisionAccessError(404, "附件不存在");
       const psd = isRevisionPsd(file);
       const key = getAliyunOSSKeyFromUrl(file.url, psd);
+      const imageType = key?.startsWith(DISPATCH_REVISION_UPLOAD_FOLDER + "/") && /\.(png|jpe?g|gif|webp)$/i.exec(key)?.[1].toLowerCase();
+      if (!protectDelivery && key && (psd && key.startsWith(DISPATCH_REVISION_PSD_FOLDER + "/") || imageType)) {
+        // Stream the original through the authorized thread so uploader IDs in object keys stay private.
+        const source = await fetch(await getAliyunOSSUrl(key,120), {cache:"no-store",redirect:"error",signal:AbortSignal.timeout(120_000)});
+        if (!source.ok) throw new RevisionAccessError(502,"附件暂时无法读取");
+        const headers = new Headers({"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
+          "Content-Type":psd ? "application/octet-stream" : "image/" + (imageType === "jpg" ? "jpeg" : imageType)});
+        if (psd) headers.set("Content-Disposition", buildAttachmentContentDisposition(file.name));
+        return new Response(source.body,{headers});
+      }
       if (psd) {
         if (!key?.startsWith(DISPATCH_REVISION_PSD_FOLDER + "/")) throw new RevisionAccessError(404, "附件不存在");
         return await respondWithPsdPreview(key, new URLSearchParams({layer:"0"}), true);
       }
       if (key) return await respondWithDispatchEffect(key, false, false, 0);
-      return dispatchPreviewResponse(await getMarketPreviewImage(file.url, "image", messageId, !!actor.preview));
+      return dispatchPreviewResponse(await getMarketPreviewImage(file.url, "image", messageId, !!actor.preview, undefined, "dispatch"));
     }
     for (const event of data.timeline) {
       if (event.kind === "delivery" && event.image) event.image = deliveryImageUrl(id, event.version, event.image);
     }
     await Promise.all(data.messages.flatMap(message => message.attachments.map(async (image, index) => {
-        if (protectDelivery && message.role !== "buyer") {
+        if (message.role !== "buyer" && (protectDelivery || !actor.isAdmin && message.role === "admin" &&
+          getAliyunOSSKeyFromUrl(image.url, true))) {
+          if (!protectDelivery && isRevisionPsd(image)) image.kind = "psd";
           image.url = "/api/dispatch/orders/" + encodeURIComponent(id) + "/revision?" +
             new URLSearchParams({ attachment: message.id, index: String(index) });
           return;

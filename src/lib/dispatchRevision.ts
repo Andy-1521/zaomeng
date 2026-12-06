@@ -1,4 +1,5 @@
 export type DispatchRevisionAttachment = {
+  kind?: "psd";
   name: string;
   url: string;
   size: number;
@@ -16,7 +17,8 @@ export function isPsdName(name: string) {
   return /\.psd$/i.test(name);
 }
 
-export function isRevisionPsd(attachment: { url: string; name: string }) {
+export function isRevisionPsd(attachment: { url: string; name: string; kind?: "psd" }) {
+  if (attachment.kind === "psd") return true;
   if (attachment.url.startsWith("blob:")) return isPsdName(attachment.name);
   return isPsdName(attachment.url.split(/[?#]/, 1)[0]);
 }

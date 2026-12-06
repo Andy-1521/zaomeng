@@ -1,5 +1,6 @@
 'use client';
 
+import FileAction from "@/components/ui/FileAction";
 import DispatchReviewerControl from "@/components/DispatchReviewerControl";
 import type { ReviewOwnership } from "@/lib/dispatchReviewer";
 import { AccountAvatar, AccountIdentity, AccountName } from "@/components/AccountIdentity";
@@ -245,10 +246,10 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview, archive }: {
         {draft ? <>
           <strong>{event.title}</strong>
           <div className={styles.draftLinks}>
-            {draft.effectUrl && <Button type="button" disabled={busy} onClick={() => onPreview(draft.effectUrl!, draft.label + '效果图')}>查看大图</Button>}
-            {archive && draft.effectDownload && <a href={draft.effectDownload.url} download={draft.effectDownload.name}>下载效果图</a>}
-            {archive && draft.comparisonUrl && <Button type="button" onClick={() => onPreview(draft.comparisonUrl!, draft.label + '内部对比图')}>内部对比图</Button>}
-            {archive && draft.psdUrl && <a href={draft.psdUrl} download>下载 PSD</a>}
+            {draft.effectUrl && <FileAction action="view" disabled={busy} onClick={() => onPreview(draft.effectUrl!, draft.label + '效果图')} />}
+            {archive && draft.effectDownload && <FileAction action="effect" href={draft.effectDownload.url} download={draft.effectDownload.name} />}
+            {archive && draft.comparisonUrl && <FileAction action="comparison" onClick={() => onPreview(draft.comparisonUrl!, draft.label + '内部对比图')} />}
+            {archive && draft.psdUrl && <FileAction action="psd" href={draft.psdUrl} download />}
             {draft.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft.version} compact />}
           </div>
         </> : event.title && <strong>{event.title}</strong>}
@@ -307,7 +308,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     <header className={styles.detailHeader}>
       <div className={styles.meta}><span>订单号 {item.orderNumber}</span><span>{item.material}</span><span>{status}</span>{round && <span>{round}</span>}</div>
       <div className={styles.reviewTitle}><h2>{item.title}</h2>
-        <Button type="button" aria-haspopup="dialog" onClick={() => setTicketOpen(true)}>查看买家工单</Button>
+        <Button variant="secondary" type="button" aria-haspopup="dialog" onClick={() => setTicketOpen(true)}>查看买家工单</Button>
       </div>
       {item.reviewOwnership && <div>审核员 <DispatchReviewerControl orderId={item.orderId} title={item.title} state={item.reviewOwnership} onSaved={reload}/></div>}
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
@@ -325,15 +326,15 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
         <figcaption>最新效果图{draft && " · V"+draft.version}{item.status === 'delivered' && item.currentDraftVersion != null && item.currentDraftVersion !== draft?.version && "（已交付 V"+item.currentDraftVersion+"）"}</figcaption>
         {files.effectUrl ? <div className={`group relative ${styles.imageFrame}`}>
           <DispatchThumbnail className={market.checker} preview={files.effectPreviewUrl} original={files.effectUrl} alt="独立效果图" />
-          <OrderImageActions label="独立效果图" download={files.effectDownload ?? null} onView={() => setPreview({ url: files.effectUrl!, name: '独立效果图' })} />
+          <OrderImageActions label="独立效果图" effect download={files.effectDownload ?? null} onView={() => setPreview({ url: files.effectUrl!, name: '独立效果图' })} />
         </div> : <p>尚无效果图</p>}
       </figure>
     </div>
     {sources.length > 1 && <div className={styles.sourceTabs} aria-label="切换原照">{sources.map((url,i) => <Button type="button" key={url} aria-pressed={sourceIndex === i} onClick={()=>setSourceIndex(i)}>原照 {i+1}</Button>)}</div>}
     <section className={styles.files} aria-label="文件核验">
       <div className={styles.filesHead}><h3>文件核验{draft && " · V"+draft.version}</h3><div>
-        {files.comparisonUrl && <Button type="button" className={styles.comparisonLink} onClick={() => setPreview({ url: files.comparisonUrl!, name: '内部对比图' })}>内部对比图</Button>}
-        {files.psdUrl && <a href={files.psdUrl} download>下载完整 PSD</a>}
+        {files.comparisonUrl && <FileAction action="comparison" onClick={() => setPreview({ url: files.comparisonUrl!, name: '内部对比图' })} />}
+        {files.psdUrl && <FileAction action="psd" href={files.psdUrl} download />}
       </div></div>
       {files.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft?.version ?? item.version}/>}
       <details className={styles.checkDetails}><summary>文件核验详情</summary><FileChecks value={files.checks}/></details>
@@ -348,7 +349,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
           if (sent) setHistoryOpen(true);
           return sent;
         }}/>}
-      {mayWrite && item.status==='intervention' && <div className={styles.actions}><Button type="button" disabled={disabled || mode!==null}
+      {mayWrite && item.status==='intervention' && <div className={styles.actions}><Button variant="secondary" type="button" disabled={disabled || mode!==null}
         onClick={()=>void submit(item,'retry')}>按原要求重试</Button></div>}
     </section>
     {ticketOpen && <DispatchAfterSaleDialog {...(mayWrite && upload && ["delivered","completed"].includes(item.orderStatus) ?
@@ -358,8 +359,8 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     }} close={returnToReview}/>}
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
     {canAct && <div className={styles.actions}>
-      {mode !== 'replace' && item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <Button variant="primary" className={styles.primary} type="button" disabled={disabled || !files.effectUrl || !files.psdUrl} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>通过并交付</Button>}
-      <Button type="button" disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>{mode === 'replace' ? '取消替换' : '手工替换文件'}</Button>
+      {mode !== 'replace' && item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <Button variant="primary" type="button" disabled={disabled || !files.effectUrl || !files.psdUrl} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>通过并交付</Button>}
+      <Button variant="secondary" type="button" disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>{mode === 'replace' ? '取消替换' : '手工替换文件'}</Button>
     </div>}
     {mayWrite && selected && <section className={styles.deliveryChoice} aria-label="选择交付稿件">
       <label>交付版本<WorkspaceSelect label="交付版本" autoFocus value={String(selected.version)} disabled={disabled}
@@ -371,13 +372,13 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
       {selected.effectUrl && <Button type="button" onClick={()=>setPreview({url:selected.effectUrl!,name:selected.label+'交付预览'})}>
         <DispatchThumbnail className={market.checker} preview={selected.effectPreviewUrl} original={selected.effectUrl} alt={selected.label+'交付预览'}/></Button>}
       <DispatchReviewPsdPreview jobId={item.jobId} version={selected.version} compact/>
-      <div className={styles.actions}><Button type="button" disabled={busy} onClick={()=>setChoice(null)}>取消</Button>
-        <Button variant="primary" className={styles.primary} type="button" disabled={disabled} onClick={()=>void submit(item,'approve',selected.version)}>确认交付 · V{selected.version}</Button></div>
+      <div className={styles.actions}><Button variant="secondary" type="button" disabled={busy} onClick={()=>setChoice(null)}>取消</Button>
+        <Button variant="primary" type="button" disabled={disabled} onClick={()=>void submit(item,'approve',selected.version)}>确认交付 · V{selected.version}</Button></div>
     </section>}
     {canAct && mode === 'replace' && <form className={styles.form} onSubmit={saveReplacement}>
       <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={disabled}/>
       <p className={styles.muted}>{item.status === 'intervention' ? '请上传效果图和 PSD，保存后可审阅新版本。' : '可单独替换一个文件，保存后需审阅新版本。'}</p>
-      <Button variant="primary" type="submit" className={styles.primary} disabled={disabled || (!effect && !psd) || (item.status === 'intervention' && (!effect || !psd))}>{busy ? '正在上传并保存…' : '保存为新版本'}</Button>
+      <Button variant="primary" type="submit" disabled={disabled || (!effect && !psd) || (item.status === 'intervention' && (!effect || !psd))}>{busy ? '正在上传并保存…' : '保存为新版本'}</Button>
     </form>}
   </article>;
 }
@@ -468,10 +469,10 @@ export default function AdminArtworkReviews({jobId, upload, archive = false}: {j
       <ArtistStatus item={item} disconnected={retryRead} onPreview={(url,name) => setPreview({url,name})}/>
       {(item.effectUrl || item.psdUrl || item.comparisonUrl) && !item.drafts.some(draft => draft.version === item.currentDraftVersion) &&
         <section className={styles.files} aria-label="当前制作文件"><div className={styles.filesHead}><h3>当前制作文件</h3><div>
-          {item.effectUrl && <Button type="button" onClick={() => setPreview({url:item.effectUrl!, name:"效果图"})}>查看效果图</Button>}
-          {item.effectDownload && <a href={item.effectDownload.url} download={item.effectDownload.name}>下载效果图</a>}
-          {item.comparisonUrl && <Button type="button" onClick={() => setPreview({url:item.comparisonUrl!, name:"内部对比图"})}>内部对比图</Button>}
-          {item.psdUrl && <a href={item.psdUrl} download>下载 PSD</a>}
+          {item.effectUrl && <FileAction action="view" onClick={() => setPreview({url:item.effectUrl!, name:"效果图"})} />}
+          {item.effectDownload && <FileAction action="effect" href={item.effectDownload.url} download={item.effectDownload.name} />}
+          {item.comparisonUrl && <FileAction action="comparison" onClick={() => setPreview({url:item.comparisonUrl!, name:"内部对比图"})} />}
+          {item.psdUrl && <FileAction action="psd" href={item.psdUrl} download />}
         </div></div>{item.psdUrl && item.currentDraftVersion != null && <DispatchReviewPsdPreview jobId={item.jobId} version={item.currentDraftVersion}/>}</section>}
       <ReviewTimeline item={item} archive open={historyOpen} onOpen={setHistoryOpen} busy={false} onPreview={(url,name) => setPreview({url,name})}/>
     </div>}

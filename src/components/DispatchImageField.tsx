@@ -1,3 +1,4 @@
+import FileAction from "@/components/ui/FileAction";
 import Button from "@/components/ui/Button";
 import { isRevisionPsd, REVISION_FILE_ACCEPT } from "@/lib/dispatchRevision";
 import DispatchThumbnail from "./DispatchThumbnail";
@@ -6,10 +7,10 @@ import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 type Attachment = { url: string; name: string; previewUrl?: string | null };
 
 export function PsdAttachment({ file }: { file: Attachment }) {
-  return <a href={file.url} download={file.name} aria-label={`下载 PSD ${file.name}`} title={file.name}
-    className="flex min-h-16 w-36 max-w-full flex-col justify-center gap-1 rounded-lg border border-indigo-300/25 bg-indigo-300/10 px-2.5 text-xs text-indigo-100">
-    <span className="font-semibold">下载 PSD</span><span className="truncate">{file.name}</span>
-  </a>;
+  return <div className="grid max-w-36 gap-1">
+    <FileAction action="psd" href={file.url} download={file.name} aria-label={`下载 PSD ${file.name}`} />
+    <span title={file.name} className="truncate text-xs text-white/65">{file.name}</span>
+  </div>;
 }
 
 export function DispatchThumbnails({ files, onPreview, onRemove, onMove, cover = false, disabled = false }: {

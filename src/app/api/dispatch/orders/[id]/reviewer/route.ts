@@ -27,7 +27,7 @@ export async function GET(request:NextRequest, context:{params:Promise<{id:strin
     const actor = await getDispatchActor(request);
     if (!(actor?.isAdmin || actor?.isReviewer)) return reviewJson({message:"无权限查看审核分配记录"},403);
     const {id} = await context.params;
-    const [history, artistReleases] = await Promise.all([reviewerHistory(id), artistReleaseHistory(id)]);
+    const [history, artistReleases] = await Promise.all([actor.isAdmin ? reviewerHistory(id) : [], artistReleaseHistory(id)]);
     return reviewJson({history, artistReleases});
   } catch (error) { return reviewError(error); }
 }

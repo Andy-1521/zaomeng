@@ -1,6 +1,8 @@
 "use client";
 
+import FileAction from "@/components/ui/FileAction";
 import CloseButton from "@/components/ui/CloseButton";
+import Pagination from "@/components/ui/Pagination";
 import Button from "@/components/ui/Button";
 import WorkspaceSelect from "@/components/WorkspaceSelect";
 import { workerStageLabel, type WorkerStage } from "@/lib/dispatchWorkerStage";
@@ -166,12 +168,11 @@ function statusClass(status: string) {
   return "border-white/12 bg-white/[0.045] text-white/64";
 }
 
-function Icon({ name }: { name: "upload" | "image" | "plus" | "download" | "clock" }) {
+function Icon({ name }: { name: "upload" | "image" | "plus" | "clock" }) {
   const paths = {
     upload: <><path d="M12 16V4m0 0L7 9m5-5 5 5" /><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" /></>,
     image: <><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></>,
     plus: <path d="M12 5v14m-7-7h14" />,
-    download: <><path d="M12 3v12m0 0 5-5m-5 5-5-5" /><path d="M4 17v3h16v-3" /></>,
     clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7v5l3 2" /></>,
   };
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">{paths[name]}</svg>;
@@ -201,20 +202,19 @@ function DeliveryTimeBadge({ hours }: { hours: number }) {
 
 function HallReviewButton({job, open, records = false}: {records?: boolean; job: NonNullable<DispatchOrder["artworkReview"]>; open: (id: string) => void}) {
   const labels = { approved: "查看审稿记录", review: "待审核", failed: job.awaitingReply ? "等待审核员回复" : job.isRevision ? "返修异常" : "处理制作异常", queued: job.isRevision ? "等待返修" : "等待制作", processing: job.isRevision ? "正在返修" : "查看制作进度" };
-  return <Button variant="secondary" type="button" aria-haspopup="dialog" onClick={() => open(job.id)}
-    className="rounded-full px-3 py-1.5 text-xs">
+  return <Button variant="secondary" type="button" aria-haspopup="dialog" onClick={() => open(job.id)}>
     {records ? "审核记录" : <>
     {job.round != null && job.round > 0 && job.status !== "approved" && job.status !== "review" ? `第 ${job.round} 次修改 · ` : ""}{job.connectionWarning || (job.stage && workerStageLabel[job.stage]) || labels[job.status]}</>}
   </Button>;
 }
 
-function OrderImage({ url, preview, label, onView, onDownload }: {
-  url: string; preview?: string | null; label: string; onView: (url: string, label: string) => void; onDownload?: () => Promise<void>;
+function OrderImage({ url, preview, label, onView, onDownload, effect }: {
+  url: string; preview?: string | null; label: string; effect?: boolean; onView: (url: string, label: string) => void; onDownload?: () => Promise<void>;
 }) {
   return <figure aria-label={label} className="min-w-0">
     <div className="group relative grid aspect-square max-h-[36vh] w-full place-items-center overflow-hidden rounded-xl border border-white/10 bg-black/25 sm:aspect-[4/3]">
       <DispatchThumbnail original={url} preview={preview ?? deliveryThumbnail(url)} alt={label} className="absolute inset-0 size-full object-contain"/>
-      <OrderImageActions label={label} onView={() => onView(url, label)} onDownload={onDownload} />
+      <OrderImageActions effect={effect} label={label} onView={() => onView(url, label)} onDownload={onDownload} />
     </div>
     <figcaption className="mt-1 px-1 text-[11px] text-white/65">{label}</figcaption>
   </figure>;
@@ -687,7 +687,7 @@ function DispatchPageContent() {
       ticketTrigger.current = event.currentTarget;
       openOverlay("ticket", selectedOrderId === order.id ? { order: order.id, chat: "1", detail: "1" } : { order: order.id, chat: "1" });
     }}
-      className={`zaomeng-ghost-button ${inCard ? getDispatchCardDeliveryActionClassName() : "rounded-full px-3 py-2 text-xs"}`}>
+      className={inCard ? getDispatchCardDeliveryActionClassName() : undefined}>
       {unread ? <span className="inline-flex items-center gap-1.5">售后新消息<UnreadBadge count={unread} /></span> : label ?? (order.hasAfterSale ? "售后工单" : reviewStaff && order.userId !== user?.id ? "订单工单" : "申请售后工单")}
     </Button>;
   }
@@ -998,8 +998,11 @@ function DispatchPageContent() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="break-words text-sm font-semibold leading-snug text-white sm:text-base">{order.title}</h2>
-                  <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-white/65"><span>{order.material === "自定义" ? order.customMaterial : order.material}{order.hollow && " · 镂空"}</span><span className={order.deliveryHours < 24 ? "text-amber-200" : ""}>{order.deliveryHours} 小时</span></p>
-                  <time className="mt-1 block text-[11px] text-white/50">{formatDate(order.createdAt)}</time>
+                  <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-xs text-white/65"><span>{order.material === "自定义" ? order.customMaterial : order.material}{order.hollow && " · 镂空"}</span><DeliveryTimeBadge hours={order.deliveryHours}/></p>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <time className="text-[11px] text-white/50">{formatDate(order.createdAt)}</time>
+                    <OrderNumber orderNumber={order.orderNumber} onCopy={value => void copyOrderNumber(value)} />
+                  </div>
                   <div className={dispatchStyle.people}>{reviewStaff && <span>买家 <BuyerBadge order={order}/></span>}
                   {(order.designerName || order.canAssign) && <span>画师 <DesignerBadge order={order}/></span>}
                   {order.reviewOwnership && <span>审核员 <DispatchReviewerControl orderId={order.id} title={order.title} state={order.reviewOwnership}/></span>}
@@ -1014,10 +1017,7 @@ function DispatchPageContent() {
             </article>)}
           </div>}
         </section>}
-        {!loadingOrders && !ordersError && (page > 1 || hasMore) && <nav aria-label="订单分页" className="mt-4 flex items-center justify-center gap-5 text-xs text-white/65">
-            <Button disabled={page <= 1} className="disabled:opacity-30" onClick={() => changeGroup(view === "hall" ? hallStatus : group, page - 1)}>上一页</Button>
-            <span>第 {page} 页</span><Button disabled={!hasMore} className="disabled:opacity-30" onClick={() => changeGroup(view === "hall" ? hallStatus : group, page + 1)}>下一页</Button>
-          </nav>}
+        {!loadingOrders && !ordersError && (page > 1 || hasMore) && <Pagination label="订单分页" page={page} hasNext={hasMore} onPage={next => changeGroup(view === "hall" ? hallStatus : group, next)}/>}
 
         {selectedOrder && <DispatchDialog id={`dispatch-order-details-${selectedOrder.id}`} titleId="dispatch-order-detail-title" close={closeOrderDetail}
           className="zaomeng-glass-panel max-h-[min(92dvh,820px)] w-[calc(100%-1.5rem)] max-w-4xl overflow-y-auto overscroll-contain rounded-2xl p-4 sm:p-6">
@@ -1040,7 +1040,7 @@ function DispatchPageContent() {
             </label>}
             <div className={compareImages ? "grid grid-cols-2 gap-2 sm:gap-3" : "grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(290px,0.9fr)]"}>
               <div className="min-w-0">
-                <OrderImage url={previousImage || sourceImages[sourceIndex]} preview={previousImage ? deliveryThumbnail(previousImage) : selectedOrder.sourcePreviewUrls?.[sourceIndex] ?? (sourceIndex === 0 ? selectedOrder.sourceThumbnailUrl : undefined)} label={previousImage ? previousTitle : sourceLabel} onView={openImagePreview}
+                <OrderImage effect={Boolean(previousImage)} url={previousImage || sourceImages[sourceIndex]} preview={previousImage ? deliveryThumbnail(previousImage) : selectedOrder.sourcePreviewUrls?.[sourceIndex] ?? (sourceIndex === 0 ? selectedOrder.sourceThumbnailUrl : undefined)} label={previousImage ? previousTitle : sourceLabel} onView={openImagePreview}
                   onDownload={previousImage && fileAccess !== "original" ? undefined : () => downloadOrderImage(previousImage || sourceImages[sourceIndex], `dispatch-${selectedOrder.orderNumber}-${previousImage ? "version-" + (previousVersionIndex + 1) : "reference-" + (sourceIndex + 1)}`)} />
                 {!previousImage && sourceImages.length > 1 && <div role="group" aria-label="选择需求原图" className="mt-2 flex flex-wrap gap-1.5">
                   {sourceImages.map((url, index) => <Button key={url} type="button" aria-label={`切换到需求原图 ${index + 1}`} aria-pressed={sourceIndex === index}
@@ -1049,7 +1049,7 @@ function DispatchPageContent() {
                   </Button>)}
                 </div>}
               </div>
-              {compareImages && selectedOrder.comparisonImageUrl && <OrderImage url={selectedOrder.comparisonImageUrl}
+              {compareImages && selectedOrder.comparisonImageUrl && <OrderImage effect url={selectedOrder.comparisonImageUrl}
                 label={inheritedImage ? "沿用上一版效果图" : selectedOrder.revisionCount ? `第 ${selectedOrder.revisionCount} 次修改效果图` : "交付效果图"}
                 onView={openImagePreview} onDownload={fileAccess !== "original" ? undefined : () => downloadOrderImage(selectedOrder.comparisonImageUrl!, `dispatch-${selectedOrder.orderNumber}-delivery`)} />}
 
@@ -1104,7 +1104,7 @@ function DispatchPageContent() {
                     (selectedOrderIsClaimedByMe && selectedOrder.status === "delivered" ? "等待买家确认收货" : "已交付效果图")}
                 </p>}
             <nav aria-label="本单操作与记录" className={dispatchStyle.recordNav}>
-              {fileAccess && !!selectedOrder.deliveryVersions?.length && <Button type="button" aria-expanded={showDeliveryHistory}
+              {fileAccess && !!selectedOrder.deliveryVersions?.length && <Button variant="secondary" type="button" aria-expanded={showDeliveryHistory}
                 onClick={() => {
                   const url = new URL(window.location.href);
                   if (showDeliveryHistory) url.searchParams.delete("files");
@@ -1116,7 +1116,7 @@ function DispatchPageContent() {
                   {fileAccess && selectedOrderIsMine && selectedOrder.status === "delivered" &&
                     <Button variant="primary" type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => void confirmDelivery(selectedOrder)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
                 {fileAccess === "original" && selectedOrder.hasSourceFile &&
-                  <a href={`/api/dispatch/orders/${selectedOrder.id}/source`} className="zaomeng-primary-button inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"><Icon name="download" />下载 PSD 源文件</a>}
+                  <FileAction action="psd" href={`/api/dispatch/orders/${selectedOrder.id}/source`} />}
             </nav>
             {showDeliveryHistory && fileAccess && !!selectedOrder.deliveryVersions?.length && <section aria-label="交付版本记录" className="mt-3 rounded-xl border border-white/10 px-3 py-2">
               <ol className="divide-y divide-white/10">{[...selectedOrder.deliveryVersions].reverse().map(row => {
@@ -1125,9 +1125,9 @@ function DispatchPageContent() {
                 const query = "?version=" + row.version;
                 return <li key={row.version} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-xs">
                   <div className="mr-auto"><strong>{title}</strong>{row.deliveredAt && <time className="ml-2 text-white/55">{formatDate(row.deliveredAt)}</time>}</div>
-                  {row.comparisonImageUrl && <Button type="button" className="text-indigo-200" onClick={() => openImagePreview(row.comparisonImageUrl!, title+"效果图")}>查看效果图</Button>}
-                  {row.comparisonImageUrl && fileAccess === "original" && <Button type="button" className="text-indigo-200" onClick={() => void downloadOrderImage(row.comparisonImageUrl!, selectedOrder.orderNumber+"-"+title)}>下载效果图</Button>}
-                  {row.hasSourceFile && fileAccess === "original" && <a href={base+"/source"+query} className="text-indigo-200">下载 PSD</a>}
+                  {row.comparisonImageUrl && <FileAction action="view" onClick={() => openImagePreview(row.comparisonImageUrl!, title+"效果图")} />}
+                  {row.comparisonImageUrl && fileAccess === "original" && <FileAction action="effect" onClick={() => void downloadOrderImage(row.comparisonImageUrl!, selectedOrder.orderNumber+"-"+title)} />}
+                  {row.hasSourceFile && fileAccess === "original" && <FileAction action="psd" href={base+"/source"+query} />}
                   {row.hasSourceFile && <div className="w-full"><DispatchPsdPreview endpoint={base+"/psd-preview"+query} compact /></div>}
                 </li>;
               })}</ol>

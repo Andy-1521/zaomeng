@@ -1,3 +1,4 @@
+import { dispatchOrderFields } from "@/lib/dispatchReviewer";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getCookieUserId } from "@/lib/serverAuth";
@@ -26,7 +27,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     if (!canConfirmDispatchOrder(order, userId)) return NextResponse.json({ success: false, message: "当前订单还不能确认收货" }, { status: 409 });
     const updated = await dispatchOrderManager.confirm(id, userId, deliveryVersion);
     if (!updated) return NextResponse.json({ success: false, message: receiptConflictMessage }, { status: 409 });
-    const { sourceFileKey: _sourceFileKey, ...data } = updated;
+    const data = dispatchOrderFields(updated);
     return NextResponse.json({ success: true, data });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
@@ -40,7 +41,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
         deliveryVersion,
       });
       if (!updated) return NextResponse.json({ success: false, message: receiptConflictMessage }, { status: 409 });
-      const { sourceFileKey: _sourceFileKey, ...data } = updated;
+      const data = dispatchOrderFields(updated);
       return NextResponse.json({ success: true, data, preview: true });
     }
     console.error("[Dispatch] 确认交付失败", error);

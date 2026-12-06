@@ -30,7 +30,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
     if (key) return await respondWithDispatchEffect(key, original, download, version, request.nextUrl.searchParams.get("preview") === "1");
 
     // Legacy files on the previous project bucket and local preview fixtures.
-    if (!original) return dispatchPreviewResponse(await getMarketPreviewImage(image, "image", String(version), !!actor.preview));
+    if (!original) return dispatchPreviewResponse(await getMarketPreviewImage(image, "image", String(version), !!actor.preview, undefined, "dispatch"));
     if (!download && request.nextUrl.searchParams.get("preview") === "1")
       return dispatchPreviewResponse(await getMarketPreviewImage(image, "image", String(version), !!actor.preview, undefined, false));
     const bytes = await readMarketPreviewSource(image, null, !!actor.preview);

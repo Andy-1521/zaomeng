@@ -11,7 +11,7 @@ const order = {
   id: 'acceptance-order', orderNumber: 'DP-order-20261201', title: '时效与版本核对', userId: 'fixture-user',
   sourceImageUrl: assets[0], sourceImageUrls: assets.slice(0, 2), comparisonImageUrl: assets[3],
   deliveryVersions: [{ comparisonImageUrl: assets[2] }, { comparisonImageUrl: assets[3] }], revisionCount: 1,
-  deliveryHours: 24, material: '透明壳', status: 'delivered', createdAt: '2026-12-01T01:00:00Z',
+  deliveryHours: 24, material: '透明壳', status: 'completed', createdAt: '2026-12-01T01:00:00Z',
 };
 const points = [
   { id: 'paid', description: '钻石换积分', delta: 80, remainingPoints: 180, status: '已到账' },
@@ -76,7 +76,7 @@ try {
       if (label === '首版交付') await details.getByRole('combobox').selectOption('0');
       const figure = details.getByRole('figure', {name: label, exact: true});
       const actions = figure.getByRole('group');
-      const view = actions.getByRole('button', {name: '查看' + label});
+      const view = actions.getByRole('button', {name: '查看大图'});
       const panel = figure.locator('div').first();
       if (!mobile) {
         await panel.hover();
@@ -99,7 +99,7 @@ try {
       if (mobile) await preview.getByRole('button', {name: '关闭图片预览'}).tap(); else await page.keyboard.press('Escape');
       await expect(details).toBeVisible();
       const waiting = page.waitForEvent('download');
-      await actions.getByRole('button', {name: '下载' + label}).click();
+      await actions.getByRole('button', {name: label.startsWith('需求原图') ? '下载原图' : '下载效果图'}).click();
       const downloaded = await waiting;
       assert.equal(downloads.at(-1), asset);
       assert.deepEqual(await readFile(await downloaded.path()), await readFile('public' + asset));

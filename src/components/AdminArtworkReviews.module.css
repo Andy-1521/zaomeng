@@ -8,7 +8,7 @@
 .filters button { padding: 6px 10px; color: #bab5c6; border-radius: 6px; }
 .filters button[aria-pressed=true] { color: #f5eeff; background: #393243; }
 .filters span { margin-left: 2px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.refresh, .actions button, .form button, .sourceTabs button { border: 1px solid #454151; background: #23202d; color: #e0dbe9; padding: 7px 12px; border-radius: 7px; }
+.refresh, .sourceTabs button { border: 1px solid #454151; background: #23202d; color: #e0dbe9; padding: 7px 12px; border-radius: 7px; }
 .refresh { background: transparent; font-size: 13px; }
 .layout { display: grid; grid-template-columns: minmax(185px, 24%) minmax(0, 1fr); gap: 16px; align-items: start; }
 .queue, .detail { border: 1px solid var(--line); border-radius: 11px; background: var(--surface); min-width: 0; }
@@ -51,13 +51,11 @@
 .files { padding: 11px 0 14px; border-top: 1px solid var(--line); }
 .filesHead { margin-bottom: 8px; }
 .files h3 { font-size: 14px; font-weight: 600; }
-.files a, .comparisonLink { color: #d5c6f7; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .checks { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; }
 .checks div { display: flex; align-items: baseline; gap: 7px; max-width: 100%; }
 .checks dt { white-space: nowrap; color: #aaa3b7; }
 .checks dd { color: #ded9e7; overflow-wrap: anywhere; }
 .actions { border-top: 1px solid var(--line); padding-top: 14px; }
-.actions .primary, .form .primary { background: #daceff; border-color: #daceff; color: #211b30; font-weight: 650; }
 .form { display: grid; gap: 12px; margin-top: 12px; padding: 12px; background: #211f28; border-radius: 8px; }
 .form label { display: grid; gap: 5px; font-size: 13px; color: #e0dbe9; }
 .form textarea, .form input { width: 100%; min-width: 0; }
@@ -107,9 +105,7 @@
 .versions li::before { position: absolute; content: ''; left: -4px; top: 4px; height: 7px; width: 7px; border-radius: 50%; background: #80788f; }
 .versions li[data-current=true]::before { background: #d6c2ff; box-shadow: 0 0 0 3px #302b3d; }
 .eventHead { display: flex; align-items: baseline; flex-wrap:wrap; gap: 2px 6px; font-variant-numeric: tabular-nums; }
-.draftLinks { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 15px; }
-.draftLinks > button { color: #cbbce4; font-size: 12px; padding-block: 4px; }
-.draftLinks button:hover { text-decoration: underline; }
+.draftLinks { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .versions li > strong { display: block; margin: 2px 0; font-size: 14px; font-weight: 550; }
 .versions .eventNote { white-space: pre-wrap; overflow-wrap: anywhere; color: #e0dae9; }
 .reviewTitle { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -137,7 +133,6 @@
 .deliveryChoice label { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
 .deliveryChoice > button { display:grid; place-items:center; background:#222128; border-radius:8px; overflow:hidden; cursor:zoom-in; }
 .deliveryChoice > button img { height:clamp(150px,24dvh,230px); width:100%; object-fit:contain; }
-.deliveryChoice > div > button[aria-controls] { justify-self:start; padding:5px 10px; border:1px solid var(--line); border-radius:6px; color:#d6c9f2; }
 
 .issueReason { margin:5px 0 9px; color:#dedbe5; font-size:14px; line-height:1.55; }
 .issueImages { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr)); max-width:540px; gap:10px; margin:9px 0; }

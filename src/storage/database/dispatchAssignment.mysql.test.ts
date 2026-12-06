@@ -89,7 +89,13 @@ test("admin assignment transfers ownership, suspends an old lease, and requires 
       const hall = async (id:string) => (await (await acceptedOrders(req(id,undefined,"http://localhost/api/dispatch/orders?view=hall"))).json()).data.find((row:{id:string})=>row.id===order.orderId);
       assert.equal((await hall("r1")).canAssign,true);
       assert.equal((await hall("r2")).canAssign,false);
-      assert.equal((await hall("r2")).reviewOwnership.reviewer.name,"一审");
+      for (const id of ["r1","r2"]) {
+        const row = await hall(id);
+        assert.equal(row.reviewOwnership.reviewer,null);
+        assert.equal(row.reviewOwnership.canWrite,id==="r1");
+        assert.ok(!("reviewerId" in row));
+      }
+      assert.equal((await hall("admin")).reviewOwnership.reviewer.name,"一审");
     });
     for (const designerId of ["buyer","disabled"]) assert.equal((await PATCH(req("admin",{...pending,designerId}))).status,400);
     assert.equal((await PATCH(req("admin",pending))).status,200);

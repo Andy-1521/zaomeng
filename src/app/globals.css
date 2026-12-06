@@ -140,6 +140,9 @@ body::selection {
   font-weight: 600;
 }
 .zaomeng-primary-button:hover:not(:disabled), [data-ui-button="primary"]:hover:enabled { background: var(--zm-action-hover); }
+[data-ui-button="secondary"][aria-pressed="true"], [data-ui-button="secondary"][aria-expanded="true"] {
+  background: #373044; border-color: #8c77a5; color: #f0e7fc;
+}
 [data-ui-button="primary"] del { color: currentColor; opacity: .72; }
 [data-ui-button="icon"] { display: inline-grid; place-items: center; border-radius: 50%; }
 [data-ui-button="icon"]:hover:enabled { background-color: var(--zm-control-hover); }

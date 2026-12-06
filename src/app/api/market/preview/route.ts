@@ -76,7 +76,7 @@ export async function GET(request: NextRequest) {
     const original = kind !== 'layer' && 'sourceImageUrl' in item && typeof item.sourceImageUrl === 'string'
       ? item.sourceImageUrl : undefined;
     const entitled = Boolean(viewerId && (item.purchased || item.sellerId === viewerId));
-    const mark = kind === 'image' && !entitled;
+    const mark = kind === 'image' && !entitled ? 'market' : false;
     const bytes = await getMarketPreviewImage(source, kind, String(item.updatedAt || ''), localPreview, original, mark);
     if (kind === 'thumb') {
       let etag = thumbnailEtags.get(bytes);

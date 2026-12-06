@@ -1,5 +1,6 @@
 "use client";
 
+import Pagination from "@/components/ui/Pagination";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
 import { useState } from "react";
@@ -186,7 +187,7 @@ function TicketDetails({ ticket, drafts, updatingId, onDraft, onUpdate, formatTi
       <textarea id="support-desk-note" rows={3} maxLength={4000} className="block w-full resize-y rounded-lg border border-white/12 bg-black/20 px-3 py-2.5 text-sm leading-6 text-white outline-none placeholder:text-white/35 focus:border-violet-300/55" value={note} onChange={e => onDraft(ticket.id, e.target.value)} placeholder="填写处理结果或需要用户补充的信息" />
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-white/46">用户可在反馈记录中查看</span>
-        <Button type="submit" disabled={updating || note === (ticket.adminNote ?? "")} className="shrink-0 rounded-lg bg-[#d3c4fa] px-4 py-2 text-sm font-semibold text-[#251a38] transition hover:bg-[#e4d9ff] disabled:opacity-50">{updatingId === ticket.id ? "保存中…" : "保存回复"}</Button>
+        <Button type="submit" disabled={updating || note === (ticket.adminNote ?? "")} variant="primary" className="shrink-0">{updatingId === ticket.id ? "保存中…" : "保存回复"}</Button>
       </div>
     </form>
     {preview && <FeedbackImagePreview image={preview} close={() => setPreview(null)} />}
@@ -213,8 +214,8 @@ export default function AdminSupportDesk(props: DeskProps) {
           <input aria-label="搜索反馈" type="search" maxLength={120} value={props.keyword} onChange={e => props.onKeyword(e.target.value)} placeholder="搜索标题、描述或订单号" className="h-9 w-full min-w-0 bg-transparent text-sm text-white outline-none placeholder:text-white/42" /></label>
         <WorkspaceSelect label="反馈优先级" value={filters.priority} options={[{value:"all", label:"全部优先级"}, {value:"urgent",label:"紧急 " + counts.urgent}, {value:"normal",label:"普通"}]} onChange={value => props.onPriority(value as Filters["priority"])} />
         <WorkspaceSelect label="反馈类型" value={filters.type} options={typeOptions} onChange={value => props.onType(value as Filters["type"])} />
-        {filtered && <Button type="button" className="px-1 py-2 text-xs text-violet-200 hover:text-white" onClick={props.onReset}>重置</Button>}
-        <Button type="button" onClick={props.onRefresh} aria-label="刷新反馈" title="刷新反馈" className="ml-auto grid size-9 place-items-center rounded-lg border border-white/12 text-white/65 hover:text-white"><DeskIcon name="refresh"/></Button>
+        {filtered && <Button type="button" variant="secondary" onClick={props.onReset}>重置</Button>}
+        <Button type="button" onClick={props.onRefresh} aria-label="刷新反馈" title="刷新反馈" variant="secondary" className="ml-auto aspect-square"><DeskIcon name="refresh"/></Button>
       </div>
     </div>
     {active ? <div className="grid min-w-0 items-start rounded-xl border border-white/10 bg-[#141319] md:grid-cols-[minmax(220px,0.76fr)_minmax(0,1.24fr)]">
@@ -232,10 +233,7 @@ export default function AdminSupportDesk(props: DeskProps) {
             <span className="mt-1 block truncate text-xs text-white/50">{ticket.username || "未知用户"} · {supportTicketTypeLabels[ticket.type] || ticket.type}{ticket.handlerName && " · " + ticket.handlerName}</span>
           </Button>)}
         </div>
-        {props.pages > 1 && <div className="flex items-center justify-between px-4 py-3 text-xs text-white/62">
-          <Button disabled={props.loading || props.page <= 1} className="disabled:opacity-40" onClick={() => props.onPage(props.page-1)}>上一页</Button>
-          <span>{props.page} / {props.pages} 页</span>
-          <Button disabled={props.loading || props.page >= props.pages} className="disabled:opacity-40" onClick={() => props.onPage(props.page+1)}>下一页</Button></div>}
+        {props.pages > 1 && <Pagination label="反馈分页" page={props.page} pages={props.pages} hasNext={props.page < props.pages} loading={props.loading} onPage={props.onPage}/>}
       </section>
       <div className={(mobileDetail ? "block" : "hidden md:block") + " min-w-0"}><TicketDetails key={active.id} {...props} ticket={active} onBack={() => setDetailOpen(false)}/></div>
     </div> : <div role="status" className="grid min-h-52 place-content-center justify-items-center gap-3 rounded-xl border border-white/10 text-sm text-white/58">

@@ -9,11 +9,7 @@
 .heroCopy { padding: 32px 38px; }
 .hero h1 { margin: 0; font-size: clamp(26px, 3vw, 38px); letter-spacing: -.035em; font-weight: 650; line-height: 1.25; }
 .hero p { margin: 10px 0 19px; font-size: 13px; line-height: 1.6; color: #c2c9d7; }
-.button, .upload { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 37px; padding: 7px 13px; border: 1px solid #39404d; border-radius: 9px; background: #202631; color: #e4e7ee; font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer; transition: background .15s, border-color .15s; }
-.button:hover { background: #2e3543; border-color: #525a6b; }
-.upload { background: #d2c6fb; color: #241c38; border-color: transparent; }
-.upload:hover, .upload[data-dragging=true] { background: #e1d8ff; }
-.button:disabled, .upload:disabled { opacity: .55; cursor: wait; }
+.dropAction[data-dragging=true] { outline: 2px solid var(--zm-focus); outline-offset: 3px; }
 .browse { scroll-margin-top: 70px; }
 .toolbar { position: sticky; top: 56px; z-index: 30; display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px 0; margin: 7px 0 8px; background: #0b111af7; border-bottom: 1px solid #272e39; }
 .tabs, .tools { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }

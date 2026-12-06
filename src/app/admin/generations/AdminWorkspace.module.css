@@ -100,11 +100,6 @@
 .recordIdentity { min-width: 0; }
 .previews, .recordActions, .codeDetails { display: flex; align-items: center; gap: 6px; }
 .recordActions, .codeDetails { justify-content: flex-end; flex-wrap: wrap; }
-.rowAction {
-  min-height: 30px; padding: 5px 10px; border: 1px solid #484350;
-  border-radius: 7px; color: #ddd6e8; font-size: 12px;
-}
-.rowAction:hover { background: #292532; }
 .imagePreview {
   position: relative; width: 54px; height: 48px; overflow: hidden;
   border-radius: 6px; border: 1px solid #3f394a; background: #17161c;

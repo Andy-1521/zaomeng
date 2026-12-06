@@ -417,7 +417,9 @@ function withReceiptKey(item: NotificationItem) {
   const versionKey = createHash('sha256').update(JSON.stringify([item.id, item.status, item.createdAt, item.description])).digest('hex');
   // An immutable chat message stays read even if its order title changes. Honor previously stored version keys.
   const key = item.chat ? createHash('sha256').update(item.id).digest('hex') : versionKey;
-  return { ...item, key, versionKey };
+  // Keep persisted receipt keys stable when showing the customer-facing support label.
+  const description = item.kind === "support" ? item.description.replace(/^管理员回复：/, "客服回复：") : item.description;
+  return { ...item, description, key, versionKey };
 }
 
 function ignoredKey(key: string) {

@@ -1,5 +1,6 @@
 "use client";
 
+import Pagination from "@/components/ui/Pagination";
 import Button from "@/components/ui/Button";
 import { useEffect, useState } from "react";
 import type { DispatchCounts } from "@/lib/dispatchOrderGroup";
@@ -53,7 +54,7 @@ export default function AdminDispatchQueue() {
   return <section aria-label="外派订单" className="min-h-0 overflow-y-auto">
     <form className="mb-3 flex flex-wrap gap-2 rounded-xl border border-white/10 bg-white/[.025] p-3" onSubmit={e => { e.preventDefault(); setSearch(keyword.trim()); setPage(1); }}>
       <input type="search" aria-label="搜索派单" placeholder="订单号、图案名称、买家或画师" value={keyword} onChange={e => setKeyword(e.target.value)} className="zaomeng-input min-w-44 flex-1 rounded-lg px-3 py-2 text-sm" />
-      <Button variant="secondary" className="rounded-lg px-3 text-sm">搜索</Button>
+      <Button variant="secondary">搜索</Button>
       <WorkspaceSelect label="派单状态" value={status} onChange={value => {setStatus(value); setPage(1);}}
         options={hallStatuses.map(value => ({value, label: counts ? statusLabels[value] + "（" + counts[value] + "）" : statusLabels[value]}))} />
     </form>
@@ -73,10 +74,10 @@ export default function AdminDispatchQueue() {
         </p>
         <OrderNumber orderNumber={order.orderNumber} onCopy={copyOrderNumber}/>
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-white/10 pt-2 text-xs text-violet-200">
-          <Button type="button" onClick={() => setSelected(order)} className="rounded-md bg-violet-300/15 px-3 py-1.5 font-medium hover:bg-violet-300/25">查看订单档案</Button>
+          <Button type="button" onClick={() => setSelected(order)} variant="secondary">查看订单档案</Button>
         </div>
       </article>)}
-      {(page>1 || more) && <div className="flex justify-center gap-4 py-3 text-xs"><Button disabled={page===1} onClick={()=>setPage(n=>n-1)}>上一页</Button>第 {page} 页<Button disabled={!more} onClick={()=>setPage(n=>n+1)}>下一页</Button></div>}
+      {(page>1 || more) && <Pagination label="外派订单分页" page={page} hasNext={more} onPage={setPage}/>}
     </>}
     {selected && <AdminDispatchRecord key={selected.id} order={selected} onClose={() => setSelected(null)}/>}
   </section>;

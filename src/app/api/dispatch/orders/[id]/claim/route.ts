@@ -1,3 +1,4 @@
+import { dispatchOrderFields } from "@/lib/dispatchReviewer";
 import { NextRequest, NextResponse } from "next/server";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { canClaimDispatchOrders } from "@/lib/dispatchPermissions";
@@ -12,11 +13,6 @@ import { dispatchOrderManager } from "@/storage/database/dispatchOrderManager";
 function isDatabaseUnavailable(error: unknown) {
   const message = [error instanceof Error ? error.message : "", error instanceof Error && error.cause instanceof Error ? error.cause.message : ""].join(" ");
   return /ECONNREFUSED|ETIMEDOUT|connect |缺少 MYSQL_URL/i.test(message);
-}
-
-function hideSourceFileKey<T extends { sourceFileKey?: unknown }>(order: T) {
-  const { sourceFileKey: _sourceFileKey, ...safeOrder } = order;
-  return safeOrder;
 }
 
 export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
@@ -35,7 +31,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
   try {
     const order = await dispatchOrderManager.claim(id, actor.id, designerName);
     if (!order) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
-    return NextResponse.json({ success: true, data: hideSourceFileKey(order) });
+    return NextResponse.json({ success: true, data: dispatchOrderFields(order) });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
       try {
@@ -46,7 +42,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
         if (claimError) return NextResponse.json({ success: false, message: claimError }, { status: 409 });
         const updated = await claimPreviewDispatchOrder(id, actor.id, designerName);
         if (!updated) return NextResponse.json({ success: false, message: "派单不存在" }, { status: 404 });
-        return NextResponse.json({ success: true, data: hideSourceFileKey(updated), preview: true });
+        return NextResponse.json({ success: true, data: dispatchOrderFields(updated), preview: true });
       } catch (previewError) {
         if (previewError instanceof Error && /不能接自己|已被其他设计师/.test(previewError.message)) {
           return NextResponse.json({ success: false, message: previewError.message }, { status: 409 });

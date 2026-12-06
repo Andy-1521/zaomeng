@@ -1,5 +1,7 @@
 "use client";
 
+import FileAction from "@/components/ui/FileAction";
+import Pagination from "@/components/ui/Pagination";
 import Button from "@/components/ui/Button";
 import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS } from "@/lib/recharge";
 import type { CodeCounts, CodeGroup } from "@/storage/database/rechargeCodeManager";
@@ -1783,7 +1785,7 @@ export default function AdminGenerationsPage() {
                 </section>
                 <section aria-label="兑换码记录" className={styles.surface+" min-w-0"}>
                   <div className="space-y-3 border-b border-white/10 px-4 py-3">
-                    <div className="flex items-center justify-between gap-2"><h2 className="text-base font-semibold text-white">兑换码记录</h2><Button type="button" className="text-sm text-white/70" onClick={() => void loadRechargeCodes()}>刷新</Button></div>
+                    <div className="flex items-center justify-between gap-2"><h2 className="text-base font-semibold text-white">兑换码记录</h2><Button type="button" variant="secondary" onClick={() => void loadRechargeCodes()}>刷新</Button></div>
                     <div className="flex flex-wrap items-center gap-2 text-sm">
                       <WorkspaceSelect label="账户和面额" value={codeGroup} onChange={value => {setCodePage(1);setCodeGroup(value);}}
                         options={[{value:"",label:"全部账户和面额"}, ...codeGroups.map(g => ({value:g.currency+":"+g.amount,label:`${g.currency === "points" ? "积分" : g.currency === "vip" ? "VIP 钻石" : "普通钻石"} · ¥${g.amount}`}))]} />
@@ -1791,13 +1793,10 @@ export default function AdminGenerationsPage() {
                         options={[{value:"all",label:"全部状态"},{value:"unused",label:"未兑换"},{value:"redeemed",label:"已兑换"},{value:"voided",label:"已作废"}]} />
                       <form className="flex min-w-[min(100%,240px)] flex-1 items-center gap-2" onSubmit={event=>{event.preventDefault();setCodePage(1);setCodeSearch(rechargeCodeKeyword.trim());}}>
                         <input aria-label="搜索兑换码记录" type="search" value={rechargeCodeKeyword} maxLength={128} onChange={event=>{setRechargeCodeKeyword(event.target.value);if(!event.target.value){setCodePage(1);setCodeSearch("");}}} placeholder="卡密末四位、额度或完整账号" className="min-w-32 flex-1 rounded-lg border border-white/15 bg-black/40 px-2.5 py-2 text-white placeholder-white/45" />
-                        <Button className="shrink-0 rounded-lg border border-white/15 px-3 py-2">搜索</Button>
+                        <Button variant="secondary" className="shrink-0">搜索</Button>
                       </form>
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/65"><span>共 {codeMatchingTotal} 条 · 第 {codePage} / {codePageCount} 页</span>
-                      <div className="flex gap-2"><Button type="button" disabled={loading || codePage<=1} className="rounded-md border border-white/15 px-2 py-1 disabled:opacity-35" onClick={()=>setCodePage(n=>n-1)}>上一页</Button>
-                      <Button type="button" disabled={loading || codePage>=codePageCount} className="rounded-md border border-white/15 px-2 py-1 disabled:opacity-35" onClick={()=>setCodePage(n=>n+1)}>下一页</Button></div>
-                    </div>
+                    <Pagination label="兑换码分页" summary={`共 ${codeMatchingTotal} 条`} page={codePage} pages={codePageCount} hasNext={codePage < codePageCount} loading={loading} onPage={setCodePage}/>
                   </div>
 
                   {rechargeCodes.length === 0 ? (
@@ -2033,16 +2032,16 @@ export default function AdminGenerationsPage() {
                   {(totalStats.failureCount > 0 || totalStats.failureBreakdown.missingResultCount > 0) && (
                     <div className="mt-2 border-t border-white/10 pt-2 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Button type="button" aria-expanded={showDiagnosticBreakdown} className={styles.rowAction}
+                        <Button type="button" aria-expanded={showDiagnosticBreakdown} variant="secondary"
                           onClick={() => setShowDiagnosticBreakdown(value => !value)}>异常分布 {showDiagnosticBreakdown ? "▴" : "▾"}</Button>
-                        <Button type="button" onClick={() => void copyVisibleIssueSummaries()} className={styles.rowAction}>复制异常摘要</Button>
+                        <Button type="button" onClick={() => void copyVisibleIssueSummaries()} variant="secondary">复制异常摘要</Button>
                       </div>
                       {showDiagnosticBreakdown && <div className="mt-2 flex flex-wrap gap-2">
                         {([{key:"upstream-error",label:"上游失败",count:totalStats.failureBreakdown.upstreamErrorCount},
                           {key:"timeout-error",label:"超时异常",count:totalStats.failureBreakdown.timeoutErrorCount},
                           {key:"missing-result",label:"无结果",count:totalStats.failureBreakdown.missingResultCount},
                           {key:"other-failure",label:"其他异常",count:totalStats.failureBreakdown.otherFailureCount}] as const).map(item =>
-                          <Button type="button" key={item.key} aria-pressed={filterDiagnostic === item.key} className={styles.rowAction}
+                          <Button type="button" key={item.key} aria-pressed={filterDiagnostic === item.key} variant="secondary"
                             onClick={() => handleDiagnosticShortcut(item.key)}>{item.label} {item.count}</Button>)}
                       </div>}
                     </div>
@@ -2076,13 +2075,13 @@ export default function AdminGenerationsPage() {
                         </div>
                         <div className={styles.recordActions}><span className="flex items-center gap-1 text-xs text-amber-200">
                           <SafeImage src="/points-icon.png" alt="" width={13} height={13}/>{Math.max(0,record.actualPoints)} 积分</span>
-                          <Button type="button" className={styles.rowAction} onClick={() => setDetailModal({open:true,record})}>详情</Button>
-                          {record.psdUrl && <Button type="button" className={styles.rowAction} onClick={() => void downloadRecordPsd(record)}>下载 PSD</Button>}
+                          <Button type="button" variant="secondary" onClick={() => setDetailModal({open:true,record})}>详情</Button>
+                          {record.psdUrl && <FileAction action="psd" onClick={() => void downloadRecordPsd(record)} />}
                         </div>
                       </article>;
                     })}
                   {hasMore && records.length > 0 && <div className="border-t border-white/10 p-3 text-center">
-                    <Button type="button" className={styles.rowAction} disabled={loading} onClick={handleLoadMore}>{loading ? "加载中…" : "加载更多"}</Button>
+                    <Button type="button" variant="secondary" disabled={loading} onClick={handleLoadMore}>{loading ? "加载中…" : "加载更多"}</Button>
                   </div>}
                 </section>
               </div>
@@ -2286,17 +2285,9 @@ export default function AdminGenerationsPage() {
                           >
                             复制UID
                           </Button>
-                          {detailRecord.psdUrl && <Button type="button" className={styles.rowAction} onClick={() => void downloadRecordPsd(detailRecord)}>下载 PSD</Button>}
-                          <Button
-                            type="button"
-                            onClick={() =>
-                              void downloadRecordResults(detailRecord)
-                            }
-                            disabled={detailResultImages.length === 0}
-                            className="rounded-lg border border-emerald-300/18 bg-emerald-500/[0.12] px-2.5 py-1.5 text-xs text-emerald-100 hover:bg-emerald-500/[0.18] disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            下载结果
-                          </Button>
+                          {detailRecord.psdUrl && <FileAction action="psd" onClick={() => void downloadRecordPsd(detailRecord)} />}
+                          <FileAction action="results" disabled={detailResultImages.length === 0}
+                            onClick={() => void downloadRecordResults(detailRecord)} />
                         </div>
                       </div>
                       <pre className="mt-3 whitespace-pre-wrap rounded-lg border border-white/10 bg-black/20 p-3 text-xs leading-5 text-cyan-50/72">

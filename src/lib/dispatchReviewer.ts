@@ -11,10 +11,18 @@ export function mayReviewOrder(order: Pick<ReviewerOrder,"reviewerId">, actor: A
 
 export function reviewOwnership(order: ReviewerOrder, actor: Actor, profile?: AccountProfile) {
   return {
-    reviewer: order.reviewerId ? { id: order.reviewerId, ...(profile ?? {name:order.reviewerId}) } : null,
+    reviewer: actor.isAdmin && order.reviewerId ? { id: order.reviewerId, ...(profile ?? {name:order.reviewerId}) } : null,
     claimedAt: deliveryIsoTime(order.reviewerClaimedAt),
     canWrite: mayReviewOrder(order,actor), canClaim: !!actor.isReviewer && !order.reviewerId,
     canReassign: actor.isAdmin,
   };
 }
 export type ReviewOwnership = ReturnType<typeof reviewOwnership>;
+
+// Reviewer assignment is exposed only through the viewer-specific ownership projection.
+export function dispatchOrderFields<T extends {
+  sourceFileKey?: unknown; artistReleases?: unknown; reviewerId?: unknown; reviewerClaimedAt?: unknown;
+}>(order: T) {
+  const { sourceFileKey, artistReleases, reviewerId, reviewerClaimedAt, ...fields } = order;
+  return { ...fields, hasSourceFile: Boolean(sourceFileKey) };
+}

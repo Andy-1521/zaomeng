@@ -90,7 +90,17 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.ok(artist.some(item=>item.alertType==='design-due' && item.orderId==='work' && item.deadline==='2026-11-01T13:00:00.000Z'));
     assert.ok(artist.some(item=>item.alertType==='new-claim' && item.deadline==='2026-11-01T05:00:00.000Z'));
     assert.ok(!artist.some(item=>item.kind==='admin-artwork' || item.alertType==='chat'));
+    await pool.query("INSERT INTO support_tickets(id,user_id,type,title,description,handled_by,admin_note,status) VALUES ('support-case','buyer','other','测试问题','需要帮助','admin','已经处理','resolved')");
+    const personalTickets = await import("@/app/api/support/tickets/route");
+    const support = (await (await personalTickets.GET(request("buyer"))).json()).data.find((item:{id:string})=>item.id==="support-case");
+    assert.equal(support.adminNote,"已经处理");
+    assert.ok(!("handledBy" in support));
+    const adminTickets = await import("@/app/api/admin/support-tickets/route");
+    const adminSupport = (await (await adminTickets.GET(request("admin"))).json()).data.find((item:{id:string})=>item.id==="support-case");
+    assert.equal(adminSupport.handlerName,"审核甲");
     const buyer = await inbox('buyer');
+    assert.equal(buyer.find(item=>item.id==="support-support-case")?.description,"客服回复：已经处理");
+    assert.ok(!JSON.stringify(buyer).includes("审核甲"));
     assert.ok(!buyer.some(item=>item.kind==='admin-artwork' || item.pendingClaim));
     assert.ok(buyer.some(item=>item.orderId==='work' && item.title==='画师已接单' && !item.actionable));
     assert.ok(buyer.filter(item=>item.alertType==='chat' && !item.read).length===31);

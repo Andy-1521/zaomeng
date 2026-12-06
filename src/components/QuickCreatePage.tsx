@@ -1,5 +1,6 @@
 "use client";
 
+import FileAction from "@/components/ui/FileAction";
 import Button from "@/components/ui/Button";
 import { canAccessDispatchView } from "@/lib/dispatchPermissions";
 import WorkspaceSelect from "./WorkspaceSelect";
@@ -6207,81 +6208,18 @@ export default function QuickCreatePage() {
                                     )}
                                   </Button>
                                 )}
-                                {(!isOrderCard || image.isResultImage) && (
-                                  <Button
-                                    type="button"
-                                    onClick={(event) => {
+                                {(!isOrderCard || image.isResultImage) && <>
+                                  <FileAction action={isOrderCard ? "results" : "original"} iconOnly disabled={isDownloadingImage}
+                                    title={isDownloadingImage ? "准备下载" : isOrderCard ? "下载结果" : "下载原图"} onClick={event => {
                                       event.stopPropagation();
-                                      if (isOrderCard) {
-                                        void downloadOrderImage(image);
-                                        return;
-                                      }
-                                      void downloadMaterialImage(image);
-                                    }}
-                                    disabled={isDownloadingImage}
-                                    className={`inline-flex ${cardControlSizeClass} items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/75 shadow-lg backdrop-blur-md transition-all hover:-translate-y-0.5 hover:bg-white/18 hover:text-white disabled:cursor-wait disabled:opacity-60`}
-                                    title={
-                                      isDownloadingImage
-                                        ? "准备下载"
-                                        : "下载图片"
-                                    }
-                                  >
-                                    {isDownloadingImage ? (
-                                      <span
-                                        className={`${compactCardControls ? "h-3.5 w-3.5" : "h-4 w-4"} animate-spin rounded-full border-2 border-current/25 border-t-current`}
-                                      />
-                                    ) : (
-                                      <svg
-                                        className={cardControlIconClass}
-                                        fill="none"
-                                        stroke="currentColor"
-                                        viewBox="0 0 24 24"
-                                      >
-                                        <path
-                                          strokeLinecap="round"
-                                          strokeLinejoin="round"
-                                          strokeWidth={2}
-                                          d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"
-                                        />
-                                      </svg>
-                                    )}
-                                  </Button>
-                                )}
-                                {(!isOrderCard || image.isResultImage) && (
-                                  <Button
-                                    type="button"
-                                    onClick={(event) => {
-                                      event.stopPropagation();
-                                      previewMaterialImage(
-                                        image.imageUrl,
-                                        image.thumbnailUrl,
-                                        previewDownloadFileName,
-                                      );
-                                    }}
-                                    className={`inline-flex ${cardControlSizeClass} items-center justify-center rounded-full border border-white/15 bg-black/55 text-white/75 shadow-lg backdrop-blur-md transition-all hover:-translate-y-0.5 hover:bg-white/18 hover:text-white`}
-                                    title="查看大图"
-                                  >
-                                    <svg
-                                      className={cardControlIconClass}
-                                      fill="none"
-                                      stroke="currentColor"
-                                      viewBox="0 0 24 24"
-                                    >
-                                      <path
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                        strokeWidth={2}
-                                        d="M8 3H3v5m18 0V3h-5M3 16v5h5m8 0h5v-5"
-                                      />
-                                      <path
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                        strokeWidth={2}
-                                        d="M9 9l-6-6m12 6l6-6M9 15l-6 6m12-6l6 6"
-                                      />
-                                    </svg>
-                                  </Button>
-                                )}
+                                      if (isOrderCard) void downloadOrderImage(image);
+                                      else void downloadMaterialImage(image);
+                                    }} />
+                                  <FileAction action="view" iconOnly onClick={event => {
+                                    event.stopPropagation();
+                                    previewMaterialImage(image.imageUrl, image.thumbnailUrl, previewDownloadFileName);
+                                  }} />
+                                </>}
                               </div>
                               <div className="absolute left-3 bottom-3 text-left opacity-0 group-hover:opacity-100 transition-opacity">
                                 <p className="text-[11px] tracking-[0.18em] uppercase text-white/55">
@@ -6918,19 +6856,10 @@ export default function QuickCreatePage() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    void downloadImageByUrl(
-                      previewImage.originalUrl,
-                      previewImage.downloadFileName,
-                    );
-                  }}
-                  className="rounded-xl border border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-medium text-white/72 transition-colors hover:bg-white/[0.16] hover:text-white"
-                >
-                  下载
-                </Button>
+                <FileAction action="original" onClick={event => {
+                  event.stopPropagation();
+                  void downloadImageByUrl(previewImage.originalUrl, previewImage.downloadFileName);
+                }} />
                 <Button
                   type="button"
                   onClick={(event) => {

@@ -81,6 +81,6 @@ export async function respondWithPsdPreview(key: string, params: URLSearchParams
   const data = await readReviewPsd(key, layerIndex.parse(params.get("layer")));
   const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
   if (!Buffer.isBuffer(data)) return Response.json(data, { headers });
-  const bytes = buyerPreview ? await renderMarketPreviewImage(data, "layer", true) : data;
+  const bytes = buyerPreview ? await renderMarketPreviewImage(data, "layer", "dispatch") : data;
   return new Response(new Uint8Array(bytes), { headers: { ...headers, "Content-Type": "image/webp" } });
 }

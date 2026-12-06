@@ -123,18 +123,20 @@ export function revisionConversation(
       ...(profile?.isDesigner && { isDesigner: true }), ...(profile?.isReviewer && { isReviewer: true }), ...(profile?.isAdmin && { isAdmin: true }) };
   }
 
+  const serviceSender: RevisionSender = {name:"客服",avatar:null,isVip:false};
+  const showStaff = role !== "buyer" && actor.isAdmin;
   const messages: RevisionMessage[] = [];
   for (const ticket of tickets) {
     messages.push({ id: "ticket-" + ticket.id, role: "buyer", isOwn: order.userId === actor.id, sender: sender(order.userId, "买家"), text: ticket.description,
       attachments: ticket.attachments ?? [], createdAt: utcTimestamp(ticket.createdAt) });
     if (ticket.adminNote?.trim()) {
-      messages.push({ id: "note-" + ticket.id, role: "admin", isOwn: ticket.handledBy === actor.id, sender: sender(ticket.handledBy, "客服"), text: ticket.adminNote, attachments: [],
+      messages.push({ id: "note-" + ticket.id, role: "admin", isOwn: ticket.handledBy === actor.id, sender: showStaff ? sender(ticket.handledBy, "客服") : serviceSender, text: ticket.adminNote, attachments: [],
         createdAt: utcTimestamp(ticket.handledAt || ticket.updatedAt || ticket.createdAt) });
     }
   }
   for (const { id, senderId, role: senderRole, text, attachments, createdAt, afterReceipt, ticketNo, ticketState, ticketDelivery, resolvesTicket, quotedTicket } of added ? [...stored, added] : stored) {
     const fallbackName = senderRole === "buyer" ? "买家" : senderRole === "admin" ? "客服" : senderId === order.designerUserId && order.designerName ? order.designerName : "画师";
-    messages.push({ id, ...(afterReceipt ? {afterReceipt:true} : {}), ...(quotedTicket ? {quotedTicket} : {}), ...(ticketNo ? {ticketNo, ticketDelivery, ticketState:added?.resolvesTicket === ticketNo ? "resolved" : ticketState} : {}), ...(resolvesTicket ? {resolvesTicket} : {}), role: senderRole, isOwn: senderId === actor.id, sender: sender(senderId, fallbackName), text, attachments, createdAt: utcTimestamp(createdAt) });
+    messages.push({ id, ...(afterReceipt ? {afterReceipt:true} : {}), ...(quotedTicket ? {quotedTicket} : {}), ...(ticketNo ? {ticketNo, ticketDelivery, ticketState:added?.resolvesTicket === ticketNo ? "resolved" : ticketState} : {}), ...(resolvesTicket ? {resolvesTicket} : {}), role: senderRole, isOwn: senderId === actor.id, sender: !showStaff && (senderRole === "admin" || (role === "buyer" && senderRole !== "buyer")) ? serviceSender : sender(senderId, fallbackName), text, attachments, createdAt: utcTimestamp(createdAt) });
   }
   messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   return { data: { messages, canSend, canApply:role === "buyer" && canSend, canHandle: role === "admin" && opened && delivered }, added };

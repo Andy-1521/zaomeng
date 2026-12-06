@@ -71,11 +71,11 @@ export async function GET(request: NextRequest) {
         .from(automationApprovals).leftJoin(users,eq(users.id,automationApprovals.reviewerId)).where(eq(automationApprovals.orderId,targeted.orderId)).orderBy(asc(automationApprovals.version)) : []]);
     const participantIds = new Set<string>();
     for (const row of rows) {
-      if (row.reviewerId) participantIds.add(row.reviewerId);
+      if (actor.isAdmin && row.reviewerId) participantIds.add(row.reviewerId);
       if (row.artistId) participantIds.add(row.artistId);
     }
     for (const entry of [...Array.from(history.values()).flat(), ...work, ...decisions]) {
-      if (entry.reviewerId) participantIds.add(entry.reviewerId);
+      if (actor.isAdmin && entry.reviewerId) participantIds.add(entry.reviewerId);
     }
     const profiles = await accountProfiles([...participantIds]);
     const queue = targeted?.mode === "automation" && targeted.status === "queued" ? await dispatchAutomation.queueContact() : null;
@@ -99,15 +99,15 @@ export async function GET(request: NextRequest) {
         return { version:draft.version, round:draft.round, fileVersion:draft.fileVersion, source:draft.source, label:dispatchDraftLabel(draft.round,draft.fileVersion),
           createdAt:deliveryIsoTime(draft.createdAt), checks:draft.checks, ...files,
           status:approved ? "approved" : returnedAt ? "returned" : draft.version === row.version && row.status === "review" ? "review" : "superseded",
-          approvedBy:approved?.by, decidedAt:deliveryIsoTime(approved?.at || returnedAt), returnNote };
+          approvedBy:actor.isAdmin ? approved?.by : undefined, decidedAt:deliveryIsoTime(approved?.at || returnedAt), returnNote };
       }));
       const sourceImageUrls = sourceImages.map(image => image.url);
-      const reviewHistory = await Promise.all((history.get(row.jobId) || []).map(async message => ({
-        ...message, reviewerAccount:profiles.get(message.reviewerId), draftVersion: drafts.find(draft => draft.version === message.version)?.version ?? null,
+      const reviewHistory = await Promise.all((history.get(row.jobId) || []).map(async ({reviewerId,reviewerName,...message}) => ({
+        ...message, ...(actor.isAdmin ? {reviewerId,reviewerName,reviewerAccount:profiles.get(reviewerId)} : {reviewerName:"审核员"}), draftVersion: drafts.find(draft => draft.version === message.version)?.version ?? null,
         round: drafts.find(draft => draft.version === message.version)?.round ?? null, attachments: await Promise.all(message.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
       const workHistory = await Promise.all(work.map(async entry => ({
-        reviewerAccount:profiles.get(entry.reviewerId), version: entry.version, ticketNo:entry.ticketNo, deliveryVersion: entry.deliveryVersion, reviewerName: entry.reviewerName || "接待人员",
+        reviewerAccount:actor.isAdmin ? profiles.get(entry.reviewerId) : undefined, version: entry.version, ticketNo:entry.ticketNo, deliveryVersion: entry.deliveryVersion, reviewerName: actor.isAdmin && entry.reviewerName || "客服",
         note: entry.note, createdAt: deliveryIsoTime(entry.createdAt),
         attachments: await Promise.all(entry.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
@@ -123,7 +123,7 @@ export async function GET(request: NextRequest) {
       } : null;
       const approved=decisions.filter(d=>d.version<=row.version).at(-1);
       const currentDraftVersion = row.status === "approved" ? approved?.selected ?? approved?.version ?? row.version : row.status === "review" ? row.version : null;
-      return { reviewOwnership:reviewOwnership(row,actor,row.reviewerId ? profiles.get(row.reviewerId) : undefined), decisions:decisions.filter(d=>d.version<=row.version).map(d=>({version:d.version,selected:d.selected??d.version,by:d.by,reviewerAccount:profiles.get(d.reviewerId),at:deliveryIsoTime(d.at)})), artist: {...(row.artistId ? profiles.get(row.artistId) : undefined), name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:row.psdKey ? currentDraftVersion : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
+      return { reviewOwnership:reviewOwnership(row,actor,row.reviewerId ? profiles.get(row.reviewerId) : undefined), decisions:decisions.filter(d=>d.version<=row.version).map(d=>({version:d.version,selected:d.selected??d.version,by:actor.isAdmin ? d.by : "审核员",reviewerAccount:actor.isAdmin ? profiles.get(d.reviewerId) : undefined,at:deliveryIsoTime(d.at)})), artist: {...(row.artistId ? profiles.get(row.artistId) : undefined), name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:row.psdKey ? currentDraftVersion : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
         sourcePreviewUrls: sourceImages.map(image => image.previewUrl), sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, issue: targeted ? await signIssue(row.jobId, row.issue) : null, revisionNote: row.revisionNote, updatedAt: row.updatedAt };

@@ -1,5 +1,6 @@
 'use client';
 
+import Pagination from "@/components/ui/Pagination";
 import Button from "@/components/ui/Button";
 import { useEffect, useState } from 'react';
 import { AccountAvatar, AccountName } from './AccountIdentity';
@@ -14,7 +15,6 @@ import { validPoints } from '@/lib/adminPointAdjustment';
 import { showToast } from '@/lib/toast';
 
 type Account = DiamondBalance & {id:string; username:string; email?:string|null; avatar?:string|null; isVip?:boolean; points:number; isActive?:boolean; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
-const button = 'rounded-lg border border-white/15 px-3 py-2 text-xs text-white/80 hover:bg-white/10 disabled:opacity-40';
 const input = 'zaomeng-input min-w-0 rounded-lg px-3 py-2 text-sm';
 
 const roleOptions = Object.entries(accountRoleLabels).map(([value,label]) => ({value,label}));
@@ -66,7 +66,7 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
     try { await navigator.clipboard.writeText(value); showToast('已复制','success'); } catch {setError('复制失败，请手动复制');}
   }
   return <aside aria-label="用户详情" className="min-w-0 space-y-4 overflow-y-auto rounded-xl border border-white/12 bg-white/[0.045] p-4">
-    <Button type="button" className={button+' lg:hidden'} onClick={back}>← 返回用户列表</Button>
+    <Button type="button" variant="secondary" className="lg:hidden" onClick={back}>← 返回用户列表</Button>
     <header className="flex items-center gap-3"><AccountAvatar account={user} size={46}/>
       <div className="min-w-0"><h2 className="break-all font-semibold"><AccountName name={user.username || user.id}/></h2><div className="flex flex-wrap gap-x-2 text-xs">{currentRole === 'user' && <span>{accountRoleLabels.user}</span>}
         {typeof user.isActive === 'boolean' && <span className={user.isActive ? 'text-emerald-200' : 'text-amber-200'}>{user.isActive ? '已启用' : '已停用'}</span>}</div></div></header>
@@ -74,7 +74,7 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
       <dd>{text ? <Button title={'复制'+label} onClick={()=>void copy(text)} className="max-w-full break-all py-1 text-left hover:text-cyan-200">{text}</Button> : '未绑定'}</dd></div>)}
       <div><dt className="text-white/55">注册时间</dt><dd className="mt-1">{user.createdAt ? new Date(user.createdAt).toLocaleString('zh-CN') : '暂无记录'}</dd></div></dl>
     <section aria-label="积分余额" className="rounded-xl border border-white/10 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="inline-flex items-center gap-2 text-sm">积分余额 <PointsIconLabel points={user.points} /></strong>
-      <Button className={button} disabled={saving} onClick={()=>edit('points')}>调整积分</Button></div></section>
+      <Button variant="secondary" disabled={saving} onClick={()=>edit('points')}>调整积分</Button></div></section>
     <AdminDiamondEditor key={user.id} userId={user.id} balance={user} canEdit={user.isActive !== false} onBalance={balance=>onUpdate({...balance,isVip:balance.vipCents>0})}/>
     <section aria-label="可用工作入口" className="border-t border-white/10 pt-3"><h3 className="mb-1 text-sm font-semibold">可用工作入口</h3>
       <p className="text-xs leading-5 text-white/65">{user.isActive === false ? "账号已停用" :
@@ -88,19 +88,19 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
       </div>
       {pendingRole !== null && <div className="mt-2 rounded-lg bg-white/[.045] p-2.5">
         <p role="status" className="break-words text-xs leading-5 text-white/80">将「{user.username || user.id}」从{accountRoleLabels[currentRole]}改为{accountRoleLabels[pendingRole]}？</p>
-        <div className="mt-2 flex justify-end gap-2"><Button type="button" className={button} disabled={saving} onClick={()=>{setPendingRole(null);setError('');}}>取消</Button>
-          <Button type="button" variant="primary" className={button} disabled={saving} onClick={()=>void saveRole()}>{saving ? '正在保存…' : '确认更改'}</Button></div>
+        <div className="mt-2 flex justify-end gap-2"><Button type="button" variant="secondary" disabled={saving} onClick={()=>{setPendingRole(null);setError('');}}>取消</Button>
+          <Button type="button" variant="primary" disabled={saving} onClick={()=>void saveRole()}>{saving ? '正在保存…' : '确认更改'}</Button></div>
       </div>}
     </section>
     <section className="border-t border-white/10 pt-3"><h3 className="mb-2 text-sm font-semibold">账户设置</h3><div className="flex flex-wrap gap-2">
-      <Button disabled={saving} className={button} onClick={()=>edit('avatar')}>修改头像</Button></div></section>
+      <Button disabled={saving} variant="secondary" onClick={()=>edit('avatar')}>修改头像</Button></div></section>
     {editing && <form aria-label={editing === 'points' ? '调整积分' : '修改头像'} className="grid gap-3 rounded-xl border border-violet-300/30 p-3 text-sm" onSubmit={e=>{e.preventDefault();void save();}}>
       {editing === 'points' && <p className="text-xs text-white/65">当前余额 {expected} 积分</p>}
       <label className="grid gap-1">{editing === 'points' ? '目标积分余额' : '头像地址'}<input autoFocus disabled={saving} className={input} value={value}
         onChange={e=>{setValue(e.target.value);setRequestId(crypto.randomUUID());}} inputMode={editing === 'points' ? 'numeric' : 'url'}/></label>
       {editing === 'points' && <label className="grid gap-1">调整原因<textarea required maxLength={240} disabled={saving} rows={2} className={input} value={reason} onChange={e=>{setReason(e.target.value);setRequestId(crypto.randomUUID());}}/></label>}
-      <div className="flex justify-end gap-2"><Button type="button" disabled={saving} className={button} onClick={()=>{setEditing(null);setError('');}}>取消</Button>
-        <Button className={button} disabled={saving || (editing === 'points' && (!/^\d+$/.test(value) || !validPoints(Number(value)) || Number(value)===expected || !reason.trim()))}>{saving ? '正在保存…' : '保存'}</Button></div>
+      <div className="flex justify-end gap-2"><Button type="button" disabled={saving} variant="secondary" onClick={()=>{setEditing(null);setError('');}}>取消</Button>
+        <Button variant="primary" disabled={saving || (editing === 'points' && (!/^\d+$/.test(value) || !validPoints(Number(value)) || Number(value)===expected || !reason.trim()))}>{saving ? '正在保存…' : '保存'}</Button></div>
     </form>}
     {error && <p role="alert" className="break-words text-sm text-rose-200">{error}</p>}
   </aside>;
@@ -138,9 +138,9 @@ export default function AdminUsersPanel({adminId}:{adminId:string}) {
     <div className={(selected ? 'hidden lg:flex ' : 'flex ')+'min-h-0 min-w-0 flex-col gap-2'}>
       <form className="flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();show(draft.trim(),1);}}>
         <input type="search" aria-label="搜索用户名、邮箱或 UID" placeholder="用户名、邮箱或 UID" maxLength={255} className={input+' flex-1'} value={draft} onChange={e=>setDraft(e.target.value)}/>
-        <Button className={button}>搜索</Button>{(draft || query.keyword) && <Button type="button" className={button} onClick={()=>{setDraft('');show('',1);}}>重置</Button>}</form>
+        <Button variant="secondary">搜索</Button>{(draft || query.keyword) && <Button type="button" variant="secondary" onClick={()=>{setDraft('');show('',1);}}>重置</Button>}</form>
       <div aria-busy={loading} className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-white/12">
-        {loading ? <p className="p-5 text-sm text-white/55">正在加载用户…</p> : error ? <p role="alert" className="p-5 text-sm">{error} <Button className={button} onClick={()=>setQuery({...query})}>重试</Button></p>
+        {loading ? <p className="p-5 text-sm text-white/55">正在加载用户…</p> : error ? <p role="alert" className="p-5 text-sm">{error} <Button variant="secondary" onClick={()=>setQuery({...query})}>重试</Button></p>
          : users.length===0 ? <p className="p-5 text-sm text-white/55">未找到用户</p> : users.map(u=><Button type="button" key={u.id} aria-pressed={selection===u.id || (!selection && u===displayed) || undefined}
           onClick={()=>setSelection(u.id)} className={`flex w-full items-center gap-3 border-b border-white/[.08] px-3 py-3 text-left last:border-0 hover:bg-white/[.06] ${selection===u.id ? 'bg-violet-400/15' : u===displayed ? 'lg:bg-violet-400/15' : ''}`}>
           <AccountAvatar account={u} size={36}/>
@@ -150,9 +150,7 @@ export default function AdminUsersPanel({adminId}:{adminId:string}) {
             <span className="text-cyan-200"><DiamondAmount cents={u.ordinaryCents + u.vipCents}/></span>
           </span></Button>)}
       </div>
-      <nav aria-label="用户分页" className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/60"><span>{total} 位用户 · {query.page} / {pages} 页</span>
-        <div className="flex gap-1"><Button className={button} disabled={loading || query.page===1} onClick={()=>show(query.keyword,query.page-1)}>上一页</Button>
-          <Button className={button} disabled={loading || query.page>=pages} onClick={()=>show(query.keyword,query.page+1)}>下一页</Button></div></nav>
+      <Pagination label="用户分页" summary={total+" 位用户"} page={query.page} pages={pages} hasNext={query.page < pages} loading={loading} onPage={next => show(query.keyword,next)}/>
     </div>
     {displayed ? <div className={(selected ? 'block' : 'hidden lg:block')+' min-h-0 min-w-0'}><UserDetail key={displayed.id} user={displayed} adminId={adminId} back={()=>setSelection(null)} onUpdate={patch=>setUsers(prev=>prev.map(u=>u.id===displayed.id ? {...u,...patch} : u))}/></div>
       : <div className="hidden items-center justify-center rounded-xl border border-dashed border-white/15 p-4 text-sm text-white/55 lg:flex">选择用户查看详情</div>}

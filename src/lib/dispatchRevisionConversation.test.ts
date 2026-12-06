@@ -80,6 +80,10 @@ test("order revision API persists private conversations, atomically retries send
     assert.deepEqual(result.data.messages[0].sender, { name: "小雨", avatar: "/buyer.png", isVip: false });
     assert.deepEqual(result.data.messages.find((message: { role: string }) => message.role === "admin").sender,
       { name: "管理员", avatar: "/admin.png", isVip: true, isAdmin: true });
+    for (const viewer of ["buyer","reviewer"]) {
+      const reply = (await call(viewer)).data.messages.find((message: {role:string}) => message.role === "admin");
+      assert.deepEqual(reply.sender,{name:"客服",avatar:null,isVip:false});
+    }
     assert.ok(file.messages.every((message: object) => !("sender" in message)));
     await assert.rejects(readFile(join(cache, "support-tickets-preview.json")), { code: "ENOENT" });
     assert.equal((await call("admin")).data.canSend, true);

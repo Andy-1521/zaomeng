@@ -9,8 +9,7 @@
 .delivery > button:first-child { grid-row: 1 / span 3; }
 .deliveryHeader { grid-column: 2; align-self: end; }
 .downloads { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
-.downloads a { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; padding: 5px 10px; border: 1px solid #5a5168; border-radius: 7px; background: #302b39; color: #f1eafc; font-size: 12px; font-weight: 500; }
-.downloads a:hover { background: #40364d; }
+
 .delivery button[aria-expanded] { justify-self: start; align-self: start; grid-column: 2; }
 .delivery > div[class~="contents"] > div { grid-column: 1 / -1; }
 .withoutImage { grid-template-columns: minmax(0,1fr); }
@@ -18,7 +17,6 @@
 @media (max-width: 520px) {
   .delivery { gap: 7px 12px; padding-block: 15px; }
   .downloads { gap: 6px; }
-  .downloads a { padding-inline: 8px; }
 }
 
 .brief {

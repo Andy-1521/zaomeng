@@ -1,5 +1,6 @@
 "use client";
 
+import FileAction from "@/components/ui/FileAction";
 import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { DispatchThumbnails } from "./DispatchImageField";
@@ -77,9 +78,9 @@ export default function DispatchManualRevision({orderId, status, onSubmitted}: {
     {error && <div role="alert" className="mt-2 text-sm text-rose-200">{error}{!task && <Button type="button" onClick={() => {clientId.current = ""; setEffect(null); setPsd(null); setAttempt(value => value + 1);}} className="ml-2 underline">重新加载</Button>}</div>}
     {task && <>
       {task.note && <p className="my-2 whitespace-pre-wrap break-words text-sm">{task.note}</p>}
-      {(task.effectUrl || task.psdUrl) && <div className="my-2 flex gap-3 text-xs text-violet-200">
-        {task.effectUrl && <Button type="button" onClick={()=>setPreview({url:task.effectUrl!,name:"上版效果图"})}>查看上版效果图</Button>}
-        {task.psdUrl && <a href={task.psdUrl}>下载上版 PSD</a>}
+      {(task.effectUrl || task.psdUrl) && <div role="group" aria-label="上版文件" className="my-2 flex flex-wrap gap-2">
+        {task.effectUrl && <FileAction action="view" onClick={()=>setPreview({url:task.effectUrl!,name:"上版效果图"})} />}
+        {task.psdUrl && <FileAction action="psd" href={task.psdUrl} />}
       </div>}
       <DispatchThumbnails files={task.attachments} onPreview={(url,name) => setPreview({url,name})} />
       {task.canSubmit ? <form aria-label="提交稿件审核" onSubmit={submit} className="mt-3 space-y-3">

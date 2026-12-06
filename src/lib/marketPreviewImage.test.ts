@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
 import { NextRequest } from 'next/server';
 import sharp from 'sharp';
 import { GET } from '@/app/api/market/preview/route';
@@ -28,6 +29,19 @@ test('only whole-image previews carry visible marks; thumbnails and layer previe
   }
 });
 
+test('public market marks remain visible but lighter than dispatch protection on light and dark artwork', async () => {
+  for (const background of ['#353535', '#eeeeee']) {
+    const source = await sharp({ create: { width: 400, height: 600, channels: 3, background } }).png().toBuffer();
+    const [clean, market, dispatch] = await Promise.all(([false, 'market', 'dispatch'] as const).map(async (mark) =>
+      sharp(await renderMarketPreviewImage(source, 'image', mark)).removeAlpha().raw().toBuffer()));
+    function averageDifference(data: Buffer) {
+      return data.reduce((sum, channel, i) => sum + Math.abs(channel - clean[i]), 0) / data.length;
+    }
+    const ratio = averageDifference(market) / averageDifference(dispatch);
+    assert.ok(ratio > .45 && ratio < .8, `market/dispatch pixel difference: ${ratio}`);
+  }
+});
+
 test('the preview route rechecks listing and PSD access even when a derivative is cached', async (t) => {
   let status = 'approved';
   const sample = '/assets/market-hero/thumbs/dev-market-01.webp';
@@ -48,7 +62,15 @@ test('the preview route rechecks listing and PSD access even when a derivative i
   assert.equal(approved.status, 200);
   assert.equal(approved.headers.get('Content-Type'), 'image/webp');
   const source = await sharp('public' + sample).metadata();
-  const output = await sharp(Buffer.from(await approved.arrayBuffer())).metadata();
+  const publicBytes = Buffer.from(await approved.arrayBuffer());
+  const sourceBytes = await readFile('public' + sample);
+  assert.deepEqual(publicBytes, await renderMarketPreviewImage(sourceBytes, 'image', 'market'));
+  for (const role of ['owner', 'buyer']) {
+    const entitled = await request('image', role);
+    assert.deepEqual(Buffer.from(await entitled.arrayBuffer()), await renderMarketPreviewImage(sourceBytes, 'image', false));
+  }
+  assert.deepEqual(Buffer.from(await (await request('image')).arrayBuffer()), publicBytes);
+  const output = await sharp(publicBytes).metadata();
   assert.equal(output.height, source.height);
   assert.ok(output.height! <= 960);
   const thumbnail = await request('thumb');

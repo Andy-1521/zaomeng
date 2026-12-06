@@ -4,7 +4,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { getAliyunOSSKeyFromUrl, getAliyunOSSProcessedUrl, getAliyunOSSUrl, getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
 import { localUploadRoots } from '@/lib/localUploadStorage';
-import type { MarketPreviewKind } from '@/lib/marketPreviewImageUrl';
+import { marketWatermarkVersion, type MarketPreviewKind } from '@/lib/marketPreviewImageUrl';
 import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
 
 const historicalBuckets = new Set([
@@ -121,7 +121,11 @@ export async function getMarketFileInfo(source: string, version: string, local: 
   return result;
 }
 
-function watermark(width: number, height: number) {
+type WatermarkStyle = 'market' | 'dispatch';
+
+function watermark(width: number, height: number, style: WatermarkStyle) {
+  const strokeOpacity = style === 'market' ? .26 : .45;
+  const fillOpacity = style === 'market' ? .34 : .56;
   const size = Math.max(1, Math.min(26, width / 15, height / 5));
   const stepX = Math.ceil(size * 8.6);
   const stepY = Math.ceil(size * 4.8);
@@ -130,15 +134,15 @@ function watermark(width: number, height: number) {
   return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
     <defs><pattern id="mark" patternUnits="userSpaceOnUse" x="${x}" y="${y}" width="${stepX}" height="${stepY}">
       <g transform="translate(${stepX / 2} ${stepY / 2}) rotate(-22)" text-anchor="middle" font-family="DejaVu Sans,Arial,sans-serif" font-size="${size}" font-weight="bold">
-        <text y="${size * .34}" stroke="#111" stroke-opacity=".45" stroke-width="${size * .1}" stroke-linejoin="round" fill="none">ZAOMENG AI</text>
-        <text y="${size * .34}" fill="white" fill-opacity=".56">ZAOMENG AI</text>
+        <text y="${size * .34}" stroke="#111" stroke-opacity="${strokeOpacity}" stroke-width="${size * .1}" stroke-linejoin="round" fill="none">ZAOMENG AI</text>
+        <text y="${size * .34}" fill="white" fill-opacity="${fillOpacity}">ZAOMENG AI</text>
       </g>
     </pattern></defs>
     <rect width="100%" height="100%" fill="url(#mark)"/>
   </svg>`);
 }
 
-export async function renderMarketPreviewImage(source: Buffer, kind: MarketPreviewKind, mark = kind === 'image') {
+export async function renderMarketPreviewImage(source: Buffer, kind: MarketPreviewKind, mark: WatermarkStyle | false = kind === 'image' ? 'market' : false) {
   const pipeline = sharp(source, { limitInputPixels: 64 * 1024 * 1024 });
   const { format } = await pipeline.metadata();
   if (!format || !['jpeg', 'png', 'webp', 'gif', 'heif', 'tiff'].includes(format)) throw new Error('预览文件无效');
@@ -149,12 +153,12 @@ export async function renderMarketPreviewImage(source: Buffer, kind: MarketPrevi
   if (!mark) return resized.webp({ quality: 78, effort: 3 }).toBuffer();
   const { data, info } = await resized.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   return sharp(data, { raw: { width: info.width, height: info.height, channels: info.channels } })
-    .composite([{ input: watermark(info.width, info.height) }])
+    .composite([{ input: watermark(info.width, info.height, mark) }])
     .webp({ quality: 80, effort: 3 }).toBuffer();
 }
 
-export function getMarketPreviewImage(source: string, kind: MarketPreviewKind, version: string, localPreview: boolean, original?: string, mark = kind === 'image') {
-  const key = JSON.stringify([source, kind, version, localPreview, original, mark]);
+export function getMarketPreviewImage(source: string, kind: MarketPreviewKind, version: string, localPreview: boolean, original?: string, mark: WatermarkStyle | false = kind === 'image' ? 'market' : false) {
+  const key = JSON.stringify([source, kind, version, localPreview, original, mark, mark === 'market' ? marketWatermarkVersion : null]);
   return cachedPreviewImage(key, async () => {
     async function render(url: string) {
       return renderMarketPreviewImage(await readMarketPreviewSource(url, MAX_EDGE[kind], localPreview), kind, mark);

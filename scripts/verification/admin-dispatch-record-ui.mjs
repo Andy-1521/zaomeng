@@ -95,7 +95,7 @@ try {
       return image.top >= bounds.top && image.left >= bounds.left && image.bottom <= bounds.bottom && image.right <= bounds.right;
     }), 'complete thumbnail within its frame');
     await capture('交付版本');
-    await files.first().getByRole('button',{name:'PSD 图层'}).click();
+    await files.first().getByRole('button',{name:'PSD 图层',exact:true}).click();
     await expect(record.getByText('整图预览',{exact:true}).last()).toBeVisible();
     await capture('PSD图层');
     await firstThumb.click();
@@ -150,7 +150,7 @@ try {
     await expect(zoom.locator('img')).toHaveAttribute('src',base+'/delivery-image?version=1');
     await expect.poll(() => zoom.locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
     await page.keyboard.press('Escape');
-    await expect(files.first().getByRole('button',{name:'PSD 图层'})).toBeVisible();
+    await expect(files.first().getByRole('button',{name:'PSD 图层',exact:true})).toBeVisible();
     currentOrder = {...order,payment:{...order.payment,ordinaryCents:141,vipCents:300},deliveryVersions:[]};
     await page.reload();
     await list.getByRole('button',{name:'查看订单档案'}).click();

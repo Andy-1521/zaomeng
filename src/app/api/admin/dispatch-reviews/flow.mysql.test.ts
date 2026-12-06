@@ -172,7 +172,13 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.match(job.revisionAttachments[0].url,/Signature=/);
     const reviewed = (await (await admin.GET(req(reviewer,undefined,"?job="+job.jobId))).json()).items[0];
     assert.equal(reviewed.reviewHistory[0].version,failed.version);
-    assert.equal(reviewed.reviewHistory[0].reviewerName,"reviewer");
+    assert.equal(reviewed.reviewHistory[0].reviewerName,"审核员");
+    assert.ok(!("reviewerId" in reviewed.reviewHistory[0]));
+    assert.ok(!reviewed.reviewHistory[0].reviewerAccount);
+    const adminView = (await (await admin.GET(req(supervisor,undefined,"?job="+job.jobId))).json()).items[0];
+    assert.equal(adminView.reviewHistory[0].reviewerAccount.name,"reviewer");
+    assert.equal(adminView.reviewOwnership.reviewer.id,reviewer);
+    assert.deepEqual((await (await ownership.GET(req(second),context)).json()).history,[]);
     assert.equal(reviewed.reviewHistory[0].attachments.length,2);
     assert.equal((await (await admin.GET(req(reviewer,undefined,"?job="+randomUUID()))).json()).items.length,0);
     const effectKey = await upload("effect",png), psdKey = await upload("psd",psd);
@@ -307,7 +313,26 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal(readOnly.canSend,false);
     assert.equal(readOnly.canHandle,false);
     assert.equal((await conversation.POST(req(second,{description:"尝试接待"}),manualContext)).status,403);
-    assert.equal((await conversation.POST(req(reviewer,{description:"接待已开始"}),manualContext)).status,200);
+    const attachmentKey = "uploads/dispatch-revision-psd/" + reviewer + "/" + randomUUID() + ".psd";
+    stored.set(attachmentKey,psd);
+    const attachment = {name:"标注.psd",size:psd.length,url:"https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/"+attachmentKey};
+    assert.equal((await conversation.POST(req(reviewer,{description:"接待已开始",attachments:[attachment]}),manualContext)).status,200);
+    for (const viewer of [buyer,second,reviewer,supervisor]) {
+      const thread = (await (await conversation.GET(req(viewer),manualContext)).json()).data;
+      const reply = thread.messages.find((m:{text:string}) => m.text === "接待已开始");
+      if (viewer === supervisor) {
+        assert.equal(reply.sender.name,"reviewer");
+        assert.ok(reply.attachments[0].url.includes(reviewer));
+      } else {
+        assert.deepEqual(reply.sender,{name:"客服",avatar:null,isVip:false});
+        assert.ok(!JSON.stringify(reply).includes(reviewer));
+        const file = await conversation.GET(req(viewer,undefined,new URL(reply.attachments[0].url,"http://localhost").search),manualContext);
+        assert.equal(file.status,200);
+        assert.equal(file.headers.has("location"),false);
+        if (viewer === buyer) assert.equal(file.headers.get("content-type"),"image/webp");
+        else assert.deepEqual(Buffer.from(await file.arrayBuffer()),psd);
+      }
+    }
     assert.equal((await afterSales.PATCH(req(second,{deliveryVersion:0,jobVersion:1,ticketNo:null}),manualContext)).status,403);
 
     assert.equal((await afterSales.POST(req(reviewer,form),manualContext)).status,200);
@@ -348,6 +373,14 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await effect(req(buyer,undefined,"?version=2"),manualContext)).status,200);
     const [tickets]=await pool.query<mysql.RowDataPacket[]>("SELECT ticket_state,ticket_delivery FROM dispatch_revision_messages WHERE order_id=? AND ticket_no=1",[manualOrder]);
     assert.equal(tickets[0].ticket_state,"resolved"); assert.equal(tickets[0].ticket_delivery,2);
+    assert.equal((await confirm(req(buyer,{deliveryVersion:2}),manualContext)).status,200);
+    const receivedThread = (await (await conversation.GET(req(buyer),manualContext)).json()).data;
+    const receivedFile = receivedThread.messages.find((m:{text:string})=>m.text==="接待已开始").attachments[0];
+    assert.equal(receivedFile.kind,"psd");
+    assert.ok(!receivedFile.url.includes(reviewer));
+    const originalPsd = await conversation.GET(req(buyer,undefined,new URL(receivedFile.url,"http://localhost").search),manualContext);
+    assert.deepEqual(Buffer.from(await originalPsd.arrayBuffer()),psd);
+    assert.match(originalPsd.headers.get("content-disposition") ?? "",/^attachment;/);
   } finally {
     await (await getMysqlPool()).end();
     await root.query("DROP DATABASE " + database);

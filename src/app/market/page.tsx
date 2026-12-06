@@ -1,6 +1,8 @@
 "use client";
 
+import FileAction from "@/components/ui/FileAction";
 import CloseButton from "@/components/ui/CloseButton";
+import Pagination from "@/components/ui/Pagination";
 import Button from "@/components/ui/Button";
 import {
   Suspense,
@@ -22,6 +24,7 @@ import MarketIcon from "@/components/MarketIcon";
 import form from "@/components/FormDialog.module.css";
 import MarketDialog from "./MarketDialog";
 import styles from "./Market.module.css";
+import { marketWatermarkVersion } from "@/lib/marketPreviewImageUrl";
 import { hasCompleteLayerList, marketLayerPreviewLimit } from "@/lib/marketLayerLimit";
 import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
@@ -125,7 +128,7 @@ const minThumbnailSize = 110;
 const maxThumbnailSize = 360;
 
 const heroColumns = Array.from({ length: 9 }, (_, column) =>
-  [column + 1, column + 10].map(index => `/assets/market-hero/thumbs/dev-market-${String(index).padStart(2, "0")}.webp`),
+  [column + 1, column + 10].map(index => `/assets/market-hero/thumbs/dev-market-${String(index).padStart(2, "0")}.webp?v=${marketWatermarkVersion}`),
 );
 
 function imageSearchSummary(results: MarketItem[]) {
@@ -1048,7 +1051,7 @@ function MarketPageContent() {
               <div className={styles.heroCopy}>
                 <h1>图市</h1>
                 <p>上传手机壳商品图，查找相似图案和分层 PSD。</p>
-                <Button variant="primary" type="button" className={styles.upload} data-dragging={isImageSearchDragging}
+                <Button variant="primary" type="button" className={styles.dropAction} data-dragging={isImageSearchDragging}
                   disabled={imageSearchLoading} onClick={() => imageSearchInputRef.current?.click()}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 16v4h16v-4"/></svg>
                   {imageSearchLoading ? "正在识别图案…" : isImageSearchDragging ? "松开图片搜索" : "选择图片搜索"}
@@ -1084,7 +1087,7 @@ function MarketPageContent() {
                   </form>
                   <input ref={imageSearchInputRef} type="file" accept="image/*" hidden
                     onChange={event => { const file = event.target.files?.[0]; if (file) void runImageSearch(file); }} />
-                  <Button variant="secondary" type="button" className={styles.button} disabled={imageSearchLoading} onClick={() => imageSearchInputRef.current?.click()}>
+                  <Button variant="secondary" type="button" disabled={imageSearchLoading} onClick={() => imageSearchInputRef.current?.click()}>
                     <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M10 19H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v5M3 15l5-5 4 4" />
                       <circle cx="14" cy="7" r="1" /><circle cx="16" cy="16" r="4" /><path d="m19 19 3 3" />
@@ -1252,11 +1255,8 @@ function MarketPageContent() {
               )}
 
               {!loading && total > MARKET_PAGE_SIZE && !publicMarketLocked && (
-                <nav aria-label="素材分页" className="mt-8 flex items-center justify-center gap-4">
-                  <Button disabled={page <= 1} onClick={() => imageSearchActive ? void loadImagePage(page - 1, marketPurchase) : void loadItems(page - 1)}>上一页</Button>
-                  <span aria-live="polite">{page} / {Math.ceil(total / MARKET_PAGE_SIZE)}</span>
-                  <Button disabled={page * MARKET_PAGE_SIZE >= total} onClick={() => imageSearchActive ? void loadImagePage(page + 1, marketPurchase) : void loadItems(page + 1)}>下一页</Button>
-                </nav>
+                <Pagination label="素材分页" page={page} pages={Math.ceil(total / MARKET_PAGE_SIZE)} hasNext={page * MARKET_PAGE_SIZE < total}
+                  onPage={next => imageSearchActive ? void loadImagePage(next, marketPurchase) : void loadItems(next)}/>
               )}
               {!loading && publicMarketLocked && total > MARKET_PAGE_SIZE ? (
                 <div className="mt-8 flex justify-center">
@@ -1648,7 +1648,7 @@ function MarketPageContent() {
                   ? <p className={styles.terms} role="status">正在解析 PSD 图层…</p>
                   : <div className="mt-2">
                     {psdPreviewErrorByItemId[selectedItem.id] && <p className="mb-2 text-xs text-amber-200">{psdPreviewErrorByItemId[selectedItem.id]}</p>}
-                    <Button variant="secondary" type="button" className={styles.button} onClick={() => void requestPsdPreview(selectedItem, true)}>重新解析图层</Button>
+                    <Button variant="secondary" type="button" onClick={() => void requestPsdPreview(selectedItem, true)}>重新解析图层</Button>
                   </div>)}
               </> : <p className={styles.description}>原图</p>}
             </aside>
@@ -1658,19 +1658,19 @@ function MarketPageContent() {
           <small className={styles.license}>非独家授权，禁止转售素材文件。</small>
           {!canPurchaseSelected &&
             <span className={styles.price}>标价 <MarketPrice cents={listPrice(selectedItem)} /></span>}
-          {purchaseCompletedItemId === selectedItem.id && <Button variant="secondary" type="button" className={styles.button}
+          {purchaseCompletedItemId === selectedItem.id && <Button variant="secondary" type="button"
             onClick={() => { setSelectedItem(null); setActiveTab("purchased"); }}>查看已购</Button>}
           {selectedItem.status === "pending" && user?.isAdmin ? <>
-            <Button variant="secondary" type="button" className={styles.button} disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "rejected")}>驳回</Button>
-            <Button variant="primary" type="button" className={styles.upload} disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "approved")}>通过审核</Button>
+            <Button variant="secondary" type="button" disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "rejected")}>驳回</Button>
+            <Button variant="primary" type="button" disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "approved")}>通过审核</Button>
           </> : canDownloadSelected ? <>
-            {selectedItem.hasPsd && <Button variant="secondary" type="button" className={styles.button} disabled={busyItemId === selectedItem.id + "-psd"} onClick={() => void downloadItem(selectedItem, "psd")}>下载 PSD</Button>}
-            <Button variant="primary" type="button" className={styles.upload} disabled={busyItemId === selectedItem.id + "-image"} onClick={() => void downloadItem(selectedItem, "image")}>下载原图</Button>
+            {selectedItem.hasPsd && <FileAction action="psd" disabled={busyItemId === selectedItem.id + "-psd"} onClick={() => void downloadItem(selectedItem, "psd")} />}
+            <FileAction action="original" disabled={busyItemId === selectedItem.id + "-image"} onClick={() => void downloadItem(selectedItem, "image")} />
           </> : canPurchaseSelected ? <DiamondPaymentButton payable={payable} listPrice={listPrice(selectedItem)}
             label={`购买素材，支付 ${formatDiamonds(payable)} 钻石`}
             pendingLabel={busyItemId === selectedItem.id ? "购买中…" : undefined}
             onClick={() => void purchaseItem(selectedItem)} /> : <p className="text-xs text-slate-400">当前状态暂不可购买</p>}
-          {canRemoveSelected && <Button variant="secondary" type="button" className={styles.button} disabled={busyItemId === selectedItem.id}
+          {canRemoveSelected && <Button variant="secondary" type="button" disabled={busyItemId === selectedItem.id}
             onClick={() => setRemovalItem(selectedItem)}>{selectedItem.status === "delisted" ? "删除素材" : "下架素材"}</Button>}
         </footer>
       </MarketDialog>}

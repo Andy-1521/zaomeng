@@ -12,7 +12,3 @@
 .group { padding: 6px 4px; color: #d4d4de; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; }
 .group:focus-visible { outline: 2px solid #c8b4ec; }
 .children { margin-left: 6px; border-left: 1px solid #353a45; padding-left: 5px; }
-
-button.toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 11px; border: 1px solid #665878; border-radius: 8px; background: #302a3d; color: #e6dafa; font-size: 12px; font-weight: 550; }
-button.toggle:hover, button.toggle[aria-expanded=true] { background: #41354f; border-color: #a08bb7; }
-button.toggle:focus-visible { outline: 2px solid #c8b7ed; outline-offset: 2px; }

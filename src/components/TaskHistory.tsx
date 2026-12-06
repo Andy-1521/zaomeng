@@ -1,5 +1,6 @@
 "use client";
 
+import FileAction from "@/components/ui/FileAction";
 import Button from "@/components/ui/Button";
 import WorkspaceSelect from "./WorkspaceSelect";
 import { POINTS_CREDIT, POINTS_DEBIT } from '@/lib/adminPointAdjustment';
@@ -2488,36 +2489,25 @@ export default function TaskHistory({
 
                                 {isSuccessTask && (
                                   <div className="mt-2.5 flex flex-wrap gap-1.5">
-                                    <Button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        void downloadTaskImages(task);
-                                      }}
-                                      disabled={!hasResult}
-                                      className="rounded-full border border-white/8 bg-white/[0.05] px-2.5 py-1 text-[11px] text-white/72 transition-colors hover:bg-white/12 disabled:cursor-not-allowed disabled:opacity-40"
-                                    >
-                                      下载
-                                    </Button>
-                                    {task.tab === "color-extraction" && (
+                                    <FileAction action="results" disabled={!hasResult} onClick={event => {
+                                      event.stopPropagation();
+                                      void downloadTaskImages(task);
+                                    }} />
+                                    {task.tab === "color-extraction" && task.psdUrl && <FileAction action="psd" disabled={isPsdGenerating}
+                                      onClick={event => { event.stopPropagation(); openPsdUrl(task); }} />}
+                                    {task.tab === "color-extraction" && !task.psdUrl && (
                                       <Button
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          if (task.psdUrl) {
-                                            openPsdUrl(task);
-                                          } else {
-                                            void handleGeneratePsd(task);
-                                          }
+                                          void handleGeneratePsd(task);
                                         }}
                                         disabled={isPsdGenerating}
-                                        className={`rounded-full border px-2.5 py-1 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${task.psdUrl ? "border-[#31a8ff]/20 bg-[#001e36] text-[#31a8ff] hover:bg-[#001e36]/80" : "border-violet-300/25 bg-violet-500/15 text-violet-200 hover:bg-violet-500/22"}`}
+                                        className="rounded-full border border-violet-300/25 bg-violet-500/15 px-2.5 py-1 text-[11px] text-violet-200 transition-colors hover:bg-violet-500/22 disabled:opacity-40"
                                         title={
                                           isPsdGenerating
                                             ? "PSD生成中"
-                                            : task.psdUrl
-                                              ? "下载PSD文件"
-                                              : task.psdGenerationStatus ===
+                                            : task.psdGenerationStatus ===
                                                   "processing"
                                                 ? "上次生成中断，点击重新生成PSD"
                                                 : `点击生成PSD（${formatPointsLabel(psdPoints)}）`
@@ -2525,8 +2515,6 @@ export default function TaskHistory({
                                       >
                                         {isPsdGenerating ? (
                                           "生成中..."
-                                        ) : task.psdUrl ? (
-                                          "下载PSD"
                                         ) : task.psdGenerationStatus ===
                                           "processing" ? (
                                           "重新生成PSD"

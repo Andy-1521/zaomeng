@@ -43,7 +43,7 @@ export async function respondWithDispatchEffect(key: string, canReadOriginal: bo
       redirect: "error", cache: "no-store", signal: AbortSignal.timeout(20_000),
     });
     if (!response.ok) throw new ReviewInputError("交付预览暂时无法读取", 502);
-    return renderMarketPreviewImage(await readLimitedResponseBuffer(response, 24 * 1024 * 1024), "image", true);
+    return renderMarketPreviewImage(await readLimitedResponseBuffer(response, 24 * 1024 * 1024), "image", "dispatch");
   });
   return dispatchPreviewResponse(bytes);
 }

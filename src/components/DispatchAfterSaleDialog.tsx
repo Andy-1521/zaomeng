@@ -1,5 +1,6 @@
 "use client";
 
+import FileAction from "@/components/ui/FileAction";
 import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
@@ -279,7 +280,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
         </div>
         {readOnly && thread?.canHandle && ["delivered", "completed"].includes(order.status) && <a href={"/dispatch?view=hall&chat=1&order="+encodeURIComponent(order.id)}
           className="shrink-0 rounded-lg border border-indigo-300/30 px-3 py-1.5 text-xs text-indigo-200">处理工单</a>}
-        {!readOnly && thread?.canHandle && !tickets.length && <Button type="button" onClick={() => openWork(undefined,"artist")} className="shrink-0 rounded-lg border border-violet-200/25 px-2.5 py-1.5 text-xs text-violet-200">发起修稿</Button>}
+        {!readOnly && thread?.canHandle && !tickets.length && <Button type="button" onClick={() => openWork(undefined,"artist")} variant="secondary" className="shrink-0">发起修稿</Button>}
         <CloseButton type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" />
       </header>}
       {!readOnly && order.reviewOwnership && <div className="flex items-center gap-2 border-b border-white/10 px-5 py-2 text-xs text-white/65">
@@ -288,7 +289,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       {(tickets.length > 0 || (!readOnly && thread?.canApply && inChat)) && <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 px-4 py-2 text-xs">
         {tickets.length > 0 && <details className="min-w-0 grow"><summary className="cursor-pointer py-1.5">工单记录 · {tickets.length}{outstanding > 0 && <span className="ml-2 text-amber-200">{outstanding} 张未结</span>}</summary>
           <ol className="max-h-36 space-y-1 overflow-y-auto">{tickets.map(m=><li key={m.id}><Button type="button" className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-white/5" onClick={e=>{e.currentTarget.closest("details")?.removeAttribute("open");jump(m.ticketNo!);}}><span className="min-w-0 flex-1 truncate">#{m.ticketNo} · {summary(m)}</span><TicketStatus message={m}/></Button></li>)}</ol></details>}
-        {!readOnly && thread?.canApply && inChat && <Button type="button" disabled={!!action} className="ml-auto rounded-lg border border-indigo-300/30 px-3 py-1.5 text-indigo-200" onClick={()=>{setNewTicket(true);setQuote(null);setResolve(null);field.current?.focus();}}>申请新工单</Button>}
+        {!readOnly && thread?.canApply && inChat && <Button type="button" disabled={!!action} variant="secondary" className="ml-auto" onClick={()=>{setNewTicket(true);setQuote(null);setResolve(null);field.current?.focus();}}>申请新工单</Button>}
       </div>}
       {!!thread?.timeline.length && <div ref={history} role="log" tabIndex={0} aria-label="交付与售后时间线" aria-live="polite"
         onScroll={event => { const el = event.currentTarget; followLatest.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72; }}
@@ -300,14 +301,12 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           if (event.kind === "delivery") {
             const title = event.version === 0 ? "首次交付" : `第 ${event.version} 次返稿`;
             return <article key={"delivery-" + event.version} className="flex items-center gap-3 rounded-xl border border-indigo-300/20 bg-indigo-200/[.045] p-3">
-              {event.image && (embedded
-                ? <DispatchEffectThumbnail key={event.image} url={event.image} name={title + "效果图"} compact onPreview={(url, name) => setPreview({ url, name })}/>
-                : <Button type="button" aria-label={"查看" + title + "效果图"} className="grid shrink-0 justify-items-center gap-1 rounded-lg text-xs text-indigo-200" onClick={() => setPreview({ url: event.image!, name: title + "效果图" })}>
-                  <img src={event.image} alt="" className="size-14 rounded-lg bg-black/20 object-contain"/><span>查看效果图</span>
-                </Button>)}
+              {event.image && <DispatchEffectThumbnail key={event.image} url={event.image} name={title + "效果图"} compact
+                onPreview={(url, name) => setPreview({ url, name })} />}
               <div className="min-w-0 grow"><h3 className="text-sm font-medium text-indigo-100">{title}</h3>{tickets.filter(ticket => ticket.ticketDelivery === event.version).map(ticket => <Button key={ticket.id} type="button" onClick={() => jump(ticket.ticketNo!)} className="mt-1 text-xs text-indigo-200">查看工单 #{ticket.ticketNo}</Button>)}
                 <p className="mt-1 flex flex-wrap gap-x-2 text-xs text-white/60">{event.designer && <span>{event.designer} 交付</span>}{event.at && <EventTime value={event.at} />}</p>
               </div>
+              {event.image && <FileAction action="view" onClick={() => setPreview({url:event.image!, name:title + "效果图"})} />}
             </article>;
           }
           const message = messages.get(event.id);
@@ -337,22 +336,22 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                   <Button key={i} type="button" onClick={() => setPreview(item)} aria-label={`查看图片 ${item.name}`}>
                     <Image src={item.url} alt={item.name} width={104} height={96} unoptimized className="h-24 w-24 rounded-lg object-contain" />
                   </Button>)}</div>}
-                {message.ticketNo && canSend && <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-indigo-200">
-                  <Button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!)}>引用工单</Button>
+                {message.ticketNo && canSend && <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <Button variant="secondary" type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!)}>引用工单</Button>
                   {thread?.canHandle && task && task.ticketNo === message.ticketNo && message.ticketState === "working" && <>
                     {task.mode === "manual" && ["queued","failed"].includes(task.status) && <>
-                      <Button type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"upload")}>上传手改稿</Button>
-                      {task.status === "queued" && <Button type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"automation")}>转交自动画师</Button>}
-                      <Button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</Button>
+                      <Button variant="secondary" type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"upload")}>上传手改稿</Button>
+                      {task.status === "queued" && <Button variant="secondary" type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"automation")}>转交自动画师</Button>}
+                      <Button variant="secondary" type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</Button>
                     </>}
-                    {task.status === "review" ? <Button type="button" onClick={()=>onReview?.(task.jobId)}>审核并交付</Button>
-                      : task.mode === "automation" && <Button type="button" onClick={()=>onReview?.(task.jobId)}>查看画师进度</Button>}
+                    {task.status === "review" ? <Button variant="secondary" type="button" onClick={()=>onReview?.(task.jobId)}>审核并交付</Button>
+                      : task.mode === "automation" && <Button variant="secondary" type="button" onClick={()=>onReview?.(task.jobId)}>查看画师进度</Button>}
                   </>}
                   {thread?.canHandle && message.ticketState === "open" && <>
-                    {working?.ticketNo ? <Button type="button" onClick={()=>jump(working.ticketNo!)}>等待工单 #{working.ticketNo} 返稿</Button> : order.revisionInProgress ? <span className="text-white/55">等待当前修稿交付</span> :
+                    {working?.ticketNo ? <Button variant="secondary" type="button" onClick={()=>jump(working.ticketNo!)}>等待工单 #{working.ticketNo} 返稿</Button> : order.revisionInProgress ? <span className="text-white/55">等待当前修稿交付</span> :
                       <>
-                        <Button type="button" className="font-semibold" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"artist")}>处理修稿</Button></>}
-                    <Button type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</Button></>}
+                        <Button variant="primary" type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"artist")}>处理修稿</Button></>}
+                    <Button variant="secondary" type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</Button></>}
                 </div>}
               </div>
               <CopyMessage message={message} />
@@ -372,7 +371,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           onPreview={(url, name) => setPreview({url, name})}
           onRemove={index => setFiles(current => current.filter((_, i) => i !== index))}
           counter={`${text.length}/3000`}
-          footerAction={<Button variant="primary" type="submit" disabled={!!action || (!text.trim() && !files.length)} className="rounded-full px-5 py-2 text-xs font-semibold disabled:opacity-40">{action === "send" ? "发送中…" : (applying ? "提交工单" : resolve ? "确认解决" : "发送")}</Button>}>
+          footerAction={<Button variant="primary" type="submit" disabled={!!action || (!text.trim() && !files.length)} >{action === "send" ? "发送中…" : (applying ? "提交工单" : resolve ? "确认解决" : "发送")}</Button>}>
         <textarea ref={field} id={messageFieldId} value={text} disabled={action === "send"} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
           onKeyDown={e => {
             if (applying || resolve || !inChat || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;

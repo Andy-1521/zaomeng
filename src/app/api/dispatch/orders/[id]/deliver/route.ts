@@ -1,3 +1,4 @@
+import { dispatchOrderFields } from "@/lib/dispatchReviewer";
 import { NextRequest, NextResponse } from "next/server";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { canClaimDispatchOrders } from "@/lib/dispatchPermissions";
@@ -37,8 +38,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     const updated = actor.preview ? await deliverPreviewDispatchOrder(id, actor, delivery)
       : await dispatchOrderManager.deliver(id, actor.id, actor.username, delivery);
     if (!updated) return NextResponse.json({ success: false, message: "订单状态已更新，请刷新后重试" }, { status: 409 });
-    const { sourceFileKey: privateKey, ...order } = updated;
-    return NextResponse.json({ success: true, data: { ...order, hasSourceFile: !!privateKey }, preview: actor.preview });
+    const data = dispatchOrderFields(updated);
+    return NextResponse.json({ success: true, data, preview: actor.preview });
   } catch (error) {
     if (error instanceof DeliveryConflict) return NextResponse.json({ success: false, message: error.message }, { status: 409 });
     console.error("[Dispatch] 设计师提交交付失败", error);

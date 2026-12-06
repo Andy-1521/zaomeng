@@ -1,3 +1,4 @@
+import FileAction from "@/components/ui/FileAction";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
 import { caseTemplates, standardMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
@@ -30,9 +31,7 @@ export default function DispatchMaterialTemplate({ material, value, orderId, all
     </div>
     </div>
     <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
-        {download && <a href={download} className={button + " border-white/15 bg-white/[.04] text-white/85 hover:bg-white/10"}>
-          <svg aria-hidden="true" className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4" /></svg>下载模板
-        </a>}
+        {download && <FileAction action="template" href={download} />}
         {onUpload && <label className={button + " relative cursor-pointer border-violet-300/25 bg-violet-400/10 text-violet-100 hover:bg-violet-400/20 focus-within:outline has-disabled:opacity-50"}>
           <svg aria-hidden="true" className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 16V4m-4 4 4-4 4 4M4 16v4h16v-4" /></svg>
           {busy ? "处理中…" : title ? "替换 PSD" : "上传 PSD 模板"}
