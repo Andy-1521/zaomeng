@@ -8,7 +8,7 @@
 .delivery:last-child { padding-bottom: 0; }
 .delivery > button:first-child { grid-row: 1 / span 3; }
 .deliveryHeader { grid-column: 2; align-self: end; }
-.downloads { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.downloads { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; }
 
 .delivery button[aria-expanded] { justify-self: start; align-self: start; grid-column: 2; }
 .delivery > div[class~="contents"] > div { grid-column: 1 / -1; }
@@ -16,7 +16,7 @@
 .withoutImage .deliveryHeader, .withoutImage .downloads, .withoutImage button[aria-expanded] { grid-column: 1; }
 @media (max-width: 520px) {
   .delivery { gap: 7px 12px; padding-block: 15px; }
-  .downloads { gap: 6px; }
+  .downloads { column-gap: 12px; }
 }
 
 .brief {

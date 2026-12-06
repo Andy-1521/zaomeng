@@ -118,8 +118,10 @@ def failure_reason(exc, stage):
     service = {"download":"订单素材下载", "model":"生图服务", "upload":"审稿文件上传"}.get(stage, "制作服务")
     if isinstance(exc, Manual):
         return str(exc)[:350]
-    if isinstance(exc, httpx.RequestError) and getattr(exc, "_request", None) is not None and exc.request.url.path == ENDPOINT:
+    if isinstance(exc, httpx.HTTPError) and getattr(exc, "_request", None) is not None and exc.request.url.path == ENDPOINT and stage != "upload":
         service = "画师与网站通信"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{service}返回 HTTP {exc.response.status_code}"
     if isinstance(exc, (httpx.TimeoutException, socket.timeout, TimeoutError)):
         return service + "超时，请核对网络并重试"
     if isinstance(exc, (httpx.TransportError, ConnectionError, socket.gaierror)):

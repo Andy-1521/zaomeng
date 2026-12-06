@@ -12,7 +12,7 @@ import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSProcessedU
 import { dispatchDraftLabel } from "@/lib/dispatchDraftLabel";
 import { deliveryIsoTime } from "@/lib/dispatchDeliveryHistory";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
-import { artistCheckIds } from "@/lib/dispatchArtistChecks";
+import { artistCheckIds, artistCheckInstructions } from "@/lib/dispatchArtistChecks";
 import { MAX_DISPATCH_REVISION_ATTACHMENTS } from "@/lib/dispatchRevision";
 import { signReviewScreenshot, uploadReviewFile, validReviewKey, ReviewInputError } from "@/lib/dispatchReviewFiles";
 
@@ -64,7 +64,7 @@ export async function GET(request: NextRequest) {
       targeted ? (await getDb()).select().from(artworkFailures)
         .where(eq(artworkFailures.jobId,targeted.jobId)).orderBy(asc(artworkFailures.version)) : [],
       targeted ? (await getDb()).select({ version: afterSaleWork.jobVersion, ticketNo: afterSaleWork.ticketNo, deliveryVersion: afterSaleWork.deliveryVersion,
-        reviewerId:afterSaleWork.actorId, reviewerName: users.username, note: afterSaleWork.note, attachments: afterSaleWork.attachments, createdAt: afterSaleWork.createdAt })
+        artistCheck:afterSaleWork.artistCheck, reviewerId:afterSaleWork.actorId, reviewerName: users.username, note: afterSaleWork.note, attachments: afterSaleWork.attachments, createdAt: afterSaleWork.createdAt })
         .from(afterSaleWork).leftJoin(users, eq(users.id, afterSaleWork.actorId))
         .where(eq(afterSaleWork.jobId, targeted.jobId)).orderBy(asc(afterSaleWork.jobVersion)) : [],
       targeted ? (await getDb()).select({version:automationApprovals.version,selected:automationApprovals.selectedVersion,reviewerId:automationApprovals.reviewerId,by:users.username,at:automationApprovals.approvedAt})
@@ -108,7 +108,7 @@ export async function GET(request: NextRequest) {
       })));
       const workHistory = await Promise.all(work.map(async entry => ({
         reviewerAccount:actor.isAdmin ? profiles.get(entry.reviewerId) : undefined, version: entry.version, ticketNo:entry.ticketNo, deliveryVersion: entry.deliveryVersion, reviewerName: actor.isAdmin && entry.reviewerName || "客服",
-        note: entry.note, createdAt: deliveryIsoTime(entry.createdAt),
+        artistCheck:entry.artistCheck ? artistCheckInstructions[entry.artistCheck] : undefined, note: entry.note, createdAt: deliveryIsoTime(entry.createdAt),
         attachments: await Promise.all(entry.attachments.map(image => signReviewScreenshot(row.jobId, image))),
       })));
       const failureHistory = await Promise.all(failures.filter(f => f.version < row.version).map(async f => ({

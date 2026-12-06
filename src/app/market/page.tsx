@@ -3,6 +3,7 @@
 import FileAction from "@/components/ui/FileAction";
 import CloseButton from "@/components/ui/CloseButton";
 import Pagination from "@/components/ui/Pagination";
+import BackToTop from "@/components/ui/BackToTop";
 import Button from "@/components/ui/Button";
 import {
   Suspense,
@@ -24,7 +25,6 @@ import MarketIcon from "@/components/MarketIcon";
 import form from "@/components/FormDialog.module.css";
 import MarketDialog from "./MarketDialog";
 import styles from "./Market.module.css";
-import { marketWatermarkVersion } from "@/lib/marketPreviewImageUrl";
 import { hasCompleteLayerList, marketLayerPreviewLimit } from "@/lib/marketLayerLimit";
 import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
@@ -127,9 +127,13 @@ const DEFAULT_DIRECT_LISTING_DRAFT: DirectMarketListingDraft = {
 const minThumbnailSize = 110;
 const maxThumbnailSize = 360;
 
-const heroColumns = Array.from({ length: 9 }, (_, column) =>
-  [column + 1, column + 10].map(index => `/assets/market-hero/thumbs/dev-market-${String(index).padStart(2, "0")}.webp?v=${marketWatermarkVersion}`),
-);
+const heroColumns = Array.from({ length: 9 }, (_, index) => index);
+
+function MarketQueryObserver({ onChange }: { onChange: (params: string) => void }) {
+  const params = useSearchParams();
+  useEffect(() => onChange(params.toString()), [onChange, params]);
+  return null;
+}
 
 function imageSearchSummary(results: MarketItem[]) {
   if (!results.length) return "没有找到可推荐的素材";
@@ -233,9 +237,10 @@ function getFileTitle(fileName: string) {
     .slice(0, 60);
 }
 
-function MarketPageContent() {
+export default function MarketPage() {
   const router = useRouter();
-  const searchParams = useSearchParams();
+  const [query, setQuery] = useState("");
+  const searchParams = useMemo(() => new URLSearchParams(query), [query]);
   const marketSectionRef = useRef<HTMLElement | null>(null);
   const browseSectionRef = useRef<HTMLDivElement | null>(null);
   const imageSearchInputRef = useRef<HTMLInputElement | null>(null);
@@ -277,7 +282,6 @@ function MarketPageContent() {
     useState<DirectMarketListingDraft | null>(null);
   const [isSubmittingDirectListing, setIsSubmittingDirectListing] =
     useState(false);
-  const [showMarketBackToTop, setShowMarketBackToTop] = useState(false);
   const [marketImageRatios, setMarketImageRatios] = useState<
     Record<string, number>
   >({});
@@ -459,7 +463,6 @@ function MarketPageContent() {
     browseSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, []);
 
-  const scrollToMarketTop = () => window.scrollTo({ top: 0, behavior: "smooth" });
 
   const openMarketListingEntry = useCallback(() => {
     if (!user?.id) {
@@ -708,16 +711,6 @@ function MarketPageContent() {
     imageSearchUrlRef.current = imageUrl;
     void runImageSearch(imageUrl, "图库素材");
   }, [isLoading, runImageSearch, searchParams]);
-
-  useEffect(() => {
-    const handleScroll = () => {
-      setShowMarketBackToTop(window.scrollY > 420);
-    };
-
-    handleScroll();
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
-  }, []);
 
   const rememberMarketImageRatio = useCallback(
     (itemId: string, image: HTMLImageElement) => {
@@ -1029,6 +1022,7 @@ function MarketPageContent() {
 
   return (
     <div className={styles.page}>
+      <Suspense fallback={null}><MarketQueryObserver onChange={setQuery} /></Suspense>
       <div>
         <Navbar />
         <Sidebar activeTab="market" onTabChange={() => undefined} />
@@ -1044,8 +1038,9 @@ function MarketPageContent() {
                 if (file) void runImageSearch(file);
               }}>
               <div className={styles.heroArt} aria-hidden="true">
-                {heroColumns.map(column => <div key={column[0]}>
-                  {column.map(url => <img key={url} src={url} alt="" decoding="async" />)}
+                {heroColumns.map(column => <div key={column}>
+                  <span style={{ backgroundPosition: `${column * 12.5}% top` }} />
+                  <span style={{ backgroundPosition: `${column * 12.5}% bottom` }} />
                 </div>)}
               </div>
               <div className={styles.heroCopy}>
@@ -1058,6 +1053,7 @@ function MarketPageContent() {
                 </Button>
               </div>
             </header>}
+            <BackToTop label="回到图市顶部" className="right-3 bottom-[max(5rem,env(safe-area-inset-bottom))]" />
             <div ref={browseSectionRef} data-market-browse="true" className={styles.browse}>
               <div data-market-toolbar="true" data-active-market={activeTab === "market"} className={styles.toolbar}>
                 <div className={styles.tabs} role="group" aria-label="素材分类">
@@ -1074,9 +1070,6 @@ function MarketPageContent() {
                   <Button type="button" onClick={openMarketListingEntry} aria-label="上架卖图" title="上架卖图">
                     <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5" /></svg>
                   </Button>
-                  {showMarketBackToTop && <Button type="button" onClick={scrollToMarketTop} aria-label="回到图市顶部" title="回到顶部">
-                    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V7m-5 5 5-5 5 5M5 3h14" /></svg>
-                  </Button>}
                 </div>
                 <div className={styles.tools}>
                   <form className={styles.search} role="search" onSubmit={event => { event.preventDefault(); runKeywordSearch(); }}>
@@ -1676,19 +1669,5 @@ function MarketPageContent() {
       </MarketDialog>}
 
     </div>
-  );
-}
-
-export default function MarketPage() {
-  return (
-    <Suspense
-      fallback={
-        <div className="flex min-h-screen items-center justify-center bg-black text-white">
-          <div className="h-10 w-10 animate-spin rounded-full border-2 border-purple-400/30 border-t-purple-300" />
-        </div>
-      }
-    >
-      <MarketPageContent />
-    </Suspense>
   );
 }

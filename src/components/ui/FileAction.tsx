@@ -20,21 +20,18 @@ type ActionProps = { iconOnly?: boolean } & (
 
 export default function FileAction({ action, iconOnly, ...props }: ActionProps) {
   const label = actions[action];
-  if (action === "layers" && props.href === undefined) {
-    return <Button type="button" className={styles.layers} data-file-action={action} {...props}>
-      {label}<svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-        strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m2 5 6 6 6-6"/></svg>
-    </Button>;
-  }
   const view = action === "view" || action === "comparison";
   const className = iconOnly ? styles.action + " " + styles.iconOnly : styles.action;
   const content = <>
-    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-      {view ? <><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></> :
-        <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>}
-    </svg>
     {!iconOnly && label}
+    {action === "layers"
+      ? <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+          strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="m2 5 6 6 6-6"/></svg>
+      : <svg aria-hidden="true" width={iconOnly ? 16 : 13} height={iconOnly ? 16 : 13} viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          {view ? <><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6M7 10h6m-3-3v6"/></> :
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>}
+        </svg>}
   </>;
   if (props.href !== undefined) return <a className={className} aria-label={iconOnly ? label : undefined} title={iconOnly ? label : undefined} data-file-action={action} {...props}>{content}</a>;
   return <Button type="button" className={className} aria-label={iconOnly ? label : undefined} title={iconOnly ? label : undefined} data-file-action={action} {...props}>{content}</Button>;

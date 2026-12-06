@@ -1,6 +1,7 @@
 "use client";
 
 import FileAction from "@/components/ui/FileAction";
+import BackToTop from "@/components/ui/BackToTop";
 import Button from "@/components/ui/Button";
 import { canAccessDispatchView } from "@/lib/dispatchPermissions";
 import WorkspaceSelect from "./WorkspaceSelect";
@@ -6916,6 +6917,9 @@ export default function QuickCreatePage() {
           </div>,
           document.body,
         )}
+      {libraryView === "gallery" && !selectedImageList.length && !isTaskHistoryExpanded && (
+        <BackToTop label="回到图库顶部" className="bottom-24 left-3 sm:bottom-6 sm:left-auto sm:right-24" />
+      )}
     </div>
   );
 }

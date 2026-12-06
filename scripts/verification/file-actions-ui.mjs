@@ -83,15 +83,18 @@ try {
       });
       const key = signature.action+":"+String(signature.expanded);
       assert.equal(signature.clipped,false,label);
+      assert.equal(signature.style.backgroundColor, "rgba(0, 0, 0, 0)", label);
+      assert.equal(signature.style.borderRadius, "0px", label);
+      assert.match(signature.style.border, /^0px none/, label);
+      assert.equal(signature.style.color, "rgb(200, 187, 223)", label);
+      assert.equal(signature.style.fontSize, "13px", label);
+      assert.equal(signature.style.height, "32px", label);
+      assert.equal(await control.evaluate(el => el.lastElementChild?.tagName.toLowerCase()), "svg", label);
       if (signature.action === "layers") {
         assert.equal(signature.text, "PSD 图层", label);
-        assert.equal(signature.style.borderRadius, "0px", label);
-        assert.equal(signature.style.backgroundColor, "rgba(0, 0, 0, 0)", label);
-        assert.equal(signature.style.height, "32px", label);
-        assert.equal(await control.evaluate(el => el.lastElementChild?.tagName.toLowerCase()), "svg", label);
         assert.equal(await control.locator("svg").evaluate(el => getComputedStyle(el).transform),
           signature.expanded === "true" ? "matrix(-1, 0, 0, -1, 0, 0)" : "none", label);
-      } else assert.equal(signature.style.height,"36px",label);
+      }
       if (signatures.has(key)) assert.deepEqual(signature,signatures.get(key),label+" "+width);
       else signatures.set(key,signature);
       samples.push({width,label,...signature});

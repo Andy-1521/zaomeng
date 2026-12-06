@@ -3,6 +3,7 @@ import { mayReviewOrder } from "@/lib/dispatchReviewer";
 import {randomUUID} from "node:crypto";
 import {and,desc,eq,inArray,isNotNull,ne,sql} from "drizzle-orm";
 import {automationArtistIds} from "@/lib/dispatchAutomationArtists";
+import type {ArtistCheckId} from "@/lib/dispatchArtistChecks";
 import type {DispatchActor} from "@/lib/dispatchActor";
 import {getDb} from "./client";
 import {dispatchRevisionMessages as messages,dispatchOrders as orders,dispatchDeliveryVersions as deliveries,users} from "./shared/schema";
@@ -95,7 +96,10 @@ export async function readAfterSaleWork(orderId:string,actor:DispatchActor) {
     const ctx=await context(tx,orderId,actor,false);
     const {job,staff,artist,deliveryVersion,reason}=ctx;
     const mayHandle = staff && mayReviewOrder(ctx.order,actor);
-    return {automationHandoff:mayHandle ? await automationHandoffState(tx,ctx) : null,eligible:mayHandle && !reason,route:job?.mode ?? "manual",deliveryVersion,jobId:job?.id ?? null,reason,
+    const recipient = job?.productionArtistId ?? ctx.order.designerUserId;
+    const [checkArtist] = mayHandle && !reason && job?.mode === "automation" && recipient && recipient !== ctx.order.userId
+      ? await tx.select({id:users.id,name:users.username}).from(users).where(eq(users.id,recipient)) : [];
+    return {checkArtist:checkArtist ?? null,automationHandoff:mayHandle ? await automationHandoffState(tx,ctx) : null,eligible:mayHandle && !reason,route:job?.mode ?? "manual",deliveryVersion,jobId:job?.id ?? null,reason,
       manualTask:artist && job?.mode==="manual" && !["approved","closed"].includes(job.status) ? {
         jobId:job.id,version:job.version,effectKey:job.effectKey,psdKey:job.psdKey,note:job.revisionNote,attachments:job.revisionAttachments ?? [],
         canSubmit:job.status==="queued" || job.status==="failed",
@@ -104,7 +108,8 @@ export async function readAfterSaleWork(orderId:string,actor:DispatchActor) {
 }
 
 export async function requestAfterSaleWork(orderId:string,actor:DispatchActor,deliveryVersion:number,note:string,request:Identity,
-    upload:(jobId:string)=>Promise<ReviewScreenshot[]>, ticketNo?:number, uploadDraft?:(jobId:string)=>Promise<DraftAssets>, automation?:{jobVersion:number|null}) {
+    upload:(jobId:string)=>Promise<ReviewScreenshot[]>, ticketNo?:number, uploadDraft?:(jobId:string)=>Promise<DraftAssets>, automation?:{jobVersion:number|null},
+    reminder?:{checkArtistId:string;artistCheck:ArtistCheckId}) {
   return (await getDb()).transaction(async tx=>{
     const ctx=await context(tx,orderId,actor,true);
     if (!ctx.staff) throw new DispatchAutomationError(403,"需要售后接待权限");
@@ -118,6 +123,9 @@ export async function requestAfterSaleWork(orderId:string,actor:DispatchActor,de
     if ((ctx.open.length || ticketNo) && !ctx.open.some(ticket => ticket.no === ticketNo)) throw conflict("请选择本次处理的待处理工单");
     if (automation && (ctx.job?.mode === "automation" || (ctx.job?.version ?? null)!==automation.jobVersion || uploadDraft))
       throw conflict("修稿任务已更新，请刷新后重试");
+    if (reminder && (automation || uploadDraft || ctx.job?.mode !== "automation" || reminder.checkArtistId === ctx.order.userId ||
+        reminder.checkArtistId !== (ctx.job.productionArtistId ?? ctx.order.designerUserId)))
+      throw conflict("接单画师已变化，请刷新后重新选择提醒");
     const productionArtist = automation ? await automaticArtist(tx,ctx) : null;
     const mode = productionArtist ? "automation" : ctx.job?.mode ?? "manual";
     if (ticketNo) await tx.update(messages).set({ticketState:"working"}).where(and(eq(messages.orderId,orderId),eq(messages.ticketNo,ticketNo)));
@@ -147,7 +155,7 @@ export async function requestAfterSaleWork(orderId:string,actor:DispatchActor,de
     if (productionArtist) await recordHandoff(tx,jobId,version-1,actor.id,productionArtist.name);
     if (assets) await archiveDraft(tx,{id:jobId,round},version,"replacement",assets,request);
     await tx.insert(afterSaleWork).values({orderId,jobId,actorId:actor.id,ticketNo,deliveryVersion,jobVersion:version,buyerMessages:ctx.count,
-      note,attachments,...request,createdAt:now});
+      note,attachments,...request,...reminder,createdAt:now});
     return {jobId,status,route:mode};
   });
 }

@@ -283,6 +283,33 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal(history[0].n,1);
     const otherArtist = randomUUID();
     await pool.execute("INSERT INTO users(id,username,password,is_designer) VALUES (?,'另一画师','test',1)",[otherArtist]);
+    const afterSales=await import("@/app/api/dispatch/orders/[id]/after-sale-work/route");
+    // The production artist who receives the revision can differ from the artist on the public order.
+    await pool.execute("UPDATE dispatch_orders SET designer_user_id=? WHERE id=?",[otherArtist,order]);
+    await pool.execute("UPDATE dispatch_automation_jobs SET production_artist_id=? WHERE id=?",[artist,job.jobId]);
+    await pool.execute("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,ticket_no,ticket_state,created_at) VALUES (?,?,?,'buyer','买家私有留言','[]',1,'open',UTC_TIMESTAMP())",[randomUUID(),order,buyer]);
+    const briefData=(await (await afterSales.GET(req(reviewer),context)).json()).data;
+    assert.deepEqual(briefData.checkArtist,{id:artist,name:"artist"});
+    const afterForm=new FormData();
+    for (const [field,value] of Object.entries({note:"本单私有修改要求",ticketNo:"1",deliveryVersion:"0",clientId:randomUUID(),artistCheck:"edges",checkArtistId:otherArtist})) afterForm.set(field,value);
+    assert.equal((await afterSales.POST(req(reviewer,afterForm),context)).status,409);
+    afterForm.set("checkArtistId",artist);
+    for (const viewer of [buyer,artist,second]) assert.equal((await afterSales.POST(req(viewer,afterForm),context)).status,403);
+    afterForm.set("artistCheck","任意私有文字");
+    assert.equal((await afterSales.POST(req(reviewer,afterForm),context)).status,400);
+    afterForm.set("artistCheck","edges");
+    for (const result of await Promise.all([1,2].map(()=>afterSales.POST(req(reviewer,afterForm),context)))) assert.equal(result.status,200);
+    afterForm.set("artistCheck","whiteInk");
+    assert.equal((await afterSales.POST(req(reviewer,afterForm),context)).status,409);
+    const edgeReminder="按本单模板核对图案边缘、拼接处与孔位的衔接。";
+    const workLog=(await detail()).workHistory;
+    assert.equal(workLog.length,1);
+    assert.equal(workLog[0].artistCheck,edgeReminder);
+    const revisionJob=(await (await worker(req("worker",{action:"claim"}))).json()).job;
+    assert.equal(revisionJob.jobId,job.jobId);
+    assert.deepEqual(revisionJob.artistChecks,[reusable,edgeReminder]);
+    assert.equal(revisionJob.revisionNote,"本单私有修改要求");
+    assert.equal((await worker(req("worker",{action:"submit",jobId:job.jobId,lease:revisionJob.lease,effectKey,psdKey}))).status,200);
     for (const [index, designer] of [artist,otherArtist].entries()) {
       process.env.DISPATCH_AUTOMATION_DESIGNER_IDS = designer;
       const id = randomUUID();
@@ -290,7 +317,7 @@ test("worker, reviewer and buyer see the same approved version across the public
         VALUES (?,?,?,'另一测试订单','https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/new.png','磁吸翻盖皮套',24,'pending_assignment',NOW()-INTERVAL 5 MINUTE)`,[id,"DP"+id,buyer]);
       const next = (await (await worker(req("worker",{action:"claim",slots:2}))).json()).job;
       assert.equal(next.order.id,id);
-      assert.deepEqual(next.artistChecks,index===0 ? [reusable] : []);
+      assert.deepEqual(next.artistChecks,index===0 ? [reusable,edgeReminder] : []);
       assert.equal(next.revisionNote,"");
       assert.deepEqual(next.revisionAttachments,[]);
     }
@@ -298,7 +325,6 @@ test("worker, reviewer and buyer see the same approved version across the public
     await pool.execute(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,designer_name,delivered_at)
       VALUES (?,?,?,'人工单','image','模板',24,'delivered',?,'artist',UTC_TIMESTAMP())`,[manualOrder,"DP"+manualOrder,buyer,artist]);
     await pool.execute("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES (?,?,?,'buyer','原始对话','[]',UTC_TIMESTAMP())",[randomUUID(),manualOrder,buyer]);
-    const afterSales=await import("@/app/api/dispatch/orders/[id]/after-sale-work/route");
     const manual=await import("@/app/api/dispatch/orders/[id]/after-sale-work/manual-draft/route");
     assert.equal((await afterSales.GET(req(buyer),manualContext)).status,403);
     const form=new FormData();
@@ -335,6 +361,10 @@ test("worker, reviewer and buyer see the same approved version across the public
     }
     assert.equal((await afterSales.PATCH(req(second,{deliveryVersion:0,jobVersion:1,ticketNo:null}),manualContext)).status,403);
 
+    assert.equal((await (await afterSales.GET(req(reviewer),manualContext)).json()).data.checkArtist,null);
+    form.set("artistCheck","edges");form.set("checkArtistId",artist);
+    assert.equal((await afterSales.POST(req(reviewer,form),manualContext)).status,409);
+    form.delete("artistCheck");form.delete("checkArtistId");
     assert.equal((await afterSales.POST(req(reviewer,form),manualContext)).status,200);
     const again=await afterSales.POST(req(reviewer,form),manualContext);
     assert.equal(again.status,200);
@@ -350,7 +380,7 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await manual.POST(req(artist,manualFiles),manualContext)).status,200);
     assert.equal((await manual.POST(req(artist,manualFiles),manualContext)).status,200);
     const manualItem=(await (await admin.GET(req(reviewer,undefined,"?job="+manualJob))).json()).items[0];
-    assert.equal(manualItem.workHistory.length,1);assert.equal(manualItem.drafts[0].source,"artist");
+    assert.equal(manualItem.workHistory.length,1);assert.equal(manualItem.workHistory[0].artistCheck,undefined);assert.equal(manualItem.drafts[0].source,"artist");
     assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,404);
     assert.equal((await admin.POST(req(reviewer,{action:"approve",jobId:manualJob,version:manualItem.version}))).status,200);
     assert.equal((await effect(req(buyer,undefined,"?version=1"),manualContext)).status,200);

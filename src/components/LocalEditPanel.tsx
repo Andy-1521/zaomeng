@@ -1,5 +1,6 @@
 'use client';
 
+import WorkspaceSelect from "@/components/WorkspaceSelect";
 import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -8,7 +9,7 @@ import PointsIconLabel from '@/components/PointsIconLabel';
 import { useUser } from '@/contexts/UserContext';
 import { getSmartEditPoints } from '@/lib/pricing';
 import { showToast } from '@/lib/toast';
-import { DEFAULT_SMART_EDIT_SIZE_OPTION, SMART_EDIT_SIZE_OPTIONS, formatSmartEditSizeLabel, getSmartEditOutputSize, type SmartEditAspectRatioOption, type SmartEditResolution } from '@/lib/smartEditSize';
+import { DEFAULT_SMART_EDIT_SIZE_OPTION, SMART_EDIT_SIZE_OPTIONS, getSmartEditOutputSize, isSmartEditAspectRatioOption, isSmartEditResolution, type SmartEditAspectRatioOption, type SmartEditResolution } from '@/lib/smartEditSize';
 import { toUserFacingErrorFromUnknown, toUserFacingErrorMessage } from '@/lib/userFacingError';
 
 type TagRegion = {
@@ -76,7 +77,7 @@ const BRUSH_COLOR_OPTIONS = [
   { label: '蓝色', value: '#3b82f6' },
   { label: '青色', value: '#14b8a6' },
   { label: '橙色', value: '#f97316' },
-];
+].map(option => ({ ...option, swatch: option.value }));
 const SMART_EDIT_RESOLUTION_OPTIONS: Array<{ value: SmartEditResolution; label: string; description: string; points: number }> = [
   { value: '1k', label: '1k', description: '快速预览', points: getSmartEditPoints('1k') },
   { value: '2k', label: '2k', description: '推荐', points: getSmartEditPoints('2k') },
@@ -153,9 +154,6 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
   const [activeTool, setActiveTool] = useState<ToolMode>('brush');
   const [brushSize, setBrushSize] = useState(36);
   const [brushColor, setBrushColor] = useState(BRUSH_COLOR_OPTIONS[0].value);
-  const [isBrushColorMenuOpen, setIsBrushColorMenuOpen] = useState(false);
-  const [isAspectRatioMenuOpen, setIsAspectRatioMenuOpen] = useState(false);
-  const [isResolutionMenuOpen, setIsResolutionMenuOpen] = useState(false);
   const [brushCursor, setBrushCursor] = useState<{ x: number; y: number } | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
   const [brushMaskSegments, setBrushMaskSegments] = useState<BrushMaskSegment[]>([]);
@@ -185,10 +183,6 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
   const brushStrokeCount = useMemo(() => {
     return new Set(brushMaskSegments.map((segment) => segment.strokeId)).size;
   }, [brushMaskSegments]);
-
-  const selectedBrushColor = useMemo(() => {
-    return BRUSH_COLOR_OPTIONS.find((option) => option.value === brushColor) || BRUSH_COLOR_OPTIONS[0];
-  }, [brushColor]);
 
   const syncPromptFromEditor = useCallback(() => {
     const editor = promptEditorRef.current;
@@ -249,25 +243,9 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
     });
   }, [forEachSessionTagTokenMenu]);
 
-  const closeBrushColorMenu = useCallback(() => {
-    setIsBrushColorMenuOpen(false);
-  }, []);
-
-  const closeAspectRatioMenu = useCallback(() => {
-    setIsAspectRatioMenuOpen(false);
-  }, []);
-
-  const closeResolutionMenu = useCallback(() => {
-    setIsResolutionMenuOpen(false);
-  }, []);
-
   const resolvedOutputSize = useMemo(() => {
     return getSmartEditOutputSize(outputSize, outputResolution, naturalSize);
   }, [naturalSize, outputResolution, outputSize]);
-
-  const selectedResolutionOption = useMemo(() => {
-    return SMART_EDIT_RESOLUTION_OPTIONS.find((option) => option.value === outputResolution) || SMART_EDIT_RESOLUTION_OPTIONS[1];
-  }, [outputResolution]);
 
   const submitPoints = useMemo(() => {
     return getSmartEditPoints(outputResolution);
@@ -675,15 +653,6 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
       if (editor && !editor.contains(target) && !isTagTokenMenuTarget) {
         closeAllTagTokenMenus();
       }
-      if (!(target instanceof Element) || !target.closest('[data-role="brush-color-menu"]')) {
-        closeBrushColorMenu();
-      }
-      if (!(target instanceof Element) || !target.closest('[data-role="aspect-ratio-menu"]')) {
-        closeAspectRatioMenu();
-      }
-      if (!(target instanceof Element) || !target.closest('[data-role="resolution-menu"]')) {
-        closeResolutionMenu();
-      }
       if (panel && !panel.contains(target) && !isTagTokenMenuTarget) {
         onClose();
       }
@@ -691,7 +660,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
 
     document.addEventListener('pointerdown', handlePointerDown);
     return () => document.removeEventListener('pointerdown', handlePointerDown);
-  }, [closeAllTagTokenMenus, closeAspectRatioMenu, closeBrushColorMenu, closeResolutionMenu, onClose]);
+  }, [closeAllTagTokenMenus, onClose]);
 
   useEffect(() => {
     const editor = promptEditorRef.current;
@@ -776,9 +745,9 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !isSubmitting) {
-        onClose();
-      }
+      if (event.key !== 'Escape' || event.defaultPrevented || isSubmitting) return;
+      if (CSS.supports('selector(select:open)') && panelRef.current?.querySelector('select:open')) return;
+      onClose();
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -853,9 +822,6 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
     setBrushCursor(null);
     setIsDrawing(false);
     drawGestureRef.current = null;
-    closeBrushColorMenu();
-    closeAspectRatioMenu();
-    closeResolutionMenu();
 
     if (nextTool === 'brush') {
       clearAllTagRegions();
@@ -864,7 +830,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
     }
 
     setActiveTool(nextTool);
-  }, [activeTool, clearAllTagRegions, clearBrushMask, closeAspectRatioMenu, closeBrushColorMenu, closeResolutionMenu]);
+  }, [activeTool, clearAllTagRegions, clearBrushMask]);
 
   const undoLastBrushStroke = useCallback(() => {
     setBrushMaskSegments((current) => {
@@ -1372,19 +1338,19 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
   }, [activeTool, brushMaskSegments, ensureEnoughSubmitPoints, imageUrl, instruction, isResolvingPrompt, isSubmitting, naturalSize, onClose, onComplete, outputResolution, outputSize, resolvedOutputSize, tagRegions]);
 
   return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/72 px-4 py-4 backdrop-blur-[2px]">
-      <div ref={panelRef} className="flex h-[92vh] w-full max-w-[1320px] overflow-hidden bg-transparent sm:h-[92vh]">
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/72 p-1.5 sm:p-4 backdrop-blur-[2px]">
+      <div ref={panelRef} role="dialog" aria-modal="true" aria-label="智能改图" className="flex h-[98dvh] w-full max-w-[1320px] overflow-hidden bg-transparent sm:h-[92dvh]">
         <div className="flex min-w-0 flex-1 flex-col bg-transparent text-white">
           <div className="flex items-center justify-between px-2 py-1.5">
             <div>
               <h2 className="text-base font-medium tracking-[-0.02em] text-white/92">智能改图</h2>
-              <p className="mt-0.5 text-[11px] text-white/34">先选择工具，再用画笔圈选修改范围或用标记定位目标区域。</p>
+              <p className="mt-0.5 text-[11px] text-white/60">先选择工具，再用画笔圈选修改范围或用标记定位目标区域。</p>
             </div>
             <CloseButton onClick={onClose} disabled={isSubmitting} aria-label="关闭" />
           </div>
 
-          <div className="flex-1 overflow-hidden p-2">
-            <div className="grid h-full min-h-[520px] grid-rows-[minmax(0,1fr)_auto] gap-2 p-0">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1 sm:p-2">
+            <div className="grid h-full grid-rows-[minmax(124px,1fr)_auto] gap-2 p-0">
               <div className="min-h-0 overflow-hidden px-1 pb-2">
                 <div ref={imageViewportRef} className="flex h-full w-full items-center justify-center overflow-hidden">
                   <div
@@ -1429,7 +1395,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
 
                     <canvas
                       ref={brushCanvasRef}
-                      className={`absolute inset-0 h-full w-full ${activeTool === 'tag' ? 'cursor-copy' : 'cursor-none'}`}
+                      className={`absolute inset-0 h-full w-full touch-none ${activeTool === 'tag' ? 'cursor-copy' : 'cursor-none'}`}
                       onPointerDown={handleBrushDown}
                       onPointerMove={handleBrushMove}
                       onPointerUp={handleBrushUp}
@@ -1558,7 +1524,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                                   event.stopPropagation();
                                   void handleRetryIdentify(activeRegion);
                                 }}
-                                className="rounded-full border border-white/10 px-2.5 py-1 text-[11px] text-white/56 transition hover:bg-white/8 hover:text-white"
+                                variant="secondary"
                               >
                                 重试
                               </Button>
@@ -1569,7 +1535,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                                 event.stopPropagation();
                                 handleRegionRemove(activeRegion.id);
                               }}
-                              className="rounded-full border border-red-300/18 px-2.5 py-1 text-[11px] text-red-100/70 transition hover:bg-red-500/14 hover:text-red-50"
+                              variant="secondary"
                             >
                               删除
                             </Button>
@@ -1590,7 +1556,7 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                                     event.stopPropagation();
                                     handleCandidateSelect(activeRegion.id, candidate);
                                   }}
-                                  className={`rounded-full border px-3 py-1.5 text-xs transition ${selected ? 'border-purple-300/24 bg-purple-500/16 text-purple-50' : 'border-white/8 bg-white/[0.04] text-white/74 hover:bg-white/[0.10]'}`}
+                                  variant="secondary" aria-pressed={selected}
                                 >
                                   {candidate}
                                 </Button>
@@ -1610,30 +1576,32 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
               </div>
 
               <div className="relative z-10 mx-auto w-full max-w-4xl shrink-0 px-1 pb-2">
-                <div className="rounded-[1.6rem] border border-white/12 bg-[#111118]/92 px-3 py-4 shadow-[0_22px_56px_rgba(0,0,0,0.34)] backdrop-blur-2xl sm:px-4">
+                <div className="rounded-[1.6rem] border border-white/12 bg-[#111118]/92 px-3 py-2.5 sm:py-4 shadow-[0_22px_56px_rgba(0,0,0,0.34)] backdrop-blur-2xl sm:px-4">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
-                  <div className="inline-flex items-center rounded-full border border-white/10 bg-white/[0.04] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.03)]">
+                  <div role="group" aria-label="编辑工具" className="inline-flex items-center gap-1">
                     <Button
                       type="button"
+                      variant="secondary"
+                      aria-pressed={activeTool === 'brush'}
                       onClick={() => handleToolChange('brush')}
-                      className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${activeTool === 'brush' ? 'bg-white text-slate-950 shadow-[0_8px_22px_rgba(255,255,255,0.12)]' : 'text-white/60 hover:text-white/85'}`}
                     >
                       画笔
                     </Button>
                     <Button
                       type="button"
+                      variant="secondary"
+                      aria-pressed={activeTool === 'tag'}
                       onClick={() => handleToolChange('tag')}
-                      className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${activeTool === 'tag' ? 'bg-white text-slate-950 shadow-[0_8px_22px_rgba(255,255,255,0.12)]' : 'text-white/60 hover:text-white/85'}`}
                     >
                       标记
                     </Button>
                   </div>
                   {activeTool === 'brush' ? (
-                    <Button type="button" onClick={undoLastBrushStroke} disabled={brushStrokeCount === 0} className="rounded-full bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-white/55 transition hover:bg-white/[0.08] hover:text-white/80 disabled:cursor-not-allowed disabled:opacity-35">撤销上一步</Button>
+                    <Button variant="secondary" type="button" onClick={undoLastBrushStroke} disabled={brushStrokeCount === 0}>撤销上一步</Button>
                   ) : null}
                 </div>
 
-                <div className="mb-2 text-[11px] text-white/34">{activeTool === 'tag' ? '当前为标记模式：点选目标，AI 根据识别结果和你的文字精准修改；适合不想涂抹范围的对象替换。' : '当前为画笔模式：涂哪里改哪里，适合精细局部；颜色仅用于区分操作层，不影响最终出图。'} 提交后可在订单记录查看进度。</div>
+                <div className="mb-2 text-[11px] text-white/60">{activeTool === 'tag' ? '当前为标记模式：点选目标，AI 根据识别结果和你的文字精准修改；适合不想涂抹范围的对象替换。' : '当前为画笔模式：涂哪里改哪里，适合精细局部；颜色仅用于区分操作层，不影响最终出图。'} 提交后可在订单记录查看进度。</div>
                 {isGifImage ? (
                   <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-white/42">
                     <span className="rounded-full border border-amber-300/20 bg-amber-500/12 px-2.5 py-1 text-amber-100/78">GIF 按静态首帧处理</span>
@@ -1643,6 +1611,9 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                 <div className="relative rounded-[1.25rem] border border-white/10 bg-[#0d0d12] transition focus-within:ring-2 focus-within:ring-fuchsia-500/30">
                   <div
                     ref={promptEditorRef}
+                    role="textbox"
+                    aria-label="改图要求"
+                    aria-multiline="true"
                     contentEditable
                     suppressContentEditableWarning
                     onInput={handlePromptEditorInput}
@@ -1657,88 +1628,19 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                     onMouseUp={saveEditorSelection}
                     onBlur={saveEditorSelection}
                     data-placeholder={promptPlaceholder}
-                    className="min-h-[108px] whitespace-pre-wrap break-words px-4 py-3.5 pb-24 text-[15px] leading-7 text-white outline-none empty:before:pointer-events-none empty:before:text-white/30 empty:before:content-[attr(data-placeholder)]"
+                    className="min-h-[54px] whitespace-pre-wrap break-words px-4 py-2 text-[15px] leading-7 text-white outline-none empty:before:pointer-events-none empty:before:text-white/52 empty:before:content-[attr(data-placeholder)]"
                   />
 
-                  <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs text-white/52">
-                      <div className="relative" data-role="aspect-ratio-menu">
-                        <Button
-                          type="button"
-                          onClick={() => setIsAspectRatioMenuOpen((current) => !current)}
-                          className="flex max-w-full items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/78 transition hover:bg-white/[0.08]"
-                        >
-                          <span>{outputSize === 'auto' ? `自动：${resolvedOutputSize.resolvedAspectRatio}` : (formatSmartEditSizeLabel(outputSize) || '1:1')}</span>
-                          <span className="hidden text-white/42 sm:inline">/</span>
-                          <span className="hidden text-white/52 sm:inline">{SMART_EDIT_SIZE_OPTIONS.find((option) => option.value === outputSize)?.description || '比例'}</span>
-                          <span className={`text-[10px] text-white/45 transition ${isAspectRatioMenuOpen ? 'rotate-180' : ''}`}>▾</span>
-                        </Button>
-
-                        {isAspectRatioMenuOpen ? (
-                          <div className="absolute bottom-full left-0 z-30 mb-2 min-w-[180px] max-w-[72vw] overflow-hidden rounded-[1rem] border border-white/12 bg-[#0d0d12]/98 p-1 shadow-[0_18px_40px_rgba(0,0,0,0.4)] backdrop-blur-xl sm:min-w-[220px]">
-                            {SMART_EDIT_SIZE_OPTIONS.map((option) => {
-                              const selected = option.value === outputSize;
-                              return (
-                                <Button
-                                  key={option.value}
-                                  type="button"
-                                  onClick={() => {
-                                    setOutputSize(option.value);
-                                    setIsAspectRatioMenuOpen(false);
-                                  }}
-                                  className={`flex w-full items-center gap-3 rounded-[0.8rem] border px-3 py-2 text-left transition ${selected ? 'border-purple-300/24 bg-purple-500/16 text-purple-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]' : 'border-transparent text-white/72 hover:bg-white/[0.08] hover:text-white'}`}
-                                  title={option.description}
-                                >
-                                  <span className="min-w-[40px] text-sm font-medium">{option.label}</span>
-                                  <span className="flex-1 text-xs opacity-70">{option.description}</span>
-                                  {selected ? <span className="text-[10px] text-purple-100">✓</span> : null}
-                                </Button>
-                              );
-                            })}
-                          </div>
-                        ) : null}
-                      </div>
-                      <div className="relative" data-role="resolution-menu">
-                        <Button
-                          type="button"
-                          onClick={() => setIsResolutionMenuOpen((current) => !current)}
-                          className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/78 transition hover:bg-white/[0.08]"
-                        >
-                          <span>{outputResolution}</span>
-                          <span className="hidden items-center gap-1.5 text-white/48 sm:inline-flex">
-                            <span>{selectedResolutionOption.description}</span>
-                            <span className="text-white/30">·</span>
-                            <PointsIconLabel points={selectedResolutionOption.points} iconClassName="h-3 w-3" />
-                          </span>
-                          <span className={`text-[10px] text-white/45 transition ${isResolutionMenuOpen ? 'rotate-180' : ''}`}>▾</span>
-                        </Button>
-
-                        {isResolutionMenuOpen ? (
-                          <div className="absolute bottom-full left-0 z-30 mb-2 min-w-[188px] overflow-hidden rounded-[1rem] border border-white/12 bg-[#0d0d12]/98 p-1 shadow-[0_18px_40px_rgba(0,0,0,0.4)] backdrop-blur-xl">
-                            {SMART_EDIT_RESOLUTION_OPTIONS.map((option) => {
-                              const selected = option.value === outputResolution;
-                              return (
-                                <Button
-                                  key={option.value}
-                                  type="button"
-                                  onClick={() => {
-                                    setOutputResolution(option.value);
-                                    setIsResolutionMenuOpen(false);
-                                  }}
-                                  className={`flex w-full items-center gap-2 rounded-[0.8rem] border px-3 py-2 text-left text-xs transition ${selected ? 'border-purple-300/24 bg-purple-500/16 text-purple-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]' : 'border-transparent text-white/72 hover:bg-white/[0.08] hover:text-white'}`}
-                                >
-                                  <span className="w-8 shrink-0 font-medium">{option.label}</span>
-                                  <span className="flex-1 opacity-70">{option.description}</span>
-                                  <PointsIconLabel points={option.points} className="shrink-0 opacity-70" iconClassName="h-3 w-3" />
-                                  {selected ? <span className="text-[10px] text-purple-100">✓</span> : null}
-                                </Button>
-                              );
-                            })}
-                          </div>
-                        ) : null}
-                      </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <WorkspaceSelect label="输出比例" value={outputSize}
+                        options={SMART_EDIT_SIZE_OPTIONS.map(option => option.value === 'auto' ? { ...option, label: `自动：${resolvedOutputSize.resolvedAspectRatio}` } : option)}
+                        onChange={value => { if (isSmartEditAspectRatioOption(value)) setOutputSize(value); }} />
+                      <WorkspaceSelect label="输出分辨率" value={outputResolution}
+                        options={SMART_EDIT_RESOLUTION_OPTIONS.map(option => ({ ...option, description: `${option.description} · ${option.points} 积分` }))}
+                        onChange={value => { if (isSmartEditResolution(value)) setOutputResolution(value); }} />
                     </div>
-                    <Button variant="primary" type="button" onClick={() => void handleSubmit()} disabled={isSubmitting || isResolvingPrompt} className="rounded-xl px-4 py-2 text-sm font-medium text-white shadow-[0_10px_24px_rgba(168,85,247,0.24)] transition disabled:cursor-not-allowed disabled:opacity-50">{isSubmitting ? '提交中...' : (
+                    <Button variant="primary" type="button" onClick={() => void handleSubmit()} disabled={isSubmitting || isResolvingPrompt} className="min-h-10">{isSubmitting ? '提交中...' : (
                       <span className="inline-flex items-center gap-1.5">
                         <span>提交生成</span>
                         <span className="text-white/50">·</span>
@@ -1752,61 +1654,32 @@ export default function LocalEditPanel({ imageUrl, onClose, onComplete }: Props)
                   <div className="mt-2.5 rounded-xl border border-red-300/18 bg-red-500/10 px-3 py-2 text-xs text-red-100/82">{submitError}</div>
                 ) : null}
 
-                <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                <div className="mt-2.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:flex sm:flex-wrap">
                   {activeTool === 'brush' ? (
                     <>
                       <div className="flex items-center gap-2">
-                        <span className="text-xs text-white/48">画笔颜色</span>
-                        <div className="relative" data-role="brush-color-menu">
-                          <Button
-                            type="button"
-                            onClick={() => setIsBrushColorMenuOpen((current) => !current)}
-                            className="flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/78 transition hover:bg-white/[0.08]"
-                          >
-                            <span className="h-3 w-3 rounded-full" style={{ backgroundColor: selectedBrushColor.value }} />
-                            <span>{selectedBrushColor.label}</span>
-                            <span className={`text-[10px] text-white/45 transition ${isBrushColorMenuOpen ? 'rotate-180' : ''}`}>▾</span>
-                          </Button>
-
-                          {isBrushColorMenuOpen ? (
-                            <div className="absolute bottom-full left-0 z-30 mb-2 min-w-[132px] overflow-hidden rounded-[1rem] border border-white/12 bg-[#0d0d12]/98 p-1 shadow-[0_18px_40px_rgba(0,0,0,0.4)] backdrop-blur-xl">
-                              {BRUSH_COLOR_OPTIONS.map((option) => {
-                                const selected = option.value === brushColor;
-                                return (
-                                  <Button
-                                    key={option.value}
-                                    type="button"
-                                    onClick={() => {
-                                      setBrushColor(option.value);
-                                      setIsBrushColorMenuOpen(false);
-                                    }}
-                                    className={`flex w-full items-center gap-2 rounded-[0.8rem] border px-3 py-2 text-left text-xs transition ${selected ? 'border-purple-300/24 bg-purple-500/16 text-purple-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]' : 'border-transparent text-white/72 hover:bg-white/[0.08] hover:text-white'}`}
-                                  >
-                                    <span className="h-3 w-3 rounded-full" style={{ backgroundColor: option.value }} />
-                                    <span className="flex-1">{option.label}</span>
-                                    {selected ? <span className="text-[10px] text-purple-100">✓</span> : null}
-                                  </Button>
-                                );
-                              })}
-                            </div>
-                          ) : null}
-                        </div>
+                        <span className="text-xs text-white/60">画笔颜色</span>
+                        <WorkspaceSelect label="画笔颜色" value={brushColor}
+                          options={BRUSH_COLOR_OPTIONS} onChange={setBrushColor} />
                       </div>
-                      <div className="flex min-w-[320px] flex-1 flex-wrap items-center gap-2">
-                        <span className="text-xs text-white/48">画笔大小</span>
-                        <input type="range" min="12" max="96" step="2" value={brushSize} onChange={(event) => setBrushSize(Number(event.target.value))} className="min-w-[160px] flex-1 accent-fuchsia-400" />
-                        <span className="w-11 text-right text-xs text-white/42">{brushSize}px</span>
-                        <div className="flex items-center gap-1">
-                          {BRUSH_SIZE_PRESETS.map((size) => (
-                            <Button key={size} type="button" onClick={() => setBrushSize(size)} className={`rounded-lg border px-2 py-1 text-[11px] transition ${brushSize === size ? 'border-fuchsia-300/45 bg-fuchsia-500/18 text-fuchsia-100' : 'border-white/10 bg-white/[0.04] text-white/48 hover:bg-white/[0.08] hover:text-white/75'}`}>{size}</Button>
+                      <div className="col-span-2 row-start-2 flex min-w-0 flex-[1_1_260px] flex-wrap items-center gap-2">
+                        <label htmlFor={`brush-size-${sessionToken}`} className="text-xs text-white/60">画笔大小</label>
+                        <input id={`brush-size-${sessionToken}`} type="range" min="12" max="96" step="2" value={brushSize}
+                          aria-valuetext={`${brushSize} 像素`} onChange={event => setBrushSize(Number(event.target.value))}
+                          className="min-w-20 flex-1 accent-fuchsia-400" />
+                        <span className="w-9 text-right text-xs tabular-nums text-white/60">{brushSize}px</span>
+                        <div role="group" aria-label="画笔大小预设" className="flex items-center gap-1">
+                          {BRUSH_SIZE_PRESETS.map(size => (
+                            <Button key={size} type="button" variant="secondary" aria-label={`${size} 像素`}
+                              aria-pressed={brushSize === size} onClick={() => setBrushSize(size)} className="min-w-8 px-2">{size}</Button>
                           ))}
                         </div>
                       </div>
-                      <Button type="button" onClick={clearBrushMask} className="rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs text-white/68 transition hover:bg-white/[0.1] hover:text-white">清空涂抹</Button>
+                      <Button type="button" variant="secondary" disabled={brushStrokeCount === 0} onClick={clearBrushMask}>清空涂抹</Button>
                     </>
                   ) : null}
                   {activeTool === 'tag' ? (
-                    <div className="flex min-w-[320px] flex-1 flex-wrap items-center gap-2">
+                    <div className="col-span-2 flex min-w-0 flex-1 flex-wrap items-center gap-2">
                       <span className="text-xs text-white/48">标记提示</span>
                       <span className="rounded-full border border-white/8 bg-white/[0.04] px-3 py-1.5 text-xs text-white/62">单击目标添加标记，拖动点位可重新识别；提交时靠识别结果和文字控制改图。</span>
                     </div>

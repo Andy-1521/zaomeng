@@ -55,7 +55,7 @@ export default function AdminDiamondEditor({ userId, balance, canEdit, onBalance
   }
   return <section aria-label="钻石余额" className="rounded-xl border border-cyan-200/15 bg-cyan-300/[.045] p-3 text-sm">
     <div className="flex items-center justify-between"><strong className="flex items-center gap-1.5">钻石余额 <DiamondAmount cents={balance.ordinaryCents + balance.vipCents}/></strong>
-      {canEdit && !editing && !needsRefresh && <Button type="button" disabled={saving} className="rounded-lg px-2 py-1 text-xs text-cyan-200 hover:bg-white/10" onClick={() => {
+      {canEdit && !editing && !needsRefresh && <Button variant="secondary" type="button" disabled={saving} onClick={() => {
         setExpected(balance[pocket]); setAmount(String(balance[pocket] / 100)); setEditing(true); setMessage(''); setRequestId(crypto.randomUUID());
       }}>调整钻石</Button>}</div>
     <div className="mt-2 flex flex-wrap gap-x-4 text-xs text-white/70"><span>普通 <DiamondAmount cents={balance.ordinaryCents}/></span><span>VIP <DiamondAmount cents={balance.vipCents}/></span></div>
@@ -72,10 +72,10 @@ export default function AdminDiamondEditor({ userId, balance, canEdit, onBalance
       <label className="grid gap-1 text-xs text-white/70">调整后余额（钻）<input autoFocus required disabled={saving} inputMode="decimal" value={amount}
         onChange={e => { setAmount(e.target.value); setRequestId(crypto.randomUUID()); }}
         className="zaomeng-input rounded-lg px-3 py-2 text-base text-white" /></label>
-      <div className="flex justify-end gap-2"><Button type="button" disabled={saving} onClick={() => setEditing(false)}>取消</Button>
-        <Button variant="primary" disabled={!valid || saving || cents === expected} className="rounded-lg px-3 py-1.5 disabled:opacity-40">{saving ? '保存中…' : '保存余额'}</Button></div>
+      <div className="flex justify-end gap-2"><Button variant="secondary" type="button" disabled={saving} onClick={() => setEditing(false)}>取消</Button>
+        <Button variant="primary" disabled={!valid || saving || cents === expected}>{saving ? '保存中…' : '保存余额'}</Button></div>
     </form>}
     {message && <p role="status" className="mt-2 text-xs text-white/75">{message}</p>}
-    {needsRefresh && <Button type="button" disabled={saving} onClick={() => void refresh()}>重新读取</Button>}
+    {needsRefresh && <Button variant="secondary" type="button" disabled={saving} onClick={() => void refresh()}>重新读取</Button>}
   </section>;
 }

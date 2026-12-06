@@ -4,7 +4,7 @@
 .heroArt { position: absolute; z-index: -2; inset: -95% -2% -70% 26%; display: grid; grid-template-columns: repeat(9, minmax(0,1fr)); gap: 8px; transform: rotate(-8deg) scale(1.05); pointer-events: none; }
 .heroArt > div { display: flex; flex-direction: column; justify-content: center; gap: 8px; }
 .heroArt > div:nth-child(even) { transform: translateY(10%); }
-.heroArt img { width: 100%; aspect-ratio: 9/16; object-fit: cover; border-radius: 7px; }
+.heroArt span { width: 100%; aspect-ratio: 9/16; border-radius: 7px; background-image: url("./market-hero.webp"); background-size: 900% 200%; background-repeat: no-repeat; }
 .hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg,#1b2230 8%,#1b2230fa 22%,#1b2230e6 35%,#1b223066 59%,#10172233 100%); }
 .heroCopy { padding: 32px 38px; }
 .hero h1 { margin: 0; font-size: clamp(26px, 3vw, 38px); letter-spacing: -.035em; font-weight: 650; line-height: 1.25; }
@@ -114,4 +114,8 @@
   .previewHeader { gap: 8px; }
   .previewHeader h2 { max-height: 2.8em; overflow-y: auto; }
   .inspector { padding: 13px 15px; }
+}
+
+@media (max-width: 480px) and (max-resolution: 2dppx) {
+  .heroArt span { background-image: url("./market-hero-small.webp"); }
 }

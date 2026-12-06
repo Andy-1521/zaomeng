@@ -1,0 +1,17 @@
+.button[data-ui-button] {
+  position: fixed;
+  z-index: 31;
+  display: inline-flex;
+  gap: 0;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 11.5px;
+  border-radius: 22px;
+}
+.button svg { flex: none; }
+.label { max-width: 0; overflow: hidden; white-space: nowrap; transition: max-width .18s ease, margin .18s ease; }
+.button:focus-visible .label { max-width: 5em; margin-inline-start: 6px; }
+@media (hover: hover) {
+  .button:hover .label { max-width: 5em; margin-inline-start: 6px; }
+}
+@media (prefers-reduced-motion: reduce) { .label { transition: none; } }

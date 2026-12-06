@@ -1,5 +1,6 @@
 import {NextRequest} from "next/server";
 import {z} from "zod";
+import {artistCheckIds} from "@/lib/dispatchArtistChecks";
 import {handoffQueuedAfterSaleWork,readAfterSaleWork,requestAfterSaleWork} from "@/storage/database/dispatchAfterSaleWork";
 import {reviewError,reviewJson} from "@/lib/dispatchReviewApi";
 import {signReviewScreenshot,uploadReviewFile,ReviewInputError,validReviewKey} from "@/lib/dispatchReviewFiles";
@@ -41,9 +42,14 @@ export async function POST(request:NextRequest,ctx:Context) {
     const target=z.enum(["automation"]).optional().parse(data.get("target") ?? undefined);
     const automation=target ? {jobVersion:data.get("jobVersion")==="" ? null : versionField.parse(data.get("jobVersion"))} : undefined;
     const brief=ticketNo ? JSON.stringify([ticketNo,note]) : note;
-    const identity=await submissionIdentity(data,version,automation ? JSON.stringify([target,automation.jobVersion,brief]) : brief,files);
+    const reminder = data.has("artistCheck") || data.has("checkArtistId") ? {
+      artistCheck:z.enum(artistCheckIds).parse(data.get("artistCheck")),
+      checkArtistId:z.string().min(1).max(36).parse(data.get("checkArtistId")),
+    } : undefined;
+    const workBrief=automation ? JSON.stringify([target,automation.jobVersion,brief]) : brief;
+    const identity=await submissionIdentity(data,version,reminder ? JSON.stringify(["artist-check",reminder,workBrief]) : workBrief,files);
     const result=await requestAfterSaleWork((await ctx.params).id,actor,version,note,identity,jobId=>Promise.all(files.map(async f=>({
-      name:f.name.slice(0,255) || "修稿标注",size:f.size,key:await uploadReviewFile(jobId,"annotation",f)}))),ticketNo,undefined,automation);
+      name:f.name.slice(0,255) || "修稿标注",size:f.size,key:await uploadReviewFile(jobId,"annotation",f)}))),ticketNo,undefined,automation,reminder);
     return reviewJson({success:true,...result});
   } catch(e) {return reviewError(e);}
 }

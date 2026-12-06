@@ -7,7 +7,7 @@ import DispatchDraftFiles from "./DispatchDraftFiles";
 import { ArtworkRevisionComposer } from "./ArtworkRevisionTicket";
 
 type Method = "upload" | "artist" | "automation";
-type WorkStatus = { jobId:string|null; automationHandoff?: {jobVersion:number|null; ticketNo:number|null; queued:boolean} | null; eligible: boolean; deliveryVersion: number; route: "manual" | "automation"; reason: string | null };
+type WorkStatus = { checkArtist?: {id:string;name:string}|null; jobId:string|null; automationHandoff?: {jobVersion:number|null; ticketNo:number|null; queued:boolean} | null; eligible: boolean; deliveryVersion: number; route: "manual" | "automation"; reason: string | null };
 
 export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode = "artist", activeTask, onClose, onSent, onReview }: {
   onReview:(id:string)=>void; initialMode?:Method; activeTask?:{jobVersion:number;mode:string;status:string}|null;
@@ -61,7 +61,8 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
     inFlight.current = true; setSending(true); setError("");
     try {
       const files = Array.from(data.values()).filter((entry): entry is File => entry instanceof File);
-      const payload = JSON.stringify([method, ticketNo, activeTask?.jobVersion, status.deliveryVersion, data.get("note"), files.map(f => [f.name, f.size, f.lastModified])]);
+      if (method === "artist" && data.has("artistCheck") && status.checkArtist) data.set("checkArtistId",status.checkArtist.id);
+      const payload = JSON.stringify([method, ticketNo, activeTask?.jobVersion, status.deliveryVersion, data.get("note"), data.get("artistCheck"), data.get("checkArtistId"), files.map(f => [f.name, f.size, f.lastModified])]);
       if (attempt.current?.payload !== payload) attempt.current = { payload, id: crypto.randomUUID() };
       if (ticketNo) data.set("ticketNo",String(ticketNo));
       data.set("clientId", attempt.current.id);
@@ -108,7 +109,7 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
         }}>
           <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={sending}/>
           <Button variant="primary" type="submit" disabled={sending || !effect || !psd} className="mt-3">{sending ? "正在上传…" : "提交审核"}</Button>
-        </form> : <ArtworkRevisionComposer disabled={sending} submitLabel={method === "automation" ? "提交并转交自动画师" : "提交修稿要求"} submit={submit} />}
+        </form> : <ArtworkRevisionComposer artistName={method === "artist" ? status.checkArtist?.name : undefined} disabled={sending} submitLabel={method === "automation" ? "提交并转交自动画师" : "提交修稿要求"} submit={submit} />}
 
       </> : <p className="text-sm text-white/70">{status.reason || "当前订单无法发起修稿"}</p>
         : !error && <p role="status" className="text-sm text-white/60">正在读取工单…</p>}

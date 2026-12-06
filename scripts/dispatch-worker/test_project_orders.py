@@ -1,6 +1,7 @@
 """Regression checks for resumable artwork production without paid provider calls."""
 import json
 import tempfile
+import httpx
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -25,6 +26,92 @@ class ProjectOrders(unittest.TestCase):
             self.assertEqual(brief["artistChecks"], job["artistChecks"])
             self.assertEqual(brief["note"], "本单内容")
             self.assertEqual(brief["revision"], "")
+
+    def run_codex_steps(self, work, statuses, lease=None, write_action=False, emit_thread=True):
+        directory = work / "design"
+        directory.mkdir()
+        session = work / "thread-id"
+        thread_id = "a7a1e831-693b-4616-9ce2-348e749fc20a"
+        calls = []
+        def launch(args, stdin, stdout, **kwargs):
+            calls.append(list(args))
+            if len(calls) > 1:
+                self.assertEqual(args[-3:], ["resume", thread_id, "-"])
+                self.assertEqual((directory / "existing.png").read_bytes(), b"existing")
+                if write_action:
+                    self.assertEqual(json.loads((directory / "action.json").read_text()), {"action": "blocked", "reason": "复核中"})
+            else:
+                (directory / "existing.png").write_bytes(b"existing")
+                if write_action:
+                    (directory / "action.json").write_text('{"action":"blocked","reason":"复核中"}')
+            events = [{"type": "thread.started", "thread_id": thread_id}] if emit_thread else []
+            status = statuses[len(calls)-1]
+            if status:
+                reason = status if isinstance(status, str) else f"unexpected status {status} from provider"
+                events.extend([{"type":"error", "message": "Reconnecting... 1/5 (" + reason + ")"},
+                               {"type":"turn.failed", "error":{"message": reason}}])
+            else:
+                events.append({"type":"turn.completed"})
+            for event in events:
+                stdout.write((json.dumps(event) + "\n").encode())
+            stdout.flush()
+            return Mock(returncode=int(bool(status)), poll=Mock(return_value=int(bool(status))))
+        def run():
+            with patch.object(artist.subprocess, "Popen", side_effect=launch), patch.object(artist.time, "sleep"):
+                artist.invoke("codex", work, directory, "核对本轮", work, 2, lease or Mock(), Mock(), "verify", session)
+        return run, calls
+
+    def test_codex_resumes_current_step_after_gateway_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run, calls = self.run_codex_steps(root, [502, 503, 504, None], write_action=True)
+            run()
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(len(list(root.glob("codex-2*.log"))), 4)
+            self.assertIn("502", (root / "codex-2.log").read_text())
+
+    def test_verified_thread_resumes_after_terminal_disconnect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, calls = self.run_codex_steps(Path(tmp), ["stream disconnected before completion", None])
+            run()
+            self.assertEqual(len(calls), 2)
+
+    def test_first_connection_failure_without_thread_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, calls = self.run_codex_steps(Path(tmp), ["stream disconnected before completion"], emit_thread=False)
+            with self.assertRaisesRegex(artist.Manual, "无法确认本单会话"):
+                run()
+            self.assertEqual(len(calls), 1)
+
+    def test_http_status_is_visible_without_url_or_response_body(self):
+        for status in (409, 429, 503):
+            req = httpx.Request("POST", "https://example.test/edits?private=secret")
+            response = httpx.Response(status, request=req, text="private data")
+            with self.assertRaises(httpx.HTTPStatusError) as problem:
+                response.raise_for_status()
+            self.assertEqual(worker.failure_reason(problem.exception, "model"), f"生图服务返回 HTTP {status}")
+
+    def test_persistent_gateway_error_is_bounded_and_specific(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, calls = self.run_codex_steps(Path(tmp), [503] * 4)
+            with self.assertRaisesRegex(artist.Manual, r"503.*3 次"):
+                run()
+            self.assertEqual(len(calls), 4)
+
+    def test_retry_checks_lease_during_backoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lease = Mock(side_effect=[None, artist.Manual("租约失效")])
+            run, calls = self.run_codex_steps(Path(tmp), [503], lease=lease)
+            with self.assertRaisesRegex(artist.Manual, "租约失效"):
+                run()
+            self.assertEqual(len(calls), 1)
+
+    def test_auth_failure_is_not_a_gateway_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, calls = self.run_codex_steps(Path(tmp), [401])
+            with self.assertRaisesRegex(artist.Manual, "登录"):
+                run()
+            self.assertEqual(len(calls), 1)
 
     def test_paid_reply_reused_only_for_matching_order_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:

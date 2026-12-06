@@ -105,7 +105,7 @@
 .versions li::before { position: absolute; content: ''; left: -4px; top: 4px; height: 7px; width: 7px; border-radius: 50%; background: #80788f; }
 .versions li[data-current=true]::before { background: #d6c2ff; box-shadow: 0 0 0 3px #302b3d; }
 .eventHead { display: flex; align-items: baseline; flex-wrap:wrap; gap: 2px 6px; font-variant-numeric: tabular-nums; }
-.draftLinks { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.draftLinks { display: flex; align-items: center; flex-wrap: wrap; gap: 0 14px; }
 .versions li > strong { display: block; margin: 2px 0; font-size: 14px; font-weight: 550; }
 .versions .eventNote { white-space: pre-wrap; overflow-wrap: anywhere; color: #e0dae9; }
 .reviewTitle { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

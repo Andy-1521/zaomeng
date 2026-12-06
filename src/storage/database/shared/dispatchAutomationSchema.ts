@@ -97,12 +97,13 @@ export const automationDrafts = mysqlTable("dispatch_automation_drafts", {
   uniqueIndex("dispatch_round_file").on(table.jobId, table.round, table.fileVersion), uniqueIndex("dispatch_draft_request").on(table.jobId,table.clientId)]);
 
 export const afterSaleWork = mysqlTable("dispatch_after_sale_work", {
+  checkArtistId:varchar("check_artist_id",{length:36}), artistCheck:varchar("artist_check",{length:32}).$type<ArtistCheckId>(),
   orderId:varchar("order_id",{length:36}).notNull(), jobId:varchar("job_id",{length:36}).notNull(),
   clientId:varchar("client_id",{length:36}).notNull(), actorId:varchar("actor_id",{length:36}).notNull(),
   ticketNo:int("ticket_no"), deliveryVersion:int("delivery_version").notNull(), jobVersion:int("job_version").notNull(),
   buyerMessages:int("buyer_messages").notNull(), note:text("note").notNull(), attachments:json("attachments").$type<ReviewScreenshot[]>().notNull(),
   fingerprint:varchar("fingerprint",{length:64}).notNull(), createdAt:datetime("created_at",{mode:"string",fsp:3}).notNull(),
-}, t=>[uniqueIndex("dispatch_after_sale_round").on(t.orderId,t.deliveryVersion,t.jobVersion), uniqueIndex("dispatch_after_sale_request").on(t.orderId,t.clientId)]);
+}, t=>[index("dispatch_after_sale_artist_check").on(t.checkArtistId,t.artistCheck), uniqueIndex("dispatch_after_sale_round").on(t.orderId,t.deliveryVersion,t.jobVersion), uniqueIndex("dispatch_after_sale_request").on(t.orderId,t.clientId)]);
 
 export const artistReleases = mysqlTable("dispatch_artist_releases", {
   id: varchar("id", { length: 36 }).primaryKey(),

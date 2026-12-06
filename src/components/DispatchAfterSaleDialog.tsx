@@ -364,7 +364,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       {loadError && <div role="status" className="flex items-center justify-between gap-3 px-5 py-2 text-xs text-amber-200">{loadError}<Button type="button" onClick={() => void refresh()} className="underline">重试</Button></div>}
       {canSend && <form onSubmit={e => { e.preventDefault(); void send(); }} className="shrink-0 space-y-2 overflow-y-auto border-t border-white/[.07] px-4 py-3 sm:px-5">
         {(newTicket || quoted) && <div className="flex items-center gap-2 text-xs text-indigo-200"><span className="min-w-0 flex-1 truncate">{newTicket ? "申请新工单" : resolve ? `填写 #${resolve} 的解决说明` : `引用 #${quote} · ${summary(quoted!)}`}</span>
-          <Button type="button" disabled={!!action} onClick={()=>{setNewTicket(false);setQuote(null);setResolve(null);}}>取消</Button></div>}
+          <Button variant="secondary" type="button" disabled={!!action} onClick={()=>{setNewTicket(false);setQuote(null);setResolve(null);}}>取消</Button></div>}
         <label htmlFor={messageFieldId} className="sr-only">{inChat ? "消息" : "问题描述"}</label>
         <DispatchImageField revisionFiles label="附件" files={files} limit={MAX_DISPATCH_REVISION_ATTACHMENTS}
           busy={!!action} onUpload={selection => void addFiles(selection)}

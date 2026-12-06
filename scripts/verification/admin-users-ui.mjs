@@ -50,11 +50,14 @@ try {
     await page.goto(new URL('/admin/generations?tab=users',origin).href);
     const panel=page.getByRole('region',{name:'用户管理'});
     await expect(panel).toBeVisible();
+    const pager = panel.getByRole('navigation',{name:'用户分页'});
     await panel.getByRole('button',{name:'下一页'}).click();
-    await expect(panel.getByText('26 位用户 · 2 / 2 页')).toBeVisible();
+    await expect(pager.getByText('26 位用户',{exact:true})).toBeVisible();
+    await expect(pager.getByText('2 / 2',{exact:true})).toBeVisible();
     const search=panel.getByRole('searchbox');
     await search.fill('fixture-uid');await search.press('Enter');
-    await expect(panel.getByText('1 位用户 · 1 / 1 页')).toBeVisible();
+    await expect(pager.getByText('1 位用户',{exact:true})).toBeVisible();
+    await expect(pager.getByText('1 / 1',{exact:true})).toBeVisible();
     await panel.getByRole('button',{name:/林晓.*lin@example/}).click();
     const detail=panel.getByRole('complementary',{name:'用户详情'});
     await expect(detail.getByRole('heading',{name:'林晓'})).toBeVisible();
@@ -74,6 +77,9 @@ try {
     assert.equal(walletReads,0);
     for(const total of ['18.07','18.77']) {
       await wallet.getByRole('button',{name:'调整钻石'}).click();
+      await expect(wallet.getByRole('button',{name:'取消'})).toHaveAttribute('data-ui-button','secondary');
+      await wallet.scrollIntoViewIfNeeded();
+      await page.screenshot({path:output+'/balance-controls-'+width+'.png'});
       await wallet.getByLabel('调整后余额（钻）').fill('13.1');
       await wallet.getByRole('button',{name:'保存余额'}).click();
       await expect(wallet.locator('strong')).toContainText(total);
@@ -85,7 +91,8 @@ try {
     const row=panel.getByRole('button',{name:/林晓.*lin@example/});
     await expect(row).toContainText('120');await expect(row).toContainText('18.77');
     await panel.getByRole('button',{name:'重置'}).click();
-    await expect(panel.getByText('26 位用户 · 1 / 2 页')).toBeVisible();
+    await expect(pager.getByText('26 位用户',{exact:true})).toBeVisible();
+    await expect(pager.getByText('1 / 2',{exact:true})).toBeVisible();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
     assert.deepEqual(errors,[]);
     await page.screenshot({path:output+'/list-'+width+'.png'});

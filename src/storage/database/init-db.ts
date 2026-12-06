@@ -47,6 +47,9 @@ async function ensureIndex(tableName: string, indexName: string, createSql: stri
 
 export async function initializeDispatchTicketRecords() {
   await ensureColumn('dispatch_after_sale_work', 'ticket_no', 'ALTER TABLE dispatch_after_sale_work ADD COLUMN ticket_no INT NULL');
+  await ensureColumn('dispatch_after_sale_work','check_artist_id','ALTER TABLE dispatch_after_sale_work ADD COLUMN check_artist_id VARCHAR(36) NULL');
+  await ensureColumn('dispatch_after_sale_work','artist_check','ALTER TABLE dispatch_after_sale_work ADD COLUMN artist_check VARCHAR(32) NULL');
+  await ensureIndex('dispatch_after_sale_work','dispatch_after_sale_artist_check','CREATE INDEX dispatch_after_sale_artist_check ON dispatch_after_sale_work(check_artist_id,artist_check)');
   const table = 'dispatch_revision_messages';
   await ensureColumn(table, 'after_receipt', 'ALTER TABLE dispatch_revision_messages ADD COLUMN after_receipt BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn(table, 'ticket_no', 'ALTER TABLE dispatch_revision_messages ADD COLUMN ticket_no INT NULL');

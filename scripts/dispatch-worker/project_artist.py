@@ -60,6 +60,9 @@ def codex_event(line):
     detail = detail.lower()
     if "413" in detail and ("too large" in detail or "too big" in detail):
         return "payload"
+    gateway = re.search(r"\b(?:http(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*(502|503|504)\b", detail)
+    if gateway:
+        return int(gateway.group(1))
     if "reconnecting" in detail:
         return "reconnecting"
     if "timeout" in detail or "timed out" in detail:
@@ -70,6 +73,10 @@ def codex_event(line):
 
 
 class ContextTooLarge(Manual):
+    pass
+
+
+class TemporaryConnectionFailure(Exception):
     pass
 
 
@@ -100,6 +107,33 @@ def restore_artwork_inputs(work, directory, files):
 
 
 def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, session_file):
+    # Keep the same step and directory. Host-side paid edits and Photoshop actions
+    # run only after this invocation succeeds, outside the retry loop.
+    delays = (10, 30, 60)
+    deadline = time.monotonic() + 1800
+    for attempt in range(len(delays) + 1):
+        label = str(step) if not attempt else f"{step}-retry-{attempt}"
+        try:
+            return invoke_once(cli, project, directory, prompt, work, label, lease, progress, stage, session_file, deadline)
+        except TemporaryConnectionFailure as error:
+            if attempt == len(delays):
+                raise Manual(f"{error}，本步骤已重试 {attempt} 次，服务仍不可用；请稍后续作") from error
+            progress("reconnecting")
+            remaining = delays[attempt]
+            while remaining:
+                lease()
+                if time.monotonic() + remaining >= deadline:
+                    raise Manual(f"{error}，本步骤等待恢复已达 30 分钟上限，请稍后续作") from error
+                interval = min(5, remaining)
+                time.sleep(interval)
+                remaining -= interval
+            lease()
+            progress(stage)
+            if attempt == 0:
+                prompt += "\n本步骤因服务暂时中断。先核对当前目录中已有的 action.json、分层和回图，保留已完成的输出，仅继续本步骤未完成的部分。"
+
+
+def invoke_once(cli, project, directory, prompt, work, step, lease, progress, stage, session_file, deadline):
     env = {key:os.environ[key] for key in ("HOME","USER","LOGNAME","LANG","TMPDIR") if key in os.environ}
     bypass = os.environ.get("DISPATCH_CODEX_NO_PROXY") or os.environ.get("NO_PROXY")
     if bypass:
@@ -137,6 +171,7 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, 
                 while line and not line.endswith(b"\n"):
                     line = events.readline(512 * 1024)
                 continue
+            event = None
             try:
                 event = json.loads(line)
                 if isinstance(event,dict) and event.get("type") == "thread.started":
@@ -153,14 +188,15 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, 
                 activity = stage
             elif signal_type:
                 last_error = signal_type
-                activity = "reconnecting" if signal_type == "reconnecting" else None
+                activity = "reconnecting" if signal_type == "reconnecting" or isinstance(signal_type, int) else None
+            elif isinstance(event, dict) and event.get("type") in ("turn.failed", "error"):
+                last_error = None
         if activity:
             progress(activity)
 
     with log_path.open("wb") as log, log_path.open("rb") as events, (work / f"codex-{step}.stderr").open("wb") as errors, (work / f"brief-{step}.txt").open("w+") as task:
         task.write(prompt); task.seek(0)
         process = subprocess.Popen(args, stdin=task, stdout=log, stderr=errors, env=env, start_new_session=True)
-        deadline = time.monotonic()+1800
         try:
             while process.poll() is None:
                 try:
@@ -171,6 +207,8 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, 
                     if time.monotonic() >= deadline:
                         if last_error in ("reconnecting", "network", "timeout"):
                             raise Manual("Codex 网络重连超时，制作已停止，请核对网络后重试")
+                        if isinstance(last_error, int):
+                            raise Manual(f"Codex 服务 HTTP {last_error}，本步骤等待恢复已达 30 分钟上限，请稍后续作")
                         raise Manual("Codex 单步超过 30 分钟，制作已停止，请审核员核对后重试")
             drain(events)
         finally:
@@ -182,12 +220,15 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, 
                     os.killpg(process.pid, signal.SIGKILL)
                     process.wait()
     if process.returncode:
+        if isinstance(last_error, int) or last_error in ("network", "reconnecting", "timeout"):
+            reason = f"Codex 服务 HTTP {last_error}" if isinstance(last_error, int) else "Codex 网络连接中断或超时"
+            expected_thread = thread_id or started_id
+            if (not expected_thread or not session_file.exists() or session_file.read_text().strip() != expected_thread
+                    or (started_id and started_id != expected_thread)):
+                raise Manual(f"{reason}，无法确认本单会话，请核对制作日志后续作")
+            raise TemporaryConnectionFailure(reason)
         if last_error == "payload":
             raise ContextTooLarge("Codex 核稿请求过大（413），请从已保存的分层和回图续作")
-        if last_error == "timeout":
-            raise Manual("Codex 请求超时，制作已停止，请核对网络后重试")
-        if last_error in ("network", "reconnecting"):
-            raise Manual("Codex 网络连接中断，制作已停止，请核对网络后重试")
         raise Manual("Codex 项目任务未完成，请检查本机 Codex 登录及制作日志")
     lease()
     if not started_id or (thread_id and started_id != thread_id):

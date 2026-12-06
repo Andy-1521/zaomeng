@@ -176,8 +176,9 @@ class DispatchAutomation {
         [job] = await tx.select().from(jobs).where(eq(jobs.id, id));
         Object.assign(order, { status: "in_progress", designerUserId: designerId, designerName });
       }
-      const marked = await tx.selectDistinct({ key: messages.artistCheck }).from(messages)
-        .where(and(eq(messages.checkArtistId, job.productionArtistId ?? order.designerUserId!), inArray(messages.artistCheck, [...artistCheckIds])));
+      const artistId = job.productionArtistId ?? order.designerUserId!;
+      const marked = await tx.select({ key: messages.artistCheck }).from(messages).where(eq(messages.checkArtistId, artistId))
+        .union(tx.select({ key: afterSaleWork.artistCheck }).from(afterSaleWork).where(eq(afterSaleWork.checkArtistId, artistId)));
       const artistChecks = artistCheckIds.filter(key => marked.some(row => row.key === key)).map(key => artistCheckInstructions[key]);
       let baseVersion: number | undefined;
       if (["delivered","completed"].includes(order.status) && !job.psdKey && !job.effectKey) {

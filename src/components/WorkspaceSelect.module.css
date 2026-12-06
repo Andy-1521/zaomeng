@@ -94,3 +94,11 @@
   .dateFields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .dateField { flex-direction: column; align-items: stretch; gap: 2px; padding-block: 5px; }
 }
+
+.swatch { position: absolute; z-index: 1; left: 12px; width: 12px; height: 12px; border-radius: 50%; pointer-events: none; }
+.withSwatch { padding-left: 32px; }
+@supports (appearance: base-select) {
+  .withSwatch option { justify-content: flex-start; }
+  .withSwatch option[data-swatch]::before { content: ""; flex: none; width: 12px; height: 12px; border-radius: 50%; background-color: var(--option-swatch); }
+  .withSwatch option::checkmark { margin-left: auto; }
+}
