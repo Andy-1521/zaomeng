@@ -1,5 +1,6 @@
 'use client';
 
+import { defaultDispatchMarketPriceCents } from "@/lib/dispatchMarketFiles";
 import Button from "@/components/ui/Button";
 import { useEffect, useState } from 'react';
 
@@ -14,7 +15,7 @@ export default function DispatchMarketSubmission({ orderId, orderTitle, version,
   const endpoint = '/api/dispatch/orders/' + encodeURIComponent(orderId) + '/market-submission';
   const [entry, setEntry] = useState<Submission | null>(null);
   const [title, setTitle] = useState(orderTitle);
-  const [price, setPrice] = useState('1.25');
+  const [price, setPrice] = useState(String(defaultDispatchMarketPriceCents / 100));
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -26,7 +27,7 @@ export default function DispatchMarketSubmission({ orderId, orderTitle, version,
       if (!controller.signal.aborted) setEntry(result.data);
     }).catch(err => { if (!controller.signal.aborted) setError(err.message); });
     return () => controller.abort();
-  }, [endpoint]);
+  }, [endpoint, version, confirmed]);
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setBusy(true);

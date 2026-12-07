@@ -2,6 +2,7 @@ import { and, asc, inArray, desc, eq, isNull, or, sql } from "drizzle-orm";
 import type { DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
 import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_ATTACHMENT_BYTES } from "@/lib/dispatchPublishImages";
 import { randomUUID } from "crypto";
+import { queueReceivedDelivery } from "./dispatchMarketSubmission";
 import { dispatchPrice } from "@/lib/diamondWallet";
 import { canCancelPendingOrder } from "@/lib/dispatchCancellation";
 import { postDiamonds, payDiamonds, walletBalance } from "./diamondWallet";
@@ -304,13 +305,14 @@ export class DispatchOrderManager {
         eq(dispatchOrders.id, id), eq(dispatchOrders.userId, userId), eq(dispatchOrders.status, "delivered"),
       )).for("update");
       if (!order) return null;
-      const [latest] = await tx.select({ version: dispatchDeliveryVersions.version }).from(dispatchDeliveryVersions)
+      const [latest] = await tx.select({ version: dispatchDeliveryVersions.version, designerId: dispatchDeliveryVersions.designerId }).from(dispatchDeliveryVersions)
         .where(eq(dispatchDeliveryVersions.orderId, id)).orderBy(desc(dispatchDeliveryVersions.version)).limit(1);
       if ((latest?.version ?? 0) !== deliveryVersion) return null;
       const [pending] = await tx.select({ open:outstandingTickets }).from(dispatchOrders).where(eq(dispatchOrders.id,id));
       if (Number(pending.open)) return null;
       const [job] = await tx.select({ status: automationJobs.status }).from(automationJobs).where(eq(automationJobs.orderId, id));
       if (job && !["approved","closed"].includes(job.status)) return null;
+      await queueReceivedDelivery(tx, order, deliveryVersion, latest?.designerId);
       await tx.update(dispatchOrders).set({ status: "completed", confirmedAt: sql`UTC_TIMESTAMP()`,
         updatedAt: sql`UTC_TIMESTAMP()` as unknown as string }).where(eq(dispatchOrders.id, id));
       const [updated] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id));

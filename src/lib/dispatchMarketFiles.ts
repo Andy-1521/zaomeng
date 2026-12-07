@@ -1,3 +1,5 @@
+export const defaultDispatchMarketPriceCents = 125;
+
 // These references are created exclusively from delivered database records.
 // Public market views always replace them with an entitlement-checked endpoint.
 const filePrefix = 'dispatch-market-file:';

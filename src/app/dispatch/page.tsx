@@ -323,6 +323,7 @@ function DispatchPageContent() {
   const linkedOrder = searchParams.get("order");
   const linkedChat = searchParams.get("chat") === "1";
   const revisionFor = linkedChat ? linkedOrder : null;
+  const [receiptOrder, setReceiptOrder] = useState<DispatchOrder | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const showDeliveryHistory = searchParams.get("files") === "1";
   const selectedOrderId = !linkedChat || searchParams.get("detail") === "1" ? linkedOrder : null;
@@ -627,8 +628,13 @@ function DispatchPageContent() {
         body: JSON.stringify({ deliveryVersion: order.revisionCount ?? 0 }),
       });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
-      if (response.status === 409) refreshOrders();
+      if (response.status === 409) {
+        setReceiptOrder(null);
+        refreshOrders();
+      }
       if (!response.ok || !result.success) throw new Error(result.message || "确认失败");
+      setReceiptOrder(null);
+      window.dispatchEvent(new Event("marketPendingChanged"));
       setOrders(current => current.map(order => order.id === orderId ? { ...order, status: "completed" } : order));
       refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
@@ -966,7 +972,7 @@ function DispatchPageContent() {
                 <div className="ml-auto flex shrink-0 items-center gap-2">
                   {chatAction(order)}
                   {order.status === "completed" && <Button variant="primary" type="button" className="rounded-full px-3.5 py-2 text-xs font-semibold" onClick={() => openOrder(order.id)}>下载文件</Button>}
-                  {order.status === "delivered" && <Button variant="primary" type="button" disabled={Boolean(confirmingId) || order.revisionInProgress || order.hasOpenTickets} onClick={() => void confirmDelivery(order)} className="rounded-full px-3.5 py-2 text-xs font-semibold disabled:opacity-55">{order.revisionInProgress ? "修稿处理中" : order.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
+                  {order.status === "delivered" && <Button variant="primary" type="button" disabled={Boolean(confirmingId) || order.revisionInProgress || order.hasOpenTickets} onClick={() => setReceiptOrder(order)} className="rounded-full px-3.5 py-2 text-xs font-semibold disabled:opacity-55">{order.revisionInProgress ? "修稿处理中" : order.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
                 </div>
               </div> : null}
             </article>)}
@@ -1114,7 +1120,7 @@ function DispatchPageContent() {
               {reviewStaff && view === "hall" && selectedOrder.artworkReview && <HallReviewButton records job={selectedOrder.artworkReview} open={setReviewJob}/>}
               {reviewDelivery && chatAction(selectedOrder, false, selectedOrder.hasAfterSale ? "买家工单" : undefined)}
                   {fileAccess && selectedOrderIsMine && selectedOrder.status === "delivered" &&
-                    <Button variant="primary" type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => void confirmDelivery(selectedOrder)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
+                    <Button variant="primary" type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => setReceiptOrder(selectedOrder)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
                 {fileAccess === "original" && selectedOrder.hasSourceFile &&
                   <FileAction action="psd" href={`/api/dispatch/orders/${selectedOrder.id}/source`} />}
             </nav>
@@ -1134,6 +1140,19 @@ function DispatchPageContent() {
             </section>}
             {(isAdmin || isDesigner) && view === "hall" && selectedOrder.status === "pending_assignment" && !selectedOrderIsMine ? <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4"><div><p className="text-sm font-medium text-white/82">自由接单</p><p className="mt-1 text-xs text-white/42">接单后即可开始制作，用户会看到你的画师用户名。</p></div><Button variant="primary" type="button" disabled={claimingOrderId === selectedOrder.id} onClick={() => void claimHallOrder(selectedOrder)} className="shrink-0 rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50">{claimingOrderId === selectedOrder.id ? "接单中…" : "我要接单"}</Button></div> : null}
           </DispatchDialog>}
+
+        {receiptOrder && <DispatchDialog titleId="dispatch-receipt-title" close={() => { if (!confirmingId) setReceiptOrder(null); }}
+          className={modal.panel + " w-[calc(100%-2rem)] max-w-sm"}>
+          <header className={modal.header}><h2 id="dispatch-receipt-title">确认收货？</h2></header>
+          <div className={modal.body + " space-y-2 px-[var(--dialog-inset)] pb-4 text-sm"}>
+            <p className="break-words font-medium">{receiptOrder.title} · {receiptOrder.revisionCount ? `第 ${receiptOrder.revisionCount} 次返稿` : "首次交付"}</p>
+            <p className="leading-6 text-white/65">收货后可下载交付原件，仍可申请售后。此版交付稿将提交图市，由管理员审核后上架。</p>
+          </div>
+          <footer className={modal.footer + " justify-end"}>
+            <Button variant="secondary" type="button" autoFocus disabled={!!confirmingId} onClick={() => setReceiptOrder(null)}>暂不收货</Button>
+            <Button variant="primary" type="button" disabled={!!confirmingId} onClick={() => void confirmDelivery(receiptOrder)}>{confirmingId ? "提交中…" : "确认收货"}</Button>
+          </footer>
+        </DispatchDialog>}
 
         {revisionOrder && <DispatchAfterSaleDialog onReview={setReviewJob} key={revisionOrder.id} order={revisionOrder}
           messageId={linkedChat && linkedOrder === revisionOrder.id ? searchParams.get("message") : null}

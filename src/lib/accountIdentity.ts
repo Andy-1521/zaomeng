@@ -33,3 +33,8 @@ export function exclusiveWorkRolePatch<T extends AccountRoles>(patch: T) {
   if (flags.some(Boolean)) return { ...patch, ...accountRoleFlags(accountRole(patch)) };
   return patch;
 }
+
+export function ticketAccountName(account: AccountProfile) {
+  if (!account.isReviewer) return account.name;
+  return account.name.replace(/^审核员[ ·｜:：-]*/, "").trim() || account.name;
+}

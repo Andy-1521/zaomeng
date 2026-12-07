@@ -64,6 +64,9 @@ test('submitted dispatch files stay private until receipt and current-version ma
     const current = (await (await send('manual', 1)).json()).data.id;
     assert.equal((await approve(current)).status,409);
     assert.ok(await dispatchOrderManager.confirm('manual','buyer',1));
+    const preserved = await marketManager.getItemById(current);
+    assert.equal(preserved?.priceCents, 320);
+    assert.equal(preserved?.title, '最终交付图案');
     assert.equal((await approve(first)).status,409);
     assert.equal((await approve(current)).status,200);
     const publicItems = (await (await listings(request(null, '/api/market/listings'))).json()).data;
@@ -76,6 +79,23 @@ test('submitted dispatch files stay private until receipt and current-version ma
     await marketManager.purchaseItem(current,'other',320);
     const [[seller]] = await pool.query<mysql.RowDataPacket[]>("SELECT ordinary_cents FROM users WHERE id='artist'");
     assert.equal(Number(seller.ordinary_cents),256);
+    await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,designer_name,source_file_key,comparison_image_url)
+      VALUES ('receipt','DP3','buyer','收货自动待审','secret-input','透明',24,'delivered','artist','画师','dispatch-source/artist/receipt.psd','https://example.test/receipt.png')`);
+    assert.equal(await dispatchOrderManager.confirm('receipt','buyer',1), null);
+    const confirmations = await Promise.all([dispatchOrderManager.confirm('receipt','buyer',0), dispatchOrderManager.confirm('receipt','buyer',0)]);
+    assert.equal(confirmations.filter(Boolean).length, 1);
+    const [queued] = await pool.query<mysql.RowDataPacket[]>("SELECT * FROM market_items WHERE dispatch_order_id='receipt'");
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].status, 'pending');
+    assert.equal(queued[0].seller_id, 'artist');
+    assert.equal(queued[0].dispatch_delivery_version, 0);
+    assert.equal(queued[0].title, '收货自动待审');
+    assert.equal(queued[0].price_cents, 125);
+    assert.equal(queued[0].source_image_url, 'https://example.test/receipt.png');
+    assert.equal(queued[0].psd_url, 'dispatch-market-file:dispatch-source/artist/receipt.psd');
+    const publicBeforeApproval = (await (await listings(request(null, '/api/market/listings'))).json()).data;
+    assert.ok(!publicBeforeApproval.some((listing:{id:string}) => listing.id === queued[0].id));
+    assert.equal((await approve(queued[0].id)).status, 200);
     const psdItem = (await (await send('psd')).json()).data.id;
     assert.equal((await marketManager.getItemById(psdItem))?.sourceImageUrl,'dispatch-market-composite:dispatch-source/artist/manual.psd');
     assert.equal((await approve(psdItem)).status,200);

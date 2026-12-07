@@ -1,3 +1,4 @@
+import { ReviewInputError } from "@/lib/dispatchReviewFiles";
 import { dispatchOrderFields } from "@/lib/dispatchReviewer";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
@@ -30,6 +31,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     const data = dispatchOrderFields(updated);
     return NextResponse.json({ success: true, data });
   } catch (error) {
+    if (error instanceof ReviewInputError) return NextResponse.json({ success: false, message: error.message }, { status: error.status });
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
       const orders = await listPreviewDispatchOrders(userId) || [];
       const order = orders.find((item) => item.id === id);

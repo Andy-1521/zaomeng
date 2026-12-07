@@ -1,4 +1,5 @@
 import { DispatchAutomationError } from "@/lib/dispatchAutomationError";
+import { queueReceivedDelivery } from "./dispatchMarketSubmission";
 import { requireReviewOwner } from "./dispatchReviewer";
 import type { WorkerStage } from "@/lib/dispatchWorkerStage";
 import { randomInt, randomUUID } from "node:crypto";
@@ -398,6 +399,9 @@ class DispatchAutomation {
       await tx.insert(approvals).values({ orderId: order.id, version, selectedVersion, deliveryVersion, effectKey, reviewerId, approvedAt: now });
       await tx.update(orders).set({ status: order.status === "completed" ? "completed" : "delivered", sourceFileKey: psdKey, comparisonImageUrl: effectUrl,
         deliveredAt: now, updatedAt: now }).where(eq(orders.id, order.id));
+      if (order.status === "completed") {
+        await queueReceivedDelivery(tx, { ...order, sourceFileKey: psdKey, comparisonImageUrl: effectUrl }, deliveryVersion, order.designerUserId);
+      }
       await tx.update(jobs).set({ status: "approved", effectKey,psdKey,comparisonKey,checks, lease: null, leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
       return { status: "approved" as const, version, deliveryVersion };
     }, { isolationLevel: "read committed" });

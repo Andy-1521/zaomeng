@@ -8,6 +8,7 @@ import DispatchAfterSaleWork from "./DispatchAfterSaleWork";
 import DispatchEffectThumbnail from "./DispatchEffectThumbnail";
 import DispatchImageField, { PsdAttachment } from "./DispatchImageField";
 import FeedbackImagePreview from "./FeedbackImagePreview";
+import { ticketAccountName } from "@/lib/accountIdentity";
 import { AccountAvatar, AccountName } from "@/components/AccountIdentity";
 import type { AfterSaleEvent } from "@/lib/dispatchAfterSaleTimeline";
 import type { ReviewOwnership } from "@/lib/dispatchReviewer";
@@ -284,7 +285,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
         <CloseButton type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" />
       </header>}
       {!readOnly && order.reviewOwnership && <div className="flex items-center gap-2 border-b border-white/10 px-5 py-2 text-xs text-white/65">
-        审核员 <DispatchReviewerControl orderId={order.id} title={order.title} state={order.reviewOwnership} onSaved={()=>void refresh()}/>
+        <DispatchReviewerControl orderId={order.id} title={order.title} state={order.reviewOwnership} displayName={ticketAccountName} onSaved={()=>void refresh()}/>
       </div>}
       {(tickets.length > 0 || (!readOnly && thread?.canApply && inChat)) && <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/10 px-4 py-2 text-xs">
         {tickets.length > 0 && <details className="min-w-0 grow"><summary className="cursor-pointer py-1.5">工单记录 · {tickets.length}{outstanding > 0 && <span className="ml-2 text-amber-200">{outstanding} 张未结</span>}</summary>
@@ -319,7 +320,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
             <AccountAvatar account={message.sender} size={32}/>
             <div className={`flex min-w-0 max-w-[calc(100%_-_3rem)] flex-col ${alignRight ? "items-end" : "items-start"}`}>
               <div className={`mb-1 flex max-w-full flex-wrap items-baseline gap-1.5 text-xs text-white/65 ${alignRight ? "flex-row-reverse text-right" : ""}`}>
-                <span className="min-w-0 break-all font-medium text-white/90"><AccountName name={message.sender.name}/></span>
+                <span className="min-w-0 break-all font-medium text-white/90"><AccountName name={ticketAccountName(message.sender)}/></span>
                 {(own || (roleLabel && message.sender.name !== roleLabel)) && <span className="shrink-0 whitespace-nowrap">{own ? "我" : roleLabel}</span>}
                 <EventTime value={message.createdAt} />
               </div>
