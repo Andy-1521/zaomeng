@@ -25,7 +25,10 @@ function PreviewImage({ url, layer, doc }: { url: string; layer: ReviewLayer; do
   </div>;
 }
 
-function LayerInspector({ endpoint }: { endpoint: string }) {
+export function PsdLayerInspector({ endpoint, renderLayout }: {
+  endpoint: string;
+  renderLayout?: (selectedPreview: ReactNode, layerList: ReactNode) => ReactNode;
+}) {
   const [doc, setDoc] = useState<Layers | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -46,9 +49,11 @@ function LayerInspector({ endpoint }: { endpoint: string }) {
     void request();
     return () => controller.abort();
   }, [endpoint, attempt]);
-  if (error) return <div role="alert" className="py-3 text-xs text-amber-100">{error}
-    <Button type="button" className="ml-2 underline" onClick={() => setAttempt(attempt + 1)}>重试</Button></div>;
-  if (!doc) return <p role="status" className="py-3 text-xs text-white/60">正在读取 PSD 图层…</p>;
+  if (!doc) {
+    const status = error ? <div role="alert" className="py-3 text-xs text-amber-100">{error}
+    <Button type="button" className="ml-2 underline" onClick={() => setAttempt(attempt + 1)}>重试</Button></div> : <p role="status" className="py-3 text-xs text-white/60">正在读取 PSD 图层…</p>;
+    return renderLayout ? renderLayout(null, status) : status;
+  }
   const composite: ReviewLayer = { id: 0, left: 0, top: 0, isGroup: false, parentId: null, name: "整图预览", width: doc.width, height: doc.height, visible: true, canPreview: true };
   const current = doc.layers.find(layer => layer.id === selected) ?? composite;
   const imageUrl = (id: number) => endpoint + (endpoint.includes("?") ? "&" : "?") + "layer=" + id;
@@ -71,29 +76,30 @@ function LayerInspector({ endpoint }: { endpoint: string }) {
     </Button>;
   }
   const groupCount = doc.layers.filter(layer => layer.isGroup).length;
-  return <div className="mt-3 grid min-w-0 gap-3 md:grid-cols-[minmax(0,1.4fr)_minmax(175px,1fr)]">
-    <figure className="min-w-0">
+  const preview = <figure className="min-w-0">
       <PreviewImage key={selected} url={imageUrl(selected)} layer={current} doc={doc} />
       <figcaption className="mt-1.5 flex flex-wrap justify-between gap-x-2 text-xs text-white/65"><span>{current.name}</span>
         <span>{selected !== 0 && `X ${current.left} · Y ${current.top} · `}{current.width} × {current.height} px</span></figcaption>
-    </figure>
-    <div className="min-w-0"><p className="mb-1.5 text-xs font-medium text-white/75">PSD 图层 · {doc.layers.length - groupCount} 层 · {groupCount} 组</p>
+    </figure>;
+  const list = <div className="min-w-0"><p className="mb-1.5 text-xs font-medium text-white/75">PSD 图层 · {doc.layers.length - groupCount} 层 · {groupCount} 组</p>
       <div role="group" aria-label="选择 PSD 图层" className="grid max-h-[min(42dvh,360px)] content-start gap-1 overflow-y-auto">
         {row(composite)}{children.get(null)?.map(row)}
       </div>
-    </div>
-  </div>;
+    </div>;
+  return renderLayout ? renderLayout(selected === 0 ? null : preview, list) :
+    <div className="mt-3 grid min-w-0 gap-3 md:grid-cols-[minmax(0,1.4fr)_minmax(175px,1fr)]">{preview}{list}</div>;
 }
 
 export default function DispatchReviewPsdPreview({ jobId, version, compact }: { jobId: string; version: number; compact?: boolean }) {
   return <DispatchPsdPreview endpoint={`/api/dispatch/reviews/psd-preview?jobId=${encodeURIComponent(jobId)}&version=${version}`} compact={compact} />;
 }
 
-export function DispatchPsdPreview({ endpoint, compact = false }: { endpoint: string; compact?: boolean }) {
+export function DispatchPsdPreview({ endpoint, compact = false, children }: { endpoint: string; compact?: boolean; children?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  return <div className={compact ? "contents" : "my-3"}>
+  return <div className={compact ? "contents" : "my-3 flex flex-wrap items-center gap-x-4"}>
     <FileAction action="layers" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id} />
-    <div id={id} hidden={!open} className="w-full min-w-0">{open && <LayerInspector key={endpoint} endpoint={endpoint} />}</div>
+    {children}
+    <div id={id} hidden={!open} className="w-full min-w-0">{open && <PsdLayerInspector key={endpoint} endpoint={endpoint} />}</div>
   </div>;
 }

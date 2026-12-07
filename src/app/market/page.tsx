@@ -7,6 +7,7 @@ import BackToTop from "@/components/ui/BackToTop";
 import Button from "@/components/ui/Button";
 import {
   Suspense,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -23,7 +24,7 @@ import MarketIcon from "@/components/MarketIcon";
 import form from "@/components/FormDialog.module.css";
 import MarketDialog from "./MarketDialog";
 import styles from "./Market.module.css";
-import { DispatchPsdPreview } from "@/components/DispatchReviewPsdPreview";
+import { PsdLayerInspector } from "@/components/DispatchReviewPsdPreview";
 import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import { defaultMarketPriceCents, quoteDiamonds, marketDiamondPrice, formatDiamonds } from "@/lib/diamondWallet";
@@ -928,6 +929,40 @@ export default function MarketPage() {
   const previewUrl = selectedItem?.previewImageUrl && selectedItem.previewImageUrl + (canDownloadSelected ? "&owned=1" : "");
   const payable = selectedItem ? quoteItem(selectedItem).payable : 0;
 
+  function renderMarketPreview(selectedPreview: ReactNode, layerList: ReactNode) {
+    if (!selectedItem) return null;
+    return (
+      <div className={layerList ? styles.layerDetails : styles.detailsBody}>
+        <div className={styles.artPanel}>
+          {selectedPreview ?? (
+            <figure className={styles.artwork}>
+              <div className={styles.canvas}>
+                {previewUrl
+                  ? <SafeImage src={previewUrl} alt="整图预览" fill sizes="(max-width: 730px) 94vw, 640px" className="object-contain" />
+                  : <p className="text-sm text-slate-400">暂无预览图</p>}
+              </div>
+              <figcaption>整图预览</figcaption>
+            </figure>)}
+        </div>
+        <aside className={styles.inspector}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3>素材信息</h3>
+            {(selectedItem.status !== "approved" || activeTab === "mine") &&
+              <span className={`rounded-md border px-2 py-0.5 text-[11px] ${getMarketItemStatusBadgeClass(selectedItem.status)}`}>{MARKET_ITEM_STATUS_LABEL[selectedItem.status]}</span>}
+          </div>
+          <MarketFileInfo key={selectedItem.id} id={selectedItem.id} />
+          {selectedItem.description && <p className={`${styles.description} mt-2 whitespace-pre-wrap`}>{selectedItem.description}</p>}
+          {!!selectedItem.tags?.length && <div className={styles.tags}>
+            {selectedItem.tags.map((tag, index) => <span key={`${tag}-${index}`}>{tag}</span>)}
+          </div>}
+          {selectedItem.rejectionReason && selectedItem.status === "rejected" && <p className="mt-2 text-xs text-rose-200">驳回原因：{selectedItem.rejectionReason}</p>}
+          {!selectedItem.hasPsd && <p className={styles.description}>文件内容 · 原图</p>}
+        </aside>
+        {layerList && <section className={styles.layerPanel} aria-label="PSD 图层">{layerList}</section>}
+      </div>
+    );
+  }
+
   return (
     <div className={styles.page}>
       <Suspense fallback={null}><MarketQueryObserver onChange={setQuery} /></Suspense>
@@ -1501,33 +1536,9 @@ export default function MarketPage() {
           <CloseButton type="button" onClick={() => setSelectedItem(null)} aria-label="关闭详情" />
         </header>
         <div className={form.body}>
-          <div className={styles.detailsBody}>
-            <figure className={styles.artwork}>
-              <div className={styles.canvas}>
-                {previewUrl
-                  ? <SafeImage src={previewUrl} alt="整图预览" fill sizes="(max-width: 730px) 94vw, 640px" className="object-contain" />
-                  : <p className="text-sm text-slate-400">暂无预览图</p>}
-              </div>
-              <figcaption>整图预览</figcaption>
-            </figure>
-            <aside className={styles.inspector}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3>素材信息</h3>
-                {(selectedItem.status !== "approved" || activeTab === "mine") &&
-                  <span className={`rounded-md border px-2 py-0.5 text-[11px] ${getMarketItemStatusBadgeClass(selectedItem.status)}`}>{MARKET_ITEM_STATUS_LABEL[selectedItem.status]}</span>}
-              </div>
-              <MarketFileInfo key={selectedItem.id} id={selectedItem.id} />
-              {selectedItem.description && <p className={`${styles.description} mt-2 whitespace-pre-wrap`}>{selectedItem.description}</p>}
-              {!!selectedItem.tags?.length && <div className={styles.tags}>
-                {selectedItem.tags.map((tag, index) => <span key={`${tag}-${index}`}>{tag}</span>)}
-              </div>}
-              {selectedItem.rejectionReason && selectedItem.status === "rejected" && <p className="mt-2 text-xs text-rose-200">驳回原因：{selectedItem.rejectionReason}</p>}
-              {!selectedItem.hasPsd && <p className={styles.description}>文件内容 · 原图</p>}
-            </aside>
-          </div>
-          {selectedItem.hasPsd && <div className="border-t border-white/10 px-4 py-3">
-            <DispatchPsdPreview key={selectedItem.id} endpoint={"/api/market/psd-preview?id=" + encodeURIComponent(selectedItem.id)} compact/>
-          </div>}
+          {selectedItem.hasPsd
+            ? <PsdLayerInspector key={selectedItem.id} endpoint={"/api/market/psd-preview?id=" + encodeURIComponent(selectedItem.id)} renderLayout={renderMarketPreview} />
+            : renderMarketPreview(null, null)}
         </div>
         <footer className={`${form.footer} ${styles.footer}`}>
           <small className={styles.license}>非独家授权，禁止转售素材文件。</small>

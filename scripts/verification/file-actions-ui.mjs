@@ -165,6 +165,9 @@ try {
     const buyerDetail = page.getByRole("dialog",{name:order.title,exact:true});
     const rows = buyerDetail.getByRole("region",{name:"交付版本记录"});
     await check(control(buyerDetail,"psd"),"派单 PSD"); await download(control(buyerDetail,"psd"),psd);
+    const layersBox = await control(buyerDetail,"layers").boundingBox();
+    const downloadBox = await control(buyerDetail,"psd").boundingBox();
+    assert.ok(Math.abs(layersBox.y - downloadBox.y) < 2 && downloadBox.x > layersBox.x);
     await inspectLayers(buyerDetail,"派单详情");
     const row=rows.getByRole("listitem").first();
     await check(control(row,"view"),"历次交付大图"); await openImage(row);
@@ -185,10 +188,23 @@ try {
       await control(listing,action).click();
       await expect.poll(()=>served.filter(path=>path===url).length).toBeGreaterThan(before);
     }
-    await inspectLayers(listing,"图市已购买图层");
+    async function checkMarketLayers() {
+      await expect(control(listing,"layers")).toHaveCount(0);
+      const list = listing.getByRole("group",{name:"选择 PSD 图层"});
+      await expect(list).toBeVisible();
+      const figure = listing.locator("figure");
+      await expect(figure).toHaveCount(1);
+      const left = await figure.boundingBox(), right = await list.boundingBox();
+      assert.ok(left.x + left.width <= right.x + 1);
+      await list.getByRole("button").nth(1).click();
+      await expect(figure.locator("figcaption")).toContainText("X 0 · Y 0");
+      await list.getByRole("button").first().click();
+      await expect(figure.locator("figcaption")).toHaveText("整图预览");
+    }
+    await checkMarketLayers();
     purchased=false; await page.reload(); await expect(listing).toBeVisible();
     await expect(listing.locator('[data-file-action="original"],[data-file-action="psd"]')).toHaveCount(0);
-    await inspectLayers(listing,"图市未购买图层");
+    await checkMarketLayers();
     assert.deepEqual(errors,[]); await context.close();
   }
   await writeFile(output+"/computed-styles.json",JSON.stringify(samples,null,2));

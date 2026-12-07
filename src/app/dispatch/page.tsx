@@ -1107,7 +1107,9 @@ function DispatchPageContent() {
                 orderTitle={selectedOrder.title} version={selectedOrder.revisionCount ?? 0} confirmed={selectedOrder.status === "completed"} />}
             {fileAccess && selectedOrder.hasSourceFile &&
               <DispatchPsdPreview key={`${selectedOrder.id}-${selectedOrder.revisionCount ?? 0}-${selectedOrder.deliveredAt ?? ""}`}
-                endpoint={`/api/dispatch/orders/${encodeURIComponent(selectedOrder.id)}/psd-preview`} />}
+                endpoint={`/api/dispatch/orders/${encodeURIComponent(selectedOrder.id)}/psd-preview`}>
+                {fileAccess === "original" && <FileAction action="psd" href={`/api/dispatch/orders/${selectedOrder.id}/source`} />}
+              </DispatchPsdPreview>}
               {fileAccess && <p className="text-xs text-white/60">
                   {selectedOrder.hasSourceFile ? (fileAccess === "preview" ? "确认收货后可下载 PSD 源文件" : "已交付 PSD 源文件") :
                     (selectedOrderIsClaimedByMe && selectedOrder.status === "delivered" ? "等待买家确认收货" : "已交付效果图")}
@@ -1124,8 +1126,6 @@ function DispatchPageContent() {
               {reviewDelivery && chatAction(selectedOrder, false, selectedOrder.hasAfterSale ? "买家工单" : undefined)}
                   {fileAccess && selectedOrderIsMine && selectedOrder.status === "delivered" &&
                     <Button variant="primary" type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => setReceiptOrder(selectedOrder)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
-                {fileAccess === "original" && selectedOrder.hasSourceFile &&
-                  <FileAction action="psd" href={`/api/dispatch/orders/${selectedOrder.id}/source`} />}
             </nav>
             {showDeliveryHistory && fileAccess && !!selectedOrder.deliveryVersions?.length && <section aria-label="交付版本记录" className="mt-3 rounded-xl border border-white/10 px-3 py-2">
               <ol className="divide-y divide-white/10">{[...selectedOrder.deliveryVersions].reverse().map(row => {

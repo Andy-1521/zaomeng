@@ -49,6 +49,14 @@
 .previewHeader h2 { overflow-wrap: anywhere; }
 .previewHeader p { margin-top: 3px; font-size: 12px; color: var(--muted); }
 .detailsBody { display: grid; grid-template-columns: minmax(0,1fr) minmax(230px,.52fr); }
+.layerDetails { display: grid; grid-template-columns: minmax(0,1fr) minmax(230px,.52fr); grid-template-areas: "art info" "art layers"; grid-template-rows: auto 1fr; }
+.artPanel { min-width: 0; display: grid; background: #0c1017; }
+.layerDetails .artPanel { grid-area: art; }
+.layerDetails .inspector { grid-area: info; }
+.layerPanel { grid-area: layers; min-width: 0; padding: 0 18px 14px; border-left: 1px solid #303541; }
+.layerPanel > div { border-top: 1px solid #303541; padding-top: 12px; }
+.artPanel > figure:not(.artwork) { display: flex; flex-direction: column; padding: 12px; }
+.artPanel > figure:not(.artwork) > div:first-child { flex: 1 0 auto; height: min(53dvh,535px); }
 .artwork { margin: 0; background: #0c1017; min-width: 0; display: flex; flex-direction: column; }
 .canvas { position: relative; display: grid; place-items: center; min-height: 235px; height: min(53dvh,535px); margin: 12px 12px 0; }
 .checker { background-color: #171c24; background-image: conic-gradient(#202631 25%,transparent 0 50%,#202631 0 75%,transparent 0); background-size: 18px 18px; }
@@ -86,6 +94,11 @@
 .cardVip > span { transform: scale(.72); }
 @media (max-width: 990px) { .density { display: none; } }
 @media (max-width: 730px) {
+  .layerDetails { grid-template-columns: minmax(0,1.35fr) minmax(118px,1fr); grid-template-areas: "art layers" "info info"; }
+  .layerDetails .canvas, .layerDetails .artPanel > figure:not(.artwork) > div:first-child { height: min(36dvh,300px); }
+  .layerPanel { padding: 12px 8px; }
+  .layerPanel > div { padding: 0; border-top: 0; }
+  .layerPanel [role=group] { max-height: min(36dvh,300px); }
   .detailsBody { grid-template-columns: minmax(0,1fr); }
   .canvas { min-height: 150px; height: min(44dvh,360px); }
   .inspector { border-left: 0; border-top: 1px solid #303541; }
