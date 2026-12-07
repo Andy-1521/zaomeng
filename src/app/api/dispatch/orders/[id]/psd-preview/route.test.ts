@@ -81,4 +81,31 @@ test("order participants can inspect the delivered PSD and only the unconfirmed 
   for (const version of [2,3]) assert.equal((await preview("buyer","?version="+version)).status,404);
   assert.equal((await preview("buyer","?version=bad")).status,400);
   assert.deepEqual(reads, [manualKey, approvedKey, manualKey, approvedKey]);
+
+  const { GET: marketPreview } = await import("@/app/api/market/psd-preview/route");
+  const { marketManager } = await import("@/storage/database/marketManager");
+  let status = "approved";
+  let source = "dispatch-market-file:" + approvedKey;
+  t.mock.method(marketManager, "getItemById", async (_id: string, viewer: string) => ({
+    status, sellerId: "artist", purchased: viewer === "buyer", psdUrl: source
+  }));
+  async function listing(viewer: string, query = "") {
+    const req = new NextRequest("https://example.test/api/market/psd-preview?id=art" + query);
+    if (viewer) req.cookies.set("user", createAuthCookieValue({ id: viewer }));
+    return marketPreview(req);
+  }
+  assert.equal((await listing("")).status, 401);
+  assert.deepEqual(await (await listing("other")).json(), await (await preview("buyer", "?version=1")).json());
+  const original = Buffer.from(await (await preview("buyer","?version=1&layer=1")).arrayBuffer());
+  assert.deepEqual(Buffer.from(await (await listing("buyer", "&layer=1")).arrayBuffer()), original);
+  const protectedLayer = sharp(Buffer.from(await (await listing("other", "&layer=1")).arrayBuffer()));
+  assert.equal((await protectedLayer.metadata()).width,360);
+  const protectedStats = (await protectedLayer.stats()).channels[0];
+  assert.ok(protectedStats.max > protectedStats.min);
+  status = "pending";
+  assert.equal((await listing("other","&layer=1")).status, 404);
+  assert.equal((await listing("staff")).status, 200);
+  source = "https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/market/psd/upload.psd";
+  assert.equal((await listing("artist")).status, 200);
+  assert.equal(reads.at(-1), "market/psd/upload.psd");
 });

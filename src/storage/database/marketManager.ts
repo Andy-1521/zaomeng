@@ -12,7 +12,7 @@ export class MarketApprovalConflict extends Error {}
 
 export type MarketItemStatus = 'pending' | 'approved' | 'rejected' | 'delisted';
 
-type CreateMarketItemInput = Omit<InsertMarketItem, 'sellerId' | 'status'> & {
+type CreateMarketItemInput = Omit<InsertMarketItem, 'sellerId' | 'status' | 'psdLayers'> & {
   sellerId: string;
   status?: MarketItemStatus;
 };
@@ -60,14 +60,12 @@ const MARKET_ITEM_SELECT = `
   mi.psd_file_name AS psdFileName,
   mi.psd_file_size AS psdFileSize,
   mi.psd_layer_count AS psdLayerCount,
-  mi.psd_layers AS psdLayers,
   mi.rejection_reason AS rejectionReason,
   mi.approved_at AS approvedAt,
   mi.created_at AS createdAt,
   mi.updated_at AS updatedAt
 `;
 
-const MARKET_CARD_SELECT = MARKET_ITEM_SELECT.replace('mi.psd_layers AS psdLayers', 'NULL AS psdLayers');
 const marketKeywordCondition = '(LOCATE(?, mi.title) OR LOCATE(?, mi.category) OR LOCATE(?, mi.description) OR LOCATE(?, CAST(mi.tags AS CHAR)))';
 
 export type MarketSearchSource = {
@@ -99,7 +97,6 @@ function sanitizeItem(item: MarketItem & { sellerName?: string | null; purchased
   return {
     ...item,
     tags: parseJsonArray<string>(item.tags),
-    psdLayers: parseJsonArray(item.psdLayers),
     pricePoints: Number(item.pricePoints || 0),
     psdLayerCount: Number(item.psdLayerCount || 0),
     platformFeeRate: Number(item.platformFeeRate || 0),
@@ -134,7 +131,6 @@ export class MarketManager {
       psdFileName: data.psdFileName ?? null,
       psdFileSize: data.psdFileSize ?? null,
       psdLayerCount: data.psdLayerCount ?? 0,
-      psdLayers: Array.isArray(data.psdLayers) ? data.psdLayers : [],
       rejectionReason: data.rejectionReason ?? null,
     });
 
@@ -202,7 +198,7 @@ export class MarketManager {
     const purchaseCount = mine ? ', (SELECT COUNT(*) FROM market_purchases sales WHERE sales.item_id = mi.id) AS purchaseCount' : '';
     const purchaseDetails = bought ? ', mp.order_number AS orderNumber, mp.created_at AS purchasedAt' : '';
     const [rows] = await pool.query<(RowDataPacket & MarketItem & { purchased: number })[]>(
-      `SELECT ${MARKET_CARD_SELECT}, ${MARKET_SELLER_SELECT}, (mp.id IS NOT NULL) AS purchased${purchaseCount}${purchaseDetails}
+      `SELECT ${MARKET_ITEM_SELECT}, ${MARKET_SELLER_SELECT}, (mp.id IS NOT NULL) AS purchased${purchaseCount}${purchaseDetails}
        ${from} LEFT JOIN users u ON u.id = mi.seller_id${where}${status ? ' AND mi.status = ?' : ''}
        ORDER BY ${order} DESC, mi.id DESC LIMIT ? OFFSET ?`,
       [...params, ...(status ? [status] : []), options.pageSize, (options.page - 1) * options.pageSize]);
@@ -337,20 +333,6 @@ export class MarketManager {
       todaySalesPoints: Number(todayRow?.salesPoints || 0),
       dailyPurchases,
     };
-  }
-
-  async updatePsdPreview(id: string, data: { psdLayerCount: number; psdLayers: unknown[] }, viewerId?: string | null) {
-    const db = await getDb();
-    await db
-      .update(marketItems)
-      .set({
-        psdLayerCount: data.psdLayerCount,
-        psdLayers: Array.isArray(data.psdLayers) ? data.psdLayers : [],
-        updatedAt: sql`UTC_TIMESTAMP()`,
-      })
-      .where(eq(marketItems.id, id));
-
-    return this.getItemById(id, viewerId);
   }
 
   async reviewItem(id: string, status: MarketItemStatus, rejectionReason?: string) {

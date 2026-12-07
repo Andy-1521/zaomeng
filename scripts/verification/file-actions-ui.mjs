@@ -40,7 +40,7 @@ const review = { ...order, ...draft, orderId:order.id, jobId:"file-review", arti
   reviewOwnership:{reviewer:null,canWrite:true,canClaim:false,canReassign:true}, sourceDownloads:[{url:photo,name:"原照.jpg"}],
   checks:{layers:["彩绘"],width:1,height:1} };
 const market = { id:"file-market", title:"彩绘素材", category:"彩绘", sellerId:"artist", sellerName:"山雀", priceCents:100, purchased:true,
-  hasPsd:true, psdLayerCount:1, psdLayers:[{id:"one",name:"彩绘",width:1,height:1,previewUrl:photo}], status:"approved",
+  hasPsd:true, psdLayerCount:1, status:"approved",
   thumbnailUrl:photo, previewImageUrl:"/api/market/preview?itemId=file-market", createdAt:at };
 const browser = await chromium.launch();
 const samples = [];
@@ -185,8 +185,10 @@ try {
       await control(listing,action).click();
       await expect.poll(()=>served.filter(path=>path===url).length).toBeGreaterThan(before);
     }
+    await inspectLayers(listing,"图市已购买图层");
     purchased=false; await page.reload(); await expect(listing).toBeVisible();
-    await expect(listing.locator("[data-file-action]")).toHaveCount(0);
+    await expect(listing.locator('[data-file-action="original"],[data-file-action="psd"]')).toHaveCount(0);
+    await inspectLayers(listing,"图市未购买图层");
     assert.deepEqual(errors,[]); await context.close();
   }
   await writeFile(output+"/computed-styles.json",JSON.stringify(samples,null,2));

@@ -2,7 +2,6 @@ import { readFile } from 'fs/promises';
 import { join } from 'path';
 
 export type LocalPreviewMarketItem = Record<string, unknown> & {
-  psdLayers?: unknown[];
   psdLayerCount?: number;
   id?: string;
   sellerId?: string;

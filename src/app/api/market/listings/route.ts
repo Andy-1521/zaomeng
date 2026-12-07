@@ -9,7 +9,6 @@ import { marketListingView } from '@/lib/marketListingView';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
 import { getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
-import { inspectMarketPsd, inspectMarketPsdFromUrl } from '@/lib/marketPsd';
 import { normalizeFileExtension } from '@/lib/localUploadStorage';
 import { isImageValidationError, validateUploadedImageBuffer } from '@/lib/serverImageValidation';
 import { readDevPreviewUserById } from '@/lib/devPreviewUser';
@@ -101,8 +100,6 @@ function buildLocalPreviewItem(data: {
   psdUrl: string | null;
   psdFileName: string | null;
   psdFileSize: number | null;
-  psdLayerCount: number;
-  psdLayers: unknown[];
 }) {
   const createdAt = new Date().toISOString();
   return {
@@ -126,8 +123,6 @@ function buildLocalPreviewItem(data: {
     psdUrl: data.psdUrl,
     psdFileName: data.psdFileName,
     psdFileSize: data.psdFileSize,
-    psdLayerCount: data.psdLayerCount,
-    psdLayers: data.psdLayers,
     rejectionReason: null,
     approvedAt: null,
     createdAt,
@@ -326,21 +321,6 @@ export async function POST(request: NextRequest) {
     let psdUrl = !isDirectUpload && psdMode === 'order' ? orderPsdUrl : '';
     let psdFileName = !isDirectUpload && psdMode === 'order' && orderPsdUrl ? `${sourceOrderNumber || 'order'}.psd` : '';
     let psdFileSize: number | undefined;
-    let psdLayerCount = 0;
-    let psdLayers: unknown[] = [];
-
-    if (!isDirectUpload && psdMode === 'order' && orderPsdUrl) {
-      try {
-        const inspected = await inspectMarketPsdFromUrl(orderPsdUrl, {
-          keyPrefix: `market/psd/${userId}/${Date.now()}-${Math.floor(Math.random() * 10000)}/layers`,
-        });
-        psdLayerCount = inspected.layerCount;
-        psdLayers = inspected.layers;
-      } catch (error) {
-        console.warn('[图市] 订单PSD解析失败，继续上架:', error);
-      }
-    }
-
     const psdFile = formData.get('psdFile');
     if (psdMode === 'upload' && psdFile instanceof File) {
       if (!psdFile.name.toLowerCase().endsWith('.psd')) {
@@ -356,13 +336,6 @@ export async function POST(request: NextRequest) {
       psdFileName = psdFile.name;
       psdFileSize = psdFile.size;
 
-      try {
-        const inspected = await inspectMarketPsd(buffer, { keyPrefix: `${itemPrefix}/layers` });
-        psdLayerCount = inspected.layerCount;
-        psdLayers = inspected.layers;
-      } catch (error) {
-        console.warn('[图市] PSD解析失败，继续上架:', error);
-      }
     }
 
     const thumbnailUrl = await getAliyunOSSThumbnailUrlFromUrl(sourceImageUrl, 256).catch(() => null);
@@ -383,8 +356,6 @@ export async function POST(request: NextRequest) {
       psdUrl: psdUrl || null,
       psdFileName: psdFileName || null,
       psdFileSize: psdFileSize ?? null,
-      psdLayerCount,
-      psdLayers,
     };
 
     try {
@@ -407,8 +378,6 @@ export async function POST(request: NextRequest) {
         psdUrl: itemInput.psdUrl,
         psdFileName: itemInput.psdFileName,
         psdFileSize: itemInput.psdFileSize,
-        psdLayerCount: itemInput.psdLayerCount,
-        psdLayers: itemInput.psdLayers,
       });
       await updatePreviewItem(previewItem.id, () => previewItem);
       console.warn('[图市] 本地数据库不可用，已写入 .cache/market-preview.json 预览上架:', error);

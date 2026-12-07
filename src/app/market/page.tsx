@@ -23,7 +23,7 @@ import MarketIcon from "@/components/MarketIcon";
 import form from "@/components/FormDialog.module.css";
 import MarketDialog from "./MarketDialog";
 import styles from "./Market.module.css";
-import { hasCompleteLayerList, marketLayerPreviewLimit } from "@/lib/marketLayerLimit";
+import { DispatchPsdPreview } from "@/components/DispatchReviewPsdPreview";
 import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import { defaultMarketPriceCents, quoteDiamonds, marketDiamondPrice, formatDiamonds } from "@/lib/diamondWallet";
@@ -35,15 +35,6 @@ import {
 } from "@/lib/userFacingError";
 
 type MarketTab = "market" | "purchased" | "mine" | "pending";
-
-type MarketLayer = {
-  id: string;
-  name: string;
-  visible: boolean;
-  width: number;
-  height: number;
-  previewUrl?: string;
-};
 
 type MarketItem = {
   id: string;
@@ -59,8 +50,6 @@ type MarketItem = {
   status: "pending" | "approved" | "rejected" | "delisted";
   hasPsd: boolean;
   psdLayerCount: number;
-  psdLayers?: MarketLayer[];
-  psdPreviewFetched?: boolean;
   rejectionReason?: string | null;
   purchased?: boolean;
   purchaseCount?: number;
@@ -259,12 +248,6 @@ export default function MarketPage() {
   const [loading, setLoading] = useState(true);
   const [busyItemId, setBusyItemId] = useState("");
   const [pendingCount, setPendingCount] = useState(0);
-  const [psdPreviewingItemId, setPsdPreviewingItemId] = useState("");
-  const [psdPreviewErrorByItemId, setPsdPreviewErrorByItemId] = useState<
-    Record<string, string>
-  >({});
-  const [selectedLayerPreviewId, setSelectedLayerPreviewId] =
-    useState("source");
   const [purchaseCompletedItemId, setPurchaseCompletedItemId] = useState("");
   const [marketThumbnailSize, setMarketThumbnailSize] = useState(180);
   const [marketColumnCount, setMarketColumnCount] = useState(4);
@@ -362,7 +345,6 @@ export default function MarketPage() {
         const target = result.data?.[0];
         if (!response.ok || !target) throw new Error(result.message || "素材已不可查看");
         openedLink.current = requestedItem;
-        setSelectedLayerPreviewId("source");
         setSelectedItem(target);
       } catch (error) {
         if (!controller.signal.aborted) showToast(toUserFacingErrorFromUnknown(error, "读取素材失败"), "error");
@@ -787,70 +769,6 @@ export default function MarketPage() {
     return () => window.removeEventListener("resize", updateColumnCount);
   }, [marketThumbnailGap, marketThumbnailSize]);
 
-  const pendingPsdPreviews = useRef(new Set<string>());
-  const requestPsdPreview = useCallback(
-    async (item: MarketItem, force = false) => {
-      if (!item.hasPsd) return;
-      if (pendingPsdPreviews.current.has(item.id) || (!force && (hasCompleteLayerList(item) || item.psdPreviewFetched))) return;
-      pendingPsdPreviews.current.add(item.id);
-
-      setPsdPreviewingItemId(item.id);
-      setPsdPreviewErrorByItemId((current) => ({ ...current, [item.id]: "" }));
-
-      try {
-        const response = await fetch("/api/market/psd-preview", {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ itemId: item.id }),
-        });
-        const data = await parseJsonApiResponse<ApiResponse<MarketItem>>(
-          response,
-          "PSD 图层预览生成失败",
-        );
-        if (!response.ok || !data.success || !data.data) {
-          throw new Error(
-            toUserFacingErrorMessage(data.message, "PSD 图层预览生成失败"),
-          );
-        }
-
-        setItems((current) =>
-          current.map((entry) =>
-            entry.id === item.id ? { ...entry, ...data.data, psdPreviewFetched: true } : entry,
-          ),
-        );
-        setSelectedItem((current) =>
-          current?.id === item.id ? { ...current, ...data.data, psdPreviewFetched: true } : current,
-        );
-      } catch (error) {
-        const message = toUserFacingErrorFromUnknown(
-          error,
-          "PSD 图层预览生成失败",
-        );
-        setPsdPreviewErrorByItemId((current) => ({
-          ...current,
-          [item.id]: message,
-        }));
-        showToast(message, "error");
-      } finally {
-        pendingPsdPreviews.current.delete(item.id);
-        setPsdPreviewingItemId(current => current === item.id ? "" : current);
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!selectedItem?.hasPsd) return;
-    if (hasCompleteLayerList(selectedItem) || selectedItem.psdPreviewFetched) return;
-    if (psdPreviewErrorByItemId[selectedItem.id]) return;
-    void requestPsdPreview(selectedItem);
-  }, [psdPreviewErrorByItemId, requestPsdPreview, selectedItem]);
-
-  useEffect(() => {
-    setSelectedLayerPreviewId("source");
-  }, [selectedItem?.id]);
-
   const quoteItem = useCallback((item: MarketItem) => quoteDiamonds(listPrice(item), user?.ordinaryCents || 0, user?.vipCents || 0, true), [user?.ordinaryCents, user?.vipCents]);
 
   const purchaseItem = useCallback(
@@ -1007,12 +925,7 @@ export default function MarketPage() {
       selectedItem.isMine,
   );
 
-  const selectedLayer = selectedItem?.psdLayers?.find(layer => layer.id === selectedLayerPreviewId);
-  const previewUrl = selectedLayer ? selectedLayer.previewUrl : selectedItem?.previewImageUrl
-    && selectedItem.previewImageUrl + (canDownloadSelected ? "&owned=1" : "");
-  const previewTitle = selectedLayer?.name ?? "整图预览";
-  const wholeThumbnail = selectedItem?.thumbnailUrl || selectedItem?.previewImageUrl;
-  const layerCount = selectedItem?.psdLayerCount || selectedItem?.psdLayers?.length || 0;
+  const previewUrl = selectedItem?.previewImageUrl && selectedItem.previewImageUrl + (canDownloadSelected ? "&owned=1" : "");
   const payable = selectedItem ? quoteItem(selectedItem).payable : 0;
 
   return (
@@ -1204,7 +1117,6 @@ export default function MarketPage() {
                             requireLogin(`/market?item=${item.id}`);
                             return;
                           }
-                          setSelectedLayerPreviewId("source");
                           setSelectedItem(item);
                         };
 
@@ -1591,15 +1503,12 @@ export default function MarketPage() {
         <div className={form.body}>
           <div className={styles.detailsBody}>
             <figure className={styles.artwork}>
-              <div className={`${styles.canvas} ${selectedLayer ? styles.checker : ""}`}>
+              <div className={styles.canvas}>
                 {previewUrl
-                  ? <SafeImage src={previewUrl} alt={previewTitle} fill sizes="(max-width: 730px) 94vw, 640px" className="object-contain" />
-                  : <p className="text-sm text-slate-400">{selectedLayer ? "该图层暂无预览" : "暂无预览图"}</p>}
+                  ? <SafeImage src={previewUrl} alt="整图预览" fill sizes="(max-width: 730px) 94vw, 640px" className="object-contain" />
+                  : <p className="text-sm text-slate-400">暂无预览图</p>}
               </div>
-              <figcaption>
-                <span>{previewTitle}</span>
-                {selectedLayer && <span className="shrink-0">{selectedLayer.width} × {selectedLayer.height}</span>}
-              </figcaption>
+              <figcaption>整图预览</figcaption>
             </figure>
             <aside className={styles.inspector}>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1613,34 +1522,12 @@ export default function MarketPage() {
                 {selectedItem.tags.map((tag, index) => <span key={`${tag}-${index}`}>{tag}</span>)}
               </div>}
               {selectedItem.rejectionReason && selectedItem.status === "rejected" && <p className="mt-2 text-xs text-rose-200">驳回原因：{selectedItem.rejectionReason}</p>}
-              <div className={styles.layerTitle}>
-                <h3>{selectedItem.hasPsd ? "PSD 图层" : "文件内容"}</h3>
-                {selectedItem.hasPsd && layerCount > 0 && <small>{layerCount} 层</small>}
-              </div>
-              {selectedItem.hasPsd ? <>
-                <div className={styles.layers} role="group" aria-label="选择预览图层">
-                  <Button type="button" className={styles.layer} aria-pressed={selectedLayerPreviewId === "source"} onClick={() => setSelectedLayerPreviewId("source")}>
-                    <span className={styles.thumb}>{wholeThumbnail && <SafeImage src={wholeThumbnail} alt="" fill sizes="37px" className="object-contain" />}</span>
-                    <strong>整图预览</strong>
-                  </Button>
-                  {selectedItem.psdLayers?.map(layer => <Button type="button" key={layer.id} className={styles.layer}
-                    disabled={!layer.previewUrl} aria-pressed={selectedLayerPreviewId === layer.id} onClick={() => setSelectedLayerPreviewId(layer.id)}>
-                    <span className={`${styles.thumb} ${styles.checker}`}>{layer.previewUrl && <SafeImage src={layer.previewUrl} alt="" fill sizes="37px" className="object-contain" />}</span>
-                    <span className="min-w-0"><strong>{layer.name}</strong>
-                      <small>{layer.width} × {layer.height}{layer.visible ? "" : " · 隐藏层"}{layer.previewUrl ? "" : layer.width && layer.height ? " · 无预览" : " · 无独立像素"}</small>
-                    </span>
-                  </Button>)}
-                </div>
-                {layerCount > marketLayerPreviewLimit && <p className={styles.terms}>显示前 {marketLayerPreviewLimit} 层</p>}
-                {!hasCompleteLayerList(selectedItem) && (psdPreviewingItemId === selectedItem.id
-                  ? <p className={styles.terms} role="status">正在解析 PSD 图层…</p>
-                  : <div className="mt-2">
-                    {psdPreviewErrorByItemId[selectedItem.id] && <p className="mb-2 text-xs text-amber-200">{psdPreviewErrorByItemId[selectedItem.id]}</p>}
-                    <Button variant="secondary" type="button" onClick={() => void requestPsdPreview(selectedItem, true)}>重新解析图层</Button>
-                  </div>)}
-              </> : <p className={styles.description}>原图</p>}
+              {!selectedItem.hasPsd && <p className={styles.description}>文件内容 · 原图</p>}
             </aside>
           </div>
+          {selectedItem.hasPsd && <div className="border-t border-white/10 px-4 py-3">
+            <DispatchPsdPreview key={selectedItem.id} endpoint={"/api/market/psd-preview?id=" + encodeURIComponent(selectedItem.id)} compact/>
+          </div>}
         </div>
         <footer className={`${form.footer} ${styles.footer}`}>
           <small className={styles.license}>非独家授权，禁止转售素材文件。</small>

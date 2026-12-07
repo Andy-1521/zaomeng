@@ -55,14 +55,11 @@
 .artwork figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 15px 13px; font-size: 12px; color: #abb4c4; }
 .artwork figcaption span:first-child { overflow-wrap: anywhere; }
 .inspector { display: flex; flex-direction: column; min-width: 0; padding: 16px 18px; border-left: 1px solid #303541; }
-.inspector h3, .layerTitle { font-size: 14px; font-weight: 600; color: #f3f4fa; }
+.inspector h3 { font-size: 14px; font-weight: 600; color: #f3f4fa; }
 .description, .terms { font-size: 12px; line-height: 1.65; color: #b8c0ce; overflow-wrap: anywhere; }
 .terms { padding-top: 11px; color: #a2abbb; }
 .tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .tags span { font-size: 11px; color: #bec5d4; background: #242a36; padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; }
-.layerTitle { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 13px 0 7px; padding-top: 12px; border-top: 1px solid #303541; }
-.layerTitle small { font-size: 11px; font-weight: 450; color: var(--muted); }
-.layers { display: grid; gap: 4px; padding: 2px; max-height: min(34dvh, 320px); overflow-y: auto; scrollbar-width: thin; }
 .layer { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; border: 1px solid transparent; padding: 5px; border-radius: 8px; text-align: left; color: #d1d7e1; }
 .layer:hover { background: #1c2330; }
 .layer[aria-pressed=true] { background: #292839; border-color: #655a85; color: #ebe4ff; }
@@ -92,7 +89,6 @@
   .detailsBody { grid-template-columns: minmax(0,1fr); }
   .canvas { min-height: 150px; height: min(44dvh,360px); }
   .inspector { border-left: 0; border-top: 1px solid #303541; }
-  .layers { max-height: none; overflow-y: visible; }
   .footer { gap: 7px; }
 }
 @media (max-width: 639px) {

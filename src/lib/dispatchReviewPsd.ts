@@ -2,7 +2,7 @@ import { getCompositeImageData, getLayerImageData, readPsd, type Layer } from "m
 import { getAliyunOSSUrl } from "./aliyunOSS";
 import { MAX_PSD_PARSE_BYTES, renderPsdPixels } from "./marketPsd";
 import { ReviewInputError } from "./dispatchReviewFiles";
-import { readLimitedResponseBuffer } from "./safeRemoteImage";
+import { assertSafeRemoteImageUrl, readLimitedResponseBuffer } from "./safeRemoteImage";
 import { renderMarketPreviewImage } from "./marketPreviewImage";
 import { z } from "zod";
 
@@ -54,13 +54,17 @@ let cached: { key: string; doc: ReturnType<typeof openReviewPsd> } | undefined;
 let queue: Promise<void> = Promise.resolve();
 let pending = 0;
 
-export async function readReviewPsd(key: string, layer: number | null | "original") {
+type PsdSource = string | { url: string };
+export async function readReviewPsd(source: PsdSource, layer: number | null | "original") {
+  const key = typeof source === "string" ? "oss:" + source : "url:" + source.url;
   if (pending >= 48) throw new ReviewInputError("正在生成其他图层，请稍后重试", 503);
   pending++;
   const work = queue.then(async () => {
     if (cached?.key !== key) {
       cached = undefined;
-      const response = await fetch(await getAliyunOSSUrl(key, 120), {
+      const url = typeof source === "string" ? await getAliyunOSSUrl(source, 120) : source.url;
+      if (typeof source !== "string") await assertSafeRemoteImageUrl(url);
+      const response = await fetch(url, {
         redirect: "error", cache: "no-store", signal: AbortSignal.timeout(60_000),
       });
       if (!response.ok || Number(response.headers.get("content-length")) > MAX_PSD_PARSE_BYTES)
@@ -77,10 +81,10 @@ export async function readReviewPsd(key: string, layer: number | null | "origina
 
 const layerIndex = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative()).nullable();
 
-export async function respondWithPsdPreview(key: string, params: URLSearchParams, buyerPreview = false) {
+export async function respondWithPsdPreview(key: PsdSource, params: URLSearchParams, buyerPreview: boolean | "market" = false) {
   const data = await readReviewPsd(key, layerIndex.parse(params.get("layer")));
   const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
   if (!Buffer.isBuffer(data)) return Response.json(data, { headers });
-  const bytes = buyerPreview ? await renderMarketPreviewImage(data, "layer", "dispatch") : data;
+  const bytes = buyerPreview ? await renderMarketPreviewImage(data, "layer", buyerPreview === "market" ? "market" : "dispatch") : data;
   return new Response(new Uint8Array(bytes), { headers: { ...headers, "Content-Type": "image/webp" } });
 }
