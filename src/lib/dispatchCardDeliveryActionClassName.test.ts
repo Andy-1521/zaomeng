@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   getDispatchCardDeliveryActionClassName,
-  getDispatchCardHallClaimActionClassName,
   getDispatchCardContentClassName,
   getDispatchOrderListClassName,
 } from "./dispatchCardDeliveryActionClassName";
@@ -12,10 +11,6 @@ test("anchors delivery in the lower-right without taking up card flow space", ()
   assert.match(className, /absolute/);
   assert.match(className, /bottom-3/);
   assert.match(className, /right-3/);
-});
-
-test("keeps hall claim in the same action column as status", () => {
-  assert.doesNotMatch(getDispatchCardHallClaimActionClassName(), /absolute/);
 });
 
 test("keeps dispatch order lists centered at a focused readable width", () => {

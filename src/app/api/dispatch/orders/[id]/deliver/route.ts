@@ -1,7 +1,7 @@
 import { dispatchOrderFields } from "@/lib/dispatchReviewer";
 import { NextRequest, NextResponse } from "next/server";
 import { getDispatchActor } from "@/lib/dispatchActor";
-import { canClaimDispatchOrders } from "@/lib/dispatchPermissions";
+import { canDeliverDispatchOrders } from "@/lib/dispatchPermissions";
 import { assertAliyunOSSObjectExists, getDispatchComparisonKey } from "@/lib/aliyunOSS";
 import { isValidDispatchDeliverySubmission } from "@/lib/dispatchDelivery";
 import { DeliveryConflict } from "@/lib/dispatchDeliveryHistory";
@@ -13,7 +13,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
   try {
     const actor = await getDispatchActor(request);
     if (!actor) return NextResponse.json({ success: false, message: "请先登录" }, { status: 401 });
-    if (!canClaimDispatchOrders(actor)) return NextResponse.json({ success: false, message: "只有画师可以提交交付" }, { status: 403 });
+    if (!canDeliverDispatchOrders(actor)) return NextResponse.json({ success: false, message: "只有画师可以提交交付" }, { status: 403 });
     const { id } = await context.params;
     const body = await request.json().catch(() => null);
     const comparisonImageUrl = typeof body?.comparisonImageUrl === "string" ? body.comparisonImageUrl.trim() : "";

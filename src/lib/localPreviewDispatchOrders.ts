@@ -4,7 +4,6 @@ import { randomUUID } from "crypto";
 import type { NormalizedDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
 import { adjustmentDelta, dispatchPricing, quoteDiamonds, type DiamondAdjustment, type DiamondBalance } from "./diamondWallet";
 import { canCancelPendingOrder } from "./dispatchCancellation";
-import { getDispatchClaimError } from "./dispatchClaim";
 import { isDispatchTransitionAllowed } from "./dispatchTransitions";
 import { DeliveryConflict, deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "./dispatchDeliveryHistory";
 import { listPreviewRevisionMessages } from "./localPreviewRevisionMessages";
@@ -205,26 +204,6 @@ export function releasePreviewArtistOrder(id:string, actor:{id:string; username:
     (order.artistReleases ??= []).push({requestId, artistId:actor.id, artistName:actor.username, reason, createdAt:now});
     Object.assign(order, {status:"pending_assignment",designerName:null,designerUserId:null,updatedAt:now});
     return 200;
-  });
-}
-
-export async function claimPreviewDispatchOrder(id: string, actorId: string, designerName: string, allow = LOCAL_PREVIEW_DEFAULT) {
-  if (!isAllowed(allow)) return null;
-  return mutate(state => {
-    const orders = state.orders;
-    const existing = orders.find((order) => order.id === id);
-    if (!existing) return null;
-    const claimError = getDispatchClaimError(existing, actorId);
-    if (claimError) throw new Error(claimError);
-    const updated: PreviewDispatchOrder = {
-      ...existing,
-      status: "in_progress",
-      designerName: designerName.trim().slice(0, 80),
-      designerUserId: actorId,
-      updatedAt: new Date().toISOString(),
-    };
-    state.orders = orders.map((order) => order.id === id ? updated : order);
-    return updated;
   });
 }
 

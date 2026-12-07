@@ -29,7 +29,7 @@ function EventTime({ item }: { item: InboxItem }) {
 }
 
 const alertTitles = {
-  'new-claim': '有新派单可接', 'design-due': '制作交付提醒', 'review-ready': '首稿待你审核',
+  'new-claim': '有新订单待指派', 'design-due': '制作交付提醒', 'review-ready': '首稿待你审核',
   'revision-ready': '返修稿待你复审', 'revision-assigned': '收到修稿要求', 'artist-question': '画师正在等你回复', 'review-failed': '制作异常待处理', 'delivery-ready': '画师已交付', chat: '工单有新消息',
 };
 
@@ -172,7 +172,7 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
               return <article key={group.key} className="flow-root min-w-0 border-b border-white/[.07] py-1 last:border-b-0">
                 <Link href={item.href} prefetch={false} onClick={() => openEvent(item)} className="block rounded-lg px-2 py-2 hover:bg-white/[.06] focus-visible:outline-cyan-300">
                   <span className="flex items-start justify-between gap-3 text-[11px] text-white/55">
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span>{item.pendingClaim ? '派单 · 待接单' : sourceLabel[item.kind]}</span><EventTime item={group.items[0]} />{group.section === 'action' && item.deadline && <span className={deadlineStage(item, now) ? 'text-rose-200' : 'text-white/60'}>{deadlineLabel(item, now)}</span>}{item.handled && <span className="text-white/50">已处理</span>}</span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span>{item.pendingClaim ? '派单 · 待指派' : sourceLabel[item.kind]}</span><EventTime item={group.items[0]} />{group.section === 'action' && item.deadline && <span className={deadlineStage(item, now) ? 'text-rose-200' : 'text-white/60'}>{deadlineLabel(item, now)}</span>}{item.handled && <span className="text-white/50">已处理</span>}</span>
                     <UnreadBadge count={group.unreadCount} variant="text" />
                   </span>
                   <span className="mt-1 block break-words text-sm font-semibold text-white/90">{title}</span>

@@ -88,7 +88,8 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.ok((await inbox('admin')).some(item=>item.alertType==='review-failed'));
     const artist = await inbox('designer');
     assert.ok(artist.some(item=>item.alertType==='design-due' && item.orderId==='work' && item.deadline==='2026-11-01T13:00:00.000Z'));
-    assert.ok(artist.some(item=>item.alertType==='new-claim' && item.deadline==='2026-11-01T05:00:00.000Z'));
+    assert.ok(!artist.some(item=>item.pendingClaim), '画师只收到已指派订单的制作提醒');
+    assert.ok((await inbox('admin')).some(item=>item.pendingClaim && item.actionLabel==='指派画师'));
     assert.ok(!artist.some(item=>item.kind==='admin-artwork' || item.alertType==='chat'));
     await pool.query("INSERT INTO support_tickets(id,user_id,type,title,description,handled_by,admin_note,status) VALUES ('support-case','buyer','other','测试问题','需要帮助','admin','已经处理','resolved')");
     const personalTickets = await import("@/app/api/support/tickets/route");

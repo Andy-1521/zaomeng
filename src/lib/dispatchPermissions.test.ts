@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canAccessDispatchView, canClaimDispatchOrders, dispatchWorkLinks, dispatchLandingView, getHallStatus, isDispatchHallOrder } from "./dispatchPermissions";
+import { canAccessDispatchView, canDeliverDispatchOrders, dispatchWorkLinks, dispatchLandingView, getHallStatus, isDispatchHallOrder } from "./dispatchPermissions";
 
 test("ordinary accounts can only open their own dispatch view", () => {
   const user = { isAdmin: false, isDesigner: false };
   assert.equal(canAccessDispatchView(user, "mine"), true);
   assert.equal(canAccessDispatchView(user, "hall"), false);
   assert.equal(canAccessDispatchView(user, "accepted"), false);
-  assert.equal(canClaimDispatchOrders(user), false);
+  assert.equal(canDeliverDispatchOrders(user), false);
 });
 
 test("designers can access the shared hall and their accepted-order history", () => {
@@ -15,7 +15,7 @@ test("designers can access the shared hall and their accepted-order history", ()
   assert.equal(canAccessDispatchView(designer, "mine"), false);
   assert.equal(canAccessDispatchView(designer, "hall"), true);
   assert.equal(canAccessDispatchView(designer, "accepted"), true);
-  assert.equal(canClaimDispatchOrders(designer), true);
+  assert.equal(canDeliverDispatchOrders(designer), true);
 });
 
 test("admins retain access to all dispatch views and actions", () => {
@@ -23,7 +23,7 @@ test("admins retain access to all dispatch views and actions", () => {
   assert.equal(canAccessDispatchView(admin, "mine"), true);
   assert.equal(canAccessDispatchView(admin, "hall"), true);
   assert.equal(canAccessDispatchView(admin, "accepted"), true);
-  assert.equal(canClaimDispatchOrders(admin), true);
+  assert.equal(canDeliverDispatchOrders(admin), true);
 });
 
 test("the public hall only contains orders waiting for a designer", () => {
@@ -46,7 +46,7 @@ test("reviewers can supervise the hall without receiving designer privileges", (
   assert.equal(canAccessDispatchView(reviewer, "hall"), true);
   assert.equal(canAccessDispatchView(reviewer, "mine"), true);
   assert.equal(canAccessDispatchView(reviewer, "accepted"), false);
-  assert.equal(canClaimDispatchOrders(reviewer), false);
+  assert.equal(canDeliverDispatchOrders(reviewer), false);
 });
 
 test("the after-sale filter is available only to hall supervisors", () => {

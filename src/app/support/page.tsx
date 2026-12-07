@@ -18,8 +18,8 @@ function SupportContent() {
           <p className="mt-4 max-w-xl text-sm leading-7 text-white/50">
             登录后可与客服交谈，随时回来查看回复。
           </p>
+          <FeedbackProblemPanel key={ticket} ticketId={ticket} defaultOpen triggerLabel="打开客服会话" triggerClassName="zaomeng-ghost-button mt-5 rounded-full px-4 py-2 text-sm" initialPage="/support" />
         </main>
-        <FeedbackProblemPanel key={ticket} ticketId={ticket} defaultOpen showTrigger={false} initialPage="/support" />
       </div>
     </div>
   );

@@ -234,7 +234,7 @@ async function listUserDispatchNotifications(request: NextRequest, userId: strin
   }
 }
 
-async function listClaimableNotifications(request: NextRequest, userId: string): Promise<NotificationItem[]> {
+async function listPendingAssignmentNotifications(request: NextRequest, userId: string): Promise<NotificationItem[]> {
   type Pending = { id: string; title: string; createdAt: string; deliveryHours: number };
   let orders: Pending[];
   try {
@@ -248,8 +248,8 @@ async function listClaimableNotifications(request: NextRequest, userId: string):
   }
   return orders.map(order => ({
     id: 'dispatch-claim-' + order.id, kind: 'dispatch', pendingClaim: true, orderId: order.id, orderTitle: order.title,
-    title: '新派单待接单', status: '待接单', description: '要求 ' + order.deliveryHours + ' 小时内交付',
-    actionLabel: '查看并接单', actionable: true, tone: 'warning', createdAt: order.createdAt,
+    title: '新订单待指派', status: '待接单', description: '要求 ' + order.deliveryHours + ' 小时内交付',
+    actionLabel: '指派画师', actionable: true, tone: 'warning', createdAt: order.createdAt,
     alertType: 'new-claim', deadline: orderDeadline(order.createdAt, order.deliveryHours),
     href: '/dispatch?view=hall&order=' + encodeURIComponent(order.id),
   }));
@@ -363,7 +363,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
   const sources = await Promise.allSettled([
     (async () => {
       const user = await actor;
-      return user?.isAdmin || user?.isDesigner ? listClaimableNotifications(request, userId) : [];
+      return user?.isAdmin ? listPendingAssignmentNotifications(request, userId) : [];
     })(),
     (async () => {
       const user = await actor;

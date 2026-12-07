@@ -7,7 +7,7 @@ import { isLocalDispatchPreviewRequest, listPreviewDispatchOrders } from "@/lib/
 import { dispatchOrderManager } from "@/storage/database/dispatchOrderManager";
 import { userManager } from "@/storage/database";
 import { getDispatchActor } from "@/lib/dispatchActor";
-import { canClaimDispatchOrders } from "@/lib/dispatchPermissions";
+import { canDeliverDispatchOrders } from "@/lib/dispatchPermissions";
 
 import { isAfterSaleDelivery } from "@/lib/dispatchAfterSale";
 import { canDeliverDispatchOrder } from "@/lib/dispatchTransitions";
@@ -29,7 +29,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     console.error("[Dispatch] 读取源文件上传权限失败", error);
     return NextResponse.json({ success: false, message: "源文件上传失败，请稍后重试" }, { status: 500 });
   }
-  if (!actorRole || !canClaimDispatchOrders(actorRole)) return NextResponse.json({ success: false, message: "只有画师可以上传设计源文件" }, { status: 403 });
+  if (!actorRole || !canDeliverDispatchOrders(actorRole)) return NextResponse.json({ success: false, message: "只有画师可以上传设计源文件" }, { status: 403 });
   const { id } = await context.params;
   try {
     let username = actor.username || "";

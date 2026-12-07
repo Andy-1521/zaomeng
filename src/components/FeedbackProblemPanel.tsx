@@ -65,7 +65,7 @@ export default function FeedbackProblemPanel({ defaultOpen, ticketId, open, onOp
         }}>{history ? "新咨询" : "会话记录"}</Button>}
         <CloseButton className={user ? "" : "ml-auto"} aria-label="关闭在线客服" onClick={() => toggle(false)} /></header>
       {!user ? <div className={styles.guest}><p>{isLoading ? "正在确认登录状态…" : "登录后可发送消息并查看客服回复。"}</p>
-        <Link className={modal.primary} href={"/login?next=" + encodeURIComponent(pathname || "/home")}>登录/注册</Link><ContactAdminCard guest compact /></div> :
+        <Link className={modal.primary} href={"/login?next=" + encodeURIComponent((pathname || "/home") + (ticketId ? "?ticket=" + encodeURIComponent(ticketId) : ""))}>登录/注册</Link><ContactAdminCard guest compact /></div> :
         history ? <section className={styles.history} aria-label="会话记录">{loading ? <p>正在加载…</p> : error ? <p role="alert">{error} <Button onClick={() => setReload(v => v+1)}>重试</Button></p> :
           tickets.length ? tickets.map(item => <Button key={item.id} type="button" onClick={() => { setTicket(item.id); setHistory(false); }}>
             <strong>{item.title}</strong><small>{labels[item.status]}</small></Button>) : <p>暂无会话</p>}</section> :

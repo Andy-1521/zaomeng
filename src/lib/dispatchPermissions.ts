@@ -9,7 +9,7 @@ export function canAccessDispatchView(role: DispatchRole, view: DispatchView) {
   return !!role.isDesigner;
 }
 
-export function canClaimDispatchOrders(role: DispatchRole) {
+export function canDeliverDispatchOrders(role: DispatchRole) {
   return !!(role.isAdmin || role.isDesigner);
 }
 

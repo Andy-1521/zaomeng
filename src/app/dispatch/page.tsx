@@ -45,7 +45,7 @@ import { canAccessDispatchView, dispatchLandingView, canReviewDispatchOrders, di
 import { dispatchTimestamp, estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel } from "@/lib/dispatchCardState";
 import DispatchAccount, { type DispatchProfile } from "@/components/DispatchAccount";
 import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
-import { getDispatchCardContentClassName, getDispatchCardDeliveryActionClassName, getDispatchCardHallClaimActionClassName, getDispatchOrderListClassName } from "@/lib/dispatchCardDeliveryActionClassName";
+import { getDispatchCardContentClassName, getDispatchCardDeliveryActionClassName, getDispatchOrderListClassName } from "@/lib/dispatchCardDeliveryActionClassName";
 type DispatchAttachment = { name: string; url: string; size: number };
 
 import DispatchMaterialTemplate from "@/components/DispatchMaterialTemplate";
@@ -371,7 +371,6 @@ function DispatchPageContent() {
   const [imagePreview, setImagePreview] = useState<{ url: string; title: string } | null>(null);
   const [sourceSelection, setSourceSelection] = useState<{ orderId: string; url: string } | null>(null);
   const openImagePreview = (url: string, title: string) => setImagePreview({ url, title });
-  const [claimingOrderId, setClaimingOrderId] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const serverClockOffsetRef = useRef(0);
   const [deliveryDrafts, setDeliveryDrafts] = useState<Record<string, DeliveryDraft>>({});
@@ -739,29 +738,6 @@ function DispatchPageContent() {
     </Button>;
   }
 
-  const claimHallOrder = async (order: DispatchOrder) => {
-    setClaimingOrderId(order.id);
-    try {
-      const response = await fetch(`/api/dispatch/orders/${order.id}/claim`, {
-        method: "POST",
-        credentials: "include",
-      });
-      const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
-      if (response.status === 409 && /已被其他设计师接单/.test(result.message || "")) {
-        refreshOrders();
-        throw new Error("这条需求刚被其他画师接走，大厅列表已刷新");
-      }
-      if (!response.ok || !result.success) throw new Error(result.message || "接单失败");
-      refreshOrders();
-      window.dispatchEvent(new Event("dispatchOrdersChanged"));
-      showToast("已成功接单", "success");
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : "接单失败，请稍后重试", "error");
-    } finally {
-      setClaimingOrderId(null);
-    }
-  };
-
   async function uploadTemplate(file: File) {
     if (uploading || submitting) return;
     if (!/\.psd$/i.test(file.name) || file.size > maxTemplateBytes) return showToast("请选择 120 MB 内的 PSD 文件", "error");
@@ -1025,7 +1001,7 @@ function DispatchPageContent() {
           </div>
           {loadingOrders ? <div className="py-16 text-center text-sm text-white/38">正在加载接单大厅…</div> : ordersError ? <div className="zaomeng-glass-panel rounded-2xl px-5 py-12 text-center"><p className="text-sm text-white/65">{ordersError}</p><Button variant="secondary" type="button" onClick={refreshOrders} className="mt-4 rounded-full px-3.5 py-2 text-xs">重新加载</Button></div> : listedOrders.length === 0 ? (
             <div className="zaomeng-glass-panel rounded-2xl px-5 py-14 text-center">
-              <p className="text-sm font-medium text-white/78">{reviewStaff ? "当前没有符合条件的订单" : "暂时没有可接的派单"}</p>
+              <p className="text-sm font-medium text-white/78">{reviewStaff ? "当前没有符合条件的订单" : "暂无待指派订单"}</p>
               {reviewStaff && hallStatus !== "all" ? <Button onClick={() => changeGroup("all")} className="mt-3 text-xs text-cyan-200">查看全部订单</Button> : null}
             </div>
           ) : <div className="space-y-3">
@@ -1058,7 +1034,6 @@ function DispatchPageContent() {
                 <div className={dispatchStyle.hallActions}><DispatchStatusBadge status={order.status} afterSale={order.hasOpenTickets ?? order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />
                   {reviewStaff && order.status !== "pending_assignment" && hallAction(order)}
                   {order.status === "pending_assignment" ? <span className="text-[10px] leading-4 text-amber-100/65">{formatDispatchWaitTime(order.createdAt, clockNow)}</span> : null}
-                  {(isAdmin || isDesigner) && order.status === "pending_assignment" && order.userId !== user.id ? <Button variant="primary" type="button" disabled={claimingOrderId === order.id} onClick={(event) => { event.stopPropagation(); void claimHallOrder(order); }} className={`disabled:cursor-not-allowed disabled:opacity-50 ${getDispatchCardHallClaimActionClassName()}`}>{claimingOrderId === order.id ? "接单中…" : "我要接单"}</Button> : null}
                 </div>
               </div>
             </article>)}
@@ -1179,7 +1154,6 @@ function DispatchPageContent() {
                 </li>;
               })}</ol>
             </section>}
-            {(isAdmin || isDesigner) && view === "hall" && selectedOrder.status === "pending_assignment" && !selectedOrderIsMine ? <div className="mt-4 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4"><div><p className="text-sm font-medium text-white/82">自由接单</p><p className="mt-1 text-xs text-white/42">接单后即可开始制作，用户会看到你的画师用户名。</p></div><Button variant="primary" type="button" disabled={claimingOrderId === selectedOrder.id} onClick={() => void claimHallOrder(selectedOrder)} className="shrink-0 rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-50">{claimingOrderId === selectedOrder.id ? "接单中…" : "我要接单"}</Button></div> : null}
           </DispatchDialog>}
 
         {receiptOrder && <DispatchDialog titleId="dispatch-receipt-title" close={() => { if (!confirmingId) setReceiptOrder(null); }}
