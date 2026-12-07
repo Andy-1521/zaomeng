@@ -12,6 +12,11 @@ import worker
 
 
 class ProjectOrders(unittest.TestCase):
+    def test_hollow_render_reports_missing_white_before_photoshop(self):
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaisesRegex(artist.Manual, "白墨"):
+                artist.render(Path(root), Path(root), {"action":"render", "substrate":"base.png"}, None, True)
+
     def test_claimed_artist_checks_reach_the_production_brief(self):
         site = Mock()
         site.action.return_value = {}

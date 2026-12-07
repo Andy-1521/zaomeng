@@ -85,6 +85,7 @@
             doc = app.documents.add(spec.size[0], spec.size[1], 300, "Dispatch artwork", NewDocumentMode.RGB, DocumentFill.TRANSPARENT, 1, BitsPerChannelType.EIGHT, "sRGB IEC61966-2.1");
             owned.push(doc);
             initial = doc.activeLayer;
+            initial.name = "__dispatch_empty_canvas__";
         }
         if (spec.hollow && spec.preview) {
             var substrate = place(doc, spec.preview, "底材预览_不印刷", null, 0, 0);
@@ -102,7 +103,11 @@
                 place(doc, layer.path, layer.name, group, layer.x, layer.y);
             }
         }
-        if (initial) initial.remove();
+        // The first paste can reuse the transparent document's initial layer.
+        if (initial && initial.name == "__dispatch_empty_canvas__") {
+            var initialBounds = initial.bounds;
+            if (initialBounds[0].as("px") == initialBounds[2].as("px")) initial.remove();
+        }
         if (spec.white) {
             var white = opened(spec.white);
             white.selection.selectAll(); white.selection.copy();

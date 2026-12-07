@@ -247,6 +247,10 @@ def template_format(path):
 
 
 def render(directory, work, plan, template, hollow, progress=lambda stage: None):
+    if hollow and plan.get("action") == "render":
+        for key, label in (("substrate", "底材预览"), ("white", "白墨")):
+            if not plan.get(key):
+                raise Manual(f"镂空制版缺少{label}文件（{key}），请沿用现有图层补全方案")
     width,height = pair(plan["size"],1,16000)
     if width*height > MAX_PIXELS:
         raise Manual("画布尺寸超过本机处理范围")
@@ -364,7 +368,9 @@ def recover_render(work, directory, files, brief, workflow, modified):
     if not failure.is_file():
         return None
     interrupted = failure.read_text().startswith("画师与网站通信") and any(last.glob("photoshop-*/ps-ok"))
-    if not interrupted and not any(last.glob("photoshop-*/ps-error.txt")):
+    # A locally verified recovery plan can also resume a legacy failed attempt.
+    verified = last / "verified-render.json"
+    if not verified.is_file() and not interrupted and not any(last.glob("photoshop-*/ps-error.txt")):
         return None
     # For pre-versioned attempts, only reuse a plan created after the last document edit.
     stamp = last / "workflow-version.txt"
@@ -382,8 +388,9 @@ def recover_render(work, directory, files, brief, workflow, modified):
         inputs = {name for values in files.values() for name in (values if isinstance(values,list) else [values])}
         if any((old / name).is_symlink() or not filecmp.cmp(old/name, directory/name, shallow=False) for name in inputs):
             return None
-        plan = json.loads(local_file(old, "action.json", 65536).read_text())
-        if plan["action"] != "render":
+        source_plan = local_file(last, "verified-render.json", 65536) if verified.is_file() else local_file(old, "action.json", 65536)
+        plan = json.loads(source_plan.read_text())
+        if plan["action"] != "render" or (brief.get("hollow") and not (plan.get("white") and plan.get("substrate"))):
             return None
         names = [layer["file"] for group in plan["groups"] for layer in group["layers"]]
         names += [g["base"] for g in plan["groups"] if g.get("base")]
