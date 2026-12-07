@@ -1146,7 +1146,7 @@ function DispatchPageContent() {
           <header className={modal.header}><h2 id="dispatch-receipt-title">确认收货？</h2></header>
           <div className={modal.body + " space-y-2 px-[var(--dialog-inset)] pb-4 text-sm"}>
             <p className="break-words font-medium">{receiptOrder.title} · {receiptOrder.revisionCount ? `第 ${receiptOrder.revisionCount} 次返稿` : "首次交付"}</p>
-            <p className="leading-6 text-white/65">收货后可下载交付原件，仍可申请售后。此版交付稿将提交图市，由管理员审核后上架。</p>
+            <p className="leading-6 text-white/65">收货后可下载交付原件，仍可申请售后。</p>
           </div>
           <footer className={modal.footer + " justify-end"}>
             <Button variant="secondary" type="button" autoFocus disabled={!!confirmingId} onClick={() => setReceiptOrder(null)}>暂不收货</Button>

@@ -19,7 +19,7 @@ import DiamondPaymentButton from "@/components/DiamondPaymentButton";
 import { VipShield } from "@/components/VipAvatarBadge";
 import { AccountIdentity } from "@/components/AccountIdentity";
 import type { AccountProfile } from "@/lib/accountIdentity";
-import DiamondAmount from "@/components/DiamondAmount";
+import DiamondAmount, { OriginalDiamondAmount } from "@/components/DiamondAmount";
 import DiamondIcon from "@/components/DiamondIcon";
 import MarketIcon from "@/components/MarketIcon";
 import form from "@/components/FormDialog.module.css";
@@ -144,7 +144,7 @@ function MarketPrice({ cents, original }: { cents: number; original?: number }) 
   return <span className={styles.amount}>
     {original !== undefined && original > cents && <span className={styles.cardVip} title="VIP 九折" aria-label="VIP 九折" role="img"><VipShield /></span>}
     <DiamondAmount cents={cents}/>
-    {original !== undefined && original > cents && <del className={styles.oldPrice}><span className="sr-only">原价</span><DiamondAmount cents={original}/></del>}
+    {original !== undefined && original > cents && <OriginalDiamondAmount className={styles.oldPrice} cents={original}/>}
   </span>;
 }
 
