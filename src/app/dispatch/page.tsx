@@ -1262,7 +1262,7 @@ function DispatchPageContent() {
               </div>
               <div id="dispatch-usage-scope" popover="auto" className="fixed inset-0 m-auto w-[min(19rem,90vw)] rounded-xl border border-white/15 bg-[#191a24] p-4 text-sm text-white shadow-xl">
                 <div className="mb-2 flex items-center justify-between"><strong>成品使用范围</strong><CloseButton type="button" aria-label="关闭使用范围" popoverTarget="dispatch-usage-scope" popoverTargetAction="hide" /></div>
-                <p className="leading-6 text-white/75">授权后，平台可从最终交付稿（含 PSD，如有）中选稿，经审核后在图市展示、出售。买家上传的参考图和工单附件不在授权范围内。</p>
+                <p className="leading-6 text-white/75">授权后，平台可从交付的素材和稿件（含 PSD，如有）中选稿，在图市展示、出售。</p>
               </div>
               <Button variant="secondary" type="button" onClick={() => closePublish()} disabled={submitting || uploading} className="rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</Button>
               <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel}
