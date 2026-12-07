@@ -1,5 +1,6 @@
 "use client";
 
+import { defaultMarketPriceCents } from "@/lib/diamondWallet";
 import FileAction from "@/components/ui/FileAction";
 import BackToTop from "@/components/ui/BackToTop";
 import Button from "@/components/ui/Button";
@@ -3387,7 +3388,7 @@ export default function QuickCreatePage() {
           "适合手机壳铺货、商品展示和二次编辑使用。购买后可用于商品铺货，不可二次转售素材文件。",
         category: "手机壳图案",
         tags: "手机壳 彩绘 铺货",
-        priceDiamonds: latestOrder.psdUrl ? 2 : 1.25,
+        priceDiamonds: defaultMarketPriceCents / 100,
         psdMode: latestOrder.psdUrl ? "order" : "none",
         psdFile: null,
       });

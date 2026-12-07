@@ -1,6 +1,6 @@
 'use client';
 
-import { defaultDispatchMarketPriceCents } from "@/lib/dispatchMarketFiles";
+import { defaultMarketPriceCents } from "@/lib/diamondWallet";
 import Button from "@/components/ui/Button";
 import { useEffect, useState } from 'react';
 
@@ -15,7 +15,7 @@ export default function DispatchMarketSubmission({ orderId, orderTitle, version,
   const endpoint = '/api/dispatch/orders/' + encodeURIComponent(orderId) + '/market-submission';
   const [entry, setEntry] = useState<Submission | null>(null);
   const [title, setTitle] = useState(orderTitle);
-  const [price, setPrice] = useState(String(defaultDispatchMarketPriceCents / 100));
+  const [price, setPrice] = useState(String(defaultMarketPriceCents / 100));
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

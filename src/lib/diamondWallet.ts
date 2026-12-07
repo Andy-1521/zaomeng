@@ -1,3 +1,5 @@
+export const defaultMarketPriceCents = 150;
+
 export const diamondPackages = [
   { amount: 6, url: 'https://wzyp.cn/item/oqn9ll', vip: false },
   { amount: 50, url: 'https://wzyp.cn/item/lle9ks', vip: false },

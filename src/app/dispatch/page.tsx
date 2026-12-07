@@ -1251,11 +1251,19 @@ function DispatchPageContent() {
             </div>
 
             <div className={modal.footer + " flex-wrap justify-end"}>
-              <label className="mr-auto flex min-h-9 cursor-pointer items-center gap-2 text-xs text-white/80">
+              <div className="mr-auto flex items-center gap-1">
+              <label className="flex min-h-9 cursor-pointer items-center gap-2 text-xs text-white/80">
                 <input type="checkbox" className="size-4 shrink-0 accent-violet-400" checked={form.allowMarketListing} disabled={submitting}
                   onChange={event => setForm(current => ({ ...current, allowMarketListing: event.target.checked }))}/>
-                允许成品在图市上架
+                授权平台使用成品
               </label>
+              <Button type="button" popoverTarget="dispatch-usage-scope" aria-label="查看成品使用范围"
+                className="grid size-7 place-items-center text-white/60"><span aria-hidden="true" className="grid size-4 place-items-center rounded-full border border-current text-[10px]">?</span></Button>
+              </div>
+              <div id="dispatch-usage-scope" popover="auto" className="fixed inset-0 m-auto w-[min(19rem,90vw)] rounded-xl border border-white/15 bg-[#191a24] p-4 text-sm text-white shadow-xl">
+                <div className="mb-2 flex items-center justify-between"><strong>成品使用范围</strong><CloseButton type="button" aria-label="关闭使用范围" popoverTarget="dispatch-usage-scope" popoverTargetAction="hide" /></div>
+                <p className="leading-6 text-white/75">授权后，平台可从最终交付稿（含 PSD，如有）中选稿，经审核后在图市展示、出售。买家上传的参考图和工单附件不在授权范围内。</p>
+              </div>
               <Button variant="secondary" type="button" onClick={() => closePublish()} disabled={submitting || uploading} className="rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</Button>
               <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel}
                 pendingLabel={submitting ? "提交中…" : undefined} disabled={uploading} onClick={() => void submitOrder()} />

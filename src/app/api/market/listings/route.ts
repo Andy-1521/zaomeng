@@ -4,6 +4,7 @@ import { rename, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { marketManager, transactionManager, userManager } from '@/storage/database';
 import { MarketApprovalConflict } from '@/storage/database/marketManager';
+import { defaultMarketPriceCents } from '@/lib/diamondWallet';
 import { marketListingView } from '@/lib/marketListingView';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
@@ -15,7 +16,7 @@ import { readDevPreviewUserById } from '@/lib/devPreviewUser';
 import { readLocalPreviewMarketItems, type LocalPreviewMarketItem } from '@/lib/localPreviewMarket';
 
 const MAX_PSD_UPLOAD_BYTES = 120 * 1024 * 1024;
-const DEFAULT_PRICE_POINTS = 50;
+
 
 
 function isLocalPreviewRequest(request: NextRequest) {
@@ -251,7 +252,7 @@ export async function GET(request: NextRequest) {
         return view({ ...item, purchased: Boolean(userId && buyers.has(userId)), purchaseCount: mode === 'mine' ? buyers.size : undefined });
       });
       const matches = purchase === 'bought' ? listings.filter(item => item.purchased)
-        : purchase === 'unbought' ? listings.filter(item => !item.purchased && item.sellerId !== userId) : listings;
+        : purchase === 'unbought' ? listings.filter(item => !item.purchased && !item.isMine) : listings;
       const statusCounts: Record<string, number> = { all: matches.length };
       for (const item of matches) {
         const key = String(item.status);
@@ -281,11 +282,12 @@ export async function POST(request: NextRequest) {
     const category = getString(formData, 'category') || '手机壳图案';
     const tags = parseTags(formData.get('tags'));
     const rawPrice = formData.get('priceCents');
-    const priceCents = rawPrice === null ? null : Number(rawPrice);
+    const legacyPoints = getString(formData, 'pricePoints');
+    const priceCents = rawPrice !== null ? Number(rawPrice) : legacyPoints ? null : defaultMarketPriceCents;
     if (priceCents !== null && (!Number.isSafeInteger(priceCents) || priceCents < 1 || priceCents > 999900)) {
       return NextResponse.json({ message: '请输入 0.01 至 9999 钻的售价' }, { status: 400 });
     }
-    const pricePoints = priceCents !== null ? 0 : getPositiveInteger(getString(formData, 'pricePoints'), DEFAULT_PRICE_POINTS, 1, 9999);
+    const pricePoints = priceCents !== null ? 0 : getPositiveInteger(legacyPoints, defaultMarketPriceCents * 40 / 100, 1, 9999);
     const psdMode = getString(formData, 'psdMode') || 'none';
     const directImageFile = formData.get('imageFile');
     const isDirectUpload = directImageFile instanceof File && directImageFile.size > 0;

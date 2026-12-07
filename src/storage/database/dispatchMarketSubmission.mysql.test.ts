@@ -71,7 +71,8 @@ test('submitted dispatch files stay private until receipt and current-version ma
     assert.equal((await approve(current)).status,200);
     const publicItems = (await (await listings(request(null, '/api/market/listings'))).json()).data;
     assert.equal(publicItems.length,1);
-    assert.equal(publicItems[0].sellerId,'artist');
+    assert.equal(publicItems[0].isMine,false);
+    assert.ok(!('sellerId' in publicItems[0]));
     assert.ok(!JSON.stringify(publicItems).includes('dispatch-review'));
     const item = await marketManager.getItemById(current);
     assert.equal(item?.sourceImageUrl, 'dispatch-market-file:' + effectKey);
@@ -90,7 +91,7 @@ test('submitted dispatch files stay private until receipt and current-version ma
     assert.equal(queued[0].seller_id, 'artist');
     assert.equal(queued[0].dispatch_delivery_version, 0);
     assert.equal(queued[0].title, '收货自动待审');
-    assert.equal(queued[0].price_cents, 125);
+    assert.equal(queued[0].price_cents, 150);
     assert.equal(queued[0].source_image_url, 'https://example.test/receipt.png');
     assert.equal(queued[0].psd_url, 'dispatch-market-file:dispatch-source/artist/receipt.psd');
     const publicBeforeApproval = (await (await listings(request(null, '/api/market/listings'))).json()).data;

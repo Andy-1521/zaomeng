@@ -17,8 +17,6 @@ import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import DiamondPaymentButton from "@/components/DiamondPaymentButton";
 import { VipShield } from "@/components/VipAvatarBadge";
-import { AccountIdentity } from "@/components/AccountIdentity";
-import type { AccountProfile } from "@/lib/accountIdentity";
 import DiamondAmount, { OriginalDiamondAmount } from "@/components/DiamondAmount";
 import DiamondIcon from "@/components/DiamondIcon";
 import MarketIcon from "@/components/MarketIcon";
@@ -28,7 +26,7 @@ import styles from "./Market.module.css";
 import { hasCompleteLayerList, marketLayerPreviewLimit } from "@/lib/marketLayerLimit";
 import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
-import { quoteDiamonds, marketDiamondPrice, formatDiamonds } from "@/lib/diamondWallet";
+import { defaultMarketPriceCents, quoteDiamonds, marketDiamondPrice, formatDiamonds } from "@/lib/diamondWallet";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
 import {
@@ -49,10 +47,7 @@ type MarketLayer = {
 
 type MarketItem = {
   id: string;
-  sellerId: string;
-  sellerName?: string | null;
-  sellerAccount?: AccountProfile;
-  sourceOrderNumber?: string | null;
+  isMine: boolean;
   previewImageUrl: string | null;
   thumbnailUrl?: string | null;
   title: string;
@@ -121,7 +116,7 @@ const DEFAULT_DIRECT_LISTING_DRAFT: DirectMarketListingDraft = {
     "适合手机壳铺货、商品展示和二次编辑使用。购买后可用于商品铺货，不可二次转售素材文件。",
   category: "手机壳图案",
   tags: "手机壳 彩绘 铺货",
-  priceDiamonds: 1.25,
+  priceDiamonds: defaultMarketPriceCents / 100,
 };
 
 const minThumbnailSize = 110;
@@ -1000,16 +995,16 @@ export default function MarketPage() {
 
   const canDownloadSelected =
     selectedItem &&
-    (selectedItem.purchased || selectedItem.sellerId === user?.id);
+    (selectedItem.purchased || selectedItem.isMine);
   const canPurchaseSelected = Boolean(
     selectedItem &&
     selectedItem.status === "approved" &&
     !selectedItem.purchased &&
-    selectedItem.sellerId !== user?.id,
+    !selectedItem.isMine,
   );
   const canRemoveSelected = Boolean(
     selectedItem &&
-      selectedItem.sellerId === user?.id,
+      selectedItem.isMine,
   );
 
   const selectedLayer = selectedItem?.psdLayers?.find(layer => layer.id === selectedLayerPreviewId);
@@ -1200,9 +1195,9 @@ export default function MarketPage() {
                         const showListingStatus = activeTab === "mine";
                         const canRemoveCard =
                           showListingStatus &&
-                          item.sellerId === user?.id;
+                          item.isMine;
                         const original = listPrice(item);
-                        const cardPrice = item.status === "approved" && !item.purchased && item.sellerId !== user?.id
+                        const cardPrice = item.status === "approved" && !item.purchased && !item.isMine
                           ? quoteItem(item).payable : original;
                         const openItemDetail = () => {
                           if (!user?.id) {
@@ -1229,7 +1224,7 @@ export default function MarketPage() {
                               <div className={styles.cardInfo}>
                                 <h3>{item.title}</h3>
                                 <div className={styles.cardMeta}>
-                                  <span className={styles.byline}>{showListingStatus ? `已售 ${item.purchaseCount ?? 0} 次` : <AccountIdentity account={item.sellerAccount ?? {name:item.sellerName || "创作者"}} size={20}/>}</span>
+                                  {showListingStatus && <span className={styles.byline}>已售 {item.purchaseCount ?? 0} 次</span>}
                                   <span className="inline-flex text-xs"><MarketPrice cents={cardPrice} original={original} /></span>
                                 </div>
                               </div>
@@ -1589,7 +1584,7 @@ export default function MarketPage() {
           <span className={form.icon}><MarketIcon /></span>
           <div className="min-w-0 flex-1">
             <h2 id="market-preview-title">{selectedItem.title}</h2>
-            <p className="flex flex-wrap items-center gap-x-2 gap-y-1"><span>{selectedItem.category}</span><AccountIdentity account={selectedItem.sellerAccount ?? {name:selectedItem.sellerName || "创作者"}} size={22}/><time>{formatDate(selectedItem.createdAt)}</time></p>
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1"><span>{selectedItem.category}</span><time>{formatDate(selectedItem.createdAt)}</time></p>
           </div>
           <CloseButton type="button" onClick={() => setSelectedItem(null)} aria-label="关闭详情" />
         </header>

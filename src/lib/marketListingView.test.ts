@@ -10,3 +10,12 @@ test('a seller sees the completed purchase count even for zero sales or a delist
     assert.equal(marketListingView(listing, null).purchaseCount, undefined);
   }
 });
+
+test('market viewers get ownership without uploader account information', () => {
+  const item = { id: 'art', sellerId: 'artist-id', sellerName: 'Artist', sellerAvatar: '/face', sellerReviewer: true };
+  for (const viewer of [null, 'buyer', 'artist-id']) {
+    const view = marketListingView(item, viewer);
+    assert.equal(view.isMine, viewer === item.sellerId);
+    assert.ok(Object.keys(view).every(key => !key.startsWith('seller')));
+  }
+});

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
 import type { DispatchActor } from '@/lib/dispatchActor';
-import { defaultDispatchMarketPriceCents, dispatchMarketComposite, dispatchMarketFile } from '@/lib/dispatchMarketFiles';
+import { defaultMarketPriceCents } from "@/lib/diamondWallet";
+import { dispatchMarketComposite, dispatchMarketFile } from '@/lib/dispatchMarketFiles';
 import { ReviewInputError } from '@/lib/dispatchReviewFiles';
 import { getDb } from './client';
 import { dispatchDeliveryVersions, dispatchOrders, marketItems, users } from './shared/schema';
@@ -42,7 +43,7 @@ export async function queueReceivedDelivery(tx: Transaction, order: Order, versi
     if (matches.length === 1) sellerId = matches[0].id;
   }
   if (!sellerId) throw new ReviewInputError('交付画师信息不完整，请联系客服核对后再收货', 409);
-  return saveSubmission(tx, order, sellerId, version, { title: order.title, priceCents: defaultDispatchMarketPriceCents });
+  return saveSubmission(tx, order, sellerId, version, { title: order.title, priceCents: defaultMarketPriceCents });
 }
 
 async function saveSubmission(tx: Transaction, order: Order, sellerId: string, version: number,
