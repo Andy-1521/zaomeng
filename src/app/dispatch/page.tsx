@@ -23,7 +23,7 @@ import { Suspense, useEffect, useRef, useState, type ChangeEvent, type KeyboardE
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { quoteDiamonds, dispatchPrice, formatDiamonds } from "@/lib/diamondWallet";
+import { quoteDiamonds, dispatchPricing, formatDiamonds } from "@/lib/diamondWallet";
 import DispatchImageField, { DispatchThumbnails } from "@/components/DispatchImageField";
 import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_SOURCE_BYTES, MAX_DISPATCH_ATTACHMENT_BYTES, DISPATCH_SOURCE_FOLDER, DISPATCH_ATTACHMENT_FOLDER } from "@/lib/dispatchPublishImages";
 import DiamondPaymentButton from "@/components/DiamondPaymentButton";
@@ -140,6 +140,7 @@ type DispatchOrder = {
   hollowAttachments: DispatchAttachment[] | null;
   note: string | null;
   noteAttachments: DispatchAttachment[] | null;
+  allowMarketListing?: boolean | null;
   deliveryHours: number;
   status: string;
   designerName: string | null;
@@ -349,9 +350,10 @@ function DispatchPageContent() {
     hollowDetails: "",
     note: "",
     deliveryHours: 24,
+    allowMarketListing: true,
   });
-  const listPrice = dispatchPrice(form.deliveryHours);
-  const quote = quoteDiamonds(listPrice, user?.ordinaryCents || 0, user?.vipCents || 0, true);
+  const { list: listPrice, vip: vipPrice } = dispatchPricing(form.deliveryHours, form.allowMarketListing);
+  const quote = quoteDiamonds(listPrice, user?.ordinaryCents || 0, user?.vipCents || 0, true, vipPrice);
   const paymentLabel = `确认发布，实付 ${formatDiamonds(quote.payable)} 钻`;
 
   const requestId = useRef("");
@@ -596,6 +598,7 @@ function DispatchPageContent() {
           note: form.note,
           noteAttachments,
           deliveryHours: form.deliveryHours,
+          allowMarketListing: form.allowMarketListing,
         }),
       });
       const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string };
@@ -604,7 +607,7 @@ function DispatchPageContent() {
       await refreshUser();
       setMaterialTemplate(null);
       setMainImages([]);
-      setForm({ title: "", material: "", customMaterial: "", hollow: false, hollowDetails: "", note: "", deliveryHours: 24 });
+      setForm({ title: "", material: "", customMaterial: "", hollow: false, hollowDetails: "", note: "", deliveryHours: 24, allowMarketListing: true });
       setHollowAttachments([]);
       setNoteAttachments([]);
       refreshOrders();
@@ -1099,7 +1102,7 @@ function DispatchPageContent() {
 
             {view === "accepted" && selectedOrder.manualRevision && selectedOrderIsClaimedByMe &&
               <DispatchManualRevision key={selectedOrder.id} orderId={selectedOrder.id} status={selectedOrder.manualRevision} onSubmitted={refreshOrders} />}
-            {view === "accepted" && reviewDelivery && selectedOrderIsClaimedByMe && !selectedOrder.revisionInProgress &&
+            {view === "accepted" && reviewDelivery && selectedOrder.allowMarketListing !== false && selectedOrderIsClaimedByMe && !selectedOrder.revisionInProgress &&
               <DispatchMarketSubmission key={selectedOrder.id + "-" + selectedOrder.revisionCount} orderId={selectedOrder.id}
                 orderTitle={selectedOrder.title} version={selectedOrder.revisionCount ?? 0} confirmed={selectedOrder.status === "completed"} />}
             {fileAccess && selectedOrder.hasSourceFile &&
@@ -1247,7 +1250,12 @@ function DispatchPageContent() {
 
             </div>
 
-            <div className={modal.footer + " justify-end"}>
+            <div className={modal.footer + " flex-wrap justify-end"}>
+              <label className="mr-auto flex min-h-9 cursor-pointer items-center gap-2 text-xs text-white/80">
+                <input type="checkbox" className="size-4 shrink-0 accent-violet-400" checked={form.allowMarketListing} disabled={submitting}
+                  onChange={event => setForm(current => ({ ...current, allowMarketListing: event.target.checked }))}/>
+                允许成品在图市上架
+              </label>
               <Button variant="secondary" type="button" onClick={() => closePublish()} disabled={submitting || uploading} className="rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</Button>
               <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel}
                 pendingLabel={submitting ? "提交中…" : undefined} disabled={uploading} onClick={() => void submitOrder()} />

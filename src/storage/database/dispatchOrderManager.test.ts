@@ -13,7 +13,7 @@ test("normalizes a valid phone-case dispatch request", () => {
     hollowAttachments: [{ name: "孔位.png", url: "https://oss.example/hole.png", size: 2048 }],
     note: "保留原图颜色",
     noteAttachments: [],
-    deliveryHours: 9,
+    deliveryHours: 9, allowMarketListing: true,
   });
 
   assert.deepEqual(result, {
@@ -28,7 +28,7 @@ test("normalizes a valid phone-case dispatch request", () => {
     hollowAttachments: [{ name: "孔位.png", url: "https://oss.example/hole.png", size: 2048 }],
     note: "保留原图颜色",
     noteAttachments: [],
-    deliveryHours: 9,
+    deliveryHours: 9, allowMarketListing: true,
   });
 });
 
@@ -43,7 +43,7 @@ test("requires and trims a custom material only when custom is selected", () => 
     sourceImageUrl: "https://oss.example/a.jpg",
     material: "自定义",
     customMaterial: "  磨砂壳  ",
-    deliveryHours: 24,
+    allowMarketListing: true, deliveryHours: 24,
   });
   assert.equal(result.customMaterial, "磨砂壳");
 });
@@ -57,13 +57,13 @@ test("rejects unsupported material, delivery time, and hollow details without ho
 
 test("preserves the order of all source images and derives the cover from the first", () => {
   const urls = ["https://oss.example/one.jpg", "https://oss.example/two.jpg"];
-  const result = normalizeDispatchOrderInput({ title: "图案", material: "透明 PC 硬壳", sourceImageUrls: urls, deliveryHours: 24 });
+  const result = normalizeDispatchOrderInput({ title: "图案", material: "透明 PC 硬壳", sourceImageUrls: urls, allowMarketListing: true, deliveryHours: 24 });
   assert.deepEqual(result.sourceImageUrls, urls);
   assert.equal(result.sourceImageUrl, urls[0]);
 });
 
 test("requires a valid bounded list when a multi-image field is provided", () => {
-  const base = { title: "图案", material: "透明 PC 硬壳", sourceImageUrl: "https://oss.example/one.jpg", deliveryHours: 24 };
+  const base = { title: "图案", material: "透明 PC 硬壳", sourceImageUrl: "https://oss.example/one.jpg", allowMarketListing: true, deliveryHours: 24 };
   assert.throws(() => normalizeDispatchOrderInput({ ...base, sourceImageUrls: [] }), /主图/);
   assert.throws(() => normalizeDispatchOrderInput({ ...base, sourceImageUrls: "image" }), /主图/);
   assert.throws(() => normalizeDispatchOrderInput({ ...base, sourceImageUrls: Array(7).fill(base.sourceImageUrl) }), /主图/);

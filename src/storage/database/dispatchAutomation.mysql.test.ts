@@ -192,7 +192,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
 
     await pool.query("UPDATE users SET ordinary_cents=5000 WHERE id='buyer'");
     await pool.query("UPDATE dispatch_automation_settings SET enabled=0 WHERE id=1");
-    const pausedPublish = await orders.create("buyer",normalizeDispatchOrderInput({title:"暂停接单订单",material:"磁吸翻盖皮套",
+    const pausedPublish = await orders.create("buyer",normalizeDispatchOrderInput({allowMarketListing:true,title:"暂停接单订单",material:"磁吸翻盖皮套",
       deliveryHours:24,sourceImageUrl:"https://example.test/paused.png"},"buyer"),490,randomUUID());
     assert.equal(pausedPublish?.status,"pending_assignment");
     assert.equal(pausedPublish?.designerUserId,null);
@@ -201,7 +201,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     await orders.cancel(pausedPublish!.id,"buyer");
     await pool.query("UPDATE dispatch_automation_settings SET enabled=1 WHERE id=1");
     const publish = (hours: number, price: number, key=randomUUID()) => orders.create("buyer",
-      normalizeDispatchOrderInput({title:"测试订单",material:"磁吸翻盖皮套",deliveryHours:hours,
+      normalizeDispatchOrderInput({allowMarketListing:true,title:"测试订单",material:"磁吸翻盖皮套",deliveryHours:hours,
         sourceImageUrl:"https://example.test/source.png"}, "buyer"),price,key);
     const stableKey = randomUUID();
     const [standard, repeated] = await Promise.all([publish(24,490,stableKey),publish(24,490,stableKey)]);

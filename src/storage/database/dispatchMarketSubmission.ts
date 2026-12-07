@@ -15,6 +15,7 @@ export async function dispatchMarketSubmission(orderId: string, actor: DispatchA
     const [order] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, orderId)).for('update');
     if (!order || (order.designerUserId ? order.designerUserId !== actor.id : order.designerName !== actor.username))
       throw new ReviewInputError('只有接单画师可以将交付稿提交图市', 403);
+    if (order.allowMarketListing === false) throw new ReviewInputError("此订单仅交付给买家", 403);
     if (!order.designerUserId) {
       const matches = await tx.select({ id: users.id }).from(users).where(eq(users.username, actor.username)).limit(2);
       if (matches.length !== 1 || matches[0].id !== actor.id) throw new ReviewInputError('此历史订单的接单画师身份需要核实', 409);
@@ -34,6 +35,7 @@ type Order = typeof dispatchOrders.$inferSelect;
 
 // The caller holds the order lock for both the delivery transition and its market submission.
 export async function queueReceivedDelivery(tx: Transaction, order: Order, version: number, deliveryArtistId?: string | null) {
+  if (order.allowMarketListing === false) return null;
   let sellerId = deliveryArtistId || order.designerUserId;
   if (!sellerId && order.designerName) {
     const matches = await tx.select({ id: users.id }).from(users).where(eq(users.username, order.designerName)).limit(2);

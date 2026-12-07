@@ -96,6 +96,13 @@ test('submitted dispatch files stay private until receipt and current-version ma
     const publicBeforeApproval = (await (await listings(request(null, '/api/market/listings'))).json()).data;
     assert.ok(!publicBeforeApproval.some((listing:{id:string}) => listing.id === queued[0].id));
     assert.equal((await approve(queued[0].id)).status, 200);
+    await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,comparison_image_url,allow_market_listing)
+      VALUES ('private','DP4','buyer','仅交付','input','透明',24,'delivered','artist','https://example.test/private.png',0)`);
+    assert.equal((await send('private')).status,403);
+    assert.ok(await dispatchOrderManager.confirm('private','buyer',0));
+    assert.equal((await send('private')).status,403);
+    const [privateListings] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM market_items WHERE dispatch_order_id='private'");
+    assert.deepEqual(privateListings,[]);
     const psdItem = (await (await send('psd')).json()).data.id;
     assert.equal((await marketManager.getItemById(psdItem))?.sourceImageUrl,'dispatch-market-composite:dispatch-source/artist/manual.psd');
     assert.equal((await approve(psdItem)).status,200);

@@ -260,6 +260,7 @@ export const dispatchOrders = mysqlTable(
     hollowAttachments: json("hollow_attachments"),
     note: text("note"),
     noteAttachments: json("note_attachments"),
+    allowMarketListing: boolean("allow_market_listing"),
     deliveryHours: int("delivery_hours").notNull(),
     status: varchar("status", { length: 30 }).default("pending_assignment").notNull(),
     designerName: varchar("designer_name", { length: 80 }),

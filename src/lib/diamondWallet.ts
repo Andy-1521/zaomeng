@@ -14,6 +14,12 @@ export function dispatchPrice(hours: number) {
   throw new Error('交付时效无效');
 }
 
+export function dispatchPricing(hours: number, allowMarketListing: boolean) {
+  const productionPrice = dispatchPrice(hours);
+  const difference = allowMarketListing ? 0 : 50;
+  return { list: productionPrice + difference, vip: Math.round(productionPrice * 0.9) + difference };
+}
+
 // Existing listings store whole points. Convert at 40 points per diamond.
 export function marketDiamondPrice(points: number) {
   return Math.round(points * 100 / 40);
@@ -23,8 +29,7 @@ export function formatDiamonds(cents: number) {
   return (cents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
 }
 
-export function quoteDiamonds(listPrice: number, ordinaryBalance: number, vipBalance: number, discount: boolean) {
-  const discounted = Math.round(listPrice * 9 / 10);
+export function quoteDiamonds(listPrice: number, ordinaryBalance: number, vipBalance: number, discount: boolean, discounted = Math.round(listPrice * 9 / 10)) {
   if (discount && vipBalance >= discounted) {
     return { ordinary: 0, vip: discounted, payable: discounted, affordable: true };
   }

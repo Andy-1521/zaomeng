@@ -441,6 +441,7 @@ export async function initializeDatabase() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await ensureColumn('dispatch_orders', 'allow_market_listing', 'ALTER TABLE dispatch_orders ADD COLUMN allow_market_listing BOOLEAN NULL');
   await ensureColumn('dispatch_orders', 'material_template', 'ALTER TABLE dispatch_orders ADD COLUMN material_template JSON NULL');
   await ensureColumn('dispatch_orders', 'source_image_urls', 'ALTER TABLE dispatch_orders ADD COLUMN source_image_urls JSON NULL');
   await ensureColumn('dispatch_orders', 'designer_user_id', 'ALTER TABLE dispatch_orders ADD COLUMN designer_user_id VARCHAR(36) NULL');

@@ -32,10 +32,10 @@ test("publishes multiple source images through the API and reads them back for b
     const pool = await getMysqlPool();
     await pool.query("INSERT INTO users(id,username,is_admin,password,ordinary_cents) VALUES ('buyer','买家',0,'fixture',1000),('admin','管理员',1,'fixture',0)");
     // Simulate a single-image order created before the source_image_urls migration.
-    await pool.query("ALTER TABLE dispatch_orders DROP COLUMN source_image_urls, DROP COLUMN material_template");
+    await pool.query("ALTER TABLE dispatch_orders DROP COLUMN source_image_urls, DROP COLUMN material_template, DROP COLUMN allow_market_listing");
     await pool.query("INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,hollow,delivery_hours) VALUES ('legacy','DPold','buyer','旧单',?,'透明壳',0,24)", [uploadedUrls[0]]);
     await initializeDatabase();
-    const body = { requestId: randomUUID(), expectedCents: 490, title: "多图", material: "透明 PC 硬壳", deliveryHours: 24, sourceImageUrls: urls,
+    const body = { allowMarketListing: true, requestId: randomUUID(), expectedCents: 490, title: "多图", material: "透明 PC 硬壳", deliveryHours: 24, sourceImageUrls: urls,
       hollow: true, hollowDetails: "摄像头", hollowAttachments: [{ name: "孔位", url: urls[1], size: 100 }],
       note: "背面", noteAttachments: [{ name: "背面", url: urls[0], size: 200 }] };
     assert.equal((await publish(request("buyer", { ...body, sourceImageUrls: [urls[0], "https://unapproved.example/image"] }))).status, 400);
@@ -61,6 +61,18 @@ test("publishes multiple source images through the API and reads them back for b
     }
     const [[balance]] = await pool.query<mysql.RowDataPacket[]>("SELECT ordinary_cents FROM users WHERE id='buyer'");
     assert.equal(balance.ordinary_cents, 510);
+    const privateOrder = { ...body, requestId: randomUUID(), allowMarketListing: false, expectedCents: 540 };
+    assert.equal((await publish(request("buyer",{...privateOrder,allowMarketListing:undefined}))).status,400);
+    assert.equal((await publish(request("buyer",{...privateOrder,expectedCents:490}))).status,400);
+    await pool.query("UPDATE users SET ordinary_cents=540 WHERE id='buyer'");
+    const placed = await publish(request("buyer",privateOrder));
+    assert.equal(placed.status,200);
+    assert.equal((await placed.json()).data.allowMarketListing,false);
+    assert.equal((await publish(request("buyer",{...privateOrder,allowMarketListing:true,expectedCents:490}))).status,400);
+    const [[charged]] = await pool.query<mysql.RowDataPacket[]>("SELECT ordinary_delta FROM diamond_entries WHERE reference_id=?", ["DP" + privateOrder.requestId]);
+    assert.equal(charged.ordinary_delta,-540);
+    const [[legacy]] = await pool.query<mysql.RowDataPacket[]>("SELECT allow_market_listing FROM dispatch_orders WHERE id='legacy'");
+    assert.equal(legacy.allow_market_listing,null);
   } finally {
     await (await getMysqlPool()).end();
     if (originalUrl === undefined) delete process.env.MYSQL_URL;

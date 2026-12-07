@@ -19,9 +19,9 @@ export async function postDiamonds(connection: PoolConnection, userId: string, r
   await connection.execute('UPDATE users SET ordinary_cents = ordinary_cents + ?, vip_cents = vip_cents + ? WHERE id = ?', [ordinary, vip, userId]);
 }
 
-export async function payDiamonds(connection: PoolConnection, userId: string, reference: string, kind: string, list: number, expected: number) {
+export async function payDiamonds(connection: PoolConnection, userId: string, reference: string, kind: string, list: number, expected: number, vipPrice?: number) {
   const balance = await walletBalance(userId, connection);
-  const quote = quoteDiamonds(list, balance.ordinaryCents, balance.vipCents, kind !== 'exchange');
+  const quote = quoteDiamonds(list, balance.ordinaryCents, balance.vipCents, kind !== 'exchange', vipPrice);
   if (quote.payable !== expected) throw new Error('实付金额已变化，请刷新后确认');
   if (!quote.affordable) throw new Error('钻石余额不足，请前往充值中心');
   await postDiamonds(connection, userId, reference, kind, -quote.ordinary, -quote.vip, list);

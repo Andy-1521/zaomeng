@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { join } from "path";
 import { randomUUID } from "crypto";
 import type { NormalizedDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
-import { adjustmentDelta, dispatchPrice, quoteDiamonds, type DiamondAdjustment, type DiamondBalance } from "./diamondWallet";
+import { adjustmentDelta, dispatchPricing, quoteDiamonds, type DiamondAdjustment, type DiamondBalance } from "./diamondWallet";
 import { canCancelPendingOrder } from "./dispatchCancellation";
 import { getDispatchClaimError } from "./dispatchClaim";
 import { isDispatchTransitionAllowed } from "./dispatchTransitions";
@@ -114,13 +114,18 @@ export function isLocalDispatchPreviewRequest(url: { hostname: string }) {
 export async function createPreviewDispatchOrder(userId: string, input: NormalizedDispatchOrderInput, expectedCents: number, requestId: string) {
   return mutate(state => {
     const existingCharge = state.entries.find(e => e.reference_id === requestId && e.kind === "dispatch" && e.userId === userId);
-    if (existingCharge) return state.orders.find(order => order.orderNumber === "DP" + requestId && order.userId === userId)!;
+    if (existingCharge) {
+      const existing = state.orders.find(order => order.orderNumber === "DP" + requestId && order.userId === userId)!;
+      if (existing.allowMarketListing != null && existing.allowMarketListing !== input.allowMarketListing)
+        throw new Error("请查看已提交的订单，上架选项已按首次提交保存");
+      return existing;
+    }
     const { balance } = wallet(state, userId);
-    const price = dispatchPrice(input.deliveryHours);
-    const quote = quoteDiamonds(price, balance.ordinaryCents, balance.vipCents, true);
+    const price = dispatchPricing(input.deliveryHours, input.allowMarketListing);
+    const quote = quoteDiamonds(price.list, balance.ordinaryCents, balance.vipCents, true, price.vip);
     if (expectedCents !== quote.payable) throw new Error("实付金额已变化，请刷新后确认");
     if (!quote.affordable) throw new Error("钻石余额不足，请前往充值中心");
-    state.entries.push({ created_at: new Date().toISOString(), userId, reference_id: requestId, kind: "dispatch", ordinary_delta: -quote.ordinary, vip_delta: -quote.vip, list_cents: price });
+    state.entries.push({ created_at: new Date().toISOString(), userId, reference_id: requestId, kind: "dispatch", ordinary_delta: -quote.ordinary, vip_delta: -quote.vip, list_cents: price.list });
     const now = new Date().toISOString();
     const order: PreviewDispatchOrder = {
       ...input,

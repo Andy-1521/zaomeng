@@ -365,7 +365,7 @@ export class MarketManager {
     const receipt = status === 'approved' ? sql`(
       dispatch_order_id IS NULL OR EXISTS (
         SELECT 1 FROM dispatch_orders o WHERE o.id = market_items.dispatch_order_id
-          AND o.status = 'completed'
+          AND o.status = 'completed' AND (o.allow_market_listing IS NULL OR o.allow_market_listing = 1)
           AND (o.designer_user_id = market_items.seller_id OR o.designer_user_id IS NULL)
           AND market_items.dispatch_delivery_version = COALESCE(
             (SELECT MAX(v.version) FROM dispatch_delivery_versions v WHERE v.order_id = o.id), 0)

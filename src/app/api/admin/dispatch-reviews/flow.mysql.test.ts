@@ -55,7 +55,7 @@ test("worker, reviewer and buyer see the same approved version across the public
     const publish = (await import("@/app/api/dispatch/orders/route")).POST;
     const published = await publish(req(buyer,{requestId:randomUUID(),title:"模板测试",material:"透明 PC 硬壳",
       materialTemplate:template,sourceImageUrl:"https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/test.png",
-      deliveryHours:24,expectedCents:490}));
+      deliveryHours:24,allowMarketListing:true,expectedCents:490}));
     assert.equal(published.status,200);
     const order = (await published.json()).data.id;
     const context = {params: Promise.resolve({id: order})};

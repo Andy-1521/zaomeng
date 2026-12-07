@@ -3,7 +3,7 @@ import type { DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
 import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_ATTACHMENT_BYTES } from "@/lib/dispatchPublishImages";
 import { randomUUID } from "crypto";
 import { queueReceivedDelivery } from "./dispatchMarketSubmission";
-import { dispatchPrice } from "@/lib/diamondWallet";
+import { dispatchPricing } from "@/lib/diamondWallet";
 import { canCancelPendingOrder } from "@/lib/dispatchCancellation";
 import { postDiamonds, payDiamonds, walletBalance } from "./diamondWallet";
 import type { RowDataPacket } from "mysql2/promise";
@@ -32,6 +32,7 @@ export type NormalizedDispatchOrderInput = {
   hollowAttachments: DispatchAttachment[];
   note: string;
   noteAttachments: DispatchAttachment[];
+  allowMarketListing: boolean;
   deliveryHours: typeof DISPATCH_DELIVERY_HOURS[number];
 };
 
@@ -89,7 +90,9 @@ export function normalizeDispatchOrderInput(value: unknown, userId?: string): No
     throw new Error(`请上传 1 至 ${MAX_DISPATCH_SOURCE_IMAGES} 张彩绘主图`);
   }
   const sourceImageUrls = images.map((url) => cleanUrl(url, true)!);
+  if (typeof record.allowMarketListing !== "boolean") throw new Error("请刷新下单页并确认成品上架选项");
   return {
+    allowMarketListing: record.allowMarketListing,
     title,
     sourceImageUrl: sourceImageUrls[0],
     sourceImageUrls,
@@ -156,18 +159,21 @@ export class DispatchOrderManager {
       await connection.beginTransaction();
       await walletBalance(userId, connection);
       const [existing] = await connection.execute<RowDataPacket[]>(
-        'SELECT id, user_id FROM dispatch_orders WHERE order_number = ? FOR UPDATE', [orderNumber]);
+        'SELECT id, user_id, allow_market_listing FROM dispatch_orders WHERE order_number = ? FOR UPDATE', [orderNumber]);
       if (existing.length) {
         if (existing[0].user_id !== userId) throw new Error('请重新提交');
+        if (existing[0].allow_market_listing !== null && Boolean(existing[0].allow_market_listing) !== input.allowMarketListing)
+          throw new Error('请查看已提交的订单，上架选项已按首次提交保存');
         id = existing[0].id;
       } else {
-        await payDiamonds(connection, userId, orderNumber, 'dispatch', dispatchPrice(input.deliveryHours), expectedCents);
+        const price = dispatchPricing(input.deliveryHours, input.allowMarketListing);
+        await payDiamonds(connection, userId, orderNumber, 'dispatch', price.list, expectedCents, price.vip);
         await connection.execute(
           `INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,source_image_urls,material,custom_material,material_template,hollow,
-          hollow_details,hollow_attachments,note,note_attachments,delivery_hours,status)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_assignment')`,
+          hollow_details,hollow_attachments,note,note_attachments,delivery_hours,allow_market_listing,status)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_assignment')`,
           [id,orderNumber,userId,input.title,input.sourceImageUrl,JSON.stringify(input.sourceImageUrls),input.material,input.customMaterial,JSON.stringify(input.materialTemplate ?? null),input.hollow,
-           input.hollowDetails,JSON.stringify(input.hollowAttachments),input.note,JSON.stringify(input.noteAttachments),input.deliveryHours]);
+           input.hollowDetails,JSON.stringify(input.hollowAttachments),input.note,JSON.stringify(input.noteAttachments),input.deliveryHours,input.allowMarketListing]);
       }
       await connection.commit();
     } catch (error) {
