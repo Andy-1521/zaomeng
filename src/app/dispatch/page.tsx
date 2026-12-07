@@ -55,6 +55,44 @@ const ArtworkReviews = dynamic(() => import("@/components/AdminArtworkReviews"),
   loading: () => <p role="status" className="py-8 text-sm text-white/55">正在加载审稿工作区…</p>,
 });
 
+function UsageScopeHint() {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function dismissOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
+    }
+    function dismissOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("keydown", dismissOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside);
+      document.removeEventListener("keydown", dismissOnEscape);
+    };
+  }, [open]);
+
+  return <span ref={root} className="inline-flex"
+    onPointerEnter={event => { if (event.pointerType === "mouse") setOpen(true); }}
+    onPointerLeave={event => { if (event.pointerType === "mouse") setOpen(false); }}>
+    <Button type="button" aria-label="查看成品使用范围" aria-describedby={open ? "dispatch-usage-scope" : undefined}
+      onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onClick={() => setOpen(true)}
+      className="grid size-7 place-items-center rounded-full text-white/60 hover:text-white focus-visible:text-white">
+      <span aria-hidden="true" className="grid size-4 place-items-center rounded-full border border-current text-[10px]">?</span>
+    </Button>
+    {open && <span id="dispatch-usage-scope" role="tooltip"
+      className="absolute bottom-[calc(50%+0.875rem)] left-0 z-10 w-60 max-w-[calc(100vw-5rem)] rounded-lg border border-white/15 bg-[#222735] px-3 py-2 text-xs leading-5 text-white/85 shadow-lg">
+      授权后，平台可从交付的素材和稿件（含 PSD，如有）中选稿，在图市展示、出售。
+    </span>}
+  </span>;
+}
+
 function MaterialPicker({ value, customMaterial, onSelect, onCustomChange }: {
   value: string;
   customMaterial: string;
@@ -1251,18 +1289,13 @@ function DispatchPageContent() {
             </div>
 
             <div className={modal.footer + " flex-wrap justify-end"}>
-              <div className="mr-auto flex items-center gap-1">
+              <div className="relative mr-auto flex items-center gap-1">
               <label className="flex min-h-9 cursor-pointer items-center gap-2 text-xs text-white/80">
                 <input type="checkbox" className="size-4 shrink-0 accent-violet-400" checked={form.allowMarketListing} disabled={submitting}
                   onChange={event => setForm(current => ({ ...current, allowMarketListing: event.target.checked }))}/>
                 授权平台使用成品
               </label>
-              <Button type="button" popoverTarget="dispatch-usage-scope" aria-label="查看成品使用范围"
-                className="grid size-7 place-items-center text-white/60"><span aria-hidden="true" className="grid size-4 place-items-center rounded-full border border-current text-[10px]">?</span></Button>
-              </div>
-              <div id="dispatch-usage-scope" popover="auto" className="fixed inset-0 m-auto w-[min(19rem,90vw)] rounded-xl border border-white/15 bg-[#191a24] p-4 text-sm text-white shadow-xl">
-                <div className="mb-2 flex items-center justify-between"><strong>成品使用范围</strong><CloseButton type="button" aria-label="关闭使用范围" popoverTarget="dispatch-usage-scope" popoverTargetAction="hide" /></div>
-                <p className="leading-6 text-white/75">授权后，平台可从交付的素材和稿件（含 PSD，如有）中选稿，在图市展示、出售。</p>
+              <UsageScopeHint />
               </div>
               <Button variant="secondary" type="button" onClick={() => closePublish()} disabled={submitting || uploading} className="rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</Button>
               <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel}

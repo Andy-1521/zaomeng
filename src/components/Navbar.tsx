@@ -12,7 +12,6 @@ import vipStyles from "@/components/VipAvatarBadge.module.css";
 import { AccountAvatar, AccountName } from "@/components/AccountIdentity";
 import DiamondAmount from "@/components/DiamondAmount";
 import NotificationBell from "@/components/NotificationBell";
-import { dispatchWorkLinks } from "@/lib/dispatchPermissions";
 import FeedbackProblemPanel from "@/components/FeedbackProblemPanel";
 
 interface NavbarProps {
@@ -275,10 +274,8 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
                           items: [
                             { href: "/profile", label: "个人信息" },
                             { href: "/profile/security", label: "安全中心" },
+                            { href: "/dispatch", label: "外派订单" },
                           ],
-                        },
-                        {
-                          label: "外派订单", items: dispatchWorkLinks(user),
                         },
                         {
                           label: "积分与账户",

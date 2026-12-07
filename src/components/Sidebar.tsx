@@ -3,8 +3,6 @@
 import Button from "@/components/ui/Button";
 import { useRouter } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
-import { canAccessDispatchView } from "@/lib/dispatchPermissions";
-import { DISPATCH_HALL_HREF } from "@/lib/dispatchView";
 import MarketIcon from "@/components/MarketIcon";
 
 type SidebarTabType = "market" | "material-library";
@@ -18,7 +16,7 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
   const router = useRouter();
   const { user, isLoading } = useUser();
   const tabs: Array<{
-    id: SidebarTabType | "hall";
+    id: SidebarTabType;
     name: string;
     icon: React.ReactNode;
   }> = [
@@ -48,11 +46,6 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
     },
   ];
 
-  if (user && canAccessDispatchView(user, "hall")) {
-    tabs.push({id:"hall", name:"接单大厅", icon:<svg aria-hidden="true" className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
-      <rect x="4.5" y="5.5" width="15" height="15" rx="2.5"/><path d="M9 4h6v3H9zM8.5 11.5h7M8.5 15.5h5"/></svg>});
-  }
-
   return (
     <div className="fixed bottom-4 left-1/2 z-[70] flex -translate-x-1/2 items-center gap-2 rounded-[1.35rem] border border-white/10 bg-black/62 px-2 py-2 shadow-[0_18px_52px_rgba(0,0,0,0.38)] backdrop-blur-2xl sm:left-6 sm:top-1/2 sm:bottom-auto sm:-translate-x-0 sm:-translate-y-1/2 sm:flex-col sm:gap-4 sm:border-0 sm:bg-transparent sm:px-2 sm:py-6 sm:shadow-none sm:backdrop-blur-none">
       {tabs.map((tab) => (
@@ -64,7 +57,6 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
               router.push("/login?next=/home");
               return;
             }
-            if (tab.id === "hall") { router.push(DISPATCH_HALL_HREF); return; }
             onTabChange(tab.id);
             router.push(tab.id === "market" ? "/market" : "/home");
           }}
