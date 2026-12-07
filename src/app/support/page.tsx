@@ -13,10 +13,10 @@ function SupportContent() {
       <div className="relative z-10">
         <Navbar />
         <main className="mx-auto flex min-h-[calc(100vh-57px)] w-full max-w-4xl flex-col items-center justify-center px-4 pb-24 pt-12 text-center sm:px-6">
-          <p className="text-sm font-medium text-cyan-100/70">Feedback</p>
-          <h1 className="mt-2 text-3xl font-semibold tracking-normal text-white sm:text-5xl">反馈问题</h1>
+          <p className="text-sm font-medium text-cyan-100/70">Support</p>
+          <h1 className="mt-2 text-3xl font-semibold tracking-normal text-white sm:text-5xl">在线客服</h1>
           <p className="mt-4 max-w-xl text-sm leading-7 text-white/50">
-            已为你打开反馈浮层。登录用户可以提交反馈并关联订单；未登录用户可以查看在线客服信息。
+            登录后可与客服交谈，随时回来查看回复。
           </p>
         </main>
         <FeedbackProblemPanel key={ticket} ticketId={ticket} defaultOpen showTrigger={false} initialPage="/support" />

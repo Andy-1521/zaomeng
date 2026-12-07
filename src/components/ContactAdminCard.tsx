@@ -1,9 +1,13 @@
+import Link from "next/link";
+
 type ContactAdminCardProps = {
   compact?: boolean;
+  guest?: boolean;
   className?: string;
 };
 
-export default function ContactAdminCard({ compact = false, className = '' }: ContactAdminCardProps) {
+export default function ContactAdminCard({ compact = false, guest = false, className = '' }: ContactAdminCardProps) {
+  if (!guest) return <Link href="/support" className={`inline-flex items-center rounded-lg border border-white/15 px-3 py-2 text-sm text-violet-200 ${className}`}>联系在线客服</Link>;
   return (
     <details className={`group rounded-[1.2rem] border border-cyan-300/14 bg-cyan-400/[0.055] ${compact ? 'px-3 py-3' : 'px-4 py-4'} ${className}`}>
       <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3">

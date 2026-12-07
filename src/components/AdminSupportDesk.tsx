@@ -2,9 +2,9 @@
 
 import Pagination from "@/components/ui/Pagination";
 import Button from "@/components/ui/Button";
-import Image from "next/image";
-import { useState } from "react";
-import FeedbackImagePreview from "@/components/FeedbackImagePreview";
+import SupportConversation from "./SupportConversation";
+import { useEffect, useState } from "react";
+
 import WorkspaceSelect from "@/components/WorkspaceSelect";
 
 export type SupportTicketRecord = {
@@ -40,17 +40,12 @@ export type SupportTicketTypeFilter =
   | "market"
   | "other";
 
-function elapsedSupportTime(timestamp: string) {
-  const utc = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d$/.test(timestamp) ? timestamp.replace(" ","T") + "Z" : timestamp;
-  const minutes = Math.max(0,Math.floor((Date.now() - Date.parse(utc)) / 60000));
-  if (!Number.isFinite(minutes)) return "—";
-  if (minutes < 60) return minutes + " 分钟";
-  if (minutes < 1440) return Math.floor(minutes/60) + " 小时";
-  return Math.floor(minutes/1440) + " 天";
+function supportTime(value: string, format: (date: string) => string) {
+  return format(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(value) ? value.replace(" ", "T") + "Z" : value);
 }
 
 const supportTicketStatusLabels: Record<SupportTicketRecord["status"], string> = {
-  pending: "待处理",
+  pending: "待客服回复",
   processing: "处理中",
   resolved: "已解决",
   closed: "已关闭",
@@ -106,8 +101,7 @@ type DeskProps = {
   onReset: () => void;
   onRefresh: () => void;
   onPage: (page: number) => void;
-  drafts: Record<string, string>;
-  onDraft: (id: string, value: string) => void;
+
   updatingId: string | null;
   onUpdate: (ticket: SupportTicketRecord, patch: TicketPatch) => void;
   copyText: (value: string, message: string) => void;
@@ -131,11 +125,8 @@ function DeskIcon({ name }: { name: "search" | "refresh" | "copy" | "back" | "in
   return <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
 }
 
-function TicketDetails({ ticket, drafts, updatingId, onDraft, onUpdate, formatTime, copyText, onBack }: Pick<DeskProps,
-  "drafts" | "updatingId" | "onDraft" | "onUpdate" | "formatTime" | "copyText"> & { ticket: SupportTicketRecord; onBack: () => void }) {
-  const [preview, setPreview] = useState<{ name: string; url: string } | null>(null);
-  const attachments = ticket.attachments || [];
-  const note = drafts[ticket.id] ?? ticket.adminNote ?? "";
+function TicketDetails({ ticket, updatingId, onRefresh, onUpdate, formatTime, copyText, onBack }: Pick<DeskProps,
+  "onRefresh" | "updatingId" | "onUpdate" | "formatTime" | "copyText"> & { ticket: SupportTicketRecord; onBack: () => void }) {
   const updating = updatingId !== null;
   const type = supportTicketTypeLabels[ticket.type] || ticket.type;
   const meta = [
@@ -150,47 +141,29 @@ function TicketDetails({ ticket, drafts, updatingId, onDraft, onUpdate, formatTi
     <div>
       <Button type="button" onClick={onBack} className="mb-4 flex items-center gap-1 text-xs text-violet-200 md:hidden"><DeskIcon name="back" /> 返回列表</Button>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="text-white/55">{type} <span className="px-1 text-white/25">/</span> {formatTime(ticket.createdAt)}</span>
+        <span className="text-white/55">{type} <span className="px-1 text-white/25">/</span> {supportTime(ticket.createdAt, formatTime)}</span>
         <Button type="button" onClick={() => copyText(getSupportTicketSummary(ticket), "反馈摘要已复制")} className="flex items-center gap-1.5 text-white/55 hover:text-white"><DeskIcon name="copy" />复制摘要</Button>
       </div>
       <h2 className="mt-2 break-words text-lg font-semibold leading-snug tracking-tight text-white sm:text-xl">{ticket.title}</h2>
       <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-white/55">
-        {(ticket.status === "pending" || ticket.status === "processing") && <span>已等待 {elapsedSupportTime(ticket.createdAt)}</span>}
         <span>{supportTicketStatusLabels[ticket.status]} · {supportTicketPriorityLabels[ticket.priority]}</span>
         <span>{ticket.handlerName ? "处理人 " + ticket.handlerName : "尚无处理人"}</span>
-        {ticket.handledAt && <span>上次处理 {formatTime(ticket.handledAt)}</span>}
+        {ticket.handledAt && <span>上次处理 {supportTime(ticket.handledAt, formatTime)}</span>}
       </div>
     </div>
-    <div className="space-y-3 border-t border-white/10 pt-4">
-      <p className="whitespace-pre-wrap break-words text-sm leading-6 text-zinc-200">{ticket.description}</p>
-      {attachments.length > 0 && <div aria-label="工单图片附件" className="flex flex-wrap gap-2">
-        {attachments.map((file, index) => <Button type="button" key={file.url} onClick={() => setPreview(file)} aria-label={"预览 " + (file.name || "截图 " + (index + 1))} title={file.name} className="group w-[70px] min-w-0 text-center">
-          <span className="relative block aspect-square overflow-hidden rounded-lg border border-white/15 bg-black/30 group-hover:border-violet-300/60">
-            <Image src={file.url} alt={file.name} fill unoptimized sizes="70px" referrerPolicy="no-referrer" className="object-cover" />
-          </span>
-          <span className="mt-1 block truncate text-[10px] text-white/52">{file.name || "截图 " + (index + 1)}</span>
-        </Button>)}
-      </div>}
+    <SupportConversation ticket={ticket.id} staff onSent={onRefresh} />
+    <details className="space-y-3 border-t border-white/10 pt-3"><summary className="cursor-pointer text-xs text-white/65">会话资料</summary>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1 text-xs leading-5">
         {meta.map(item => <div className="contents" key={item.label}><dt className="text-white/46">{item.label}</dt>
           <dd className="min-w-0 break-all text-white/72">{item.value ? <Button type="button" title={item.hint} aria-label={item.hint + "，" + item.text} className="text-left hover:text-violet-200" onClick={() => copyText(item.value!, item.feedback)}>{item.text}</Button> : item.text}</dd></div>)}
       </dl>
-    </div>
+    </details>
     <div className="grid grid-cols-2 gap-3 border-t border-white/10 pt-4">
       <div className="min-w-0"><p className="mb-1.5 text-xs text-white/54">处理状态</p>
         <WorkspaceSelect label="处理状态" value={ticket.status} options={statusOptions} disabled={updating} onChange={status => onUpdate(ticket, { status: status as SupportTicketRecord["status"] })} className="w-full" /></div>
       <div className="min-w-0"><p className="mb-1.5 text-xs text-white/54">优先级</p>
         <WorkspaceSelect label="处理优先级" value={ticket.priority} options={priorityOptions} disabled={updating} onChange={priority => onUpdate(ticket, { priority: priority as SupportTicketRecord["priority"] })} className="w-full" /></div>
     </div>
-    <form onSubmit={event => { event.preventDefault(); if (!updating) onUpdate(ticket, { adminNote: note }); }} className="space-y-2">
-      <label htmlFor="support-desk-note" className="text-sm font-medium text-white/85">回复内容</label>
-      <textarea id="support-desk-note" rows={3} maxLength={4000} className="block w-full resize-y rounded-lg border border-white/12 bg-black/20 px-3 py-2.5 text-sm leading-6 text-white outline-none placeholder:text-white/35 focus:border-violet-300/55" value={note} onChange={e => onDraft(ticket.id, e.target.value)} placeholder="填写处理结果或需要用户补充的信息" />
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-white/46">用户可在反馈记录中查看</span>
-        <Button type="submit" disabled={updating || note === (ticket.adminNote ?? "")} variant="primary" className="shrink-0">{updatingId === ticket.id ? "保存中…" : "保存回复"}</Button>
-      </div>
-    </form>
-    {preview && <FeedbackImagePreview image={preview} close={() => setPreview(null)} />}
   </section>;
 }
 
@@ -198,6 +171,9 @@ export default function AdminSupportDesk(props: DeskProps) {
   const { tickets, counts, filters, formatTime } = props;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
+  useEffect(() => {
+    if (tickets.length && !tickets.some(item => item.id === selectedId)) setSelectedId(tickets[0].id);
+  }, [tickets, selectedId]);
   const selected = tickets.find(ticket => ticket.id === selectedId);
   const mobileDetail = detailOpen && Boolean(selected);
   const active = selected || tickets[0];
@@ -219,16 +195,16 @@ export default function AdminSupportDesk(props: DeskProps) {
       </div>
     </div>
     {active ? <div className="grid min-w-0 items-start rounded-xl border border-white/10 bg-[#141319] md:grid-cols-[minmax(220px,0.76fr)_minmax(0,1.24fr)]">
-      <section aria-label="反馈列表" className={(mobileDetail ? "hidden md:flex " : "flex ") + "min-w-0 flex-col self-stretch md:border-r md:border-white/10"}>
+      <section aria-label="会话列表" className={(mobileDetail ? "hidden md:flex " : "flex ") + "min-w-0 flex-col self-stretch md:border-r md:border-white/10"}>
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-          <h2 className="text-sm font-semibold">反馈列表</h2><span className="text-xs tabular-nums text-white/50">{props.matched} 条</span>
+          <h2 className="text-sm font-semibold">会话列表</h2><span className="text-xs tabular-nums text-white/50">{props.matched} 条</span>
         </div>
         <div className="md:max-h-[65vh] md:overflow-y-auto">
           {tickets.map(ticket => <Button key={ticket.id} type="button" aria-pressed={active.id === ticket.id} onClick={() => { setSelectedId(ticket.id); setDetailOpen(true); }} className={"relative block w-full border-b border-white/[.07] px-4 py-3 text-left transition hover:bg-white/[.04] " + (active.id === ticket.id ? "md:bg-violet-300/[.065] md:before:absolute md:before:inset-y-2 md:before:left-0 md:before:w-0.5 md:before:rounded-full md:before:bg-violet-300" : "")}>
             <span className="flex items-center justify-between gap-2 text-xs">
               <span className="flex min-w-0 items-center gap-1.5"><span className={"size-1.5 shrink-0 rounded-full " + statusDot[ticket.status]} /><span className="text-white/72">{supportTicketStatusLabels[ticket.status]}</span>
                 {ticket.priority === "urgent" && <span className="rounded bg-rose-300/10 px-1.5 py-px text-[10px] text-rose-200">紧急</span>}</span>
-              <span className="shrink-0 tabular-nums text-white/45">{formatTime(ticket.createdAt)}</span></span>
+              <span className="shrink-0 tabular-nums text-white/45">{supportTime(ticket.createdAt, formatTime)}</span></span>
             <span className="mt-1.5 block truncate text-sm font-medium text-white/90">{ticket.title}</span>
             <span className="mt-1 block truncate text-xs text-white/50">{ticket.username || "未知用户"} · {supportTicketTypeLabels[ticket.type] || ticket.type}{ticket.handlerName && " · " + ticket.handlerName}</span>
           </Button>)}

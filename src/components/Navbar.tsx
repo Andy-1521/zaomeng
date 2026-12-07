@@ -311,7 +311,7 @@ export default function Navbar({ showUserMenu = true, mobileAlertHost }: NavbarP
                       ))}
                     </div>
                     <div className="grid grid-cols-2 gap-1.5 border-t border-white/[0.08] p-3">
-                      <Button type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); setFeedbackOpen(true); }} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-white/[0.09] hover:text-white">反馈问题</Button>
+                      <Button type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); setFeedbackOpen(true); }} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-white/[0.09] hover:text-white">在线客服</Button>
                       <Button type="button" role="menuitem" onClick={handleLogout} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-rose-400/[0.1] hover:text-rose-100">退出登录</Button>
                     </div>
                   </div>

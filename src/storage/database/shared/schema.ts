@@ -243,6 +243,19 @@ export const supportTickets = mysqlTable(
   ]
 );
 
+export const supportMessages = mysqlTable("support_messages", {
+  sequence: int("sequence").primaryKey().autoincrement(),
+  ticketId: varchar("ticket_id", { length: 36 }).notNull(),
+  clientId: varchar("client_id", { length: 36 }).notNull(),
+  role: varchar("role", { length: 12 }).$type<"customer" | "staff">().notNull(),
+  body: text("body").notNull(),
+  attachments: json("attachments").$type<{ name: string; url: string; size: number }[]>(),
+  createdAt: timestamp("created_at", { mode: "string" }).defaultNow().notNull(),
+}, table => [
+  uniqueIndex("support_messages_request").on(table.ticketId, table.clientId),
+  index("support_messages_history").on(table.ticketId, table.sequence),
+]);
+
 export const dispatchOrders = mysqlTable(
   "dispatch_orders",
   {

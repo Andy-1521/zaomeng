@@ -1,11 +1,11 @@
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, sql, type SQL } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { getDb } from "./client";
-import { supportTickets } from "./shared/schema";
+import { supportTickets, supportMessages } from "./shared/schema";
 import type { SupportTicket } from "./shared/schema";
 import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 
-const generalFeedback = sql`NOT EXISTS (
+export const generalFeedback = sql`NOT EXISTS (
   SELECT 1 FROM dispatch_orders d
   WHERE ${supportTickets.pageUrl} = '/dispatch'
     AND d.order_number = ${supportTickets.relatedOrderNumber}
@@ -134,11 +134,23 @@ export async function queryAdminSupportQueue(db: Awaited<ReturnType<typeof getDb
     const page = Math.min(options.page, Math.max(1, Math.ceil(total / options.pageSize)));
     const active = sql`${supportTickets.status} IN ('pending','processing')`;
     const data = await tx.select().from(supportTickets).where(conditions)
-      .orderBy(desc(active), desc(sql`${active} AND ${supportTickets.priority}='urgent'`),
+      .orderBy(desc(active), desc(sql`${supportTickets.status}='pending'`), desc(sql`${active} AND ${supportTickets.priority}='urgent'`),
         sql`CASE WHEN ${active} THEN ${supportTickets.createdAt} END ASC`, desc(supportTickets.createdAt), desc(supportTickets.id))
       .limit(options.pageSize).offset((page-1)*options.pageSize);
     return { data, counts, total, page, pageSize: options.pageSize };
   }, { isolationLevel:'repeatable read', accessMode:'read only' });
+}
+
+type SupportTransaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
+
+export async function preserveLegacyReply(tx: SupportTransaction, ticket: SupportTicket) {
+  if (!ticket.adminNote) return;
+  const [existing] = await tx.select({ id: supportMessages.sequence }).from(supportMessages)
+    .where(and(eq(supportMessages.ticketId, ticket.id), eq(supportMessages.role, "staff"))).limit(1);
+  if (!existing) await tx.insert(supportMessages).values({
+    ticketId: ticket.id, clientId: "legacy", role: "staff", body: ticket.adminNote,
+    createdAt: ticket.handledAt || ticket.updatedAt || ticket.createdAt,
+  });
 }
 
 export class SupportTicketManager {
@@ -175,11 +187,15 @@ export class SupportTicketManager {
     return ticket ?? null;
   }
 
-  async listTickets(options: ListSupportTicketsOptions = {}): Promise<SupportTicket[]> {
+  async listTickets(options: ListSupportTicketsOptions = {}): Promise<(SupportTicket & { lastStaffMessage?: string | null })[]> {
     const db = await getDb();
     const conditions = supportConditions(options);
-    const order = options.recentUpdates ? desc(sql`COALESCE(${supportTickets.updatedAt},${supportTickets.createdAt})`) : desc(supportTickets.createdAt);
-    const query = db.select().from(supportTickets);
+    const order = options.recentUpdates ? desc(supportTickets.handledAt) : desc(sql`COALESCE(${supportTickets.updatedAt},${supportTickets.createdAt})`);
+    const fields = getTableColumns(supportTickets);
+    const query = db.select(options.recentUpdates ? { ...fields,
+      lastStaffMessage: sql<string | null>`(SELECT m.client_id FROM support_messages m
+        WHERE m.ticket_id = ${supportTickets.id} AND m.role = 'staff' ORDER BY m.sequence DESC LIMIT 1)`,
+    } : fields).from(supportTickets);
     const limit = Math.max(1, Math.min(200, options.limit || 80));
 
     return query.where(and(...conditions)).orderBy(order).limit(limit);
@@ -197,7 +213,18 @@ export class SupportTicketManager {
     if (data.priority) updates.priority = data.priority;
     if (data.adminNote !== undefined) updates.adminNote = data.adminNote;
 
-    await db.update(supportTickets).set(updates).where(and(eq(supportTickets.id, data.id), generalFeedback));
+    await db.transaction(async tx => {
+      const condition = and(eq(supportTickets.id, data.id), generalFeedback);
+      const [ticket] = await tx.select().from(supportTickets).where(condition).for("update");
+      if (!ticket) throw new Error("问题反馈不存在");
+      if (data.adminNote !== undefined && data.adminNote !== ticket.adminNote) {
+        await preserveLegacyReply(tx, ticket);
+        if (data.adminNote) await tx.insert(supportMessages).values({
+          ticketId: ticket.id, clientId: randomUUID(), role: "staff", body: data.adminNote,
+        });
+      }
+      await tx.update(supportTickets).set(updates).where(condition);
+    });
 
     const updated = await this.getTicketById(data.id);
     if (!updated) throw new Error("问题反馈不存在");

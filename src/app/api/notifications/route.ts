@@ -114,19 +114,20 @@ function toDispatchNotification(order: DispatchNotificationSource, designer: boo
   };
 }
 
-function toSupportNotification(ticket: SupportTicket | Awaited<ReturnType<typeof listDevPreviewSupportTickets>>[number]): NotificationItem {
+function toSupportNotification(ticket: (SupportTicket & { lastStaffMessage?: string | null }) | Awaited<ReturnType<typeof listDevPreviewSupportTickets>>[number]): NotificationItem {
   const status = String(ticket.status || 'pending');
   const label = ticketStatusLabel(status);
   const note = 'adminNote' in ticket && ticket.adminNote ? `管理员回复：${ticket.adminNote}` : '';
+  const reply = "lastStaffMessage" in ticket && ticket.lastStaffMessage !== "legacy" ? ticket.lastStaffMessage : null;
   return {
-    id: `support-${ticket.id}`,
+    id: reply ? `support-${ticket.id}-${reply}` : `support-${ticket.id}`,
     kind: 'support',
-    title: `反馈${label}`,
+    title: note ? "客服回复了你的咨询" : `咨询${label}`,
     description: note || ticket.title || '你的反馈有新状态',
     href: '/support?ticket=' + encodeURIComponent(ticket.id),
-    status: label,
+    status: reply && status === "pending" ? ticketStatusLabel("processing") : label,
     tone: supportTone(status),
-    createdAt: ticket.updatedAt || ticket.createdAt || null,
+    createdAt: ticket.handledAt || ticket.updatedAt || ticket.createdAt || null,
     actionable: false,
   };
 }
@@ -319,7 +320,7 @@ async function getAdminSupportPendingNotification(request: NextRequest): Promise
   return {
     id: 'admin-support-pending-' + createHash('sha256').update(tickets.map(t => t.id).sort().join(',')).digest('hex').slice(0, 16),
     kind: 'admin-support',
-    title: '用户反馈待处理',
+    title: '客服会话待回复',
     description: `${tickets.length >= 50 ? '50+' : tickets.length} 条反馈等待处理`,
     href: '/admin/generations?tab=support-tickets',
     status: '待处理',

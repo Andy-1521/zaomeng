@@ -1161,7 +1161,7 @@ function DispatchPageContent() {
                   window.history.replaceState({ dispatchOverlay: window.history.state?.dispatchOverlay }, "", url);
                 }}>交付记录 <span>{selectedOrder.deliveryVersions.length} 版</span></Button>}
               {reviewStaff && view === "hall" && selectedOrder.artworkReview && <HallReviewButton records job={selectedOrder.artworkReview} open={setReviewJob}/>}
-              {reviewDelivery && chatAction(selectedOrder, false, selectedOrder.hasAfterSale ? "买家工单" : undefined)}
+              {reviewDelivery && chatAction(selectedOrder, false, selectedOrderIsMine ? "联系客服" : selectedOrder.hasAfterSale ? "买家工单" : undefined)}
                   {fileAccess && selectedOrderIsMine && selectedOrder.status === "delivered" &&
                     <Button variant="primary" type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => setReceiptOrder(selectedOrder)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
             </nav>

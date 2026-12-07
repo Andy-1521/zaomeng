@@ -410,6 +410,20 @@ export async function initializeDatabase() {
   await ensureColumn('support_tickets', 'attachments', 'ALTER TABLE support_tickets ADD COLUMN attachments JSON NULL');
 
   await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS support_messages (
+      sequence INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      ticket_id VARCHAR(36) NOT NULL,
+      client_id VARCHAR(36) NOT NULL,
+      role VARCHAR(12) NOT NULL,
+      body TEXT NOT NULL,
+      attachments JSON NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY support_messages_request (ticket_id, client_id),
+      KEY support_messages_history (ticket_id, sequence)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_orders (
       id VARCHAR(36) PRIMARY KEY NOT NULL,
       order_number VARCHAR(50) NOT NULL,

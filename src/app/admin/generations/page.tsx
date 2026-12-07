@@ -662,7 +662,7 @@ const adminTabs: { key: TabType; label: string; icon: string }[] = [
   { key: "market-stats", label: "图市统计", icon: "M4 4v16h16 M8 16v-5 M13 16V6 M18 16v-8" },
   { key: "users", label: "用户管理", icon: "M14 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0 M4 19v-1a7 7 0 0 1 14 0v1 M17 6a3 3 0 0 1 0 5 M19 14a5 5 0 0 1 2 4" },
   { key: "recharge-codes", label: "兑换码", icon: "M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4z M15 8v1 M15 12v1 M15 16v1" },
-  { key: "support-tickets", label: "用户反馈", icon: "M4 4h16v12H9l-5 4z M8 9h8 M8 12h5" },
+  { key: "support-tickets", label: "客服会话", icon: "M4 4h16v12H9l-5 4z M8 9h8 M8 12h5" },
 ];
 
 export default function AdminGenerationsPage() {
@@ -693,7 +693,6 @@ export default function AdminGenerationsPage() {
     useState<SupportTicketTypeFilter>("all");
   const [supportTicketKeyword, setSupportTicketKeyword] = useState("");
   const [updatingSupportTicketId, setUpdatingSupportTicketId] = useState<string | null>(null);
-  const [supportTicketNoteDrafts, setSupportTicketNoteDrafts] = useState<Record<string, string>>({});
   const [codeWallet, setCodeWallet] = useState<"diamonds" | "points">("diamonds");
   const [rechargeCodeAmount, setRechargeCodeAmount] = useState(6);
   const [codeCount, setCodeCount] = useState(1);
@@ -1020,14 +1019,6 @@ export default function AdminGenerationsPage() {
         const updated = data.data;
         setSupportTickets(current => current.map(item => item.id === updated.id ? updated : item));
         setSupportRevision(value => value + 1);
-        if (patch.adminNote !== undefined) {
-          setSupportTicketNoteDrafts(current => {
-            if (current[updated.id] !== patch.adminNote) return current;
-            const next = { ...current };
-            delete next[updated.id];
-            return next;
-          });
-        }
         window.dispatchEvent(new Event("supportTicketsChanged"));
         showToast("反馈已更新", "success");
       } catch (error) {
@@ -1402,7 +1393,8 @@ export default function AdminGenerationsPage() {
   useEffect(() => {
     if (activeTab !== "support-tickets" || !sessionRefreshed || !currentAdminId) return;
     void loadSupportTickets();
-    return () => { supportRequest.current++; };
+    const timer = window.setInterval(() => { if (!document.hidden) void loadSupportTickets(); }, 12000);
+    return () => { window.clearInterval(timer); supportRequest.current++; };
   }, [activeTab, sessionRefreshed, currentAdminId, loadSupportTickets, supportRevision]);
 
   const handleLoadMore = () => {
@@ -1853,8 +1845,6 @@ export default function AdminGenerationsPage() {
                 onReset={resetSupportTicketFilters}
                 onRefresh={loadSupportTickets}
                 onPage={setSupportPage}
-                drafts={supportTicketNoteDrafts}
-                onDraft={(id, value) => setSupportTicketNoteDrafts(current => ({ ...current, [id]: value }))}
                 updatingId={updatingSupportTicketId}
                 onUpdate={updateSupportTicket}
                 copyText={copyText}
