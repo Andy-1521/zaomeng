@@ -240,6 +240,13 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
         psdKey:`dispatch-review/${picked.jobId}/psd-${randomUUID()}.psd`});
     }
     assert.equal(await jobs.claim(),null);
+    await pool.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 4 MINUTE WHERE id IN ('unknown','wrong','custom')");
+    const noTemplate = await jobs.claim();
+    assert.equal(noTemplate?.order.id,"unknown");
+    assert.equal(noTemplate.order.materialTemplate,null);
+    await jobs.submit(noTemplate.jobId,noTemplate.lease,{effectKey:`dispatch-review/${noTemplate.jobId}/effect-${randomUUID()}.png`,
+      psdKey:`dispatch-review/${noTemplate.jobId}/psd-${randomUUID()}.psd`});
+    assert.equal(await jobs.claim(),null);
     await pool.query("UPDATE users SET ordinary_cents=6000 WHERE id='buyer'");
     const artistIds = ["artist", ...Array.from({length:9}, (_,i) => "atelier" + (i+2))];
     for (const id of artistIds.slice(1)) await pool.execute("INSERT INTO users(id,username,password,is_designer) VALUES (?,?,'x',1)",[id,id]);

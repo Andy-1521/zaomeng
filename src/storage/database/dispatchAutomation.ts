@@ -27,13 +27,13 @@ const reclaimable = or(eq(jobs.status, "queued"), and(eq(jobs.status, "processin
 const conflict = () => new DispatchAutomationError(409, "任务状态或版本已更新，请刷新后重试");
 
 const standardTemplates = caseTemplates.filter(template => !template.archived);
-const supportedTemplate = and(inArray(orders.material, standardTemplates.map(template => template.material)), or(
+const validTemplateSelection = or(
   isNull(orders.materialTemplate),
   sql`JSON_TYPE(${orders.materialTemplate}) = 'NULL'`,
   ...standardTemplates.map(template => and(eq(orders.material, template.material),
     sql`JSON_UNQUOTE(JSON_EXTRACT(${orders.materialTemplate}, '$.id')) = ${template.id}
         AND JSON_EXTRACT(${orders.materialTemplate}, '$.key') IS NULL`)),
-));
+);
 
 function verifyAssets(jobId: string, assets: Partial<DraftAssets>) {
   for (const [kind, key] of [["effect", assets.effectKey], ["psd", assets.psdKey], ["comparison", assets.comparisonKey]] as const) {
@@ -140,7 +140,7 @@ class DispatchAutomation {
         inArray(orders.id, tx.select({orderId:jobs.orderId}).from(jobs).where(and(eq(jobs.mode,"automation"),inArray(productionArtist,availableIds),reclaimable))));
       const unassigned = and(eq(orders.status,"pending_assignment"), inArray(orders.deliveryHours,[3,9,24]),
         notInArray(orders.userId,designerIds), isNull(orders.designerUserId), isNull(orders.designerName),
-        or(supportedTemplate, sql`JSON_UNQUOTE(JSON_EXTRACT(${orders.materialTemplate}, '$.key')) REGEXP
+        or(validTemplateSelection, sql`JSON_UNQUOTE(JSON_EXTRACT(${orders.materialTemplate}, '$.key')) REGEXP
           CONCAT('^dispatch-templates/users/', ${orders.userId}, '/[a-f0-9-]{36}[.]psd$')`),
         sql`${orders.createdAt} <= CURRENT_TIMESTAMP - INTERVAL 3 MINUTE`,
         sql`UNIX_TIMESTAMP(${orders.createdAt}) + ${orders.deliveryHours} * 3600 >= UNIX_TIMESTAMP()`);
