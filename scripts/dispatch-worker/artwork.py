@@ -8,6 +8,7 @@ import math
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import httpx
@@ -79,6 +80,59 @@ class Models:
             return json.loads(re.sub(r"^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$", "", raw))
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise Manual("识图回执缺少有效方案，请重试或人工核对版位") from exc
+
+    def nano_pro(self, refs, prompt, size, work, task_file):
+        api = "https://www.runninghub.ai/openapi/v2"
+        headers = {"Authorization": "Bearer " + self.vision_key}
+        width, height = map(int, size.split("x"))
+        ratios = [(1,1),(2,3),(3,2),(3,4),(4,3),(4,5),(5,4),(9,16),(16,9),(21,9)]
+        a,b = min(ratios, key=lambda pair: abs(math.log((width/height)/(pair[0]/pair[1]))))
+        with httpx.Client(trust_env=False, timeout=90) as client:
+            if task_file.exists():
+                task = task_file.read_text().strip()
+            else:
+                urls = []
+                for image in refs:
+                    image.thumbnail((2048,2048), Image.Resampling.LANCZOS)
+                    buf = io.BytesIO()
+                    image.save(buf, "PNG")
+                    response = client.post(api+"/media/upload/binary", headers=headers,
+                                           files={"file": ("reference.png", buf.getvalue(), "image/png")})
+                    response.raise_for_status()
+                    urls.append(response.json()["data"]["download_url"])
+                response = client.post(api+"/rhart-image-n-pro-official/edit", headers=headers,
+                    json={"prompt":prompt, "imageUrls":urls, "aspectRatio":f"{a}:{b}", "resolution":"2k"})
+                response.raise_for_status()
+                task = response.json().get("taskId")
+                if not task:
+                    raise Manual("Nano Banana Pro 未返回任务号，请检查通道状态")
+                task_file.write_text(str(task))
+            deadline = time.monotonic()+600
+            while time.monotonic()<deadline:
+                response = client.post(api+"/query",headers=headers,json={"taskId":task})
+                response.raise_for_status()
+                data = response.json()
+                if data.get("status")=="SUCCESS":
+                    url = next((r["url"] for r in data.get("results",[]) if r.get("url")), None)
+                    if not url:
+                        raise Manual("Nano Banana Pro 任务完成但缺少回图")
+                    with client.stream("GET",url,follow_redirects=True) as download:
+                        download.raise_for_status()
+                        result = io.BytesIO()
+                        for chunk in download.iter_bytes():
+                            result.write(chunk)
+                            if result.tell()>80*1024*1024:
+                                raise Manual("Nano Banana Pro 回图超出大小限制")
+                    result.seek(0)
+                    with Image.open(result) as image:
+                        if image.width*image.height>MAX_PIXELS:
+                            raise Manual("Nano Banana Pro 回图像素超限")
+                        return image.convert("RGBA")
+                if data.get("status")=="FAILED":
+                    task_file.unlink(missing_ok=True)
+                    raise Manual("Nano Banana Pro 制作失败，请核对参考图后调整方案")
+                time.sleep(4)
+        raise Manual("Nano Banana Pro 仍在处理，重试时继续查询原任务")
 
     def edit(self, refs, prompt, size, work, n):
         files = []

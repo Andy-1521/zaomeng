@@ -443,9 +443,11 @@ def recover_render(work, directory, files, brief, workflow, modified):
         return None
 
 
-def generate_for_order(work, step, scope, references, prompt, size):
+def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_MODEL):
+    if model not in (IMAGE_MODEL, "nano-banana-pro"):
+        raise Manual("未知的临摹模型")
     hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in references]
-    request = [scope, IMAGE_MODEL, "edits-high-v1", size, prompt, hashes]
+    request = [scope, model, "edits-high-v1", size, prompt, hashes]
     key = hashlib.sha256(json.dumps(request, ensure_ascii=False).encode()).hexdigest()
     receipt_name = "paid-" + key + ".json"
     prefix = work.name.partition("-")[0]
@@ -459,7 +461,14 @@ def generate_for_order(work, step, scope, references, prompt, size):
             result = folder / ("generated-" + str(int(record["step"])) + ".png")
             if result.is_file() and hashlib.sha256(result.read_bytes()).hexdigest() == record["sha256"]:
                 return result, True
-    image = Models().edit([raster(path) for path in references], prompt, size, work, step)
+    refs = [raster(path) for path in references]
+    models = Models()
+    if model == "nano-banana-pro":
+        task_name = "rh-task-" + key + ".txt"
+        task_file = next((folder/task_name for folder in candidates if (folder/task_name).is_file()), work/task_name)
+        image = models.nano_pro(refs, prompt, size, work, task_file)
+    else:
+        image = models.edit(refs, prompt, size, work, step)
     result = work / f"generated-{step}.png"
     image.save(result)
     record = {"step": step, "sha256": hashlib.sha256(result.read_bytes()).hexdigest()}
@@ -582,10 +591,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 size=generation_size(*pair(action["size"],1,16000))
             checks=None
             progress("model")
-            generated, reused = generate_for_order(work, step, str(session_file.resolve()), refs, str(action["prompt"])[:12000], size)
+            model = action.get("model", IMAGE_MODEL)
+            generated, reused = generate_for_order(work, step, str(session_file.resolve()), refs, str(action["prompt"])[:12000], size, model)
             with Image.open(generated) as image:
                 actual = list(image.size)
-            generations.append({"requested":size,"actual":actual,"reused":reused})
+            generations.append({"model":model,"requested":size,"actual":actual,"reused":reused})
             publish_to_design(generated,directory,f"generated-{step}.png")
             stage="layers"
             source = "复用本单相同请求的回图" if reused else "已生成"
