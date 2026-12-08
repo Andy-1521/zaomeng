@@ -1,11 +1,21 @@
 import catalog from "./dispatchTemplateCatalog.json";
 
-export const caseTemplates = catalog.map(template => {
+import editions from "./dispatchTemplateEditions.json";
+
+const originalTemplates = catalog.map(template => {
   const extension = template.file.slice(template.file.lastIndexOf("."));
   const suffix = template.archived ? "-" + template.variant : "";
   return { ...template, filename: template.displayName ?? (template.material + "模板" + suffix + extension) };
 });
-const standardTemplates = new Map(caseTemplates.filter(item => !item.archived).map(item => [item.material, item]));
+const preparedTemplates = originalTemplates.map(original => {
+  const source = original.object.slice(0, 16);
+  const edition = editions[source as keyof typeof editions];
+  const guide = { url: "/assets/case-templates/guides/" + source + ".png", label: edition.guide, width: edition.width, height: edition.height };
+  return { ...original, id: original.id + "-v2", guide, object: edition.object,
+    filename: original.filename.replace(/\.[^.]+$/, ".psd") };
+});
+export const caseTemplates = [...preparedTemplates, ...originalTemplates.map(item => ({ ...item, guide: null }))];
+const standardTemplates = new Map(preparedTemplates.filter(item => !item.archived).map(item => [item.material, item]));
 export const dispatchMaterials = [...standardTemplates.keys()];
 
 export function standardMaterialTemplate(material: string) {
@@ -19,7 +29,7 @@ export function orderTemplatePreset(material: string, selection?: MaterialTempla
   }
   // These materials had no default before new orders started saving a catalog ID.
   if (material === "自定义" || material === "透明壳") return undefined;
-  return standardMaterialTemplate(material);
+  return caseTemplates.find(item => !item.guide && !item.archived && item.material === material);
 }
 export const maxTemplateBytes = 120 * 1024 * 1024;
 
@@ -33,7 +43,7 @@ export function normalizeMaterialTemplate(material: string, input: unknown, user
       if (input.none === true && Object.keys(input).length === 1) return { none: true };
       throw new Error("无效的模板选择");
     }
-    if ("id" in input && standardMaterialTemplate(material)?.id === input.id && typeof input.id === "string") {
+    if ("id" in input && caseTemplates.some(t => t.id === input.id && t.material === material && !t.archived) && typeof input.id === "string") {
       return { id: String(input.id) };
     }
     if ("key" in input && typeof input.key === "string" && userId && input.key.startsWith(`dispatch-templates/users/${userId}/`)

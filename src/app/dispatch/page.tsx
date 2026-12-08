@@ -1092,7 +1092,7 @@ function DispatchPageContent() {
                   {selectedOrder.hollow && <div><dt>工艺</dt><dd>需要镂空</dd></div>}
                 </dl>
 
-                <DispatchMaterialTemplate material={selectedOrder.material} value={selectedOrder.materialTemplate} orderId={selectedOrder.id}
+                <DispatchMaterialTemplate images={sourceImages} material={selectedOrder.material} value={selectedOrder.materialTemplate} orderId={selectedOrder.id}
                   allowDownload={view !== "hall" || reviewStaff || selectedOrder.userId === user.id || selectedOrder.designerUserId === user.id} onPreview={openImagePreview} />
                 {selectedOrder.hollow ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">镂空位置</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.hollowDetails || "已勾选镂空"}</p>{selectedOrder.hollowAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.hollowAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}
 
@@ -1239,7 +1239,7 @@ function DispatchPageContent() {
                   </div></fieldset>
                 </div>
 
-                <DispatchMaterialTemplate material={form.material} value={materialTemplate} busy={uploading || submitting}
+                <DispatchMaterialTemplate images={mainImages.map(file => file.url)} material={form.material} value={materialTemplate} busy={uploading || submitting}
                   onSelect={setMaterialTemplate} onUpload={uploadTemplate} onPreview={openImagePreview} />
 
                 <div className="border-t border-white/[0.08] pt-3">

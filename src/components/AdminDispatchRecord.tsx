@@ -118,7 +118,7 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
             {images.length > 0 && <div className={styles.references}><h4>需求原图</h4>
               <DispatchThumbnails files={images.map((url,index) => ({url,previewUrl:order.sourcePreviewUrls?.[index],name:"需求原图 " + (index + 1)}))} onPreview={showImage}/>
             </div>}
-            <DispatchMaterialTemplate orderId={order.id} material={order.material} value={order.materialTemplate} allowDownload onPreview={showImage}/>
+            <DispatchMaterialTemplate images={images} orderId={order.id} material={order.material} value={order.materialTemplate} allowDownload onPreview={showImage}/>
           </section>
           <section className="border-b border-white/10 pb-5"><h3 className={heading}>订单信息</h3>
             <dl className={facts}>

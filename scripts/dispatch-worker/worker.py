@@ -198,7 +198,8 @@ def run_job(site, job, root):
             return site.fetch(item["url"], work / filename, (120 if psd else 35) * MIB)
 
         revision_images = [fetch_revision(item, i) for i, item in enumerate(job.get("revisionAttachments") or [])]
-        template = site.fetch(job["templateUrl"], work / "template", 120*MIB) if job.get("templateUrl") else None
+        template_limit = (120 if order.get("customTemplate") else 256) * MIB
+        template = site.fetch(job["templateUrl"], work / "template", template_limit) if job.get("templateUrl") else None
         if (order.get("templateRequired") or order.get("customTemplate") or order.get("materialTemplate")) and not template:
             raise Manual("订单模板链接缺失，请重新关联模板")
         previous = {}
