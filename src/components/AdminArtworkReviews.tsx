@@ -31,6 +31,7 @@ type ReviewFiles = {
   comparisonUrl?: string | null; checks?: Record<string, unknown> | null;
 };
 type Draft = ReviewFiles & {
+  reviewPoints?: {text:string; url?:string|null}[];
   version: number; round: number | null; fileVersion: number | null; label: string;
   source: 'worker' | 'artist' | 'replacement' | 'legacy'; createdAt: string | null;
   status: 'review' | 'returned' | 'approved' | 'superseded'; decidedAt: string | null; approvedBy?: string | null;
@@ -110,7 +111,7 @@ function FileChecks({value}: {value?: ArtworkReview['checks']}) {
   const layers = Array.isArray(value.layers) ? value.layers.filter((item): item is string => typeof item === 'string') : [];
   const layerCount = layers.length || (typeof value.layerCount === 'number' ? value.layerCount : 0);
   if (layerCount) records.push(['图层', layerCount + ' 层' + (layers.length ? ' · ' + layers.join(' / ') : '')]);
-  const formatted = new Set(['resumedRender','generation','requiresVisualAttention','visualPassed','width','height','ppi','colorMode','bitDepth','photoshopReopened','hollow','templateApplied']);
+  const formatted = new Set(['reviewPoints','resumedRender','generation','requiresVisualAttention','visualPassed','width','height','ppi','colorMode','bitDepth','photoshopReopened','hollow','templateApplied']);
   if (layerCount && Array.isArray(value.layers) && layers.length === value.layers.length) formatted.add('layers');
   if (layerCount) formatted.add('layerCount');
   for (const [key, detail] of Object.entries(value)) {
@@ -170,13 +171,27 @@ function ArtistStatus({item, disconnected, onPreview}: {item:ArtworkReview; disc
   </div>;
 }
 
-function DraftChecks({draft}: {draft:Draft}) {
+function DraftChecks({draft, onPreview}: {draft:Draft; onPreview:(url:string,name:string)=>void}) {
   const check = draft.checks?.visualReview;
   const flagged = draft.checks?.visualPassed === false || draft.checks?.requiresVisualAttention === true;
-  const summary = typeof check === 'string' ? check : check && typeof check === 'object' && 'summary' in check && typeof check.summary === 'string' ? check.summary : '';
-  return summary || flagged ? <details className={flagged ? styles.attention : styles.checkDetails}>
-    <summary>{flagged ? '自动核对发现疑点 · 查看待核对项' : '查看本稿自动核对意见'}</summary><p>{artistMessage(summary) || '请核对原照、效果图和 PSD 图层。'}</p>
-  </details> : null;
+  const raw = typeof check === 'string' ? check : check && typeof check === 'object' && 'summary' in check && typeof check.summary === 'string' ? check.summary : '';
+  const summary = artistMessage(raw);
+  if (!summary && !flagged) return null;
+  const points = draft.reviewPoints?.length ? draft.reviewPoints : (
+    summary.split(/[。；;\n]+/).map(s => s.trim()).filter(s =>
+      /仍难辨|仍有|无法辨|难以辨|无法确认|看不清|待核|尚未|需.{0,24}(?:确认|复核|补拍|补图)|请审核员/.test(s)
+    ).map(text => ({text, url:null}))
+  );
+  return <div className={flagged ? styles.attention : undefined}>
+    {flagged && <><strong>待核对</strong>
+      {points.length ? <ul className={styles.reviewPoints}>{points.map((point,i) => <li key={i}>
+        {point.url ? <Button type="button" onClick={()=>onPreview(point.url!,point.text)} aria-label={'查看局部图 · '+point.text}>
+          <img loading="lazy" src={point.url} alt="" /><span>{point.text}</span>
+        </Button> : point.text}
+      </li>)}</ul> : <p>{summary ? '请查看画师自检原文。' : '请对照原照和效果图核对。'}</p>}
+    </>}
+    {summary && <details className={styles.checkDetails}><summary>自检原文</summary><p>{summary}</p></details>}
+  </div>;
 }
 
 function ReviewTimeline({ item, busy, open, onOpen, onPreview, archive }: {
@@ -257,7 +272,7 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview, archive }: {
           <p className={styles.byline}><AccountIdentity account={(earlierArtist ? undefined : item.artist) ?? {name: earlierArtist ? '原接单画师' : '画师'}} size={20}/> · 返稿</p> :
           event.detail && <p>{event.detail}</p>}
         {event.issue && <IssueEvidence issue={event.issue} onPreview={onPreview}/>}
-        {draft && <DraftChecks draft={draft}/>}
+        {draft && <DraftChecks draft={draft} onPreview={onPreview}/>}
         {ticket?.artistCheck && <p>画师后续接单提醒 · {ticket.artistCheck}</p>}
         {ticket?.note && <p className={styles.eventNote}>{ticket.note}</p>}
         {!!ticket?.attachments.length && <DispatchThumbnails files={ticket.attachments} onPreview={onPreview}/>}
@@ -341,6 +356,9 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     </section>
     <section aria-label="审稿与返修">
       <ArtistStatus item={item} disconnected={disconnected} onPreview={(url,name)=>setPreview({url,name})}/>
+      {!historyOpen && item.status === 'review' && draft?.version === item.currentDraftVersion &&
+        (draft.checks?.visualPassed === false || draft.checks?.requiresVisualAttention === true) &&
+        <DraftChecks draft={draft} onPreview={(url,name)=>setPreview({url,name})}/>}
       <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} onPreview={(url,name) => setPreview({url,name})}/>
       {mayWrite && mode !== 'replace' && !['delivered','closed'].includes(item.status) && <ArtworkRevisionComposer chat artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || selecting}
         submitLabel={canAct ? '发送并重新制作' : '发送补充要求'}

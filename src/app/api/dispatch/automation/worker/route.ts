@@ -80,6 +80,15 @@ export async function POST(request: NextRequest) {
     if (input.action === "submit") {
       const assets = { effect: input.effectKey, psd: input.psdKey, comparison: input.comparisonKey };
       if (JSON.stringify(input.checks || {}).length > 32000) throw new ReviewInputError("检查记录过长");
+      if (input.checks?.reviewPoints !== undefined) {
+        const points = z.array(z.object({text:z.string().trim().min(1).max(120),key:z.string().max(200).optional()})).max(8).parse(input.checks.reviewPoints);
+        for (const point of points) {
+          if (!point.key) continue;
+          if (!validReviewKey(input.jobId, "comparison", point.key)) throw new ReviewInputError("局部图与本单不匹配");
+          await assertAliyunOSSObjectExists(point.key);
+        }
+        input.checks.reviewPoints = points;
+      }
       for (const kind of ["effect", "psd", "comparison"] as const) {
         const key = assets[kind];
         if (kind === "comparison" && !key) continue;

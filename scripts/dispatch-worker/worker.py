@@ -256,6 +256,14 @@ def run_job(site, job, root):
                           hollow=order.get("hollow"), date=str(order["createdAt"])[:10],
                           effectKey=keys["effectKey"], psdKey=keys["psdKey"])
             write_json(work/"project-archive.json",record)
+        for point in checks.get("reviewPoints", []):
+            filename = point.pop("file", None)
+            if filename:
+                check_lease()
+                try:
+                    point["key"] = site.upload("comparison", work / filename, ownership)
+                except (httpx.HTTPError, Manual, OSError, ValueError):
+                    print(f"{label} 局部图上传失败，保留待核对项", flush=True)
         result = site.action("submit", **ownership, **keys, checks=checks, **({"briefVersion":brief_version} if brief_version is not None else {}))
         message = "有新要求，已转入续作" if result.get("status") == "queued" else "已提交审稿"
         print(f"{label} {message}", flush=True)

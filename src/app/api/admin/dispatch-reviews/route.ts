@@ -96,7 +96,11 @@ export async function GET(request: NextRequest) {
         const approved=decisions.filter(d=>(d.selected ?? d.version)===draft.version && d.version<=row.version).at(-1);
         const files = draft.version === row.version && row.effectKey === draft.effectKey && row.psdKey === draft.psdKey &&
           row.comparisonKey === draft.comparisonKey ? currentFiles : await signedDraft(row.jobId,row.title,draft);
-        return { version:draft.version, round:draft.round, fileVersion:draft.fileVersion, source:draft.source, label:dispatchDraftLabel(draft.round,draft.fileVersion),
+        const points = Array.isArray(draft.checks?.reviewPoints) ? draft.checks.reviewPoints.slice(0,8) : [];
+        const reviewPoints = await Promise.all(points.filter(p => p && typeof p.text === "string").map(async p => ({
+          text:p.text, url:typeof p.key === "string" && validReviewKey(row.jobId,"comparison",p.key) ? await getAliyunOSSUrl(p.key,1800) : null,
+        })));
+        return { reviewPoints, version:draft.version, round:draft.round, fileVersion:draft.fileVersion, source:draft.source, label:dispatchDraftLabel(draft.round,draft.fileVersion),
           createdAt:deliveryIsoTime(draft.createdAt), checks:draft.checks, ...files,
           status:approved ? "approved" : returnedAt ? "returned" : draft.version === row.version && row.status === "review" ? "review" : "superseded",
           approvedBy:actor.isAdmin ? approved?.by : undefined, decidedAt:deliveryIsoTime(approved?.at || returnedAt), returnNote };

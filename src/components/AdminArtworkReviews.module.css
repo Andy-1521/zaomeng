@@ -100,13 +100,13 @@
 .versions > summary i { width: 7px; height: 7px; border-right: 1.5px solid #c6bfd5; border-bottom: 1.5px solid #c6bfd5; transform: rotate(45deg); margin: -3px 4px 0; }
 .versions[open] > summary i { transform: rotate(225deg); margin-top: 3px; }
 .versions ol { list-style: none; padding: 4px 0 14px 5px; }
-.versions li { position: relative; padding: 0 0 13px 16px; border-left: 1px solid #403c4b; min-width: 0; }
-.versions li:last-child { border-color: transparent; padding-bottom: 0; }
-.versions li::before { position: absolute; content: ''; left: -4px; top: 4px; height: 7px; width: 7px; border-radius: 50%; background: #80788f; }
-.versions li[data-current=true]::before { background: #d6c2ff; box-shadow: 0 0 0 3px #302b3d; }
+.versions > ol > li { position: relative; padding: 0 0 13px 16px; border-left: 1px solid #403c4b; min-width: 0; }
+.versions > ol > li:last-child { border-color: transparent; padding-bottom: 0; }
+.versions > ol > li::before { position: absolute; content: ''; left: -4px; top: 4px; height: 7px; width: 7px; border-radius: 50%; background: #80788f; }
+.versions > ol > li[data-current=true]::before { background: #d6c2ff; box-shadow: 0 0 0 3px #302b3d; }
 .eventHead { display: flex; align-items: baseline; flex-wrap:wrap; gap: 2px 6px; font-variant-numeric: tabular-nums; }
 .draftLinks { display: flex; align-items: center; flex-wrap: wrap; gap: 0 14px; }
-.versions li > strong { display: block; margin: 2px 0; font-size: 14px; font-weight: 550; }
+.versions > ol > li > strong { display: block; margin: 2px 0; font-size: 14px; font-weight: 550; }
 .versions .eventNote { white-space: pre-wrap; overflow-wrap: anywhere; color: #e0dae9; }
 .reviewTitle { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .reviewTitle button { flex: none; font-size: 12px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; color: #d7cbe9; }
@@ -142,3 +142,9 @@
 .issueImages span { display:block; padding:6px 8px; font-size:12px; color:#e2dfeb; }
 .nextStep { margin:10px 0; font-size:13px; color:#f0e6cf; line-height:1.55; }
 .nextStep strong { display:block; font-size:12px; color:#f2ca84; }
+
+.reviewPoints { display:grid; gap:5px; padding:0; margin:5px 0; list-style:none; color:#ebe4da; }
+.reviewPoints li { min-width:0; overflow-wrap:anywhere; }
+.reviewPoints button { display:flex; align-items:center; gap:10px; max-width:100%; padding:3px; border-radius:6px; text-align:left; cursor:zoom-in; }
+.reviewPoints button:hover, .reviewPoints button:focus-visible { background:#ffffff12; }
+.reviewPoints img { width:76px; height:44px; object-fit:contain; background:#181a23; border-radius:4px; }

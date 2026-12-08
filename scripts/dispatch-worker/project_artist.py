@@ -40,6 +40,31 @@ def local_file(directory, name, limit, extensions=("png", "json")):
     return path
 
 
+def collect_review_points(action, directory, work):
+    points = []
+    entries = action.get("reviewPoints")
+    if not isinstance(entries, list) or action.get("passed") is not False:
+        return points
+    for entry in entries[:8]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
+            continue
+        text = entry["text"].strip()[:120]
+        if not text:
+            continue
+        point = {"text": text}
+        if entry.get("file"):
+            try:
+                path = local_file(directory, entry["file"], 15*1024*1024, ("png", "jpg", "jpeg", "webp"))
+                # Copy verified regular files out of the artist workspace before upload.
+                name = f"review-point-{len(points)}{path.suffix}"
+                shutil.copyfile(path, work/name)
+                point["file"] = name
+            except (Manual, OSError):
+                pass
+        points.append(point)
+    return points
+
+
 def codex_event(line):
     try:
         event = json.loads(line)
@@ -573,7 +598,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             state=("Photoshop 已重开。打开本轮 proof.png、ink-proof.png 与原照及最新标注逐区比对，"
                    "单看合成图无法确认分层是否完整时，在 proof.psd 中检查独立图层。按本款要求核查主图边缘、"
                    "遮挡处补全、镜头区是否漏图、底图铺满范围和支架分层，区分印刷素材与刀模裁切效果。"
-                   "能从原图、模板和反馈确定的问题先修正再重开；finish 的 summary 写实际核对的区域和剩余疑点。")
+                   "能确定的问题先修正。finish 未通过时，reviewPoints 逐项写 {text:部位和仍需确认什么,file:对应原照或成稿局部截图文件名}，每项一句。局部图包含位置框及放大细节，无法附图时只写 text。summary 保存完整核对记录。")
         elif kind=="finish" and checks and type(action.get("passed")) is bool and str(action.get("summary") or "").strip():
             for name in ("draft.psd","effect.png","comparison.jpg"):
                 shutil.copyfile(attempt/name,work/name)
@@ -593,6 +618,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             checks.update(generation=generations,visualReview=str(action["summary"])[:650],visualPassed=action["passed"],
                           requiresVisualAttention=not action["passed"],hollow=bool(brief.get("hollow")),templateApplied=bool(template),
                           notes="Codex 彩绘提取项目制作 · Photoshop 重开核验")
+            points = collect_review_points(action, directory, work)
+            if points:
+                checks["reviewPoints"] = points
             if template:
                 checks["templateName"] = brief.get("templateName") or files["template"]
                 with template.open("rb") as source:
