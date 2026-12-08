@@ -24,7 +24,7 @@ export default function DispatchPositionPreview({ guide, images, close }: {
     <FormDialogHeader title="稿图对位" titleId={titleId} close={close} closeLabel="关闭稿图对位"/>
     <div className={modal.body + " space-y-3 px-[var(--dialog-inset)] py-4"}>
       <div className="mx-auto grid min-w-0 place-items-center">
-        <div className="relative touch-none overflow-hidden bg-white" style={{
+        <div className="relative isolate touch-none overflow-hidden bg-white" style={{
           aspectRatio: ratio,
           width: `min(calc(100vw - 1.5rem - 2 * var(--dialog-inset) - 2px), 40rem, ${56 * ratio}dvh)`
         }}
@@ -38,7 +38,7 @@ export default function DispatchPositionPreview({ guide, images, close }: {
           }}>
           {image && <Image src={image} alt="本单稿图" fill unoptimized draggable={false} className="pointer-events-none object-contain"
             style={{ transform: `translate(${offset.x}%, ${offset.y}%) scale(${zoom})` }}/>}
-          <Image src={guide.url} alt={guide.label} fill unoptimized draggable={false} className="pointer-events-none object-contain"/>
+          <Image src={guide.url} alt={guide.label} fill unoptimized draggable={false} className={"pointer-events-none object-contain" + (image && guide.url.startsWith("blob:") ? " mix-blend-multiply" : "")}/>
         </div>
       </div>
       <p className="text-xs text-white/65">{guide.label}{image && " · 可拖动稿图对位"}</p>

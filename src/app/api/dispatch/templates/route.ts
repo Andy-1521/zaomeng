@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { canAccessDispatchView, canReviewDispatchOrders } from "@/lib/dispatchPermissions";
 import { getDispatchActor } from "@/lib/dispatchActor";
+import { readReviewPsd } from "@/lib/dispatchReviewPsd";
+import { reviewError } from "@/lib/dispatchReviewApi";
 import { caseTemplates, maxTemplateBytes } from "@/lib/dispatchTemplates";
 import { getAliyunOSSDownloadUrl, uploadToAliyunOSS } from "@/lib/aliyunOSS";
 import { dispatchOrderManager } from "@/storage/database/dispatchOrderManager";
@@ -34,7 +36,14 @@ export async function GET(request: NextRequest) {
   let key: string;
   let name: string;
   const preset = caseTemplates.find(item => item.id === params.get("id"));
-  if (preset) {
+  const draftFile = params.get("file");
+  const preview = params.get("preview") === "1";
+  if (draftFile !== null) {
+    if (!preview || !canAccessDispatchView(actor, "mine") || !/^[a-f0-9-]{36}\.psd$/.test(draftFile))
+      return new Response(null, { status: 404 });
+    key = `dispatch-templates/users/${actor.id}/${draftFile}`;
+    name = draftFile;
+  } else if (preset) {
     key = "dispatch-templates/catalog/" + preset.object;
     name = preset.filename;
   } else {
@@ -46,6 +55,17 @@ export async function GET(request: NextRequest) {
     const template = order.materialTemplate;
     if (!template || !("key" in template)) return new Response(null, { status: 404 });
     ({ key, name } = template);
+  }
+  if (preview) {
+    try {
+      const info = await readReviewPsd(key, null);
+      const image = await readReviewPsd(key, 0);
+      if (Buffer.isBuffer(info) || !Buffer.isBuffer(image)) throw new Error("Invalid PSD preview");
+      return new Response(new Uint8Array(image), { headers: {
+        "Content-Type": "image/webp", "Cache-Control": "private, no-store",
+        "X-Canvas-Width": String(info.width), "X-Canvas-Height": String(info.height),
+      } });
+    } catch (error) { return reviewError(error); }
   }
   return NextResponse.redirect(await getAliyunOSSDownloadUrl(key, name), { headers: { "Cache-Control": "private, no-store" } });
 }
