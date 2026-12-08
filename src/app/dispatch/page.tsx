@@ -16,10 +16,11 @@ import DispatchAutoClaimSwitch from "@/components/DispatchAutoClaimSwitch";
 import DispatchMarketSubmission from "@/components/DispatchMarketSubmission";
 import DispatchManualRevision from "@/components/DispatchManualRevision";
 import { DispatchPsdPreview } from "@/components/DispatchReviewPsdPreview";
+import FormDialog, { FormDialogHeader } from "@/components/FormDialog";
 import modal from "@/components/FormDialog.module.css";
 import dispatchStyle from "./Dispatch.module.css";
 
-import { Suspense, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -275,30 +276,6 @@ function ImagePreview({ image, close }: { image: { url: string; title: string };
   </dialog>;
 }
 
-function DispatchDialog({ id, titleId, className, children, close }: {
-  id?: string; titleId: string; className: string; children: ReactNode; close: () => void;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const element = dialog.current!;
-    const trigger = document.activeElement;
-    element.showModal();
-    return () => {
-      element.close();
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
-    };
-  }, []);
-  return <dialog id={id} ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); close(); }}
-    onClick={event => {
-      if (event.target !== event.currentTarget) return;
-      const bounds = event.currentTarget.getBoundingClientRect();
-      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();
-    }}
-    className={className + " fixed inset-0 m-auto text-white backdrop:bg-black/75 backdrop:backdrop-blur-sm"}>
-    {children}
-  </dialog>;
-}
-
 function cycleDialogFocus(event: ReactKeyboardEvent<HTMLElement>) {
   if (event.key !== "Tab" || event.defaultPrevented || !(event.target instanceof HTMLElement)) return;
   const dialog = event.target.closest("dialog[open]");
@@ -314,14 +291,11 @@ function cycleDialogFocus(event: ReactKeyboardEvent<HTMLElement>) {
 }
 
 function ArtworkReviewDialog({ jobId, close, upload }: { jobId: string; close: () => void; upload: (file: File, folder: string) => Promise<DispatchAttachment> }) {
-  return <DispatchDialog titleId="artwork-review-title" close={close}
+  return <FormDialog titleId="artwork-review-title" close={close}
     className={modal.panel + " " + modal.reviewPanel + " w-[min(940px,calc(100%-1.5rem))] max-w-none p-0 [--line:#323745] [--surface:#181d28]"}>
-      <header className={`${modal.header} border-b border-white/10`}>
-        <h2 id="artwork-review-title">彩绘审稿</h2>
-        <CloseButton type="button" aria-label="关闭审稿" onClick={close} className="ml-auto" />
-      </header>
+      <FormDialogHeader title="彩绘审稿" titleId="artwork-review-title" close={close} closeLabel="关闭审稿"/>
       <div className={`${modal.body} px-4 py-4 sm:px-6`}><ArtworkReviews jobId={jobId} upload={upload} /></div>
-  </DispatchDialog>;
+  </FormDialog>;
 }
 
 function DispatchStatusBadge({ status, afterSale = false, revisionAwaitingReview }: { status: string; afterSale?: boolean; revisionAwaitingReview?: boolean }) {
@@ -1044,7 +1018,7 @@ function DispatchPageContent() {
         </section>}
         {!loadingOrders && !ordersError && (page > 1 || hasMore) && <Pagination label="订单分页" page={page} hasNext={hasMore} onPage={next => changeGroup(view === "hall" ? hallStatus : group, next)}/>}
 
-        {selectedOrder && <DispatchDialog id={`dispatch-order-details-${selectedOrder.id}`} titleId="dispatch-order-detail-title" close={closeOrderDetail}
+        {selectedOrder && <FormDialog id={`dispatch-order-details-${selectedOrder.id}`} titleId="dispatch-order-detail-title" close={closeOrderDetail}
           className="zaomeng-glass-panel max-h-[min(92dvh,820px)] w-[calc(100%-1.5rem)] max-w-4xl overflow-y-auto overscroll-contain rounded-2xl p-4 sm:p-6">
             <header className="mb-4 flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div className="min-w-0">
@@ -1158,9 +1132,9 @@ function DispatchPageContent() {
                 </li>;
               })}</ol>
             </section>}
-          </DispatchDialog>}
+          </FormDialog>}
 
-        {receiptOrder && <DispatchDialog titleId="dispatch-receipt-title" close={() => { if (!confirmingId) setReceiptOrder(null); }}
+        {receiptOrder && <FormDialog titleId="dispatch-receipt-title" close={() => { if (!confirmingId) setReceiptOrder(null); }}
           className={modal.panel + " w-[calc(100%-2rem)] max-w-sm"}>
           <header className={modal.header}><h2 id="dispatch-receipt-title">确认收货？</h2></header>
           <div className={modal.body + " space-y-2 px-[var(--dialog-inset)] pb-4 text-sm"}>
@@ -1171,7 +1145,7 @@ function DispatchPageContent() {
             <Button variant="secondary" type="button" autoFocus disabled={!!confirmingId} onClick={() => setReceiptOrder(null)}>暂不收货</Button>
             <Button variant="primary" type="button" disabled={!!confirmingId} onClick={() => void confirmDelivery(receiptOrder)}>{confirmingId ? "提交中…" : "确认收货"}</Button>
           </footer>
-        </DispatchDialog>}
+        </FormDialog>}
 
         {revisionOrder && <DispatchAfterSaleDialog onReview={setReviewJob} key={revisionOrder.id} order={revisionOrder}
           messageId={linkedChat && linkedOrder === revisionOrder.id ? searchParams.get("message") : null}
@@ -1181,22 +1155,19 @@ function DispatchPageContent() {
             window.dispatchEvent(new Event("dispatchOrdersChanged"));
           }} />}
 
-        {deliveryOrder && <DispatchDialog titleId="dispatch-delivery-title" close={() => { if (busyOrderId !== deliveryOrder.id) closeDelivery(); }}
+        {deliveryOrder && <FormDialog titleId="dispatch-delivery-title" close={() => { if (busyOrderId !== deliveryOrder.id) closeDelivery(); }}
           className="zaomeng-glass-panel max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-y-auto rounded-2xl p-4 sm:p-5">
             <div className="flex items-start justify-between gap-4"><div className="min-w-0"><h2 id="dispatch-delivery-title" className="mt-1 truncate text-base font-semibold text-white">{deliveryOrder.status === "delivered" ? "提交修改稿" : "提交交付"} · {deliveryOrder.title}</h2></div><CloseButton type="button" aria-label="关闭交付窗口" disabled={busyOrderId === deliveryOrder.id} onClick={() => closeDelivery()} /></div>
             {deliveryControls(deliveryOrder, true)}
-          </DispatchDialog>}
+          </FormDialog>}
 
         {reviewJob && (!linkedOrder || !loadingOrders) && <ArtworkReviewDialog key={reviewJob} jobId={reviewJob} upload={uploadImage} close={() => setReviewJob(null)} />}
         {imagePreview && <ImagePreview image={imagePreview} close={() => setImagePreview(null)} />}
 
-        {publishOpen && <DispatchDialog titleId="dispatch-publish-title" close={() => { if (!submitting && !uploading) closePublish(); }}
+        {publishOpen && <FormDialog titleId="dispatch-publish-title" close={() => { if (!submitting && !uploading) closePublish(); }}
           className={modal.panel + " flex w-[calc(100%-1.5rem)] max-w-2xl flex-col"}>
-            <header className={modal.header + " border-b border-white/10"}>
-              <span className={modal.icon} aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m14 5 5 5M4 20l4.5-1 12-12a2.1 2.1 0 0 0-4.5-4.5l-12 12z"/></svg></span>
-              <h2 id="dispatch-publish-title">发布彩绘需求</h2>
-              <CloseButton type="button" aria-label="关闭发布需求窗口" onClick={() => closePublish()} disabled={submitting || uploading} className="ml-auto" />
-            </header>
+            <FormDialogHeader title="发布彩绘需求" titleId="dispatch-publish-title" close={closePublish}
+              closeLabel="关闭发布需求窗口" disabled={submitting || uploading} icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m14 5 5 5M4 20l4.5-1 12-12a2.1 2.1 0 0 0-4.5-4.5l-12 12z"/></svg>}/>
 
             <div className={modal.body + " px-[var(--dialog-inset)] py-4"}>
               <div className="space-y-4">
@@ -1279,7 +1250,7 @@ function DispatchPageContent() {
               <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel}
                 pendingLabel={submitting ? "提交中…" : undefined} disabled={uploading} onClick={() => void submitOrder()} />
             </div>
-          </DispatchDialog>}
+          </FormDialog>}
         <div className="mt-5 text-center"><Link href="/profile" className="text-xs text-white/32 transition hover:text-white/62">返回个人中心</Link></div>
       </main>
     </>

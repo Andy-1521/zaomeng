@@ -1,9 +1,9 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import Button from "@/components/ui/Button";
-import CloseButton from "@/components/ui/CloseButton";
+import FormDialog, { FormDialogHeader } from "./FormDialog";
 import modal from "./FormDialog.module.css";
 
 export type PositionGuide = { url: string; label: string; width: number; height: number };
@@ -11,24 +11,23 @@ export type PositionGuide = { url: string; label: string; width: number; height:
 export default function DispatchPositionPreview({ guide, images, close }: {
   guide: PositionGuide; images: string[]; close: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const [index, setIndex] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const image = images[index];
   function reset() { setZoom(1); setOffset({ x: 0, y: 0 }); }
-  useEffect(() => {
-    const el = dialog.current;
-    el?.showModal();
-    return () => el?.close();
-  }, []);
-  return <dialog ref={dialog} aria-label="稿图对位" className={modal.panel + " fixed inset-0 m-auto w-[min(33rem,94vw)] overflow-y-auto p-0"}
-    onCancel={e => { e.preventDefault(); close(); }}>
-    <header className={modal.header}><h2 className="mr-auto">稿图对位</h2><CloseButton aria-label="关闭稿图对位" onClick={close}/></header>
-    <div className="space-y-3 px-4 pb-4">
-      <div className="grid place-items-center rounded-xl bg-white p-2">
-        <div className="relative max-w-full touch-none overflow-hidden" style={{ aspectRatio: guide.width / guide.height, width: `min(100%, ${52 * guide.width / guide.height}dvh)` }}
+  const ratio = guide.width / guide.height;
+  return <FormDialog titleId={titleId} close={close}
+    className={modal.panel + " flex w-fit max-w-[calc(100vw-1.5rem)] flex-col p-0"}>
+    <FormDialogHeader title="稿图对位" titleId={titleId} close={close} closeLabel="关闭稿图对位"/>
+    <div className={modal.body + " space-y-3 px-[var(--dialog-inset)] py-4"}>
+      <div className="mx-auto grid min-w-0 place-items-center">
+        <div className="relative touch-none overflow-hidden bg-white" style={{
+          aspectRatio: ratio,
+          width: `min(calc(100vw - 1.5rem - 2 * var(--dialog-inset) - 2px), 40rem, ${56 * ratio}dvh)`
+        }}
           onPointerDown={e => { if (!image) return; e.currentTarget.setPointerCapture(e.pointerId); drag.current = {x:e.clientX,y:e.clientY,left:offset.x,top:offset.y}; }}
           onPointerUp={() => { drag.current = null; }} onLostPointerCapture={() => { drag.current = null; }}
           onPointerMove={e => {
@@ -51,5 +50,5 @@ export default function DispatchPositionPreview({ guide, images, close }: {
           className="relative size-11 shrink-0 overflow-hidden rounded-md border border-white/15 aria-pressed:border-violet-300">
           <Image src={url} alt="" fill unoptimized className="object-cover"/></Button>)}</div>}
     </div>
-  </dialog>;
+  </FormDialog>;
 }
