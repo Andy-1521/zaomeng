@@ -29,6 +29,7 @@ const conflict = () => new DispatchAutomationError(409, "任务状态或版本�
 const standardTemplates = caseTemplates.filter(template => !template.archived);
 const validTemplateSelection = or(
   isNull(orders.materialTemplate),
+  sql`${orders.materialTemplate} = JSON_OBJECT('none', TRUE)`,
   sql`JSON_TYPE(${orders.materialTemplate}) = 'NULL'`,
   ...standardTemplates.map(template => and(eq(orders.material, template.material),
     sql`JSON_UNQUOTE(JSON_EXTRACT(${orders.materialTemplate}, '$.id')) = ${template.id}

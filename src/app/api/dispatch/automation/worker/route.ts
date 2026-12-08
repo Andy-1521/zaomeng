@@ -3,7 +3,7 @@ import { maxProductionSlots } from "@/lib/dispatchAutomationArtists";
 import { workerStages } from "@/lib/dispatchWorkerStage";
 import { z } from "zod";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
-import { caseTemplates, standardMaterialTemplate } from "@/lib/dispatchTemplates";
+import { orderTemplatePreset } from "@/lib/dispatchTemplates";
 import { assertAliyunOSSObjectExists, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, getDispatchComparisonKey, refreshAliyunOSSUrlsInValue } from "@/lib/aliyunOSS";
 import { isWorkerAuthorized, signReviewScreenshot, ReviewInputError, uploadReviewFile, validReviewKey } from "@/lib/dispatchReviewFiles";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
@@ -42,8 +42,7 @@ export async function POST(request: NextRequest) {
       if (!job) return reviewJson({ job: null });
       const { order } = job;
       const template = order.materialTemplate;
-      const preset = template && "id" in template ? caseTemplates.find(x => x.id === template.id && x.material === order.material)
-        : standardMaterialTemplate(order.material);
+      const preset = orderTemplatePreset(order.material, template);
       const templateKey = template && "key" in template ? template.key : preset && "dispatch-templates/catalog/" + preset.object;
       const signed = (key?: string | null) => key ? getAliyunOSSUrl(key, 1800) : null;
       const deliveredEffect = job.previousDeliveryEffect;
@@ -56,7 +55,7 @@ export async function POST(request: NextRequest) {
       return reviewJson({ job: { jobId: job.jobId, lease: job.lease, attempt: job.attempt, version: job.version,
         order: { id: order.id, orderNumber: order.orderNumber, title: order.title, material: order.material,
           customMaterial: order.customMaterial, customTemplate: Boolean(template && "key" in template),
-          templateRequired: Boolean(template || preset), templateName: template && "key" in template ? template.name : preset?.filename, hollow: order.hollow, hollowDetails: order.hollowDetails, note: order.note,
+          templateRequired: Boolean(templateKey), templateName: template && "key" in template ? template.name : preset?.filename, hollow: order.hollow, hollowDetails: order.hollowDetails, note: order.note,
           createdAt: order.createdAt, deliveryHours: order.deliveryHours, ...(sources as Pick<typeof order,
             "sourceImageUrl" | "sourceImageUrls" | "noteAttachments" | "hollowAttachments">) },
         artistChecks: job.artistChecks, revisionNote: job.revisionNote, revisionAttachments: attachments,

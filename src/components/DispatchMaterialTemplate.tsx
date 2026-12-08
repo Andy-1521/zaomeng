@@ -1,7 +1,8 @@
+import CloseButton from "@/components/ui/CloseButton";
 import FileAction from "@/components/ui/FileAction";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
-import { caseTemplates, standardMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import { orderTemplatePreset, standardMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
 
 type Props = {
   material: string; value?: MaterialTemplate | null; orderId?: string; allowDownload?: boolean; busy?: boolean;
@@ -12,10 +13,10 @@ type Props = {
 export default function DispatchMaterialTemplate({ material, value, orderId, allowDownload, busy, onSelect, onUpload, onPreview }: Props) {
   const standard = standardMaterialTemplate(material);
   const uploaded = value && "key" in value ? value : null;
-  const preset = value && "id" in value ? caseTemplates.find(item => item.material === material && item.id === value.id) : undefined;
+  const preset = orderTemplatePreset(material, value);
   const title = uploaded?.name ?? preset?.filename;
   if (!material || (orderId && !title)) return null;
-  const preview = preset && "/assets/case-templates/" + preset.id + ".jpg";
+  const preview = preset && "/assets/case-templates/" + preset.object.slice(0, 16) + ".jpg";
   const download = preset ? "/api/dispatch/templates?id=" + preset.id :
     orderId && uploaded && allowDownload ? "/api/dispatch/templates?order=" + encodeURIComponent(orderId) : null;
 
@@ -27,7 +28,7 @@ export default function DispatchMaterialTemplate({ material, value, orderId, all
       <Image unoptimized src={preview} alt={material + "模板预览"} width={64} height={80} className="h-full w-full object-contain" /></Button>}
     <div className="min-w-0 space-y-1.5">
       <h3 className="text-xs font-medium text-white/55">材质模板{uploaded ? " · 自行上传" : ""}</h3>
-      {title && <p className="break-words text-sm font-semibold text-white/90 [overflow-wrap:anywhere]">{title}</p>}
+      <p className="break-words text-sm font-semibold text-white/90 [overflow-wrap:anywhere]">{title ?? "未使用模板"}</p>
     </div>
     </div>
     <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
@@ -38,8 +39,9 @@ export default function DispatchMaterialTemplate({ material, value, orderId, all
           <input aria-label="上传 PSD 模板" disabled={busy} type="file" accept=".psd" className="absolute inset-0 w-full cursor-pointer opacity-0"
             onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) onUpload(file); }} />
         </label>}
-        {uploaded && onSelect && <Button type="button" className={button + " border-white/10 text-white/65 hover:bg-white/10"} disabled={busy} onClick={() => onSelect(standard ? { id: standard.id } : null)}>
-          {standard ? "恢复默认模板" : "移除"}</Button>}
+        {standard && !preset && onSelect && <Button type="button" className={button + " border-white/10 text-white/65 hover:bg-white/10"} disabled={busy} onClick={() => onSelect({ id: standard.id })}>
+          恢复默认模板</Button>}
+        {title && onSelect && <CloseButton aria-label="移除材质模板" title="移除材质模板" disabled={busy} onClick={() => onSelect({ none: true })} />}
     </div>
   </section>;
 }

@@ -411,6 +411,18 @@ test("worker, reviewer and buyer see the same approved version across the public
     const originalPsd = await conversation.GET(req(buyer,undefined,new URL(receivedFile.url,"http://localhost").search),manualContext);
     assert.deepEqual(Buffer.from(await originalPsd.arrayBuffer()),psd);
     assert.match(originalPsd.headers.get("content-disposition") ?? "",/^attachment;/);
+
+    await pool.execute("UPDATE users SET ordinary_cents=2000 WHERE id=?", [buyer]);
+    const removed = await publish(req(buyer, {requestId:randomUUID(), title:"移除默认模板", material:"透明壳",
+      materialTemplate:{none:true}, sourceImageUrl:"https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/snow.png",
+      deliveryHours:24, allowMarketListing:true, expectedCents:490}));
+    assert.equal(removed.status,200);
+    const removedId = (await removed.json()).data.id;
+    await pool.execute("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 4 MINUTE WHERE id=?", [removedId]);
+    const removedJob = (await (await worker(req("worker",{action:"claim",slots:3}))).json()).job;
+    assert.equal(removedJob.order.id,removedId);
+    assert.equal(removedJob.order.templateRequired,false);
+    assert.equal(removedJob.templateUrl,null);
   } finally {
     await (await getMysqlPool()).end();
     await root.query("DROP DATABASE " + database);

@@ -252,5 +252,21 @@
     "variant": "沿用硅胶分层参考",
     "file": "三只小猫_分层印花.psd",
     "object": "554cbc7031b050fea988a4847f22c3410ad4735c8d73398166dfecd123a5e536.psd"
+  },
+  {
+    "id": "3047df81e1b346df",
+    "material": "透明壳",
+    "variant": "分层参考",
+    "file": "572295冬日雪花BLBK.psd",
+    "object": "3047df81e1b346dfb8293c245efeeb1b7076d616432e0bd8d75d94bc03895997.psd",
+    "displayName": "572295冬日雪花BLBK.psd"
+  },
+  {
+    "id": "554cbc7031b050fe-custom",
+    "material": "自定义",
+    "variant": "分层参考",
+    "file": "三只小猫_分层印花.psd",
+    "object": "554cbc7031b050fea988a4847f22c3410ad4735c8d73398166dfecd123a5e536.psd",
+    "displayName": "三只小猫_分层印花.psd"
   }
 ]

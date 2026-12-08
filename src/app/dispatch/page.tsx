@@ -1224,7 +1224,7 @@ function DispatchPageContent() {
                     onSelect={material => {
                       if (form.material === material) return;
                       const preset = standardMaterialTemplate(material);
-                      setMaterialTemplate(preset ? { id: preset.id } : null);
+                      setMaterialTemplate(current => current && !("id" in current) ? current : preset ? { id: preset.id } : null);
                       setForm(current => ({ ...current, material, customMaterial: "" }));
                     }} /></fieldset>
                   <fieldset><legend className="mb-1.5 text-xs font-medium text-white/60">期望交付</legend><div className="grid grid-cols-3 gap-1.5">
