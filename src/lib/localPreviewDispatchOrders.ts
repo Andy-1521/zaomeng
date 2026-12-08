@@ -15,6 +15,8 @@ export type PreviewDispatchOrder = NormalizedDispatchOrderInput & {
   orderNumber: string;
   userId: string;
   status: "pending_assignment" | "in_progress" | "delivered" | "completed" | "cancelled";
+  reviewerId?: string | null;
+  reviewerClaimedAt?: string | null;
   designerName: string | null;
   designerUserId: string | null;
   comparisonImageUrl: string | null;
@@ -212,7 +214,7 @@ async function previewBuyerCounts(orders: PreviewDispatchOrder[]) {
   const byNumber = new Map(orders.map(order => [order.orderNumber, order.id]));
   const counts = new Map<string, number>();
   function add(id: string) { counts.set(id, (counts.get(id) ?? 0) + 1); }
-  for (const message of messages) if (message.role === "buyer") add(message.orderId);
+  for (const message of messages) if (!message.beforeDelivery && message.role === "buyer") add(message.orderId);
   for (const ticket of tickets) {
     const id = byNumber.get(ticket.relatedOrderNumber || "");
     if (id) add(id);
@@ -237,7 +239,7 @@ export async function previewDeliverySummaries(orders: PreviewDispatchOrder[]) {
     const hasOpenTickets = tickets.some(m => m.ticketState === "open" || m.ticketState === "working");
     const summary = deliverySummary(order, histories.get(order.id) ?? [], counts.get(order.id) ?? 0);
     if (tickets.length && order.status === "delivered") summary.revisionAwaitingReview = summary.revisionCount > 0 && !hasOpenTickets;
-    return [order.id, {...summary,hasOpenTickets:order.status === "completed" || tickets.length ? hasOpenTickets : undefined}];
+    return [order.id, {...summary,hasOrderConversation:messages.some(m => m.orderId === order.id && m.beforeDelivery),hasOpenTickets:order.status === "completed" || tickets.length ? hasOpenTickets : undefined}];
   }));
 }
 

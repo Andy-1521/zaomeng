@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { artistCheckIds, artistCheckInstructions } from "@/lib/dispatchArtistChecks";
 import WorkspaceSelect from "./WorkspaceSelect";
 import DispatchImageField from './DispatchImageField';
+import ChatTextarea from './ChatTextarea';
 import ReviewScreenshotEditor from './ReviewScreenshotEditor';
 import { MAX_DISPATCH_REVISION_ATTACHMENTS as maxFiles, isPsdName, revisionFileError } from '@/lib/dispatchRevision';
 
@@ -19,6 +20,7 @@ export function ArtworkRevisionComposer({ disabled, submit, submitLabel = '提�
   const [files,setFiles] = useState<{ file: File; url: string; name: string }[]>([]);
   const [editing,setEditing] = useState<string | null>(null);
   const [error,setError] = useState('');
+  const submitting = useRef(false);
   const urls = useRef(new Set<string>());
   useEffect(() => {
     const allocated = urls.current;
@@ -39,14 +41,17 @@ export function ArtworkRevisionComposer({ disabled, submit, submitLabel = '提�
   }
   async function send(e: FormEvent) {
     e.preventDefault();
-    if (disabled || (!note.trim() && !files.length)) return;
+    if (disabled || submitting.current || (!note.trim() && !files.length)) return;
     const data = new FormData();
     data.set('note',note.trim());
     if (artistName && artistCheck) data.set('artistCheck', artistCheck);
     files.forEach(({file})=>data.append('files',file));
-    if (await submit(data) === true) {
-      files.forEach(f=>release(f.url)); setFiles([]); setNote(''); setArtistCheck(''); setError('');
-    }
+    submitting.current = true;
+    try {
+      if (await submit(data) === true) {
+        files.forEach(f=>release(f.url)); setFiles([]); setNote(''); setArtistCheck(''); setError('');
+      }
+    } finally { submitting.current = false; }
   }
   return <form aria-label={chat ? "画师对话" : "退回修改工单"} onSubmit={send} className="mt-3 space-y-2">
     <label htmlFor="artwork-revision-note" className={chat ? "sr-only" : "text-sm font-medium"}>修改要求</label>
@@ -60,10 +65,9 @@ export function ArtworkRevisionComposer({ disabled, submit, submitLabel = '提�
       onRemove={i=>{release(files[i].url);setFiles(files.filter((_,index)=>i!==index));}}
       onPreview={url=>setEditing(url)}
       footerAction={<Button variant="primary" type="submit" disabled={disabled || (!note.trim() && !files.length)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-40">{submitLabel}</Button>}>
-      <textarea id="artwork-revision-note" value={note} onChange={e=>setNote(e.target.value)} maxLength={2000} rows={chat ? 2 : 3}
-        onKeyDown={e=>{if(chat && !e.nativeEvent.isComposing && e.key==='Enter' && !e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}}
+      <ChatTextarea enterToSend={chat} id="artwork-revision-note" value={note} onChange={e=>setNote(e.target.value)} maxLength={2000} rows={chat ? 2 : 3}
         placeholder="写下要改的地方，粘贴截图或拖入图片、PSD…" disabled={disabled}
-        className="block w-full resize-y bg-transparent text-sm leading-6 outline-none" />
+        className={chat ? undefined : "resize-y"} />
     </DispatchImageField>
     {files.some(item => !isPsdName(item.name)) && <p className="text-xs text-white/55">点缩略图可放大并画笔标注。</p>}
     {error && <p role="alert" className="text-xs text-rose-200">{error}</p>}

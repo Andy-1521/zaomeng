@@ -6,6 +6,7 @@ import Button from "@/components/ui/Button";
 import Image from "next/image";
 import DispatchAfterSaleWork from "./DispatchAfterSaleWork";
 import DispatchEffectThumbnail from "./DispatchEffectThumbnail";
+import ChatTextarea from "./ChatTextarea";
 import DispatchImageField, { PsdAttachment } from "./DispatchImageField";
 import FeedbackImagePreview from "./FeedbackImagePreview";
 import { ticketAccountName } from "@/lib/accountIdentity";
@@ -23,7 +24,10 @@ import {
 
 type WorkingTask = {ticketNo:number; jobId:string; jobVersion:number; mode:"automation"|"manual"; status:string};
 type Thread = { workingTask?: WorkingTask | null; canApply?: boolean; canHandle: boolean; messages: RevisionMessage[]; canSend: boolean; timeline: AfterSaleEvent[] };
+export type ContactPoint = {text:string; preview?:string; image?:string};
+
 type Props = {
+  contactPoints?:ContactPoint[];
   order: { reviewOwnership?:ReviewOwnership; id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean };
   messageId?: string | null;
   onReview?: (id: string) => void;
@@ -82,7 +86,7 @@ async function readThread(response: Response) {
   return result.data as Thread;
 }
 
-export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, messageId, upload, readOnly, embedded, onReview }: Props) {
+export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, messageId, upload, readOnly, embedded, onReview, contactPoints }: Props) {
   const dialogId = useId();
   const titleId = dialogId + "-title";
   const messageFieldId = dialogId + "-message";
@@ -148,7 +152,8 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   }, [refresh]);
 
   const canSend = !readOnly && thread?.canSend;
-  const inChat = Boolean(thread?.messages.length || order.hasAfterSale);
+  const preDelivery = order.status === "in_progress";
+  const inChat = preDelivery || Boolean(thread?.messages.length || order.hasAfterSale);
   const tickets = thread?.messages.filter(m => m.ticketNo) ?? [];
   const task = thread?.workingTask;
   const working = tickets.find(m => m.ticketState === "working");
@@ -156,7 +161,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   const headerStatus = order.revisionInProgress ? "修稿处理中" : order.status === "delivered" && order.revisionAwaitingReview ? "修改稿待验收"
     : (tickets.length ? outstanding > 0 : inChat) && order.status === "delivered" ? "售后中" : getDispatchStatusLabel(order.status);
   const messages = new Map(thread?.messages.map(message => [message.id, message]));
-  const applying = !!thread?.canApply && (!inChat || newTicket);
+  const applying = !!thread?.canApply && (newTicket || !thread.messages.some(message=>!message.beforeDelivery));
   const quoted = tickets.find(m=>m.ticketNo===quote);
   const summary = (m:RevisionMessage) => m.text || m.attachments[0]?.name || "图片问题";
   const jump = (no:number) => {
@@ -241,6 +246,35 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
     finally { busy.current = false; setAction(""); }
   }
 
+  async function includePoint(point: ContactPoint) {
+    if (readOnly || !canSend || busy.current) return;
+    const note = text.trim() ? text.trimEnd() + "\n" + point.text : point.text;
+    if (note.length > 3000) { setActionError("消息超过 3000 字，请先精简文字"); return; }
+    if (point.image && files.length >= MAX_DISPATCH_REVISION_ATTACHMENTS) {
+      setActionError("每条消息最多 3 个附件，可以分条发送"); return;
+    }
+    setActionError("");
+    busy.current = true;
+    setAction("upload");
+    try {
+      if (point.image) {
+        const response = await fetch(point.image, {cache:"no-store"});
+        if (!response.ok) throw new Error((await response.json().catch(()=>null))?.message || "局部图暂时无法读取");
+        const blob = await response.blob();
+        const extension = {"image/png":"png","image/jpeg":"jpg","image/webp":"webp"}[blob.type];
+        if (!extension) throw new Error("局部图格式不受支持");
+        const file = new File([blob], "问题局部." + extension, {type:blob.type});
+        const error = revisionFileError(file);
+        if (error) throw new Error(error);
+        const attachment = await upload(file, DISPATCH_REVISION_UPLOAD_FOLDER);
+        setFiles(previous=>[...previous,attachment]);
+      }
+      setText(note);
+      requestAnimationFrame(()=>field.current?.focus());
+    } catch (error) { setActionError(error instanceof Error ? error.message : "添加疑点失败，请重试"); }
+    finally { busy.current=false; setAction(""); }
+  }
+
   async function send() {
     if (readOnly || busy.current || !thread?.canSend || (!text.trim() && !files.length)) return;
     busy.current = true;
@@ -272,7 +306,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       {!embedded && <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-5 py-4">
         <Image src={order.sourceImageUrl} alt="" width={44} height={44} unoptimized className="h-11 w-11 rounded-lg border border-white/10 object-cover" />
         <div className="min-w-0 grow">
-          <h2 id={titleId} className="text-base font-semibold">{readOnly ? "买家工单记录" : inChat ? "订单售后" : "申请售后工单"}</h2>
+          <h2 id={titleId} className="text-base font-semibold">{preDelivery ? "订单沟通" : readOnly ? "买家工单记录" : inChat ? "订单售后" : "申请售后工单"}</h2>
           <p className="mt-0.5 truncate text-sm text-white/85">{order.title}</p>
           <details className="mt-1 text-xs text-white/55">
             <summary className="cursor-pointer">{headerStatus} · {order.material === "自定义" ? order.customMaterial : order.material} · {order.deliveryHours} 小时内交付</summary>
@@ -366,6 +400,16 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       {canSend && <form onSubmit={e => { e.preventDefault(); void send(); }} className="shrink-0 space-y-2 overflow-y-auto border-t border-white/[.07] px-4 py-3 sm:px-5">
         {(newTicket || quoted) && <div className="flex items-center gap-2 text-xs text-indigo-200"><span className="min-w-0 flex-1 truncate">{newTicket ? "申请新工单" : resolve ? `填写 #${resolve} 的解决说明` : `引用 #${quote} · ${summary(quoted!)}`}</span>
           <Button variant="secondary" type="button" disabled={!!action} onClick={()=>{setNewTicket(false);setQuote(null);setResolve(null);}}>取消</Button></div>}
+        {!!contactPoints?.length && <details className="text-xs text-white/70" open={!text && !files.length || undefined}>
+          <summary className="w-fit cursor-pointer py-1">引用待核对项</summary>
+          <ul className="mt-1 grid max-h-36 gap-1 overflow-y-auto">{contactPoints.map((point,index) => <li key={index}>
+            <Button type="button" disabled={!!action} onClick={()=>void includePoint(point)} aria-label={"引用 " + point.text}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-white/[.07]">
+              {point.preview && <img src={point.preview} alt="" className="h-8 w-12 shrink-0 rounded object-contain"/>}
+              <span>{point.text}</span>
+            </Button>
+          </li>)}</ul>
+        </details>}
         <label htmlFor={messageFieldId} className="sr-only">{inChat ? "消息" : "问题描述"}</label>
         <DispatchImageField revisionFiles label="附件" files={files} limit={MAX_DISPATCH_REVISION_ATTACHMENTS}
           busy={!!action} onUpload={selection => void addFiles(selection)}
@@ -373,20 +417,15 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           onRemove={index => setFiles(current => current.filter((_, i) => i !== index))}
           counter={`${text.length}/3000`}
           footerAction={<Button variant="primary" type="submit" disabled={!!action || (!text.trim() && !files.length)} >{action === "send" ? "发送中…" : (applying ? "提交工单" : resolve ? "确认解决" : "发送")}</Button>}>
-        <textarea ref={field} id={messageFieldId} value={text} disabled={action === "send"} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
-          onKeyDown={e => {
-            if (applying || resolve || !inChat || e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-            e.preventDefault();
-            if (!e.repeat) void send();
-          }}
-          title={inChat ? "回车发送，Shift + 回车换行" : undefined}
+        <ChatTextarea ref={field} id={messageFieldId} value={text} disabled={!!action} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
+          enterToSend={inChat && !applying && !resolve}
           maxLength={3000} placeholder={applying ? "描述这次申请的问题，可粘贴截图或拖入 PSD…" : resolve ? "填写解决说明给买家…" : inChat ? "写消息，粘贴截图或拖入图片、PSD…" : "描述需要处理的地方，可粘贴截图或拖入 PSD…"}
-          className="block w-full resize-none rounded-xl border-0 bg-transparent text-sm leading-6 outline-none" />
+          />
         </DispatchImageField>
         {actionError && <p role="alert" className="text-xs text-rose-200">{actionError}</p>}
       </form>}
       {readOnly && thread && !thread.messages.length && <p className="px-5 py-5 text-center text-sm text-white/65">这张订单还没有买家工单消息</p>}
-      {thread && !readOnly && !thread.canSend && <p className="border-t border-white/10 px-5 py-3 text-center text-xs text-white/55">当前会话仅供查看</p>}
+      {thread && !readOnly && !thread.canSend && <p className="border-t border-white/10 px-5 py-3 text-center text-xs text-white/55">{preDelivery && !thread.messages.length ? "收到订单消息后，可以在这里回复。" : "当前会话仅供查看"}</p>}
     </div>
   );
   if (embedded) return <section aria-label="买家工单记录">{conversation}

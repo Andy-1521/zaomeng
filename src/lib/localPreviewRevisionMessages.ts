@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { DispatchActor } from "./dispatchActor";
 import { getRevisionRole, RevisionAccessError, revisionConversation, revisionSenderIds, type RevisionSubmission, type StoredRevisionMessage } from "./dispatchRevisionConversation";
+import { mayReviewOrder } from "./dispatchReviewer";
 import { afterSaleTimeline } from "./dispatchAfterSaleTimeline";
 import { listPreviewDispatchOrders, previewPublishedVersions, previewDispatchQueue, previewWallet } from "./localPreviewDispatchOrders";
 import { readDevPreviewUsers } from "./devPreviewUser";
@@ -29,8 +30,7 @@ export function previewRevisionConversation(orderId: string, actor: DispatchActo
     const order = orders?.find(order => order.id === orderId);
     if (!order) throw new RevisionAccessError(404, "派单不存在");
     const role = getRevisionRole(order, actor);
-    // Offline preview orders have no database-backed reviewer assignment.
-    const readOnly = role === "admin" && !actor.isAdmin;
+    const readOnly = role === "admin" && !mayReviewOrder({reviewerId:order.reviewerId ?? null},actor);
     if (submission && readOnly) throw new RevisionAccessError(403,"请先接手审核");
     const [messages, tickets, versions] = await Promise.all([listPreviewRevisionMessages(), listLegacyDispatchPreviewTickets(), previewPublishedVersions(orderId)]);
     const stored = messages.filter(message => message.orderId === orderId);

@@ -71,10 +71,10 @@ export async function listAfterSaleIntake(staff:Staff): Promise<NotificationItem
   const [rows] = await db.query<RowDataPacket[]>(`
     WITH conversation AS (
       SELECT d.id,d.title,(SELECT COUNT(*) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.ticket_state='open') AS pendingTickets, GREATEST(
-        COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.sender_role='buyer'),'1970-01-01'),
+        COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.before_delivery=FALSE AND m.sender_role='buyer'),'1970-01-01'),
         COALESCE((SELECT MAX(t.created_at) FROM support_tickets t WHERE t.page_url='/dispatch' AND t.related_order_number=d.order_number AND t.user_id=d.user_id),'1970-01-01')
       ) AS asked, GREATEST(
-        COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.sender_role IN ('admin','designer')),'1970-01-01'),
+        COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.before_delivery=FALSE AND m.sender_role IN ('admin','designer')),'1970-01-01'),
         COALESCE((SELECT MAX(COALESCE(t.handled_at,t.updated_at)) FROM support_tickets t WHERE t.page_url='/dispatch' AND t.related_order_number=d.order_number AND t.user_id=d.user_id AND COALESCE(t.admin_note,'')<>''),'1970-01-01'),
         COALESCE((SELECT MAX(w.created_at) FROM dispatch_after_sale_work w WHERE w.order_id=d.id),'1970-01-01'),
         COALESCE(d.delivered_at,'1970-01-01'), COALESCE(d.confirmed_at,'1970-01-01')

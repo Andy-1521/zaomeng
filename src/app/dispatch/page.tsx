@@ -154,6 +154,7 @@ type DispatchOrder = {
   reviewOwnership?:ReviewOwnership;
   canAssign?: boolean; assignmentVersion?: number | null; productionArtistId?: string | null;
   artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; connectionWarning?: string | null; stage?: WorkerStage | null; isRevision?: boolean; awaitingReply?:boolean; round?: number | null };
+  hasOrderConversation?: boolean;
   revisionInProgress?: boolean;
   managedProduction?: boolean;
   manualRevision?: "queued" | "failed" | "review";
@@ -400,7 +401,7 @@ function DispatchPageContent() {
   const deliveryOrder = orders.find(order => view === "accepted" && order.id === deliveryOrderId && order.status === "in_progress" &&
     !order.managedProduction && (order.designerUserId ? order.designerUserId === user?.id : order.designerName === user?.username)) || null;
   const revisionOrder = orders.find(order => order.id === revisionFor && (reviewStaff || order.userId === user?.id) &&
-    (order.status === "delivered" || order.status === "completed"));
+    ["in_progress","delivered","completed"].includes(order.status));
   const reviewDelivery = selectedOrder?.status === "delivered" || selectedOrder?.status === "completed";
   const fileAccess = selectedOrder && user && dispatchDeliveryAccess(selectedOrder, user);
   const compareImages = Boolean(fileAccess && selectedOrder?.comparisonImageUrl);
@@ -734,7 +735,7 @@ function DispatchPageContent() {
       openOverlay("ticket", selectedOrderId === order.id ? { order: order.id, chat: "1", detail: "1" } : { order: order.id, chat: "1" });
     }}
       className={inCard ? getDispatchCardDeliveryActionClassName() : undefined}>
-      {unread ? <span className="inline-flex items-center gap-1.5">售后新消息<UnreadBadge count={unread} /></span> : label ?? (order.hasAfterSale ? "售后工单" : reviewStaff && order.userId !== user?.id ? "订单工单" : "申请售后工单")}
+      {unread ? <span className="inline-flex items-center gap-1.5">{order.status === "in_progress" ? "订单新消息" : "售后新消息"}<UnreadBadge count={unread} /></span> : label ?? (order.hasAfterSale ? "售后工单" : reviewStaff && order.userId !== user?.id ? "订单工单" : "申请售后工单")}
     </Button>;
   }
 
@@ -981,6 +982,8 @@ function DispatchPageContent() {
               {view === "accepted" && !order.managedProduction && order.status === "in_progress" && (order.designerUserId ? order.designerUserId === user.id : order.designerName === user.username) ? <Button variant="primary" type="button" title="提交交付" aria-label={`提交交付 ${order.orderNumber}`} onClick={(event) => { event.stopPropagation(); openOverlay("delivery", { delivery: order.id }); }} className={`${getDispatchCardDeliveryActionClassName()}`}>交付</Button> : null}
               {view === "accepted" && (order.hasSourceFile || order.comparisonImageUrl) &&
                 <div className="mt-2">{deliveryFilesButton(order)}</div>}
+              {view === "mine" && order.status === "in_progress" && (order.hasOrderConversation || !!unreadByOrder[order.id]) &&
+                <div className="mt-2 flex justify-end">{chatAction(order,false,"订单沟通")}</div>}
               {view === "mine" && order.userId === user.id && (order.status === "delivered" || order.status === "completed") ? <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.07] pt-3">
                 {order.comparisonImageUrl ? <Button type="button" onClick={(event) => { event.stopPropagation(); openOrder(order.id); }} className="group flex min-w-0 items-center gap-2 text-left" aria-label="查看交付效果图和原图对比">
                   <span className="relative h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black/25"><Image src={deliveryThumbnail(order.comparisonImageUrl)} alt={`${order.title}交付效果图缩略图`} fill unoptimized sizes="64px" className="object-cover transition group-hover:scale-105" /></span>
@@ -1136,6 +1139,7 @@ function DispatchPageContent() {
                   window.history.replaceState({ dispatchOverlay: window.history.state?.dispatchOverlay }, "", url);
                 }}>交付记录 <span>{selectedOrder.deliveryVersions.length} 版</span></Button>}
               {reviewStaff && view === "hall" && selectedOrder.artworkReview && <HallReviewButton records job={selectedOrder.artworkReview} open={setReviewJob}/>}
+              {selectedOrder.status === "in_progress" && (selectedOrder.hasOrderConversation || !!unreadByOrder[selectedOrder.id]) && chatAction(selectedOrder,false,"订单沟通")}
               {reviewDelivery && chatAction(selectedOrder, false, selectedOrderIsMine ? "联系客服" : selectedOrder.hasAfterSale ? "买家工单" : undefined)}
                   {fileAccess && selectedOrderIsMine && selectedOrder.status === "delivered" &&
                     <Button variant="primary" type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => setReceiptOrder(selectedOrder)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
@@ -1173,7 +1177,7 @@ function DispatchPageContent() {
           messageId={linkedChat && linkedOrder === revisionOrder.id ? searchParams.get("message") : null}
           onMessagesRendered={markRendered} close={closeTicket} upload={uploadImage}
           onSent={() => {
-            setOrders(items => items.map(item => item.id === revisionOrder.id ? { ...item, hasAfterSale: true, revisionAwaitingReview: revisionOrder.userId === user?.id ? false : item.revisionAwaitingReview } : item));
+            setOrders(items => items.map(item => item.id === revisionOrder.id ? item.status === "in_progress" ? {...item,hasOrderConversation:true} : { ...item, hasAfterSale: true, revisionAwaitingReview: revisionOrder.userId === user?.id ? false : item.revisionAwaitingReview } : item));
             window.dispatchEvent(new Event("dispatchOrdersChanged"));
           }} />}
 

@@ -13,13 +13,13 @@ export async function getOrdersWithAfterSale(orders: Order[], preview = false) {
   if (preview) {
     const [messages, tickets] = await Promise.all([listPreviewRevisionMessages(), listLegacyDispatchPreviewTickets()]);
     const numbers = new Set(tickets.map(ticket => ticket.relatedOrderNumber));
-    const ids = new Set(messages.map(message => message.orderId));
+    const ids = new Set(messages.filter(message => !message.beforeDelivery).map(message => message.orderId));
     return new Set(orders.filter(order => ids.has(order.id) || numbers.has(order.orderNumber)).map(order => order.id));
   }
 
   const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(`
     SELECT d.id FROM dispatch_orders d WHERE d.id IN (?) AND (
-      EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = d.id)
+      EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = d.id AND m.before_delivery = FALSE)
       OR EXISTS (SELECT 1 FROM support_tickets t WHERE t.page_url = '/dispatch'
         AND t.related_order_number = d.order_number AND t.user_id = d.user_id)
     )`, [orders.map(order => order.id)]);
@@ -34,6 +34,7 @@ type Event = {
   id: string;
   orderId: string;
   messageId: string;
+  beforeDelivery?: boolean;
   title: string;
   view: "mine" | "hall";
   text: string;
@@ -45,7 +46,7 @@ function notification(event: Event): NotificationItem {
     id: "dispatch-chat-" + event.id,
     kind: "dispatch", alertType: "chat",
     chat: { orderId: event.orderId, messageId: event.messageId },
-    title: "订单售后新消息",
+    title: event.beforeDelivery ? "订单沟通新消息" : "订单售后新消息",
     description: event.title + " · " + (event.text.slice(0, 100) || "图片消息"),
     href: "/dispatch?view=" + event.view + "&order=" + encodeURIComponent(event.orderId) + "&chat=1&message=" + encodeURIComponent(event.messageId),
     tone: "info",
@@ -64,16 +65,16 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
     const byId = new Map((orders || []).map(order => [order.id, order]));
     const byNumber = new Map((orders || []).map(order => [order.orderNumber, order]));
     const events: Event[] = [];
-    function append(order: NonNullable<typeof orders>[number] | undefined, role: string, id: string, messageId: string, text: string, createdAt: string) {
+    function append(order: NonNullable<typeof orders>[number] | undefined, role: string, id: string, messageId: string, text: string, createdAt: string, beforeDelivery = false) {
       if (!order || (orderId && order.id !== orderId)) return;
       const buyer = order.userId === actor.id;
-      const support = actor.isAdmin || actor.isReviewer;
+      const support = actor.isAdmin || (actor.isReviewer && (order.reviewerId === actor.id || (!order.reviewerId && !beforeDelivery)));
       if ((role === "buyer" && !buyer && support) || (role !== "buyer" && buyer)) {
-        events.push({ id, messageId, text, createdAt, title: order.title, orderId: order.id, view: role === "buyer" ? "hall" : "mine" });
+        events.push({ id, messageId, beforeDelivery, text, createdAt, title: order.title, orderId: order.id, view: role === "buyer" ? "hall" : "mine" });
       }
     }
     for (const message of messages) {
-      if (message.senderId !== actor.id) append(byId.get(message.orderId), message.role, message.id, message.id, message.text, message.createdAt);
+      if (message.senderId !== actor.id) append(byId.get(message.orderId), message.role, message.id, message.id, message.text, message.createdAt, message.beforeDelivery);
     }
     for (const ticket of tickets) {
       const order = byNumber.get(ticket.relatedOrderNumber || "");
@@ -86,21 +87,22 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
 
   const [rows] = await (await getMysqlPool()).query<(RowDataPacket & Event)[]>(`
     WITH scoped AS (
-      SELECT id, user_id, order_number, title,
+      SELECT id, user_id, order_number, title, reviewer_id,
         CASE WHEN user_id = ? THEN 'mine' ELSE 'hall' END AS view
       FROM dispatch_orders
       WHERE (user_id = ? OR ? OR (? AND (reviewer_id IS NULL OR reviewer_id=?)))
         ${orderId ? "AND id = ?" : ""}
     ), events AS (
-      SELECT m.id, m.id AS messageId, d.id AS orderId, d.title, d.view, m.message_text AS text, m.created_at AS createdAt
+      SELECT m.id, m.id AS messageId, d.id AS orderId, d.title, d.view, m.message_text AS text, m.created_at AS createdAt, m.before_delivery AS beforeDelivery
       FROM scoped d JOIN dispatch_revision_messages m ON m.order_id = d.id
-      WHERE m.sender_id <> ? AND ((d.view = 'mine' AND m.sender_role IN ('admin','designer')) OR (d.view = 'hall' AND m.sender_role = 'buyer'))
+      WHERE m.sender_id <> ? AND ((d.view = 'mine' AND m.sender_role IN ('admin','designer')) OR (d.view = 'hall' AND m.sender_role = 'buyer'
+        AND (m.before_delivery = FALSE OR ? OR d.reviewer_id = ?)))
       UNION ALL
-      SELECT CONCAT('legacy-', t.id), CONCAT('ticket-', t.id), d.id, d.title, d.view, t.description, t.created_at
+      SELECT CONCAT('legacy-', t.id), CONCAT('ticket-', t.id), d.id, d.title, d.view, t.description, t.created_at, FALSE
       FROM scoped d JOIN support_tickets t ON t.related_order_number = d.order_number AND t.user_id = d.user_id
       WHERE t.page_url = '/dispatch' AND d.view = 'hall'
       UNION ALL
-      SELECT CONCAT('legacy-reply-', t.id), CONCAT('note-', t.id), d.id, d.title, d.view, t.admin_note, COALESCE(t.handled_at,t.updated_at,t.created_at)
+      SELECT CONCAT('legacy-reply-', t.id), CONCAT('note-', t.id), d.id, d.title, d.view, t.admin_note, COALESCE(t.handled_at,t.updated_at,t.created_at), FALSE
       FROM scoped d JOIN support_tickets t ON t.related_order_number = d.order_number AND t.user_id = d.user_id
       WHERE t.page_url = '/dispatch' AND d.view = 'mine' AND COALESCE(t.admin_note,'') <> ''
         AND (t.handled_by IS NULL OR t.handled_by <> ?)
@@ -108,11 +110,11 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
     , recent AS (
       SELECT id FROM events ORDER BY createdAt DESC, id LIMIT 24
     )
-    SELECT id,messageId,orderId,title,view,text,createdAt FROM events
+    SELECT id,messageId,orderId,title,view,text,createdAt,beforeDelivery FROM events
     WHERE NOT EXISTS (SELECT 1 FROM notification_reads r
       WHERE r.user_id = ? AND r.event_key = SHA2(CONCAT('dispatch-chat-', events.id), 256))
       ${unreadOnly ? "" : "OR id IN (SELECT id FROM recent)"}
     ORDER BY createdAt DESC, id`,
-    [actor.id, actor.id, actor.isAdmin, Boolean(actor.isReviewer), actor.id, ...(orderId ? [orderId] : []), actor.id, actor.id, actor.id]);
+    [actor.id, actor.id, actor.isAdmin, Boolean(actor.isReviewer), actor.id, ...(orderId ? [orderId] : []), actor.id, actor.isAdmin, actor.id, actor.id, actor.id]);
   return rows.map(row => notification({ ...row, createdAt: new Date(row.createdAt).toISOString() }));
 }

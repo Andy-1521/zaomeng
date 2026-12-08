@@ -79,6 +79,7 @@ export async function GET(request: NextRequest) {
   }
   const staff = actor.isAdmin || Boolean(actor.isReviewer);
   const adminHall = dispatchView === "hall" && staff;
+  const mayViewConversation = dispatchView === "mine" || staff;
   const hallStatus = getHallStatus(adminHall, request.nextUrl.searchParams.get("status"));
   const pageSize = 100;
   const paging = { limit: pageSize + 1, offset: (page - 1) * pageSize };
@@ -113,7 +114,8 @@ export async function GET(request: NextRequest) {
       sourceThumbnailUrl: await getAliyunOSSThumbnailUrlFromUrl(order.sourceImageUrl, 256, 1800 - Math.floor(Date.now() / 1000) % 900),
       ...dispatchOrderFields(order), ...assignments?.get(order.id),
       ...(staff && {reviewOwnership:reviewOwnership(order,actor,names.get(order.reviewerId || "")),canAssign:!!assignments?.get(order.id)?.canAssign && mayReviewOrder(order,actor)}), artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
-      manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...deliveryPreviewFields(order, histories.get(order.id)), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
+      manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...deliveryPreviewFields(order, histories.get(order.id)),
+      ...(!mayViewConversation && {hasOrderConversation:undefined}), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
     }))), counts: getDispatchCounts(countRows), detailOnlyId, hasMore, serverTime: new Date().toISOString() });
   } catch (error) {
     if (isDatabaseUnavailable(error) && isLocalDispatchPreviewRequest(request.nextUrl)) {
@@ -137,7 +139,8 @@ export async function GET(request: NextRequest) {
       const detailOnlyId = linked && !batch.includes(linked) ? linked.id : undefined;
       if (detailOnlyId && linked) batch.push(linked);
       return NextResponse.json({ success: true, counts: getDispatchCounts(categories), detailOnlyId, hasMore: matching.length > paging.offset + pageSize, data: batch.map(order => ({
-        ...dispatchOrderFields(order), ...deliveryPreviewFields(order, histories.get(order.id)), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
+        ...dispatchOrderFields(order), ...deliveryPreviewFields(order, histories.get(order.id)),
+      ...(!mayViewConversation && {hasOrderConversation:undefined}), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
       })), preview: true, serverTime: new Date().toISOString() });
     }
     console.error("[Dispatch] 查询用户派单失败", error);

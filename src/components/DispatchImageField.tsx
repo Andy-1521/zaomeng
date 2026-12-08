@@ -89,7 +89,7 @@ export function DispatchThumbnails({ files, onPreview, onRemove, onMove, cover =
   </div>;
 }
 
-export default function DispatchImageField({ label, files, limit, busy, onUpload, onPreview, onRemove, onMove, children, counter, footerAction, revisionFiles = false }: {
+export default function DispatchImageField({ label, files, limit, busy, onUpload, onPreview, onRemove, onMove, children, counter, footerAction, revisionFiles = false, pasteFiles = revisionFiles }: {
   label: string;
   files: Attachment[];
   limit: number;
@@ -102,6 +102,7 @@ export default function DispatchImageField({ label, files, limit, busy, onUpload
   counter?: string;
   footerAction?: ReactNode;
   revisionFiles?: boolean;
+  pasteFiles?: boolean;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -121,7 +122,7 @@ export default function DispatchImageField({ label, files, limit, busy, onUpload
   return <>
   <div className={`rounded-xl border px-3 py-2.5 transition focus-within:border-violet-300/45 ${dragging ? "border-violet-300 bg-violet-400/10" : "border-white/12 bg-white/[0.03]"}`}
     onPaste={event => {
-      if (!revisionFiles) return;
+      if (!pasteFiles) return;
       const data = event.clipboardData;
       const pasted = data.files.length ? Array.from(data.files) :
         Array.from(data.items).filter(item => item.kind === "file").map(item => item.getAsFile()).filter((file): file is File => file !== null);

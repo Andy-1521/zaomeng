@@ -147,6 +147,57 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.ok(await dispatchOrderManager.confirm("work", "buyer", 0));
     assert.deepEqual(await buyerActions(), []);
 
+    await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,reviewer_id,designer_user_id)
+      VALUES ('pre','DP-pre','buyer','制作沟通','test','测试',24,'in_progress','staff','designer')`);
+    const requestMessage = (actor: string, description: string, fields: object = {}) => {
+      const req = new NextRequest("http://localhost/api/dispatch/orders/pre/revision", {method:"POST",
+        body: JSON.stringify({clientId:description, description, ...fields})});
+      req.cookies.set("user", createAuthCookieValue({id:actor}));
+      return sendRevision(req, {params:Promise.resolve({id:"pre"})});
+    };
+    assert.equal((await requestMessage("buyer","first")).status,409);
+    assert.equal((await requestMessage("colleague","first")).status,403);
+    assert.equal((await requestMessage("designer","first")).status,403);
+    const start = await requestMessage("staff","question");
+    assert.equal(start.status,200);
+    const prompt = (await start.json()).data.messages[0];
+    assert.equal(prompt.beforeDelivery,true);
+    assert.equal((await requestMessage("buyer","ticket",{newTicket:true})).status,409);
+    assert.equal((await requestMessage("staff","resolve",{resolvesTicket:1})).status,409);
+    assert.equal((await requestMessage("buyer","quote",{quotedTicket:1})).status,409);
+    const reply = (await (await requestMessage("buyer","answer")).json()).data;
+    assert.equal(reply.canApply,false);
+    assert.equal(reply.messages.length,2);
+    assert.equal(reply.messages[0].sender.name,"客服");
+    const notices = async (actor:string) => (await inbox(actor)).filter(item=>item.orderId==="pre" && item.alertType==="chat");
+    const [question] = await notices("buyer");
+    assert.equal(question.chat?.messageId,prompt.id);
+    assert.equal(question.title,"订单沟通新消息");
+    assert.equal((await PATCH(request("buyer",[question.key]))).status,200);
+    assert.equal((await notices("buyer"))[0].read,true);
+    assert.equal((await notices("staff"))[0].chat?.messageId,reply.messages[1].id);
+    assert.equal((await notices("admin")).length,1);
+    assert.equal((await notices("colleague")).length,0);
+    assert.equal((await notices("designer")).length,0);
+    const {GET:listOrders} = await import("@/app/api/dispatch/orders/route");
+    const listOrder = async (actor = "buyer", view = "mine") => {
+      const req = new NextRequest("http://localhost/api/dispatch/orders?view=" + view + "&order=pre");
+      req.cookies.set("user",createAuthCookieValue({id:actor}));
+      return (await (await listOrders(req)).json()).data.find((order:{id:string})=>order.id==="pre");
+    };
+    assert.equal((await listOrder()).hasOrderConversation,true);
+    assert.equal((await listOrder("designer","accepted")).hasOrderConversation,undefined);
+    await pool.query("UPDATE dispatch_orders SET status='delivered',delivered_at=UTC_TIMESTAMP() WHERE id='pre'");
+    assert.equal((await listOrder()).hasAfterSale,false);
+    assert.ok((await dispatchOrderManager.list({group:"review"})).some(row=>row.id==="pre"));
+    const {GET:readThread} = await import("@/app/api/dispatch/orders/[id]/revision/route");
+    const thread = (await (await readThread(request("buyer"),{params:Promise.resolve({id:"pre"})})).json()).data;
+    assert.deepEqual(thread.timeline.map((event:{kind:string})=>event.kind),["message","message","delivery"]);
+    assert.equal(thread.timeline[1].version,null);
+    const ticket = (await (await requestMessage("buyer","revision",{newTicket:true})).json()).data;
+    assert.equal(ticket.messages.at(-1).ticketNo,1);
+    assert.equal((await listOrder()).hasAfterSale,true);
+
   } finally {
     await (await getMysqlPool()).end();
     if (original===undefined) delete process.env.MYSQL_URL; else process.env.MYSQL_URL=original;

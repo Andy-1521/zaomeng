@@ -1,5 +1,6 @@
 'use client';
 
+import { useUser } from '@/contexts/UserContext';
 import FileAction from "@/components/ui/FileAction";
 import DispatchReviewerControl from "@/components/DispatchReviewerControl";
 import type { ReviewOwnership } from "@/lib/dispatchReviewer";
@@ -11,8 +12,8 @@ import DispatchThumbnail from "./DispatchThumbnail";
 import DispatchDraftFiles from "./DispatchDraftFiles";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import OrderImageActions from './OrderImageActions';
-import { useNotificationInbox } from '@/lib/useDispatchChatUnread';
-import DispatchAfterSaleDialog from './DispatchAfterSaleDialog';
+import { useDispatchChatUnread, useNotificationInbox } from '@/lib/useDispatchChatUnread';
+import DispatchAfterSaleDialog, { type ContactPoint } from './DispatchAfterSaleDialog';
 import FeedbackImagePreview from './FeedbackImagePreview';
 import DispatchReviewPsdPreview from './DispatchReviewPsdPreview';
 import { ArtworkRevisionComposer, type ArtworkRevisionEntry } from './ArtworkRevisionTicket';
@@ -171,17 +172,22 @@ function ArtistStatus({item, disconnected, onPreview}: {item:ArtworkReview; disc
   </div>;
 }
 
-function DraftChecks({draft, onPreview}: {draft:Draft; onPreview:(url:string,name:string)=>void}) {
+function draftFeedback(draft:Draft) {
   const check = draft.checks?.visualReview;
   const flagged = draft.checks?.visualPassed === false || draft.checks?.requiresVisualAttention === true;
   const raw = typeof check === 'string' ? check : check && typeof check === 'object' && 'summary' in check && typeof check.summary === 'string' ? check.summary : '';
   const summary = artistMessage(raw);
-  if (!summary && !flagged) return null;
   const points = draft.reviewPoints?.length ? draft.reviewPoints : (
     summary.split(/[。；;\n]+/).map(s => s.trim()).filter(s =>
       /仍难辨|仍有|无法辨|难以辨|无法确认|看不清|待核|尚未|需.{0,24}(?:确认|复核|补拍|补图)|请审核员/.test(s)
     ).map(text => ({text, url:null}))
   );
+  return {flagged, summary, points};
+}
+
+function DraftChecks({draft, onPreview}: {draft:Draft; onPreview:(url:string,name:string)=>void}) {
+  const {flagged, summary, points} = draftFeedback(draft);
+  if (!flagged && !summary) return null;
   return <div className={flagged ? styles.attention : undefined}>
     {flagged && <><strong>待核对</strong>
       {points.length ? <ul className={styles.reviewPoints}>{points.map((point,i) => <li key={i}>
@@ -291,6 +297,8 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
 
   const [choice,setChoice]=useState<{review:number; selected:number}|null>(null);
   const [ticketOpen, setTicketOpen] = useState(false);
+  const {user} = useUser();
+  const {markRendered} = useDispatchChatUnread(user?.id);
   function returnToReview() {
     setTicketOpen(false);
     reload();
@@ -302,6 +310,21 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
   const selected = selecting ? drafts.find(d=>d.version===choice.selected) : null;
   const mayWrite = item.reviewOwnership?.canWrite === true;
   const canAct = mayWrite && isActionable(item);
+  const contactPoints: ContactPoint[] = [];
+  const imagePath = (source:string,index:number) => endpoint + '/contact-image?' + new URLSearchParams({
+    job:item.jobId,version:String(item.version),source,index:String(index),
+  });
+  if (item.status === 'review' && draft && draft.version === item.currentDraftVersion) {
+    const feedback = draftFeedback(draft);
+    if (feedback.flagged) feedback.points.forEach((point,i) => contactPoints.push({
+      text:point.text, preview:point.url ?? undefined, image:point.url ? imagePath('draft',i) : undefined,
+    }));
+  } else if (item.status === 'intervention' && item.issue) {
+    for (const [i,image] of item.issue.images.entries()) {
+      contactPoints.push({text:image.name, preview:image.url, image:imagePath('issue',i)});
+    }
+    if (!contactPoints.length) contactPoints.push({text:item.issue.nextStep});
+  }
   const round = item.round == null ? null : dispatchDraftLabel(item.round);
   const [effect, setEffect] = useState<File | null>(null);
   const [psd, setPsd] = useState<File | null>(null);
@@ -323,7 +346,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     <header className={styles.detailHeader}>
       <div className={styles.meta}><span>订单号 {item.orderNumber}</span><span>{item.material}</span><span>{status}</span>{round && <span>{round}</span>}</div>
       <div className={styles.reviewTitle}><h2>{item.title}</h2>
-        <Button variant="secondary" type="button" aria-haspopup="dialog" onClick={() => setTicketOpen(true)}>查看买家工单</Button>
+        <Button variant="secondary" type="button" aria-haspopup="dialog" onClick={() => setTicketOpen(true)}>{mayWrite && upload ? '联系买家' : '查看买家工单'}</Button>
       </div>
       {item.reviewOwnership && <div>审核员 <DispatchReviewerControl orderId={item.orderId} title={item.title} state={item.reviewOwnership} onSaved={reload}/></div>}
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
@@ -370,8 +393,8 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
       {mayWrite && item.status==='intervention' && <div className={styles.actions}><Button variant="secondary" type="button" disabled={disabled || mode!==null}
         onClick={()=>void submit(item,'retry')}>按原要求重试</Button></div>}
     </section>
-    {ticketOpen && <DispatchAfterSaleDialog {...(mayWrite && upload && ["delivered","completed"].includes(item.orderStatus) ?
-      { readOnly:false as const, upload, onSent:()=>window.dispatchEvent(new Event("dispatchOrdersChanged")), onReview:returnToReview } : {readOnly:true as const})} order={{
+    {ticketOpen && <DispatchAfterSaleDialog onMessagesRendered={markRendered} {...(mayWrite && upload && ["in_progress","delivered","completed"].includes(item.orderStatus) ?
+      { readOnly:false as const, upload, contactPoints, onSent:()=>window.dispatchEvent(new Event("dispatchOrdersChanged")), onReview:returnToReview } : {readOnly:true as const})} order={{
       id:item.orderId, title:item.title, orderNumber:item.orderNumber, status:item.orderStatus, material:item.material,
       customMaterial:item.customMaterial, deliveryHours:item.deliveryHours, sourceImageUrl:item.sourceImageUrl,
     }} close={returnToReview}/>}

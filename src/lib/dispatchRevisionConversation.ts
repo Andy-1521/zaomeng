@@ -6,6 +6,7 @@ import type { DispatchRevisionAttachment } from "./dispatchRevision";
 export type RevisionSender = AccountRoles & { name: string; avatar: string | null; isVip: boolean };
 
 export type RevisionMessage = {
+  beforeDelivery?: boolean;
   afterReceipt?: boolean;
   ticketNo?: number | null;
   ticketState?: "open" | "working" | "resolved" | null;
@@ -56,7 +57,7 @@ export class RevisionAccessError extends Error {
 export function getRevisionRole(order: RevisionOrder, actor: DispatchActor): "buyer" | "admin" {
   if (order.userId === actor.id) return "buyer";
   if (actor.isAdmin || actor.isReviewer) return "admin";
-  throw new RevisionAccessError(403, "没有权限查看此订单的售后对话");
+  throw new RevisionAccessError(403, "没有权限查看此订单的对话");
 }
 
 function utcTimestamp(value: string) {
@@ -85,12 +86,17 @@ export function revisionConversation(
   senders: ReadonlyMap<string, RevisionSender> = new Map(),
   closableWorkingTicket?: number,
 ) {
-  const opened = stored.length > 0 || tickets.length > 0;
+  const beforeDelivery = order.status === "in_progress";
+  const opened = stored.some(message => !message.beforeDelivery) || tickets.length > 0;
   const delivered = order.status === "delivered" || order.status === "completed";
-  const canSend = delivered && (role === "buyer" || (opened && role === "admin"));
+  const canSend = beforeDelivery
+    ? role === "admin" || stored.some(message => message.beforeDelivery && message.role === "admin")
+    : delivered && (role === "buyer" || opened);
   let added: StoredRevisionMessage | undefined;
   if (submission) {
     const existing = submission.clientId && stored.find(message => message.senderId === actor.id && message.clientId === submission.clientId);
+    if (beforeDelivery && (submission.newTicket || submission.quotedTicket || submission.resolvesTicket))
+      throw new RevisionAccessError(409, "订单交付后才可操作售后工单");
     if (submission.newTicket && role !== "buyer" || submission.resolvesTicket && role !== "admin")
       throw new RevisionAccessError(403, "当前账号无法执行此工单操作");
     if (submission.quotedTicket && !stored.some(m=>m.ticketNo===submission.quotedTicket)) throw new RevisionAccessError(400,"引用的工单不属于本订单");
@@ -99,7 +105,7 @@ export function revisionConversation(
         image.name === submission.attachments[i].name && image.url === submission.attachments[i].url && image.size === submission.attachments[i].size);
       if ((existing.quotedTicket ?? null) !== (submission.quotedTicket ?? null) || Boolean(existing.ticketNo) !== Boolean(submission.newTicket) || (existing.resolvesTicket ?? null) !== (submission.resolvesTicket ?? null) || existing.text !== submission.description || !sameAttachments) throw new RevisionAccessError(409, "该消息已提交，内容无法更改");
     } else {
-      if (!canSend) throw new RevisionAccessError(409, "当前订单无法发送售后消息");
+      if (!canSend) throw new RevisionAccessError(409, "当前订单无法发送消息");
       if (!submission.description && !submission.attachments.length) throw new RevisionAccessError(400, "请填写问题或添加图片");
       if (submission.resolvesTicket && !stored.some(m => m.ticketNo === submission.resolvesTicket && (m.ticketState === "open" || (m.ticketState === "working" && m.ticketNo === closableWorkingTicket))))
         throw new RevisionAccessError(409,"工单状态已更新，请刷新后重试");
@@ -110,6 +116,7 @@ export function revisionConversation(
         ...(submission.newTicket ? {ticketNo: stored.reduce((max,m)=>Math.max(max,m.ticketNo ?? 0),0) + 1, ticketState:"open" as const} : {}),
         ...(submission.quotedTicket ? {quotedTicket:submission.quotedTicket} : {}),
         ...(submission.resolvesTicket ? {resolvesTicket: submission.resolvesTicket} : {}),
+        ...(beforeDelivery && {beforeDelivery:true}),
         ...(order.status === "completed" ? {afterReceipt:true} : {}),
         id: randomUUID(), orderId: order.id, senderId: actor.id, role, text: submission.description,
         attachments: submission.attachments, clientId: submission.clientId ?? null, createdAt,
@@ -134,10 +141,10 @@ export function revisionConversation(
         createdAt: utcTimestamp(ticket.handledAt || ticket.updatedAt || ticket.createdAt) });
     }
   }
-  for (const { id, senderId, role: senderRole, text, attachments, createdAt, afterReceipt, ticketNo, ticketState, ticketDelivery, resolvesTicket, quotedTicket } of added ? [...stored, added] : stored) {
+  for (const { id, senderId, role: senderRole, text, attachments, createdAt, beforeDelivery, afterReceipt, ticketNo, ticketState, ticketDelivery, resolvesTicket, quotedTicket } of added ? [...stored, added] : stored) {
     const fallbackName = senderRole === "buyer" ? "买家" : senderRole === "admin" ? "客服" : senderId === order.designerUserId && order.designerName ? order.designerName : "画师";
-    messages.push({ id, ...(afterReceipt ? {afterReceipt:true} : {}), ...(quotedTicket ? {quotedTicket} : {}), ...(ticketNo ? {ticketNo, ticketDelivery, ticketState:added?.resolvesTicket === ticketNo ? "resolved" : ticketState} : {}), ...(resolvesTicket ? {resolvesTicket} : {}), role: senderRole, isOwn: senderId === actor.id, sender: !showStaff && (senderRole === "admin" || (role === "buyer" && senderRole !== "buyer")) ? serviceSender : sender(senderId, fallbackName), text, attachments, createdAt: utcTimestamp(createdAt) });
+    messages.push({ id, ...(beforeDelivery && {beforeDelivery:true}), ...(afterReceipt ? {afterReceipt:true} : {}), ...(quotedTicket ? {quotedTicket} : {}), ...(ticketNo ? {ticketNo, ticketDelivery, ticketState:added?.resolvesTicket === ticketNo ? "resolved" : ticketState} : {}), ...(resolvesTicket ? {resolvesTicket} : {}), role: senderRole, isOwn: senderId === actor.id, sender: !showStaff && (senderRole === "admin" || (role === "buyer" && senderRole !== "buyer")) ? serviceSender : sender(senderId, fallbackName), text, attachments, createdAt: utcTimestamp(createdAt) });
   }
   messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  return { data: { messages, canSend, canApply:role === "buyer" && canSend, canHandle: role === "admin" && opened && delivered }, added };
+  return { data: { messages, canSend, canApply:role === "buyer" && delivered, canHandle: role === "admin" && opened && delivered }, added };
 }

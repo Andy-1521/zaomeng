@@ -300,7 +300,7 @@ try {
     await history.getByRole('img',{name:/标注.webp/}).locator('..').click();
     await page.getByRole('button',{name:'关闭截图预览'}).click();
     await page.screenshot({path:output + '/previous-draft-' + width + '.png'});
-    await panel.getByRole('button',{name:'查看买家工单'}).click();
+    await panel.getByRole('button',{name:'联系买家'}).click();
     const customerTicket=page.getByRole('dialog',{name:'订单售后',exact:true});
     await expect(customerTicket.getByText('边框颜色需要调整')).toBeVisible();
     await expect(customerTicket.getByRole('textbox')).toBeEditable();

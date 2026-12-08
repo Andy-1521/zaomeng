@@ -15,14 +15,7 @@
 .bubble[data-own=true] small { text-align:right; }
 .bubble p { margin:0; background:#292b36; border-radius:10px; padding:8px 12px; font-size:14px; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
 .bubble[data-own=true] p { background:#39304a; }
-.thumbnails,.files { display:flex; flex-wrap:wrap; gap:6px; margin-top:4px; }
+.thumbnails { display:flex; flex-wrap:wrap; gap:6px; margin-top:4px; }
 .thumbnails img { width:90px; height:72px; object-fit:contain; background:#131419; border-radius:6px; }
 .composer { flex:none; padding:12px 16px; }
-.composer textarea { display:block; resize:none; width:100%; padding:9px 11px; background:#ffffff05; border:1px solid #ffffff25; border-radius:8px; color:inherit; font-size:14px; }
-.composer footer { display:flex; align-items:center; justify-content:space-between; margin-top:8px; }
-.composer footer button { min-width:62px; }
-.attach,.files button { position:relative; cursor:pointer; font-size:12px; color:#d6c8e7; }
-.attach input { position:absolute; inset:0; width:100%; opacity:0; cursor:pointer; }
-.attach:focus-within { outline:2px solid #c4b5fd; }
-.files button { max-width:100%; overflow-wrap:anywhere; background:#ffffff0a; padding:3px 7px; border-radius:4px; }
 .composer p,.log>p[role=alert] { font-size:12px; color:#f2c1b9; }

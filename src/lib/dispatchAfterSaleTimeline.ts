@@ -29,6 +29,10 @@ export function afterSaleTimeline(order: {
       at: deliveryIsoTime(version.deliveredAt), designer: version.designerName || null });
   }
   for (const message of messages) {
+    if (message.beforeDelivery) {
+      timeline.push({kind:"message", id:message.id, version:null});
+      continue;
+    }
     // buyerMessages was captured under the order lock at delivery. Use it even when timestamps tie.
     while (index < deliveries.length) {
       const next = deliveries[index];

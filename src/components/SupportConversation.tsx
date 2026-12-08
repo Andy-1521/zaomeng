@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useNotificationInbox } from "@/lib/useDispatchChatUnread";
+import ChatTextarea from "./ChatTextarea";
+import DispatchImageField from "./DispatchImageField";
 import WorkspaceSelect from "./WorkspaceSelect";
 import Button from "./ui/Button";
 import FeedbackImagePreview from "./FeedbackImagePreview";
@@ -22,8 +24,8 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
   const [messages, setMessages] = useState<Message[]>([]);
   const [topic, setTopic] = useState("other");
   const [text, setText] = useState("");
-  const [files, setFiles] = useState<File[]>([]);
-  const [preview, setPreview] = useState<Attachment | null>(null);
+  const [files, setFiles] = useState<{ file: File; url: string; name: string }[]>([]);
+  const [preview, setPreview] = useState<Pick<Attachment, "url" | "name"> | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -44,6 +46,7 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
   const cursor = useRef<number | null>(null);
   const request = useRef("");
   const uploaded = useRef(new Map<File, Attachment>());
+  const previewUrls = useRef(new Set<string>());
   const busy = useRef(false);
   const mounted = useRef(false);
   const log = useRef<HTMLDivElement>(null);
@@ -52,7 +55,15 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
   if (staff) params.set("desk", "1");
   if (ticket) params.set("ticket", ticket);
   const url = "/api/support/chat?" + params;
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    const urls = previewUrls.current;
+    return () => {
+      mounted.current = false;
+      urls.forEach(url => URL.revokeObjectURL(url));
+      urls.clear();
+    };
+  }, []);
   useEffect(() => {
     if (!ticket) return;
     const controller = new AbortController();
@@ -91,7 +102,22 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
       setError("请选择 8 MB 以内的图片"); return;
     }
     if (files.length + selected.length > MAX_SUPPORT_ATTACHMENTS) { setError("每条消息最多 6 张图片"); return; }
-    request.current = ""; setError(""); setFiles(current => [...current, ...selected]);
+    const added = selected.map(file => {
+      const url = URL.createObjectURL(file);
+      previewUrls.current.add(url);
+      return { file, url, name: file.name };
+    });
+    request.current = ""; setError(""); setFiles(current => [...current, ...added]);
+  }
+
+  function remove(index: number) {
+    const { file, url } = files[index];
+    URL.revokeObjectURL(url);
+    previewUrls.current.delete(url);
+    uploaded.current.delete(file);
+    request.current = "";
+    setError("");
+    setFiles(current => current.filter((_, i) => i !== index));
   }
 
   async function send() {
@@ -100,7 +126,7 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
     request.current ||= crypto.randomUUID();
     try {
       const attachments: Attachment[] = [];
-      for (const file of files) {
+      for (const { file } of files) {
         let attachment = uploaded.current.get(file);
         if (!attachment) {
           const data = new FormData();
@@ -121,6 +147,8 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
       window.dispatchEvent(new Event("supportTicketsChanged"));
       if (mounted.current) {
         request.current = ""; uploaded.current.clear(); follow.current = true;
+        previewUrls.current.forEach(url => URL.revokeObjectURL(url));
+        previewUrls.current.clear();
         setText(""); setFiles([]); setRevision(value => value + 1); onSent(result.ticket);
       }
     } catch (err) {
@@ -143,18 +171,15 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
       </article>)}
       {loadError && <p role="alert">{loadError} <Button onClick={() => setRevision(value => value + 1)}>重试</Button></p>}
     </div>
-    <form className={styles.composer} onSubmit={event => { event.preventDefault(); void send(); }} onPaste={event => {
-      const images = Array.from(event.clipboardData.files).filter(file => file.type.startsWith("image/"));
-      if (images.length) { event.preventDefault(); attach(images); }
-    }}>
-      <textarea aria-label="客服消息" rows={2} maxLength={4000} placeholder="输入消息，也可以粘贴截图…" value={text} disabled={sending}
-        onChange={event => { request.current = ""; setText(event.target.value); }} />
-      {!!files.length && <div className={styles.files}>{files.map((file,i) => <Button type="button" disabled={sending} key={i} aria-label={"移除 " + file.name}
-        onClick={() => { request.current = ""; uploaded.current.delete(file); setFiles(current => current.filter((_,j) => j !== i)); }}>{file.name} ×</Button>)}</div>}
+    <form className={styles.composer} onSubmit={event => { event.preventDefault(); void send(); }}>
+      <DispatchImageField pasteFiles label="图片" files={files} limit={MAX_SUPPORT_ATTACHMENTS} busy={sending}
+        onUpload={attach} onRemove={remove} onPreview={(url, name) => setPreview({url, name})}
+        footerAction={<div className="flex items-center gap-2">{!ticket && <WorkspaceSelect label="咨询类型" value={topic} onChange={setTopic} disabled={sending} options={[{value:"other",label:"普通咨询"},{value:"payment",label:"支付充值"},{value:"points",label:"积分钻石"},{value:"market",label:"图市素材"},{value:"account",label:"账号登录"},{value:"plugin",label:"插件采图"},{value:"generation",label:"图片生成"}]} />}
+          <Button variant="primary" type="submit" disabled={sending || (!text.trim() && !files.length)}>{sending ? "发送中…" : "发送"}</Button></div>}>
+        <ChatTextarea aria-label="客服消息" rows={2} maxLength={4000} placeholder="输入消息，粘贴截图或拖入图片…" value={text} disabled={sending}
+          onChange={event => { request.current = ""; setText(event.target.value); }} />
+      </DispatchImageField>
       {error && <p role="alert">{error}</p>}
-      <footer>{!ticket && <WorkspaceSelect label="咨询类型" value={topic} onChange={setTopic} disabled={sending} options={[{value:"other",label:"普通咨询"},{value:"payment",label:"支付充值"},{value:"points",label:"积分钻石"},{value:"market",label:"图市素材"},{value:"account",label:"账号登录"},{value:"plugin",label:"插件采图"},{value:"generation",label:"图片生成"}]} />}<label className={styles.attach}>添加图片<input type="file" multiple accept="image/*" aria-label="添加图片" disabled={sending}
-        onChange={event => { attach(Array.from(event.target.files || [])); event.target.value = ""; }} /></label>
-        <Button variant="primary" type="submit" disabled={sending || (!text.trim() && !files.length)}>{sending ? "发送中…" : "发送"}</Button></footer>
     </form>
     {preview && <FeedbackImagePreview image={preview} close={() => setPreview(null)} />}
   </section>;

@@ -110,14 +110,14 @@ export function normalizeDispatchOrderInput(value: unknown, userId?: string): No
 
 // Count requests while the dispatch order is locked for both messages and delivery writes.
 export const buyerMessages = sql<number>`((SELECT COUNT(*) FROM dispatch_revision_messages m
-  WHERE m.order_id = dispatch_orders.id AND m.sender_role = 'buyer') +
+  WHERE m.order_id = dispatch_orders.id AND m.before_delivery = FALSE AND m.sender_role = 'buyer') +
   (SELECT COUNT(*) FROM support_tickets t WHERE t.page_url = '/dispatch'
     AND t.related_order_number = dispatch_orders.order_number AND t.user_id = dispatch_orders.user_id))`;
 
 const outstandingTickets = sql<number>`EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id=dispatch_orders.id AND m.ticket_state IN ('open','working'))`;
 const numberedTickets = sql<number>`EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id=dispatch_orders.id AND m.ticket_no IS NOT NULL)`;
 
-const hasChat = sql`(EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = ${dispatchOrders.id})
+const hasChat = sql`(EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = ${dispatchOrders.id} AND m.before_delivery = FALSE)
         OR EXISTS (SELECT 1 FROM support_tickets t WHERE t.page_url = '/dispatch'
           AND t.related_order_number = ${dispatchOrders.orderNumber} AND t.user_id = ${dispatchOrders.userId}))`;
 const revised = sql`EXISTS (SELECT 1 FROM dispatch_delivery_versions v
@@ -254,13 +254,14 @@ export class DispatchOrderManager {
   }
 
   async deliverySummaries(orders: DispatchOrder[]) {
-    const result = new Map<string, ReturnType<typeof deliverySummary> & {hasOpenTickets?:boolean}>();
+    const result = new Map<string, ReturnType<typeof deliverySummary> & {hasOpenTickets?:boolean; hasOrderConversation:boolean}>();
     if (!orders.length) return result;
     const ids = orders.map(order => order.id);
     const db = await getDb();
     const [versions, counts] = await Promise.all([
       db.select().from(dispatchDeliveryVersions).where(inArray(dispatchDeliveryVersions.orderId, ids)).orderBy(asc(dispatchDeliveryVersions.version)),
-      db.select({ id: dispatchOrders.id, count: buyerMessages, open:outstandingTickets, numbered:numberedTickets }).from(dispatchOrders).where(inArray(dispatchOrders.id, ids)),
+      db.select({ id: dispatchOrders.id, count: buyerMessages, open:outstandingTickets, numbered:numberedTickets,
+        conversation:sql<number>`EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = dispatch_orders.id AND m.before_delivery = TRUE)` }).from(dispatchOrders).where(inArray(dispatchOrders.id, ids)),
     ]);
     const countsById = new Map(counts.map(row => [row.id, row]));
     const byOrder = new Map<string, DeliveryVersion[]>();
@@ -273,7 +274,7 @@ export class DispatchOrderManager {
       const count = countsById.get(order.id);
       const summary = deliverySummary(order, byOrder.get(order.id) ?? [], Number(count?.count ?? 0));
       if (Number(count?.numbered) && order.status === "delivered") summary.revisionAwaitingReview = summary.revisionCount > 0 && !Number(count?.open);
-      result.set(order.id, { ...summary, hasOpenTickets:order.status === "completed" || Number(count?.numbered) ? Boolean(Number(count?.open)) : undefined });
+      result.set(order.id, { ...summary, hasOrderConversation:Boolean(Number(count?.conversation)), hasOpenTickets:order.status === "completed" || Number(count?.numbered) ? Boolean(Number(count?.open)) : undefined });
     }
     return result;
   }

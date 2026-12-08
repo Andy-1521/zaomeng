@@ -39,16 +39,26 @@ test("preview keeps chronological deliveries through concurrent retries and acce
   const cwd = process.cwd();
   const dir = await mkdtemp(join(cwd, ".delivery-history-test-"));
   const buyer = { id: "buyer", username: "买家", isAdmin: false, isDesigner: false };
-  const current = { ...order, status: "in_progress", userId: buyer.id, id: "order", orderNumber: "DP1", comparisonImageUrl: null, sourceFileKey: null, deliveredAt: null };
+  const current = { ...order, status: "in_progress", reviewerId:"reviewer", userId: buyer.id, id: "order", orderNumber: "DP1", comparisonImageUrl: null, sourceFileKey: null, deliveredAt: null };
   try {
     process.chdir(dir);
     await mkdir(".cache");
     await writeFile(".cache/dispatch-orders-preview.json", JSON.stringify({orders:[current]}));
+    const staff = {id:"reviewer", username:"审核", isReviewer:true, isAdmin:false, isDesigner:false};
+    await assert.rejects(previewRevisionConversation("order", buyer, {description:"先问",attachments:[]}), /无法发送/);
+    await assert.rejects(previewRevisionConversation("order", {...staff,id:"other"}, {description:"先问",attachments:[]}), /接手/);
+    await previewRevisionConversation("order",staff,{description:"要保留边框吗",attachments:[]});
+    const conversation = await previewRevisionConversation("order",buyer,{description:"保留边框",attachments:[]});
+    assert.equal(conversation.canApply,false);
+    assert.equal(conversation.messages.length,2);
     const initial = { comparisonImageUrl: "image-a", sourceFileKey: "private", clientId: "initial" };
     const commit = (data: typeof initial | typeof update) => deliverPreviewDispatchOrder("order", artist, data);
     await Promise.all([commit(initial), commit(initial)]);
     const summary = async () => (await previewDeliverySummaries((await listPreviewDispatchOrders())!)).get("order")!;
     assert.equal((await summary()).deliveryVersions.length, 1);
+    assert.equal((await summary()).hasOrderConversation,true);
+    const {previewPublishedVersions} = await import("./localPreviewDispatchOrders");
+    assert.equal((await previewPublishedVersions("order"))[0].buyerMessages,0);
     await assert.rejects(commit(update), /状态/);
     await previewRevisionConversation("order", buyer, {description: "请改", attachments: []});
     await assert.rejects(commit(update), /内部工单/);
