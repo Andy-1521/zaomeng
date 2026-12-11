@@ -134,17 +134,15 @@ def restore_artwork_inputs(work, directory, files):
 def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, session_file):
     # Keep the same step and directory. Host-side paid edits and Photoshop actions
     # run only after this invocation succeeds, outside the retry loop.
-    delays = (10, 30, 60)
+    delays = (10, 30, 60, 120, 300)
     deadline = time.monotonic() + 3600
-    for attempt in range(len(delays) + 1):
+    for attempt in itertools.count():
         label = str(step) if not attempt else f"{step}-retry-{attempt}"
         try:
             return invoke_once(cli, project, directory, prompt, work, label, lease, progress, stage, session_file, deadline)
         except TemporaryConnectionFailure as error:
-            if attempt == len(delays):
-                raise Manual(f"{error}，本步骤已重试 {attempt} 次，服务仍不可用；请稍后续作") from error
             progress("reconnecting")
-            remaining = delays[attempt]
+            remaining = delays[min(attempt, len(delays) - 1)]
             while remaining:
                 lease()
                 if time.monotonic() + remaining >= deadline:

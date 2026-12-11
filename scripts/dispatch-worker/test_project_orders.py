@@ -369,10 +369,13 @@ class ProjectOrders(unittest.TestCase):
 
     def test_persistent_gateway_error_is_bounded_and_specific(self):
         with tempfile.TemporaryDirectory() as tmp:
-            run, calls = self.run_codex_steps(Path(tmp), [503] * 4)
-            with self.assertRaisesRegex(artist.Manual, r"503.*3 次"):
-                run()
-            self.assertEqual(len(calls), 4)
+            run, calls = self.run_codex_steps(Path(tmp), [503] * 10)
+            times = iter([0, *([0] * 24), 3600])
+            with patch.object(artist.time, "monotonic", side_effect=lambda:next(times, 3600)):
+                with self.assertRaisesRegex(artist.Manual, r"503.*60 分钟"):
+                    run()
+            self.assertGreater(len(calls), 1)
+            self.assertLess(len(calls), 10)
 
     def test_retry_checks_lease_during_backoff(self):
         with tempfile.TemporaryDirectory() as tmp:
