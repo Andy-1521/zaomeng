@@ -12,6 +12,243 @@ import worker
 
 
 class ProjectOrders(unittest.TestCase):
+    def test_nano_banana_3_reports_pre_task_rejection_without_claiming_wallet_is_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            uploaded = Mock()
+            uploaded.json.return_value = {"data": {"download_url": "https://fixture/reference.png"}}
+            rejected = Mock()
+            rejected.json.return_value = {
+                "taskId": "",
+                "errorCode": "605",
+                "errorMessage": "NOT_ENOUGH_BALANCE",
+            }
+            client = Mock()
+            client.__enter__ = Mock(return_value=client)
+            client.__exit__ = Mock(return_value=False)
+            client.post.side_effect = [uploaded, rejected]
+
+            with patch("artwork.httpx.Client", return_value=client), \
+                 patch("artwork.keychain", return_value="fixture-key"):
+                with self.assertRaises(artist.Manual) as raised:
+                    artist.Models().nano_banana_3(
+                        [Image.new("RGB", (90, 160), "white")],
+                        "保留图案",
+                        "1530x2720",
+                        root,
+                        root / "task.txt",
+                    )
+
+            self.assertIn("605", str(raised.exception))
+            self.assertIn("NOT_ENOUGH_BALANCE", str(raised.exception))
+            self.assertIn("未创建任务", str(raised.exception))
+            self.assertNotIn("账户余额不足", str(raised.exception))
+
+            self.assertFalse((root / "task.txt").exists())
+
+    def test_nano_banana_3_uses_verified_runninghub_request_and_resumes_saved_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref = Image.new("RGB", (90, 160), "white")
+            uploaded = Mock()
+            uploaded.json.return_value = {"data": {"download_url": "https://fixture/reference.png"}}
+            submitted = Mock()
+            submitted.json.return_value = {"taskId": "nb3-task"}
+            pending = Mock()
+            pending.json.return_value = {"status": "PROCESSING"}
+            complete = Mock()
+            complete.json.return_value = {"status": "SUCCESS", "results": [{"url": "https://fixture/result.png"}]}
+            output = Image.new("RGBA", (1530, 2720), (255, 0, 0, 0))
+            encoded = __import__("io").BytesIO()
+            output.save(encoded, "PNG")
+            stream = Mock()
+            stream.__enter__ = Mock(return_value=stream)
+            stream.__exit__ = Mock(return_value=False)
+            stream.iter_bytes.return_value = [encoded.getvalue()]
+            stream.raise_for_status.return_value = None
+            client = Mock()
+            client.__enter__ = Mock(return_value=client)
+            client.__exit__ = Mock(return_value=False)
+            client.post.side_effect = [uploaded, submitted, pending, complete]
+            client.stream.return_value = stream
+            with patch("artwork.httpx.Client", return_value=client), patch("artwork.keychain", return_value="fixture-key"), patch("artwork.time.sleep"):
+                model = artist.Models()
+                result = model.nano_banana_3([ref], "仅保留实印图案", "1530x2720", root, root / "task.txt",
+                                               mode="single", background="transparent", thinking_level="medium")
+                client.post.assert_any_call(
+                    "https://www.runninghub.ai/openapi/v2/google/nano-banana-3/edit",
+                    headers={"Authorization": "Bearer fixture-key"},
+                    json={"prompt": "仅保留实印图案", "imageUrls": ["https://fixture/reference.png"],
+                          "aspectRatio": "9:16", "resolution": "2K", "background": "transparent",
+                          "outputFormat": "png", "thinkingLevel": "medium", "enableWebSearch": False,
+                          "enableImageSearch": False},
+                )
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0].size, (1530, 2720))
+                self.assertEqual(result[0].getchannel("A").getextrema(), (0, 0))
+                self.assertEqual((root / "task.txt").read_text(), "nb3-task")
+
+            resumed = Mock()
+            resumed.json.return_value = {"status": "SUCCESS", "results": [{"url": "https://fixture/result.png"}]}
+            client.post.side_effect = [resumed]
+            with patch("artwork.httpx.Client", return_value=client), patch("artwork.keychain", return_value="fixture-key"):
+                result = artist.Models().nano_banana_3([ref], "同一请求", "1530x2720", root, root / "task.txt")
+            self.assertEqual(len(result), 1)
+            self.assertEqual(client.post.call_args.args[0], "https://www.runninghub.ai/openapi/v2/query")
+            self.assertEqual(client.post.call_args.kwargs["json"], {"taskId": "nb3-task"})
+
+    def test_nano_banana_3_layer_adapter_requests_auto_png_and_high_thinking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref = Image.new("RGB", (90, 160), "white")
+            uploaded = Mock()
+            uploaded.json.return_value = {"data": {"download_url": "https://fixture/reference.png"}}
+            submitted = Mock()
+            submitted.json.return_value = {"taskId": "nb3-layers"}
+            complete = Mock()
+            complete.json.return_value = {"status": "SUCCESS", "results": [
+                {"url": "https://fixture/layer-0.png"}, {"url": "https://fixture/layer-1.png"},
+                {"url": "https://fixture/layer-2.png"},
+            ]}
+            streams = []
+            for color in ((0, 0, 0, 0), (255, 20, 30, 255), (20, 40, 255, 128)):
+                output = Image.new("RGBA", (1530, 2720), color)
+                encoded = __import__("io").BytesIO()
+                output.save(encoded, "PNG")
+                stream = Mock()
+                stream.__enter__ = Mock(return_value=stream)
+                stream.__exit__ = Mock(return_value=False)
+                stream.iter_bytes.return_value = [encoded.getvalue()]
+                stream.raise_for_status.return_value = None
+                streams.append(stream)
+            client = Mock()
+            client.__enter__ = Mock(return_value=client)
+            client.__exit__ = Mock(return_value=False)
+            client.post.side_effect = [uploaded, submitted, complete]
+            client.stream.side_effect = streams
+            with patch("artwork.httpx.Client", return_value=client), \
+                 patch("artwork.keychain", return_value="fixture-key"):
+                result = artist.Models().nano_banana_3([ref], "拆为三层", "1530x2720", root, root / "task.txt",
+                    mode="layers", background="transparent", thinking_level="minimal")
+            self.assertEqual(len(result), 3)
+            self.assertEqual([image.size for image in result], [(1530, 2720)] * 3)
+            self.assertEqual([image.getchannel("A").getextrema() for image in result], [(0, 0), (255, 255), (128, 128)])
+            self.assertEqual(client.post.call_args_list[1].kwargs["json"], {
+                "prompt": "拆为三层", "imageUrls": ["https://fixture/reference.png"], "aspectRatio": "9:16",
+                "resolution": "2K", "background": "auto", "outputFormat": "png", "thinkingLevel": "high",
+                "enableWebSearch": False, "enableImageSearch": False,
+            })
+
+    def test_nano_banana_3_layer_adapter_rejects_different_canvas_sizes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            uploaded = Mock()
+            uploaded.json.return_value = {"data": {"download_url": "https://fixture/reference.png"}}
+            submitted = Mock()
+            submitted.json.return_value = {"taskId": "nb3-misaligned"}
+            complete = Mock()
+            complete.json.return_value = {"status": "SUCCESS", "results": [
+                {"url": "https://fixture/layer-0.png"}, {"url": "https://fixture/layer-1.png"},
+                {"url": "https://fixture/layer-2.png"},
+            ]}
+            streams = []
+            for size in ((10, 20), (11, 20), (10, 20)):
+                encoded = __import__("io").BytesIO()
+                Image.new("RGBA", size, (255, 0, 0, 128)).save(encoded, "PNG")
+                stream = Mock()
+                stream.__enter__ = Mock(return_value=stream)
+                stream.__exit__ = Mock(return_value=False)
+                stream.iter_bytes.return_value = [encoded.getvalue()]
+                stream.raise_for_status.return_value = None
+                streams.append(stream)
+            client = Mock()
+            client.__enter__ = Mock(return_value=client)
+            client.__exit__ = Mock(return_value=False)
+            client.post.side_effect = [submitted, complete]
+            client.stream.side_effect = streams
+            with patch("artwork.httpx.Client", return_value=client), \
+                 patch("artwork.keychain", return_value="fixture-key"):
+                with self.assertRaisesRegex(artist.Manual, "画布尺寸不一致"):
+                    artist.Models().nano_banana_3([], "拆为三层", "1530x2720", root, root / "task.txt", mode="layers")
+
+    def test_nano_banana_3_layer_generation_is_cached_as_ordered_full_canvas_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            photo = root / "reference.png"
+            Image.new("RGB", (120, 200), "white").save(photo)
+            provider = patch.object(artist.Models, "nano_banana_3", return_value=[
+                Image.new("RGBA", (1530, 2720), (0, 0, 0, 255)),
+                Image.new("RGBA", (1530, 2720), (255, 0, 0, 128)),
+                Image.new("RGBA", (1530, 2720), (0, 255, 0, 128)),
+            ])
+            generation = provider.start()
+            self.addCleanup(provider.stop)
+            with patch.object(artist.Models, "__init__", return_value=None):
+                paths, reused = artist.generate_for_order(root, 1, "order", [photo], "拆为三层", "1024x1536",
+                    "nano-banana-3", mode="layers", background="transparent", thinking_level="minimal")
+                self.assertFalse(reused)
+                self.assertEqual([path.name for path in paths], [
+                    "generated-1-layer-0.png", "generated-1-layer-1.png", "generated-1-layer-2.png",
+                ])
+                dimensions = []
+                for path in paths:
+                    with Image.open(path) as image:
+                        dimensions.append(image.size)
+                self.assertEqual(dimensions, [(1530,2720)] * 3)
+                cached, reused = artist.generate_for_order(root, 1, "order", [photo], "拆为三层", "1024x1536",
+                    "nano-banana-3", mode="layers", background="auto", thinking_level="high")
+            self.assertTrue(reused)
+            self.assertEqual(paths, cached)
+            self.assertEqual(generation.call_count, 1)
+
+    def test_generate_action_defaults_to_nano_banana_3(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "project"
+            project.mkdir()
+            (project / "AGENTS.md").write_text("project")
+            (project / ".agents/skills/phone-case-print-extraction/references").mkdir(parents=True)
+            (project / ".agents/skills/phone-case-print-extraction/references/订单制作入口.md").write_text("workflow")
+            (project / ".agents/skills/phone-case-print-extraction/SKILL.md").write_text("skill")
+            (project / "交接").mkdir()
+            (project / "交接/项目交接.md").write_text("handoff")
+            photo = root / "photo.png"
+            Image.new("RGB", (16, 24), "white").save(photo)
+            work = root / "job"
+            work.mkdir()
+            calls = []
+            def invoke(cli, configured_project, directory, prompt, *unused):
+                calls.append(prompt)
+                if len(calls) == 1:
+                    (directory / "action.json").write_text(json.dumps({
+                        "action": "generate", "references": ["photo-0.png"], "prompt": "保留原图细节", "size": [16, 24]
+                    }))
+                else:
+                    (directory / "action.json").write_text(json.dumps({"action": "blocked", "reason": "测试完成"}))
+            generated = root / "generated.png"
+            Image.new("RGBA", (16, 24), (255, 0, 0, 255)).save(generated)
+            with patch.object(artist, "configuration", return_value=(project, "codex")), \
+                 patch.object(artist, "invoke", side_effect=invoke), \
+                 patch.object(artist, "generate_for_order", return_value=(generated, False)) as generate:
+                with self.assertRaisesRegex(artist.Manual, "测试完成"):
+                    artist.produce(work, [photo], [], None, {}, {}, lambda: None)
+            self.assertEqual(generate.call_args.args[6], "nano-banana-3")
+
+    def test_failed_model_allows_local_continuation_without_repeating_paid_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            photo = root / "ref.png"
+            Image.new("RGBA", (12,12), "red").save(photo)
+            failed = set()
+            with patch.object(artist, "Models") as provider:
+                provider.return_value.nano_banana_3.side_effect = artist.GenerationFailed("测试任务失败")
+                args = (root, 1, "order", [photo], "保留原图", "12x12", "nano-banana-3")
+                with self.assertRaises(artist.GenerationFailed):
+                    artist.generate_for_order(*args, failed_requests=failed)
+                with self.assertRaisesRegex(artist.Manual, "相同"):
+                    artist.generate_for_order(*args, failed_requests=failed)
+                self.assertEqual(provider.return_value.nano_banana_3.call_count, 1)
+
     def test_hollow_render_reports_missing_white_before_photoshop(self):
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaisesRegex(artist.Manual, "白墨"):
@@ -74,6 +311,40 @@ class ProjectOrders(unittest.TestCase):
             self.assertEqual(len(calls), 4)
             self.assertEqual(len(list(root.glob("codex-2*.log"))), 4)
             self.assertIn("502", (root / "codex-2.log").read_text())
+
+    def test_hung_gateway_resumes_after_stopping_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            design = root / "design"
+            design.mkdir()
+            session = root / "session"
+            tid = "a7a1e831-693b-4616-9ce2-348e749fc20a"
+            commands = []
+            clock = [0]
+            def launch(args, stdin, stdout, **kwargs):
+                commands.append(args)
+                stdout.write((json.dumps({"type":"thread.started", "thread_id":tid})+"\n").encode())
+                child = Mock(pid=123)
+                if len(commands) == 1:
+                    stdout.write(b'{"type":"error","message":"Reconnecting... 1/5 (unexpected status 503)"}\n')
+                    child.poll.return_value = None
+                    def wait(timeout):
+                        if timeout == 5:
+                            return 0
+                        clock[0] += 60
+                        raise artist.subprocess.TimeoutExpired(args, timeout)
+                    child.wait.side_effect = wait
+                else:
+                    child.poll.return_value = child.returncode = 0
+                stdout.flush()
+                return child
+            with patch.object(artist.subprocess, "Popen", side_effect=launch), patch.object(artist.os, "killpg") as stop, \
+                 patch.object(artist.time, "monotonic", side_effect=lambda:clock[0]), patch.object(artist.time,"sleep"):
+                artist.invoke("codex",root,design,"continue",root,1,Mock(),Mock(),"verify",session)
+            self.assertEqual(commands[1][-3:], ["resume",tid,"-"])
+            self.assertEqual(len(commands),2)
+            stop.assert_called_once()
+            self.assertLess(clock[0],1800)
 
     def test_verified_thread_resumes_after_terminal_disconnect(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -167,7 +438,10 @@ class ProjectOrders(unittest.TestCase):
                           if step == 13 else {"action": "generate", "references": ["photo-0.png"],
                           "prompt": "保留模板", "size": [16, 16]})
                 (directory / "action.json").write_text(json.dumps(action))
-            with patch.object(artist, "configuration", return_value=(root, "codex")), patch.object(artist, "invoke", choose), patch.object(artist.Models, "__init__", return_value=None), patch.object(artist.Models, "edit", return_value=Image.open(image).copy()):
+            with patch.object(artist, "configuration", return_value=(root, "codex")), \
+                 patch.object(artist, "invoke", choose), \
+                 patch.object(artist.Models, "__init__", return_value=None), \
+                 patch.object(artist.Models, "nano_banana_3", return_value=[Image.open(image).copy()]):
                 with self.assertRaisesRegex(artist.Manual, "项目请求补充孔位"):
                     artist.produce(root, [image], [], None, {}, {}, lambda: None)
 

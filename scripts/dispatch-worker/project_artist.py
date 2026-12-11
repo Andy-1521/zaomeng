@@ -17,7 +17,7 @@ import tempfile
 from PIL import Image
 from psd_tools import PSDImage
 
-from artwork import ArtworkQuestion, Manual, Models, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
+from artwork import ArtworkQuestion, GenerationFailed, Manual, Models, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
 
 def configuration():
     project = Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve(strict=True)
@@ -135,7 +135,7 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, 
     # Keep the same step and directory. Host-side paid edits and Photoshop actions
     # run only after this invocation succeeds, outside the retry loop.
     delays = (10, 30, 60)
-    deadline = time.monotonic() + 1800
+    deadline = time.monotonic() + 3600
     for attempt in range(len(delays) + 1):
         label = str(step) if not attempt else f"{step}-retry-{attempt}"
         try:
@@ -148,7 +148,7 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, 
             while remaining:
                 lease()
                 if time.monotonic() + remaining >= deadline:
-                    raise Manual(f"{error}，本步骤等待恢复已达 30 分钟上限，请稍后续作") from error
+                    raise Manual(f"{error}，本步骤等待恢复已达 60 分钟上限，请稍后续作") from error
                 interval = min(5, remaining)
                 time.sleep(interval)
                 remaining -= interval
@@ -181,8 +181,18 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
     log_path = work / f"codex-{step}.log"
     last_error = None
     started_id = None
+    last_progress = time.monotonic()
+    disconnected_since = None
+
+    def resumable_failure(reason):
+        expected = thread_id or started_id
+        if (not expected or not session_file.exists() or session_file.read_text().strip() != expected
+                or (started_id and started_id != expected)):
+            raise Manual(f"{reason}，无法确认本单会话，请核对制作日志后续作")
+        raise TemporaryConnectionFailure(reason)
+
     def drain(events):
-        nonlocal last_error, started_id
+        nonlocal last_error, started_id, last_progress, disconnected_since
         activity = None
         while True:
             start = events.tell()
@@ -210,9 +220,13 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
             signal_type = codex_event(line)
             if signal_type == "active":
                 last_error = None
+                last_progress = time.monotonic()
+                disconnected_since = None
                 activity = stage
             elif signal_type:
                 last_error = signal_type
+                if disconnected_since is None and (isinstance(signal_type, int) or signal_type in ("network", "timeout", "reconnecting")):
+                    disconnected_since = time.monotonic()
                 activity = "reconnecting" if signal_type == "reconnecting" or isinstance(signal_type, int) else None
             elif isinstance(event, dict) and event.get("type") in ("turn.failed", "error"):
                 last_error = None
@@ -229,12 +243,14 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
                 except subprocess.TimeoutExpired:
                     drain(events)
                     lease()
-                    if time.monotonic() >= deadline:
-                        if last_error in ("reconnecting", "network", "timeout"):
-                            raise Manual("Codex 网络重连超时，制作已停止，请核对网络后重试")
-                        if isinstance(last_error, int):
-                            raise Manual(f"Codex 服务 HTTP {last_error}，本步骤等待恢复已达 30 分钟上限，请稍后续作")
-                        raise Manual("Codex 单步超过 30 分钟，制作已停止，请审核员核对后重试")
+                    now = time.monotonic()
+                    if now >= deadline:
+                        raise Manual("Codex 本步骤累计达到 60 分钟上限，请检查会话后续作")
+                    if disconnected_since is not None and now - disconnected_since >= 180:
+                        reason = f"Codex 服务 HTTP {last_error}" if isinstance(last_error, int) else "Codex 网络连接中断"
+                        resumable_failure(reason)
+                    if now - last_progress >= 1800:
+                        resumable_failure("Codex 本步骤连续 30 分钟没有新进展")
             drain(events)
         finally:
             if process.poll() is None:
@@ -247,11 +263,7 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
     if process.returncode:
         if isinstance(last_error, int) or last_error in ("network", "reconnecting", "timeout"):
             reason = f"Codex 服务 HTTP {last_error}" if isinstance(last_error, int) else "Codex 网络连接中断或超时"
-            expected_thread = thread_id or started_id
-            if (not expected_thread or not session_file.exists() or session_file.read_text().strip() != expected_thread
-                    or (started_id and started_id != expected_thread)):
-                raise Manual(f"{reason}，无法确认本单会话，请核对制作日志后续作")
-            raise TemporaryConnectionFailure(reason)
+            resumable_failure(reason)
         if last_error == "payload":
             raise ContextTooLarge("Codex 核稿请求过大（413），请从已保存的分层和回图续作")
         raise Manual("Codex 项目任务未完成，请检查本机 Codex 登录及制作日志")
@@ -339,12 +351,14 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
             if x >= width or y >= height:
                 raise Manual("图层超出了画布")
             layers.append(dict(name=str(layer["name"])[:80],path=png(layer["file"]),x=x,y=y))
-        if not layers or len(layers)>100:
-            raise Manual("请核对可编辑的印刷图层")
+        if len(layers)>100 or (not layers and (hollow or not g.get("base"))):
+            raise Manual(f"分组「{str(g.get('name', ''))[:80]}」需要 1–100 个可编辑图层；非镂空的独立底色组可只填 base")
         target = g.get("templateGroupId")
         if target is not None and (not template or type(target) is not int or target <= 0):
             raise Manual("模板目标图层组无效")
         groups.append(dict(templateGroupId=target,name=str(g["name"])[:80],left=left,top=top,layers=layers,bg=png(g["base"]) if not hollow and g.get("base") else None))
+    if not any(group["layers"] for group in groups):
+        raise Manual("缺少可编辑印刷图案，请核对图层")
     if not 1 <= len(groups) <= 20:
         raise Manual("请核对印刷分区数量")
     visible = plan.get("templateVisible", [])
@@ -443,11 +457,17 @@ def recover_render(work, directory, files, brief, workflow, modified):
         return None
 
 
-def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_MODEL):
-    if model not in (IMAGE_MODEL, "nano-banana-pro"):
+def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_MODEL,
+                       mode="single", background="auto", thinking_level="medium", failed_requests=None):
+    if model not in (IMAGE_MODEL, "nano-banana-pro", "nano-banana-3"):
         raise Manual("未知的临摹模型")
+    if mode not in ("single", "layers") or (mode == "layers" and model != "nano-banana-3"):
+        raise Manual("当前临摹模型不支持该输出模式")
     hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in references]
     request = [scope, model, "edits-high-v1", size, prompt, hashes]
+    if model == "nano-banana-3":
+        request.extend([mode, "auto" if mode == "layers" else background,
+                        "high" if mode == "layers" else thinking_level])
     key = hashlib.sha256(json.dumps(request, ensure_ascii=False).encode()).hexdigest()
     receipt_name = "paid-" + key + ".json"
     prefix = work.name.partition("-")[0]
@@ -458,24 +478,49 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
         receipt = folder / receipt_name
         if receipt.is_file():
             record = json.loads(receipt.read_text())
-            result = folder / ("generated-" + str(int(record["step"])) + ".png")
-            if result.is_file() and hashlib.sha256(result.read_bytes()).hexdigest() == record["sha256"]:
-                return result, True
+            filenames = record.get("files") or ["generated-" + str(int(record["step"])) + ".png"]
+            expected = record.get("sha256")
+            expected_hashes = expected if isinstance(expected, list) else [expected]
+            results = [folder / name for name in filenames]
+            if len(results) == len(expected_hashes) and all(
+                path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == checksum
+                for path, checksum in zip(results, expected_hashes)
+            ):
+                return (results if mode == "layers" else results[0]), True
+    if failed_requests is not None and key in failed_requests:
+        raise Manual("本单已经尝试过相同的失败生图方案，请核对参考图或改用现有素材")
     refs = [raster(path) for path in references]
     models = Models()
     if model == "nano-banana-pro":
         task_name = "rh-task-" + key + ".txt"
         task_file = next((folder/task_name for folder in candidates if (folder/task_name).is_file()), work/task_name)
         image = models.nano_pro(refs, prompt, size, work, task_file)
+        images = [image]
+    elif model == "nano-banana-3":
+        task_name = "rh-task-" + key + ".txt"
+        task_file = next((folder/task_name for folder in candidates if (folder/task_name).is_file()), work/task_name)
+        try:
+            images = models.nano_banana_3(refs, prompt, size, work, task_file, mode, background, thinking_level)
+        except GenerationFailed:
+            if failed_requests is not None:
+                failed_requests.add(key)
+            raise
     else:
         image = models.edit(refs, prompt, size, work, step)
-    result = work / f"generated-{step}.png"
-    image.save(result)
-    record = {"step": step, "sha256": hashlib.sha256(result.read_bytes()).hexdigest()}
+        images = [image]
+    if mode == "layers":
+        results = [work / f"generated-{step}-layer-{index}.png" for index in range(len(images))]
+    else:
+        results = [work / f"generated-{step}.png"]
+    for image, result in zip(images, results):
+        image.save(result)
+    checksums = [hashlib.sha256(result.read_bytes()).hexdigest() for result in results]
+    record = {"step": step, "files": [result.name for result in results],
+              "sha256": checksums if len(checksums) > 1 else checksums[0]}
     with tempfile.NamedTemporaryFile(mode="w", dir=work, delete=False) as temp:
         json.dump(record, temp)
     os.replace(temp.name, work / receipt_name)
-    return result, False
+    return (results if mode == "layers" else results[0]), False
 
 
 def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None):
@@ -521,6 +566,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     recovered = recover_render(work, directory, files, brief, workflow, modified)
     first_turn = True
     render_repairs = 0
+    failed_requests = set()
     used_checkpoint = False
     restarted = False
     for step in itertools.count(1):
@@ -529,6 +575,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         update = updates()
         if update:
             recovered = None
+            failed_requests.clear()
             brief["revision"], images = update
             for path in images:
                 psd = path.suffix == ".psd"
@@ -591,15 +638,35 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 size=generation_size(*pair(action["size"],1,16000))
             checks=None
             progress("model")
-            model = action.get("model", IMAGE_MODEL)
-            generated, reused = generate_for_order(work, step, str(session_file.resolve()), refs, str(action["prompt"])[:12000], size, model)
-            with Image.open(generated) as image:
-                actual = list(image.size)
-            generations.append({"model":model,"requested":size,"actual":actual,"reused":reused})
-            publish_to_design(generated,directory,f"generated-{step}.png")
+            model = action.get("model", "nano-banana-3")
+            mode = action.get("mode", "single")
+            background = action.get("background", "auto")
+            thinking_level = action.get("thinkingLevel", "medium")
+            if len(failed_requests) >= 2:
+                raise Manual("连续两个生图方案失败，请审核员核对原图和处理方式")
+            try:
+                generated, reused = generate_for_order(work, step, str(session_file.resolve()), refs,
+                    str(action["prompt"])[:12000], size, model, mode, background, thinking_level, failed_requests=failed_requests)
+            except GenerationFailed as error:
+                stage = "layers"
+                state = (f"{error}。请利用本单已有分层、参考图或可核对的局部重建继续。如果确需生成，按失败部位调整参考或方案，避免重复相同请求。"
+                         "如果订单的要求确实无法完成，指出具体部位和需要的资料，交回审核员。")
+                continue
+            failed_requests.clear()
+            generated_files = generated if isinstance(generated, list) else [generated]
+            dimensions = []
+            names = []
+            for index, path in enumerate(generated_files):
+                with Image.open(path) as image:
+                    dimensions.append(list(image.size))
+                filename = f"generated-{step}-layer-{index}.png" if mode == "layers" else f"generated-{step}.png"
+                publish_to_design(path, directory, filename)
+                names.append(filename)
+            generations.append({"model":model,"mode":mode,"requested":size,
+                                "actual":dimensions,"reused":reused})
             stage="layers"
             source = "复用本单相同请求的回图" if reused else "已生成"
-            state=f"generated-{step}.png {source}。请求 {size}，实际 {actual[0]}×{actual[1]}。按项目流程检查并继续。"
+            state=f"{', '.join(names)} {source}。请求 {size}，实际尺寸 {dimensions}。逐张核对并按项目流程继续。"
         elif kind in ("render", "proof_psd"):
             # Each attempt has a fresh directory so old success markers cannot hide a failed render.
             attempt=work/f"photoshop-{step}"
