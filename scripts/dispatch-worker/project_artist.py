@@ -173,6 +173,7 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
             "-c",'approval_policy="never"', "-c",'features.apps=false', "-c",'features.plugins=false', "-c",'features.hooks=false',
             "-c","agents.enabled=false","-c","mcp_servers.node_repl.enabled=false",
             "-c","mcp_servers.computer-use.enabled=false","-o",str(message)]
+    args.extend(["--model", "gpt-6-astra", "-c", 'model_reasoning_effort="high"'])
     if thread_id:
         args.extend(["resume",thread_id])
     args.append("-")
