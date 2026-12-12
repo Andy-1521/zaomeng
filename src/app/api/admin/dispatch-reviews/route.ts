@@ -17,7 +17,7 @@ import { MAX_DISPATCH_REVISION_ATTACHMENTS } from "@/lib/dispatchRevision";
 import { signReviewScreenshot, uploadReviewFile, validReviewKey, ReviewInputError } from "@/lib/dispatchReviewFiles";
 
 const pin = z.object({ jobId: z.uuid(), version: z.number().int().min(0) });
-const decision = pin.extend({ action: z.enum(["approve", "revise", "retry"]), note: z.string().trim().max(2000).optional(), selectedVersion:z.number().int().positive().optional() });
+const decision = pin.extend({ action: z.enum(["plate", "approve", "revise", "retry"]), note: z.string().trim().max(2000).optional(), selectedVersion:z.number().int().positive().optional() });
 function imageFileName(label: string, key: string) {
   const suffix = /\.(png|jpe?g|webp|avif)$/i.exec(key)?.[1]?.toLowerCase();
   return suffix ? label + "." + suffix : label;
@@ -90,7 +90,7 @@ export async function GET(request: NextRequest) {
             : localAsset ? { url: source, name: imageFileName(label, source) } : null;
           return { url: await refreshAliyunOSSUrlFromUrl(source, 1800), previewUrl: key ? await reviewThumbnail(key) : null, download };
         })),
-        signedDraft(row.jobId,row.title,row),
+        signedDraft(row.jobId,row.title,row.checks?.flatStage === 'preview' ? {effectKey:String(row.checks.flatEffect),comparisonKey:String(row.checks.flatComparison),psdKey:null} : row),
       ]);
       const drafts = await Promise.all(snapshots.filter(({draft}) => draft.jobId === row.jobId && draft.version <= row.version).map(async ({draft,returnedAt,returnNote}) => {
         const approved=decisions.filter(d=>(d.selected ?? d.version)===draft.version && d.version<=row.version).at(-1);

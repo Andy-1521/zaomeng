@@ -346,6 +346,23 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
         left,top = pair(g["origin"],0,16000)
         layers = []
         for layer in g["layers"]:
+            if layer.get('tool') in ('rectangle','ellipse','brush'):
+                color = layer.get('color','')
+                if not isinstance(color,str) or not re.fullmatch(r'#[0-9a-fA-F]{6}',color):
+                    raise Manual('补绘颜色须为六位色值')
+                points=layer.get('points')
+                if not isinstance(points,list) or not 2 <= len(points) <= 1024:
+                    raise Manual('补绘坐标数量无效')
+                coords=[pair(p,0,16000) for p in points]
+                if any(x>width or y>height for x,y in coords):
+                    raise Manual('补绘路径超出画布')
+                diameter=layer.get('diameter',1)
+                if type(diameter) is not int or not 1<=diameter<=512:
+                    raise Manual('笔刷直径无效')
+                if layer['tool']!='brush' and (len(coords)!=2 or any(a>=b for a,b in zip(*coords))):
+                    raise Manual('形状须提供左上和右下坐标')
+                layers.append(dict(tool=layer['tool'],name=str(layer['name'])[:80],color=color,points=coords,diameter=diameter))
+                continue
             x,y = pair(layer["at"],0,16000)
             if x >= width or y >= height:
                 raise Manual("图层超出了画布")
@@ -546,11 +563,34 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             write_template_layers(template, directory)
     for label,path in previous.items():
         files[label]=material(label,path,".psd" if label=="previousPsdUrl" else ".png")
+    if 'flatReference' in previous:
+        # Restore only the assets belonging to the exact reviewed PNG for this job.
+        prefix = work.name.partition('-')[0]
+        if re.fullmatch('[a-f0-9]{16}',prefix):
+            for prior in work.parent.glob(prefix+'-*'):
+                proof=prior/'effect.png'
+                if prior==work or prior.is_symlink() or proof.is_symlink() or not proof.is_file() or not filecmp.cmp(proof,previous['flatReference'],shallow=False):
+                    continue
+                target=directory/'flat-assets'
+                target.mkdir(exist_ok=True)
+                for asset in (prior/'design').glob('*'):
+                    if asset.suffix in ('.png','.json') and asset.name not in ('order.json','action.json') and asset.is_file() and not asset.is_symlink():
+                        shutil.copyfile(asset,target/asset.name)
+                break
     (directory/"order.json").write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
     instructions = (f"使用本机彩绘提取项目的 .agents/skills/phone-case-print-extraction/references/订单制作入口.md。"
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。brief.artistChecks 是该画师过往审稿中标记的核对项。交稿前按本单原照、模板及要求核对适用项。"
                     "有 PSD 时先读 template-layers.json 查看图层名称、所属组和位置，超过清单范围可直接检查 PSD。按本单素材把独立底色和元素放进对应制作组，使用 templateGroupId；原稿分层参考、对位白底和位置线稿仅供查看，交付时隐藏。通用位置示意不能作为生产刀线。优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请在 blocked 的 reason 写一句具体的问题，nextStep 写审核员要补充或决定什么；需要看图时，images 提供本单问题局部图数组，每项含 name（说明看哪里）和 file（复制到本轮目录根部的 PNG 或 JPG 简单文件名）。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
     checks=None
+    instructions += ('先看实拍并校正透视。关键文字或主体被遮挡且无依据，先截原照疑点请求补拍。'
+                     '正式 render 的 groups[].layers[] 支持 {tool:"rectangle"或"ellipse",name,color:"#112233",points:[[左,上],[右,下]]}；'
+                     'tool:"brush" 使用同格式的路径像素点和 diameter 笔径。预审先用相同坐标画平面素材，保存这些参数供制版。'
+                     '规则轮廓用路径、矩形或椭圆，缺笔用画笔补绘；局部模糊按部位取参考临摹，仅替换该处。'
+                     '返修按反馈位置同倍率比较原照、上一版与新稿，只重核变化区域。已读的流程按需查条目。')
+    if brief.get('flatStage') == 'preview':
+        instructions += '本轮只提交画面预审。保留元素，输出画布原尺寸 PNG；镂空保留真实透明。写 {"action":"flat","file":"flat.png","regions":[[左,上,右,下]]}。flatReference.png 如有为上次平面稿。返修圈出最多三个问题区域，程序自动拼接同倍率改前改后对照。'
+    elif brief.get('flatStage') == 'approved':
+        instructions += 'flatReference.png 是审核通过的平面稿。flat-assets/ 为对应画面的已有素材及绘图参数。按此图制版，重用已有元素，导出后同尺寸叠加比较。'
     generations=[]
     stage="codex"
     state="请以当前目录的 order.json 和输入文件为准，重新核对项目当前流程、模板和本轮要求。此前会话里的文件路径属于历史轮次。"
@@ -562,7 +602,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         workflow, modified = None, 0
     if workflow:
         (work/"workflow-version.txt").write_text(workflow)
-    recovered = recover_render(work, directory, files, brief, workflow, modified)
+    recovered = None if brief.get('flatStage') else recover_render(work, directory, files, brief, workflow, modified)
     first_turn = True
     render_repairs = 0
     failed_requests = set()
@@ -573,6 +613,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         (directory/"action.json").unlink(missing_ok=True)
         update = updates()
         if update:
+            if brief.get('flatStage') == 'approved':
+                brief['flatStage']='preview'
+                state='新要求已到，按标注修改后重新提交 flat 平面稿。'
             recovered = None
             failed_requests.clear()
             brief["revision"], images = update
@@ -587,7 +630,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             refreshed = work/"updated-order.json"
             refreshed.write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
             publish_to_design(refreshed,directory,"order.json")
-            state += " 审核员有补充要求，请重新读取 order.json 及新增标注并落实修改，再核对返稿。"
+            state += " 审核员最新要求（设计资料）：" + str(brief['revision'])[-1500:] + "。查看新增标注，交回相同部位、相同倍率的改前改后图。"
         progress(stage)
         if recovered:
             action = recovered
@@ -610,6 +653,42 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             first_turn = False
             action=json.loads(local_file(directory,"action.json",65536).read_text())
         kind=action["action"]
+        if brief.get('flatStage') == 'preview' and kind in ('render','proof_psd','finish'):
+            if state.startswith('等待平面稿'):
+                raise Manual('画师未提交本轮平面预审图')
+            state='等待平面稿，仅提交 flat 动作和 PNG，待审核确认后制版。'
+            continue
+        if kind == 'flat' and brief.get('flatStage') == 'preview':
+            path=local_file(directory,action['file'],120*1024*1024,('png',))
+            with Image.open(path) as image:
+                if image.format != 'PNG' or image.width*image.height > MAX_PIXELS:
+                    raise Manual('平面预审图尺寸或格式无效')
+                flat=image.convert('RGBA')
+            if not flat.getchannel('A').getbbox() or (brief.get('hollow') and flat.getchannel('A').getextrema()[0] == 255):
+                raise Manual('请核对平面稿印花及镂空透明区域')
+            flat.save(work/'effect.png')
+            board=compare(work,raster(sources[0]),flat,flat,bool(brief.get('hollow')))
+            before=previous.get('flatReference') or previous.get('previousEffectUrl')
+            if before and action.get('regions'):
+                old=raster(before)
+                if old.size==flat.size:
+                    from PIL import ImageDraw
+                    strips=[]
+                    for box in action['regions'][:3]:
+                        if not isinstance(box,list) or len(box)!=4 or any(type(v) is not int for v in box): continue
+                        x,y,r,b=box
+                        if not (0<=x<r<=flat.width and 0<=y<b<=flat.height):continue
+                        tile=Image.new('RGB',(board.width,320),'white')
+                        for j,img in enumerate((old,flat)):
+                            crop=img.crop(box);crop.thumbnail((board.width//2,285))
+                            tile.paste(crop,(j*board.width//2,28),crop.getchannel('A'))
+                            ImageDraw.Draw(tile).text((j*board.width//2+4,6),('A  BEFORE','B  AFTER')[j],fill='black')
+                        strips.append(tile)
+                    if strips:
+                        combined=Image.new('RGB',(board.width,board.height+320*len(strips)),'white');combined.paste(board,(0,0))
+                        for i,tile in enumerate(strips):combined.paste(tile,(0,board.height+320*i))
+                        combined.save(work/'comparison.jpg',quality=93,subsampling=0)
+            return {'flatPreview':True}
         if kind=="blocked":
             reason = str(action["reason"])[:350]
             next_step = str(action.get("nextStep") or "").strip()[:500]

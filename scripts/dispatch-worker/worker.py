@@ -212,6 +212,10 @@ def run_job(site, job, root):
         if job.get("artistChecks"):
             brief["artistChecks"] = job["artistChecks"]
         brief["revision"] = job.get("revisionNote") or ""
+        if job.get('flatStage') in ('preview','approved') and os.environ.get('DISPATCH_CODEX_PROJECT'):
+            brief['flatStage'] = job['flatStage']
+            if job.get('flatUrl'):
+                previous['flatReference'] = site.fetch(job['flatUrl'],work/'flat-reference',120*MIB)
         progress("prepare")
         brief_version = job.get("version")
         def updates():
@@ -246,6 +250,12 @@ def run_job(site, job, root):
         checks = make_art(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images, **options)
         progress("upload")
         keys = {}
+        if checks.get('flatPreview') is True:
+            effect_key = site.upload('effect',work/'effect.png',ownership)
+            comparison_key = site.upload('comparison',work/'comparison.jpg',ownership)
+            result = site.action('flat',**ownership,version=brief_version,effectKey=effect_key,comparisonKey=comparison_key)
+            print(f"{label} 平面稿：{result['status']}",flush=True)
+            return
         for kind, name in (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg")):
             check_lease()
             keys[kind+"Key"] = site.upload(kind, work / name, ownership)

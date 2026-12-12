@@ -14,6 +14,7 @@ const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("claim"), slots: z.number().int().min(1).max(maxProductionSlots).optional() }),
   z.object({ action: z.literal("archivedDeliveries"), jobIds: z.array(z.uuid()).min(1).max(100) }),
   identity.extend({ action: z.literal("brief"), version:z.number().int() }),
+  identity.extend({action:z.literal('flat'),version:z.number().int(),effectKey:z.string(),comparisonKey:z.string()}),
   identity.extend({ action: z.literal("renew"), stage: z.enum(workerStages).optional() }),
   identity.extend({ action: z.literal("fail"), reason: z.string().trim().min(1).max(2000),
     issue: z.object({nextStep:z.string().trim().min(1).max(500), images:z.array(z.object({
@@ -59,6 +60,7 @@ export async function POST(request: NextRequest) {
           createdAt: order.createdAt, deliveryHours: order.deliveryHours, ...(sources as Pick<typeof order,
             "sourceImageUrl" | "sourceImageUrls" | "noteAttachments" | "hollowAttachments">) },
         artistChecks: job.artistChecks, revisionNote: job.revisionNote, revisionAttachments: attachments,
+        flatStage:job.flatStage, flatUrl:job.flatEffect && validReviewKey(job.jobId,'effect',job.flatEffect) ? await signed(job.flatEffect) : null,
         templateUrl, previousEffectUrl, previousPsdUrl } });
     }
     if (input.action === "brief") {
@@ -69,6 +71,13 @@ export async function POST(request: NextRequest) {
       return reviewJson({version:brief.version,note:brief.note,attachments});
     }
     if (input.action === "renew") await dispatchAutomation.renew(input.jobId, input.lease, input.stage);
+    if (input.action === 'flat') {
+      for (const [kind,key] of [['effect',input.effectKey],['comparison',input.comparisonKey]] as const) {
+        if (!validReviewKey(input.jobId,kind,key)) throw new ReviewInputError('预审文件与订单不符');
+        await assertAliyunOSSObjectExists(key);
+      }
+      return reviewJson(await dispatchAutomation.submitFlat(input.jobId,input.lease,input.version,input.effectKey,input.comparisonKey));
+    }
     if (input.action === "fail") {
       for (const image of input.issue?.images ?? []) {
         if (!validReviewKey(input.jobId, "comparison", image.key)) throw new ReviewInputError("问题截图与本单不匹配");

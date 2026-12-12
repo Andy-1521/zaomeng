@@ -56,7 +56,7 @@ type ArtworkReview = ReviewFiles & {
   failureHistory?: {issue?:Issue|null; version:number; round:number|null; reason:string; failedAt:string|null; action:'retry'|'revise'|'replace'|'reassign'; handledAt:string|null}[];
   workHistory?: ArtworkRevisionEntry[]; reviewHistory?: ArtworkRevisionEntry[]; reason?: string | null; status: keyof typeof statusLabel;
 };
-type Action = 'supplement' | 'approve' | 'retry' | 'revise' | 'replace';
+type Action = 'plate' | 'supplement' | 'approve' | 'retry' | 'revise' | 'replace';
 
 function isActionable(item: ArtworkReview) {
   return item.status === 'review' || item.status === 'intervention';
@@ -304,7 +304,8 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     reload();
   }
   const drafts = item.drafts ?? [];
-  const draft = drafts.at(-1);
+  const flatReview = item.status === 'review' && item.checks?.flatStage === 'preview';
+  const draft = flatReview ? undefined : drafts.at(-1);
   const files: ReviewFiles = draft ?? item;
   const selecting = choice?.review===item.version && item.status==='review';
   const selected = selecting ? drafts.find(d=>d.version===choice.selected) : null;
@@ -379,7 +380,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     </section>
     <section aria-label="审稿与返修">
       <ArtistStatus item={item} disconnected={disconnected} onPreview={(url,name)=>setPreview({url,name})}/>
-      {!historyOpen && item.status === 'review' && draft?.version === item.currentDraftVersion &&
+      {!historyOpen && item.status === 'review' && draft && draft.version === item.currentDraftVersion &&
         (draft.checks?.visualPassed === false || draft.checks?.requiresVisualAttention === true) &&
         <DraftChecks draft={draft} onPreview={(url,name)=>setPreview({url,name})}/>}
       <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} onPreview={(url,name) => setPreview({url,name})}/>
@@ -400,8 +401,9 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     }} close={returnToReview}/>}
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
     {canAct && <div className={styles.actions}>
+      {flatReview && <Button variant="primary" type="button" disabled={disabled || !files.effectUrl} onClick={()=>void submit(item,'plate')}>确认画面，开始制版</Button>}
       {mode !== 'replace' && item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <Button variant="primary" type="button" disabled={disabled || !files.effectUrl || !files.psdUrl} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>通过并交付</Button>}
-      <Button variant="secondary" type="button" disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>{mode === 'replace' ? '取消替换' : '手工替换文件'}</Button>
+      {!flatReview && <Button variant="secondary" type="button" disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>{mode === 'replace' ? '取消替换' : '手工替换文件'}</Button>}
     </div>}
     {mayWrite && selected && <section className={styles.deliveryChoice} aria-label="选择交付稿件">
       <label>交付版本<WorkspaceSelect label="交付版本" autoFocus value={String(selected.version)} disabled={disabled}
@@ -495,7 +497,7 @@ export default function AdminArtworkReviews({jobId, upload, archive = false}: {j
         throw new Error(result?.message || (response.status === 413 ? '上传文件合计超过服务器限制，本次未保存。' : '未收到保存确认，请重新加载并核对稿件版本。'));
       }
       const success = {supplement:'补充要求已保存，画师将在后续制作步骤读取。',approve:'稿件已交付，等待买家确认。', revise:item.status==='review' ? '已退回修改，返稿后会通知你。' : '回复已发送，画师将继续制作。', retry:'已重新加入制作队列。', replace:'已保存 V'+result.version+'。请核对最新稿件，再点「通过并交付」。'};
-      setMessage(success[action]);
+      setMessage(action === 'plate' ? '已确认画面，等待制作 PSD。' : success[action]);
       window.dispatchEvent(new Event('dispatchOrdersChanged'));
       await load();
       if (action !== 'replace') setHistoryOpen(true);
