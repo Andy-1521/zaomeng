@@ -136,7 +136,7 @@ export async function requestAfterSaleWork(orderId:string,actor:DispatchActor,de
     const assets = uploadDraft ? await uploadDraft(jobId) : null;
     const status = assets ? "review" : "queued";
     const round = ctx.job ? (ctx.job.round === null ? null : ctx.job.round + 1) : deliveryVersion + 1;
-    const newDraft = assets ? {...assets, comparisonKey:null, checks:null} : {};
+    const newDraft = assets ? {...assets, comparisonKey:null, checks:null} : ctx.job?.checks?.flatStage ? {checks:{flatStage:"preview"}} : {};
     const version=(ctx.job?.version ?? 0)+1;
     if (ctx.job) {
       await preserveLiveDraft(tx,ctx.job);

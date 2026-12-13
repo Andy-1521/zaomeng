@@ -27,6 +27,7 @@ type Thread = { workingTask?: WorkingTask | null; canApply?: boolean; canHandle:
 export type ContactPoint = {text:string; preview?:string; image?:string};
 
 type Props = {
+  initialText?:string;
   contactPoints?:ContactPoint[];
   order: { reviewOwnership?:ReviewOwnership; id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean };
   messageId?: string | null;
@@ -86,7 +87,7 @@ async function readThread(response: Response) {
   return result.data as Thread;
 }
 
-export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, messageId, upload, readOnly, embedded, onReview, contactPoints }: Props) {
+export default function DispatchAfterSaleDialog({ order, close, onSent, onMessagesRendered, messageId, upload, readOnly, embedded, onReview, contactPoints, initialText }: Props) {
   const dialogId = useId();
   const titleId = dialogId + "-title";
   const messageFieldId = dialogId + "-message";
@@ -110,7 +111,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   const field = useRef<HTMLTextAreaElement>(null);
   const [workMode,setWorkMode] = useState<"upload"|"artist"|"automation">("artist");
   const [workOpen, setWorkOpen] = useState(false);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText ?? "");
   const [files, setFiles] = useState<Attachment[]>([]);
   const [action, setAction] = useState<"" | "upload" | "send">("");
   const [loadError, setLoadError] = useState("");

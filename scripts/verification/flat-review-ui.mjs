@@ -1,0 +1,37 @@
+import {readFile,mkdir} from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';
+const fixture=(await readFile('scripts/verification/dispatch-reviews-ui.mjs','utf8')).split('const browser = await chromium.launch();')[0];
+const run=async()=>{
+  const out='/Users/andy/Documents/zaomeng/ui-audit/2026-12-14-画师流程';
+  await mkdir(out,{recursive:true});
+  const browser=await chromium.launch();
+  try {for(const width of [1080,390]){
+    const ctx=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'});
+    const page=await ctx.newPage();const {items:[item],sent,errors}=await createFixtures(ctx,page);
+    item.mode='automation';item.orderStatus='in_progress';item.title='遮挡图案补全 · 流程验收';
+    item.status='intervention';item.reason='纸卡遮挡身体和底部文字';item.issue={nextStep:'请审核员向买家补取清晰照片',images:[{name:'纸卡遮挡的位置',url:'/fixture/annotation.jpg'}]};
+    await page.goto(new URL(orderQuery,origin).href);await page.getByRole('button',{name:'处理制作异常',exact:true}).first().click();
+    const dialog=page.getByRole('dialog',{name:'彩绘审稿'});const form=dialog.getByRole('form',{name:'画师对话'});
+    await form.getByRole('radio',{name:/1\. 先补全或重绘/}).check();
+    const note=form.getByRole('textbox',{name:'修改要求'});await expect(note).toHaveValue(/先按可见图案/);
+    await form.scrollIntoViewIfNeeded();await page.screenshot({path:`${out}/推荐先补全-${width}.png`});
+    await form.getByRole('radio',{name:/2\. 联系用户/}).check();
+    const contact=page.getByRole('dialog').last();await expect(contact.getByRole('textbox')).toHaveValue(/方便补充/);
+    await page.screenshot({path:`${out}/备选联系买家-${width}.png`});await page.keyboard.press('Escape');
+    await form.getByRole('radio',{name:/1\. 先补全或重绘/}).check();await form.getByRole('button',{name:'发送并重新制作'}).click();
+    await expect.poll(()=>sent.length).toBe(1);assert.match(sent[0].note,/等我确认画面后再做 PSD/);
+    item.status='review';item.psdUrl=null;item.currentDraftVersion=item.version;item.checks={flatStage:'preview',requiresVisualAttention:true};
+    item.drafts=[{version:item.version,label:'画面稿',round:0,fileVersion:1,source:'worker',status:'review',checks:item.checks,effectUrl:'/fixture/effect.jpg',comparisonUrl:'/fixture/comparison.jpg',psdUrl:null,reviewPoints:[{text:'身体遮挡处已补绘，待确认',url:'/fixture/annotation.jpg'}]}];
+    item.issue=null;item.effectUrl='/fixture/effect.jpg';
+    await page.reload();await expect(dialog).toBeVisible();
+    const approve=dialog.getByRole('button',{name:'确认画面，开始 PSD 分层'});await approve.scrollIntoViewIfNeeded();
+    await expect(dialog.getByRole('button',{name:'通过并交付',exact:true})).toHaveCount(0);
+    await expect(dialog.getByRole('link',{name:'下载 PSD',exact:true})).toHaveCount(0);
+    await page.screenshot({path:`${out}/先审画面-${width}.png`});
+    await approve.click();await expect.poll(()=>sent.length).toBe(2);assert.equal(sent[1].action,'plate');
+    assert.deepEqual(errors,[]);assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    console.log(width,'recommend/contact/flat-approval PASS');await ctx.close();
+  }}finally{await browser.close()}
+};
+const result=spawnSync(process.execPath,['--input-type=module','-e',fixture+'\nawait ('+run.toString()+')()'],{stdio:'inherit',env:{...process.env,PREVIEW_ORIGIN:process.env.PREVIEW_ORIGIN||'http://127.0.0.1:5038'}});
+process.exitCode=result.status??1;

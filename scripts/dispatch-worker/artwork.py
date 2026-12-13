@@ -26,6 +26,10 @@ Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 class Manual(Exception):
     """Actionable operator message; no exception from a remote client is exposed."""
 
+class GenerationFailed(Manual):
+    """The provider confirmed a terminal failure for the submitted image task."""
+
+
 class ArtworkQuestion(Manual):
     def __init__(self, reason, next_step, images):
         super().__init__(reason)
@@ -133,6 +137,104 @@ class Models:
                     raise Manual("Nano Banana Pro 制作失败，请核对参考图后调整方案")
                 time.sleep(4)
         raise Manual("Nano Banana Pro 仍在处理，重试时继续查询原任务")
+
+    def nano_banana_3(self, refs, prompt, size, work, task_file, mode="single", background="auto", thinking_level="medium"):
+        if mode not in ("single", "layers"):
+            raise Manual("Nano Banana 3 输出模式无效")
+        if background not in ("auto", "opaque", "transparent"):
+            raise Manual("Nano Banana 3 背景模式无效")
+        if thinking_level not in ("minimal", "medium", "high"):
+            raise Manual("Nano Banana 3 思考档位无效")
+
+        api = "https://www.runninghub.ai/openapi/v2"
+        headers = {"Authorization": "Bearer " + self.vision_key}
+        width, height = map(int, size.split("x"))
+        ratios = [(1,1),(2,3),(3,2),(3,4),(4,3),(4,5),(5,4),(9,16),(16,9),(21,9),(1,4),(4,1),(1,8),(8,1)]
+        a,b = min(ratios, key=lambda pair: abs(math.log((width/height)/(pair[0]/pair[1]))))
+        with httpx.Client(trust_env=False, timeout=90) as client:
+            if task_file.exists():
+                task = task_file.read_text().strip()
+            else:
+                urls = []
+                for image in refs:
+                    upload = image.copy()
+                    upload.thumbnail((2048,2048), Image.Resampling.LANCZOS)
+                    buf = io.BytesIO()
+                    upload.save(buf, "PNG")
+                    response = client.post(api+"/media/upload/binary", headers=headers,
+                                           files={"file": ("reference.png", buf.getvalue(), "image/png")})
+                    response.raise_for_status()
+                    url = (response.json().get("data") or {}).get("download_url")
+                    if not url:
+                        raise Manual("Nano Banana 3 参考图上传失败，请检查 RunningHub 通道")
+                    urls.append(url)
+                payload = {"prompt": prompt, "imageUrls": urls, "aspectRatio": f"{a}:{b}",
+                           "resolution": "2K", "background": "auto" if mode == "layers" else background,
+                           "outputFormat": "png", "thinkingLevel": "high" if mode == "layers" else thinking_level,
+                           "enableWebSearch": False, "enableImageSearch": False}
+                response = client.post(api+"/google/nano-banana-3/edit", headers=headers, json=payload)
+                response.raise_for_status()
+                submission = response.json()
+                error_code = str(submission.get("errorCode") or "")
+                if error_code:
+                    error_message = str(submission.get("errorMessage") or "")[:180]
+                    print(
+                        f"[RunningHub] Nano Banana 3 task rejected before task creation: "
+                        f"errorCode={error_code} errorMessage={error_message!r}",
+                        flush=True,
+                    )
+                    details = f"（{error_message}）" if error_message else ""
+                    raise Manual(
+                        f"RunningHub 拒绝创建 Nano Banana 3 任务，错误码 {error_code}{details}。"
+                        "未创建任务号，因此任务记录中不会出现本次请求。请按返回错误信息核对模型额度或联系 RunningHub 支持。"
+                    )
+                task = submission.get("taskId")
+                if not task:
+                    raise Manual("Nano Banana 3 未返回任务号，请检查 RunningHub 通道")
+                task_file.write_text(str(task))
+
+            deadline = time.monotonic() + 900
+            while time.monotonic() < deadline:
+                response = client.post(api+"/query", headers=headers, json={"taskId": task})
+                response.raise_for_status()
+                data = response.json()
+                if data.get("status") == "SUCCESS":
+                    results = [item.get("url") for item in data.get("results", []) if item.get("url")]
+                    if mode == "layers" and not 3 <= len(results) <= 6:
+                        raise Manual("Nano Banana 3 分层回图数量不在 3–6 张范围，请调整分层方案")
+                    if mode == "single" and len(results) != 1:
+                        raise Manual("Nano Banana 3 单图任务返回数量异常，请核对任务回执")
+                    images = []
+                    total_bytes = 0
+                    for url in results:
+                        with client.stream("GET", url, follow_redirects=True) as download:
+                            download.raise_for_status()
+                            result = io.BytesIO()
+                            for chunk in download.iter_bytes():
+                                total_bytes += len(chunk)
+                                if total_bytes > 240 * 1024 * 1024:
+                                    raise Manual("Nano Banana 3 回图总大小超出限制")
+                                result.write(chunk)
+                        result.seek(0)
+                        try:
+                            with Image.open(result) as image:
+                                image.load()
+                                if image.format != "PNG" or image.width * image.height > MAX_PIXELS:
+                                    raise Manual("Nano Banana 3 回图必须是尺寸受限的 PNG")
+                                images.append(image.convert("RGBA"))
+                        except (UnidentifiedImageError, OSError) as exc:
+                            raise Manual("Nano Banana 3 回图无法读取，请检查任务结果") from exc
+                    if mode == "layers":
+                        dimensions = {image.size for image in images}
+                        total_pixels = sum(image.width * image.height for image in images)
+                        if len(dimensions) != 1 or total_pixels > MAX_PIXELS * 2:
+                            raise Manual("Nano Banana 3 分层画布尺寸不一致或总像素超限")
+                    return images
+                if data.get("status") == "FAILED":
+                    task_file.replace(task_file.with_suffix(".failed-" + str(int(time.time())) + ".txt"))
+                    raise GenerationFailed(f"Nano Banana 3 任务 {task} 已返回失败，本次没有回图")
+                time.sleep(4)
+        raise Manual("Nano Banana 3 仍在处理，重试时继续查询原任务")
 
     def edit(self, refs, prompt, size, work, n):
         files = []

@@ -71,7 +71,7 @@ export const automationApprovals = mysqlTable("dispatch_automation_approvals", {
 export const automationReviewMessages = mysqlTable("dispatch_automation_review_messages", {
   checkArtistId: varchar("check_artist_id", { length: 36 }),
   artistCheck: varchar("artist_check", { length: 32 }).$type<ArtistCheckId>(),
-  kind: varchar("message_kind",{length:16}).$type<"revise"|"supplement"|"reassign">().default("revise").notNull(),
+  kind: varchar("message_kind",{length:16}).$type<"revise"|"supplement"|"reassign"|"plate">().default("revise").notNull(),
   jobId: varchar("job_id", { length: 36 }).notNull(),
   version: int("review_version").notNull(),
   reviewerId: varchar("reviewer_id", { length: 96 }).notNull(),
@@ -89,7 +89,7 @@ export const automationDrafts = mysqlTable("dispatch_automation_drafts", {
   clientId:varchar("client_id",{length:36}), fingerprint:varchar("fingerprint",{length:64}),
   source: varchar("source", { length: 16 }).$type<"worker" | "replacement" | "legacy" | "artist">().notNull(),
   effectKey: varchar("effect_key", { length: 500 }).notNull(),
-  psdKey: varchar("psd_key", { length: 500 }).notNull(),
+  psdKey: varchar("psd_key", { length: 500 }),
   comparisonKey: varchar("comparison_key", { length: 500 }),
   checks: json("checks_json").$type<Record<string, unknown>>(),
   createdAt: datetime("created_at", { mode: "string", fsp: 3 }),

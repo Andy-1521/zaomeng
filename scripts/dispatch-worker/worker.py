@@ -91,13 +91,13 @@ class Site:
 
     def upload(self, kind, path, ownership):
         mime = {"effect":"image/png","comparison":"image/jpeg","psd":"image/vnd.adobe.photoshop"}[kind]
-        if kind in ("effect","comparison") and path.stat().st_size > 15*MIB:
+        if kind == "comparison" and path.stat().st_size > 15*MIB:
             with Image.open(path) as image:
                 preview = ImageOps.contain(image, (2560,2560), Image.Resampling.LANCZOS)
                 path = path.with_name(kind + "-preview.webp")
                 preview.save(path, "WEBP", quality=93, method=5)
             mime = "image/webp"
-        if path.stat().st_size > (120 if kind=="psd" else 15)*MIB:
+        if path.stat().st_size > (120 if kind in ("psd","effect") else 15)*MIB:
             raise Manual("审稿文件超过网站大小限制，请精简图层或效果图后重交")
         with path.open("rb") as handle:
             response = self.client.post(ENDPOINT, data={"kind": kind, **ownership}, files={"file": (path.name, handle, mime)})
@@ -206,12 +206,22 @@ def run_job(site, job, root):
         for field in ("previousEffectUrl", "previousPsdUrl"):
             if job.get(field):
                 previous[field] = site.fetch(job[field], work / field, 120*MIB)
-        if previous and len(previous) != 2:
+        if previous and len(previous) != 2 and not job.get('flatStage'):
             raise Manual("返修缺少上一版效果图或分层 PSD，请补全原稿再继续")
         brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","customTemplate","templateName","hollow","hollowDetails","note")}
         if job.get("artistChecks"):
             brief["artistChecks"] = job["artistChecks"]
         brief["revision"] = job.get("revisionNote") or ""
+        if job.get('flatStage') in ('preview','approved'):
+            if not os.environ.get('DISPATCH_CODEX_PROJECT'):
+                raise Manual('当前制作端不支持画面预审，请更新制作端配置')
+            brief['flatStage'] = job['flatStage']
+            if job.get('flatReferenceUrl'):
+                previous['flatReference'] = site.fetch(job['flatReferenceUrl'],work/'flat-reference.png',120*MIB)
+                if job.get('flatSha256') and hashlib.sha256(previous['flatReference'].read_bytes()).hexdigest() != job['flatSha256']:
+                    raise Manual('已确认平面稿校验不一致，请刷新任务')
+            if job['flatStage'] == 'approved' and ('flatReference' not in previous or not job.get('flatReferenceKey') or not job.get('flatComparisonKey')):
+                raise Manual('已确认画面文件缺失，请核对预审记录')
         progress("prepare")
         brief_version = job.get("version")
         def updates():
@@ -227,6 +237,8 @@ def run_job(site, job, root):
                     check_lease()
             if result["version"] == brief_version:
                 return None
+            if brief.get('flatStage') and result.get('flatStage'):
+                brief['flatStage'] = result['flatStage']
             new_images = []
             for i, image in enumerate(result["attachments"][len(revision_images):], start=len(revision_images)):
                 new_images.append(fetch_revision(image, i))
@@ -246,10 +258,20 @@ def run_job(site, job, root):
         checks = make_art(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images, **options)
         progress("upload")
         keys = {}
-        for kind, name in (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg")):
+        flat = checks.get('flatPreview') is True
+        if flat:
+            outputs = (("effect","effect.png"),("comparison","comparison.jpg"))
+        elif job.get('flatStage') == 'approved':
+            if brief.get('flatStage') != 'approved':
+                raise Manual('画面确认已失效，请按新要求重新预审')
+            keys.update(effectKey=job['flatReferenceKey'],comparisonKey=job['flatComparisonKey'])
+            outputs = (("psd","draft.psd"),)
+        else:
+            outputs = (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg"))
+        for kind, name in outputs:
             check_lease()
             keys[kind+"Key"] = site.upload(kind, work / name, ownership)
-        if os.environ.get("DISPATCH_CODEX_PROJECT"):
+        if os.environ.get("DISPATCH_CODEX_PROJECT") and not flat:
             project_path = str(Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve())
             origin = site.origin.geturl()
             record = dict(job=job["jobId"], orderNumber=order.get("orderNumber"), owner=origin+"/"+str(order["id"]), site=origin,
@@ -265,6 +287,10 @@ def run_job(site, job, root):
                     point["key"] = site.upload("comparison", work / filename, ownership)
                 except (httpx.HTTPError, Manual, OSError, ValueError):
                     print(f"{label} 局部图上传失败，保留待核对项", flush=True)
+        if flat:
+            result = site.action('flat', **ownership, **keys, checks=checks, version=brief_version)
+            print(f"{label} 平面稿已提交：{result['status']}",flush=True)
+            return
         result = site.action("submit", **ownership, **keys, checks=checks, **({"briefVersion":brief_version} if brief_version is not None else {}))
         message = "有新要求，已转入续作" if result.get("status") == "queued" else "已提交审稿"
         print(f"{label} {message}", flush=True)
@@ -338,7 +364,7 @@ def main():
             active = {f for f in active if not f.done()}
             if len(active) < capacity:
                 try:
-                    job = site.action("claim", slots=capacity).get("job")
+                    job = site.action("claim", slots=capacity, twoStage=bool(os.environ.get('DISPATCH_CODEX_PROJECT'))).get("job")
                     if job:
                         active.add(pool.submit(run_job, site, job, root))
                         if not args.once:

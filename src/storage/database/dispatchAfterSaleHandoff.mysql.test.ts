@@ -68,7 +68,7 @@ test("staff can route a new ticket or its existing queued manual job to automati
     assert.equal((await send("new","automation")).status,200);
     await pool.query("UPDATE dispatch_automation_settings SET enabled=0");
     for (let i=0;i<2;i++) {
-      const req:NextRequest = new NextRequest(base,{method:"POST",headers:{authorization:"Bearer "+process.env.DISPATCH_WORKER_TOKEN},body:JSON.stringify({action:"claim",slots:1})});
+      const req:NextRequest = new NextRequest(base,{method:"POST",headers:{authorization:"Bearer "+process.env.DISPATCH_WORKER_TOKEN},body:JSON.stringify({action:"claim",slots:1,twoStage:true})});
       const result:{message?:string;job?:{jobId:string;lease:string;version:number;order:{id:string};previousEffectUrl:string;previousPsdUrl:string;revisionNote:string}}=await (await worker.POST(req)).json();
       assert.ok(result.job,result.message);
       const job = result.job;
@@ -76,9 +76,13 @@ test("staff can route a new ticket or its existing queued manual job to automati
       assert.equal(new URL(job.previousPsdUrl).pathname,"/"+psdKey);
       assert.equal(job.revisionNote,"保留原分层");
       assert.equal(await dispatchAutomation.claim(1),null);
-      const assets={effectKey:"dispatch-review/"+job.jobId+"/effect-"+randomUUID()+".png",psdKey:"dispatch-review/"+job.jobId+"/psd-"+randomUUID()+".psd"};
-      await dispatchAutomation.submit(job.jobId,job.lease,assets,job.version);
-      await dispatchAutomation.decide(job.jobId,job.version+1,"approve",undefined,undefined,"staff");
+      const assets={effectKey:"dispatch-review/"+job.jobId+"/effect-"+randomUUID()+".png",psdKey:"dispatch-review/"+job.jobId+"/psd-"+randomUUID()+".psd",
+        comparisonKey:"dispatch-review/"+job.jobId+"/comparison-"+randomUUID()+".png"};
+      const flat=await dispatchAutomation.submitFlat(job.jobId,job.lease,job.version,assets.effectKey,assets.comparisonKey);
+      await dispatchAutomation.decide(job.jobId,flat.version,"plate",undefined,undefined,"staff");
+      const resume=(await dispatchAutomation.claim(1,true))!;
+      await dispatchAutomation.submit(job.jobId,resume.lease,assets,resume.version);
+      await dispatchAutomation.decide(job.jobId,resume.version+1,"approve",undefined,undefined,"staff");
       const [history]=await pool.query<mysql.RowDataPacket[]>("SELECT version,source_file_key,designer_id FROM dispatch_delivery_versions WHERE order_id=? ORDER BY version",[job.order.id]);
       assert.deepEqual(history.map(x=>x.source_file_key),[psdKey,assets.psdKey]);
       assert.equal(history[0].designer_id,"artist");

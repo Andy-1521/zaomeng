@@ -1,0 +1,238 @@
+"""Two-stage artwork regressions; all model, Photoshop and site calls are mocked."""
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
+
+from PIL import Image, PngImagePlugin
+
+import project_artist as artist
+import worker
+
+
+class FlatWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.photo = self.root / "photo.png"
+        Image.new("RGBA", (48, 64), "red").save(self.photo)
+        self.work = self.root / "0123456789abcdef-current"
+        self.work.mkdir()
+
+    def flat_action(self):
+        return {"action":"flat", "file":"flat.png", "passed":True, "summary":"逐区核对完成"}
+
+    def produce(self, actions, stage="preview", updates=lambda: None, render=None):
+        prompts = []
+        pending = iter(actions)
+        def invoke(cli, project, directory, prompt, *unused):
+            prompts.append(prompt)
+            Image.open(self.photo).save(directory / "flat.png")
+            (directory / "action.json").write_text(json.dumps(next(pending)))
+        with patch.object(artist, "configuration", return_value=(self.root,"codex")), \
+             patch.object(artist, "project_workflow", return_value=(None,0)), \
+             patch.object(artist, "invoke", side_effect=invoke), \
+             patch.object(artist, "render", side_effect=render) as renderer, \
+             patch.object(artist, "generate_for_order", return_value=(self.photo,False)) as generate:
+            previous = {"flatReference":self.photo} if stage == "approved" else {}
+            result = artist.produce(self.work, [self.photo], [], None, previous,
+                                    {"flatStage":stage}, lambda: None, updates=updates)
+        return result, renderer, generate, prompts
+
+    def test_preview_never_calls_photoshop_for_render_proof_or_finish(self):
+        for action in ("render", "proof_psd", "finish"):
+            with self.subTest(action=action):
+                if (self.work / "design").exists():
+                    self.work = self.root / ("0123456789abcdef-" + action)
+                    self.work.mkdir()
+                checks, renderer, generate, _ = self.produce([{"action":action}, self.flat_action()])
+                self.assertTrue(checks["flatPreview"])
+                renderer.assert_not_called()
+                generate.assert_not_called()
+                self.assertFalse((self.work / "draft.psd").exists())
+
+    def test_occlusion_question_first_receives_reconstruction_instruction(self):
+        checks, renderer, generate, prompts = self.produce([
+            {"action":"blocked","reason":"手指遮挡图案","nextStep":"让买家补拍清晰照片"},
+            self.flat_action(),
+        ])
+        self.assertTrue(checks['flatPreview'])
+        self.assertIn('不要仅因遮挡或模糊停止',prompts[-1])
+        renderer.assert_not_called()
+
+
+    def test_preview_blocks_layer_generation_but_allows_single_flat_generation(self):
+        actions = [{"action":"generate", "mode":"layers", "references":["photo-0.png"],
+                    "size":[48,64], "prompt":"拆层"},
+                   {"action":"generate", "mode":"single", "references":["photo-0.png"],
+                    "size":[48,64], "prompt":"局部补全"}, self.flat_action()]
+        checks, renderer, generate, _ = self.produce(actions)
+        self.assertTrue(checks["flatPreview"])
+        self.assertEqual(generate.call_count, 1)
+        self.assertEqual(generate.call_args.args[7], "single")
+        renderer.assert_not_called()
+
+    def test_flat_preserves_original_png_bytes_sha_evidence_and_asset_manifest(self):
+        directory = self.work / "design"
+        directory.mkdir()
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text("source", "approved-original")
+        Image.new("RGBA", (48,64), "red").save(directory / "flat.png", pnginfo=metadata)
+        Image.new("RGBA", (12,12), "blue").save(directory / "evidence.png")
+        (directory / "drawing.json").write_text('{"path":[[1,2],[3,4]]}')
+        action = self.flat_action() | {"passed":False, "reviewPoints":[{"text":"遮挡处按重复花纹推测，文字待确认", "file":"evidence.png"}]}
+        checks = artist.submit_flat(self.work, directory, action, self.photo, {}, {}, [])
+        original = (directory / "flat.png").read_bytes()
+        self.assertEqual((self.work / "effect.png").read_bytes(), original)
+        self.assertEqual(checks["flatSha256"], hashlib.sha256(original).hexdigest())
+        self.assertTrue(checks["requiresVisualAttention"])
+        self.assertEqual((self.work / checks["reviewPoints"][0]["file"]).read_bytes(), (directory / "evidence.png").read_bytes())
+        manifest = json.loads((self.work / "flat-assets.json").read_text())
+        self.assertEqual(manifest["flatSha256"], checks["flatSha256"])
+        self.assertIn("drawing.json", manifest["assets"])
+        restored = self.root / "0123456789abcdef-approved"
+        restored.mkdir()
+        (restored / "design").mkdir()
+        artist.restore_flat_assets(restored, restored / "design", self.work / "effect.png")
+        self.assertEqual((restored / "design/flat-assets/drawing.json").read_bytes(), (directory / "drawing.json").read_bytes())
+
+    def test_hollow_preview_requires_actual_transparency(self):
+        directory = self.work / "design"
+        directory.mkdir()
+        Image.new("RGBA", (48,64), "white").save(directory / "flat.png")
+        with self.assertRaisesRegex(artist.Manual, "透明"):
+            artist.submit_flat(self.work, directory, self.flat_action(), self.photo, {}, {"hollow":True}, [])
+
+    def test_pending_inferred_flat_requires_specific_review_points(self):
+        directory = self.work / "design"
+        directory.mkdir()
+        Image.new("RGBA", (48,64), "red").save(directory / "flat.png")
+        with self.assertRaisesRegex(artist.Manual, "核对项"):
+            artist.submit_flat(self.work, directory, self.flat_action() | {"passed":False}, self.photo, {}, {}, [])
+
+    def mock_render(self, different=False):
+        def render(directory, attempt, action, *unused):
+            ink = Image.new("RGBA", (48,64), "blue" if different else "red")
+            ink.save(attempt / "ink.png")
+            ink.save(attempt / "effect.png")
+            (attempt / "draft.psd").write_bytes(b"mock PSD")
+            return ink, ink.copy(), {"reopened":True}
+        return render
+
+    def test_approved_reuses_flat_without_generation_before_psd_completion(self):
+        checks, renderer, generate, _ = self.produce([
+            {"action":"generate", "mode":"single"}, {"action":"render"},
+            {"action":"finish", "passed":True, "summary":"已批准图逐像素一致"}],
+            stage="approved", render=self.mock_render())
+        self.assertTrue(checks["visualPassed"])
+        renderer.assert_called_once()
+        generate.assert_not_called()
+
+    def test_approved_render_pixel_difference_cannot_finish(self):
+        with self.assertRaisesRegex(artist.Manual,"已确认平面稿不一致"):
+            self.produce([{"action":"render"}, {"action":"finish", "passed":True,"summary":"声称相同"}],
+                         stage="approved",render=self.mock_render(different=True))
+        self.assertFalse((self.work / "draft.psd").exists())
+
+    def test_rgb_change_with_equal_alpha_and_canvas_size_change_are_rejected(self):
+        for image in (Image.new("RGBA",(48,64),"blue"), Image.new("RGBA",(47,64),"red")):
+            with self.assertRaises(artist.Manual):
+                artist.verify_approved_flat(self.photo,image)
+        artist.verify_approved_flat(self.photo,Image.new("RGBA",(48,64),"red"))
+
+    def test_large_effect_upload_keeps_original_png_bytes(self):
+        large = self.root / "large.png"
+        Image.new("RGBA",(2100,2100),"red").save(large,compress_level=0)
+        self.assertGreater(large.stat().st_size,15*worker.MIB)
+        expected = hashlib.sha256(large.read_bytes()).hexdigest()
+        site = worker.Site.__new__(worker.Site)
+        site.client = Mock()
+        captured = {}
+        def post(endpoint, data, files):
+            filename, stream, mime = files["file"]
+            captured.update(filename=filename,mime=mime,digest=hashlib.sha256(stream.read()).hexdigest())
+            response = Mock()
+            response.json.return_value = {"key":"original-effect"}
+            return response
+        site.client.post.side_effect = post
+        self.assertEqual(site.upload("effect",large,{"jobId":"job","lease":"lease"}),"original-effect")
+        self.assertEqual(captured,{"filename":"large.png","mime":"image/png","digest":expected})
+
+    def test_new_brief_during_psd_work_discards_verification_and_returns_flat(self):
+        updates = Mock(side_effect=[None,("修改镜头遮挡处",[]),None])
+        checks, renderer, generate, prompts = self.produce([
+            {"action":"render"}, {"action":"finish","passed":True,"summary":"过期核验"}, self.flat_action()],
+            stage="approved",updates=updates,render=self.mock_render())
+        self.assertTrue(checks["flatPreview"])
+        renderer.assert_called_once()
+        generate.assert_not_called()
+        self.assertFalse((self.work / "draft.psd").exists())
+        self.assertIn("当前只做平面预审",prompts[-1])
+
+    def transport(self, stage, change_brief=False):
+        site = Mock()
+        site.origin = urlsplit("https://example.test")
+        events = []
+        def action(name, **values):
+            events.append((name,values))
+            if name == "brief":
+                return {"version":2, "note":"补全镜头区", "attachments":[], "flatStage":"preview"}
+            return {"status":"flat_review" if name == "flat" else "review"}
+        site.action.side_effect = action
+        def fetch(url, path, limit):
+            path.write_bytes(self.photo.read_bytes())
+            return path
+        site.fetch.side_effect = fetch
+        site.upload.side_effect = lambda kind,path,ownership: "uploaded-" + kind
+        job = {"jobId":"job", "lease":"lease", "version":1, "flatStage":stage,
+               "order":{"id":"order", "deliveryHours":24, "sourceImageUrl":"source",
+                        "title":"测试", "material":"透明", "createdAt":"2026-12-14"}}
+        if stage == "approved":
+            job.update(flatReferenceUrl="flat", flatReferenceKey="original-effect",
+                       flatComparisonKey="original-comparison",
+                       flatSha256=hashlib.sha256(self.photo.read_bytes()).hexdigest())
+        seen = {}
+        def produce(work, sources, attachments, template, previous, brief, lease, **options):
+            if change_brief:
+                seen["update"] = options["updates"]()
+                seen["stage"] = brief["flatStage"]
+            for name in ("effect.png","comparison.jpg","draft.psd"):
+                (work / name).write_bytes(b"mocked artifact")
+            return {"flatPreview":brief["flatStage"] == "preview"}
+        with patch.dict("os.environ", {"DISPATCH_CODEX_PROJECT":str(self.root)}), \
+             patch.object(artist,"produce",side_effect=produce):
+            worker.run_job(site,job,self.root)
+        self.assertFalse(any(name == "fail" for name, _ in events), events)
+        return site, events, seen
+
+    def test_preview_transport_uploads_only_effect_and_comparison_with_version(self):
+        site, events, _ = self.transport("preview")
+        self.assertEqual([call.args[0] for call in site.upload.call_args_list], ["effect","comparison"])
+        values = next(values for name, values in events if name == "flat")
+        self.assertEqual(values["version"],1)
+        self.assertNotIn("psdKey",values)
+
+    def test_approved_transport_uploads_only_psd_and_reuses_approved_keys(self):
+        site, events, _ = self.transport("approved")
+        self.assertEqual([call.args[0] for call in site.upload.call_args_list], ["psd"])
+        values = next(values for name, values in events if name == "submit")
+        self.assertEqual(values["effectKey"],"original-effect")
+        self.assertEqual(values["comparisonKey"],"original-comparison")
+        self.assertEqual(values["briefVersion"],1)
+
+    def test_changed_approved_brief_returns_to_preview_before_transport(self):
+        site, events, seen = self.transport("approved",change_brief=True)
+        self.assertEqual(seen["stage"],"preview")
+        self.assertEqual(seen["update"],("补全镜头区",[]))
+        self.assertEqual([call.args[0] for call in site.upload.call_args_list],["effect","comparison"])
+        values = next(values for name, values in events if name == "flat")
+        self.assertEqual(values["version"],2)
+        self.assertFalse(any(name == "submit" for name,_ in events))
+
+
+if __name__ == "__main__":
+    unittest.main()

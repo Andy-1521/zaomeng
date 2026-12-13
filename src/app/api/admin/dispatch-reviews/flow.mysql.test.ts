@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import mysql from "mysql2/promise";
 import { NextRequest } from "next/server";
@@ -46,7 +46,7 @@ test("worker, reviewer and buyer see the same approved version across the public
       if (identity === "worker") headers.set("authorization", "Bearer " + token);
       if (body && !(body instanceof FormData)) headers.set("content-type", "application/json");
       const r = new NextRequest("http://localhost/test" + query, { headers, method: body ? "POST" : "GET",
-        body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined });
+        body: body instanceof FormData ? body : body ? JSON.stringify("action" in body && body.action === "claim" ? {twoStage:true,...body} : body) : undefined });
       if (identity && identity !== "worker") r.cookies.set("user", createAuthCookieValue({id: identity}));
       return r;
     }
@@ -106,6 +106,7 @@ test("worker, reviewer and buyer see the same approved version across the public
     await pool.execute("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 3 MINUTE WHERE id=?",[order]);
     ({job} = await (await worker(req("worker",{action:"claim"}))).json());
     assert.equal(job.order.id, order);
+    assert.equal(job.flatStage,"preview");
     assert.equal(job.order.templateName,template.name);
     assert.equal(job.order.templateRequired,true);
     assert.equal(job.order.customTemplate,true);
@@ -181,8 +182,45 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.deepEqual((await (await ownership.GET(req(second),context)).json()).history,[]);
     assert.equal(reviewed.reviewHistory[0].attachments.length,2);
     assert.equal((await (await admin.GET(req(reviewer,undefined,"?job="+randomUUID()))).json()).items.length,0);
-    const effectKey = await upload("effect",png), psdKey = await upload("psd",psd);
-    assert.equal((await worker(req("worker",{action:"submit",jobId:job.jobId,lease:job.lease,effectKey,psdKey}))).status,200);
+    const effectKey = await upload("effect",png), psdKey = await upload("psd",psd), comparisonKey=await upload("comparison",png);
+    assert.deepEqual(stored.get(effectKey),png,"审核原图必须保持无损字节");
+    assert.equal((await worker(req("worker",{action:"submit",jobId:job.jobId,lease:job.lease,effectKey,psdKey}))).status,409);
+    const detail = async () => (await (await admin.GET(req(reviewer,undefined,"?job="+job.jobId))).json()).items[0];
+    const flatSha256=createHash("sha256").update(png).digest("hex");
+    async function submitFlatAndResume(version=job.version) {
+      const input={action:"flat",jobId:job.jobId,lease:job.lease,version,effectKey,comparisonKey,
+        checks:{flatSha256,width:32,reviewPoints:[{text:"逐字核对文字",key:comparisonKey}]}};
+      for (let i=0;i<2;i++) assert.equal((await worker(req("worker",input))).status,200);
+      const flat=await detail();
+      assert.equal(flat.checks.flatStage,"preview");
+      assert.equal(flat.psdUrl,null);
+      assert.equal(flat.currentDraftVersion,flat.version);
+      assert.equal(flat.drafts.at(-1).psdUrl,null);
+      assert.equal(flat.reviewPoints[0].text,"逐字核对文字");
+      assert.equal(new URL(flat.reviewPoints[0].url).pathname,"/"+comparisonKey);
+      assert.equal((await admin.POST(req(reviewer,{action:"approve",jobId:job.jobId,version:flat.version}))).status,409);
+      assert.equal((await admin.POST(req(buyer,{action:"plate",jobId:job.jobId,version:flat.version}))).status,403);
+      for (let i=0;i<2;i++) assert.equal((await admin.POST(req(reviewer,{action:"plate",jobId:job.jobId,version:flat.version}))).status,200);
+      assert.equal((await detail()).drafts.at(-1).status,"approved");
+      const oldWorker=await worker(req("worker",{action:"claim",twoStage:undefined}));
+      assert.equal(oldWorker.status,200);
+      assert.equal((await oldWorker.json()).job,null,"旧制作端不能领取已经进入平面审核的任务");
+      job=(await (await worker(req("worker",{action:"claim"}))).json()).job;
+      assert.equal(job.flatStage,"approved");
+      assert.equal(job.flatReferenceKey,effectKey);
+      assert.equal(job.flatComparisonKey,comparisonKey);
+      assert.equal(job.flatSha256,flatSha256);
+      assert.equal(new URL(job.flatReferenceUrl).pathname,"/"+effectKey);
+      assert.equal(new URL(job.flatReferenceUrl).searchParams.has("x-oss-process"),false);
+      const body={action:"submit",jobId:job.jobId,lease:job.lease,effectKey,psdKey,comparisonKey,briefVersion:job.version,
+        checks:{width:64,layers:3,reviewPoints:[]}};
+      for (let i=0;i<2;i++) assert.equal((await worker(req("worker",body))).status,200);
+      const psdReview=await detail();
+      assert.equal(psdReview.checks.width,64,"PSD 技术检查不得被旧平面尺寸覆盖");
+      assert.equal(psdReview.checks.layers,3);
+      assert.equal(psdReview.reviewPoints[0].text,"逐字核对文字");
+    }
+    await submitFlatAndResume();
     assert.equal((await effect(req(buyer,undefined,"?version=0"),context)).status,404);
     assert.equal((await source(req(buyer),context)).status,403);
     const initial = await draft();
@@ -206,9 +244,11 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.match(brief.note,/补齐分层后的画布/);
     assert.equal(brief.attachments.length,2);
     assert.match(brief.attachments[1].url,/Signature=/);
-    assert.equal((await worker(req("worker",{action:"submit",jobId:job.jobId,lease:job.lease,effectKey,psdKey,briefVersion:brief.version}))).status,200);
+    assert.equal(brief.flatStage,"preview");
+    const supplementVersion=job.version;
+    await submitFlatAndResume(brief.version);
     const first = await draft();
-    assert.deepEqual(first.reviewHistory.map((row: {version:number})=>row.version),[failed.version,initial.version,job.version]);
+    assert.deepEqual(first.reviewHistory.filter((row:{kind:string})=>row.kind!=="plate").map((row: {version:number})=>row.version),[failed.version,initial.version,supplementVersion]);
     assert.equal((await effect(req(buyer,undefined,"?version=0"),context)).status,404);
     assert.equal(first.status, "review");
     const signedEffect = new URL(first.effectDownload.url);
@@ -229,22 +269,23 @@ test("worker, reviewer and buyer see the same approved version across the public
     for (const [k,v] of Object.entries({action:"replace",version:String(first.version),jobId:job.jobId})) replace.set(k,v as string);
     replace.set("effect",new File([new Uint8Array(png)],"new.png"));
     replace.set("psd",new File([new Uint8Array(psd)],"new.psd"));
+    assert.equal((await admin.POST(req(reviewer,replace))).status,409,"已确认的平面图不允许被替换绕过确认");
+    replace.delete("effect");
     assert.equal((await admin.POST(req(reviewer,replace))).status,200);
     const updated = await draft();
-    const detail = async () => (await (await admin.GET(req(reviewer,undefined,"?job="+job.jobId))).json()).items[0];
     const archived = await detail();
     assert.equal(archived.currentDraftVersion,updated.version);
     assert.deepEqual(archived.drafts.map((d: {round:number,fileVersion:number,status:string,source:string})=>[d.round,d.fileVersion,d.status,d.source]),
-      [[0,1,"returned","worker"],[1,1,"superseded","worker"],[1,2,"review","replacement"]]);
-    assert.match(archived.drafts[2].label,/第 1 次修改/);
-    assert.equal(archived.drafts[0].returnNote,"请改标出的字");
-    assert.ok(archived.drafts[0].decidedAt);
+      [[0,1,"approved","worker"],[0,2,"returned","worker"],[1,1,"approved","worker"],[1,2,"superseded","worker"],[1,3,"review","replacement"]]);
+    assert.match(archived.drafts[4].label,/第 1 次修改/);
+    assert.equal(archived.drafts[1].returnNote,"请改标出的字");
+    assert.ok(archived.drafts[1].decidedAt);
     assert.ok(archived.reviewHistory[0].draftVersion === null);
-    assert.equal(archived.reviewHistory[1].draftVersion,archived.drafts[0].version);
+    assert.equal(archived.reviewHistory.find((row:{kind:string;note:string})=>row.kind==="revise" && row.note==="请改标出的字").draftVersion,archived.drafts[1].version);
     assert.equal(new URL(archived.drafts[1].effectUrl).pathname,"/"+effectKey);
-    assert.notEqual(new URL(archived.drafts[2].effectUrl).pathname,"/"+effectKey);
+    assert.equal(new URL(archived.drafts[4].effectUrl).pathname,"/"+effectKey);
     const layers = (await import("@/app/api/dispatch/reviews/psd-preview/route")).GET;
-    const historicalQuery = `?jobId=${job.jobId}&version=${archived.drafts[0].version}`;
+    const historicalQuery = `?jobId=${job.jobId}&version=${archived.drafts[1].version}`;
     assert.equal((await layers(req(buyer, undefined, historicalQuery))).status,403);
     t.mock.method(globalThis, "fetch", async (input: string) => {
       const bytes = stored.get(new URL(input).pathname.slice(1));
@@ -258,9 +299,10 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal((await admin.POST(req(reviewer,approve(first.version)))).status,409);
     assert.equal((await admin.POST(req(buyer,approve(updated.version)))).status,403);
     assert.equal((await effect(req(buyer,undefined,"?version=0"),context)).status,404);
-    for (let i=0;i<2;i++) assert.equal((await admin.POST(req(reviewer,{...approve(updated.version),selectedVersion:archived.drafts[0].version}))).status,200);
-    assert.equal((await detail()).drafts[0].status,"approved");
-    assert.equal((await detail()).currentDraftVersion,archived.drafts[0].version);
+    assert.equal((await admin.POST(req(reviewer,{...approve(updated.version),selectedVersion:archived.drafts[0].version}))).status,409,"平面预审稿不能交付给买家");
+    for (let i=0;i<2;i++) assert.equal((await admin.POST(req(reviewer,{...approve(updated.version),selectedVersion:archived.drafts[1].version}))).status,200);
+    assert.equal((await detail()).drafts[1].status,"approved");
+    assert.equal((await detail()).currentDraftVersion,archived.drafts[1].version);
     assert.equal((await admin.POST(req(reviewer,approve(updated.version)))).status,409);
     const preview = await effect(req(buyer,undefined,"?version=0"),context);
     assert.equal(preview.status,200);
@@ -309,7 +351,9 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal(revisionJob.jobId,job.jobId);
     assert.deepEqual(revisionJob.artistChecks,[reusable,edgeReminder]);
     assert.equal(revisionJob.revisionNote,"本单私有修改要求");
-    assert.equal((await worker(req("worker",{action:"submit",jobId:job.jobId,lease:revisionJob.lease,effectKey,psdKey}))).status,200);
+    assert.equal(revisionJob.flatStage,"preview");
+    job=revisionJob;
+    await submitFlatAndResume();
     for (const [index, designer] of [artist,otherArtist].entries()) {
       process.env.DISPATCH_AUTOMATION_DESIGNER_IDS = designer;
       const id = randomUUID();
@@ -423,6 +467,17 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal(removedJob.order.id,removedId);
     assert.equal(removedJob.order.templateRequired,false);
     assert.equal(removedJob.templateUrl,null);
+
+    // A legacy worker can finish an unmarked job while the new protocol is rolling out.
+    const legacyOrder=randomUUID();
+    await pool.execute(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,created_at)
+      VALUES (?,?,?,'旧制作端兼容','https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/old.png','磁吸翻盖皮套',24,'pending_assignment',NOW()-INTERVAL 5 MINUTE)`,[legacyOrder,"DP"+legacyOrder,buyer]);
+    job=(await (await worker(req("worker",{action:"claim",twoStage:undefined,slots:4}))).json()).job;
+    assert.equal(job.order.id,legacyOrder);
+    assert.equal(job.flatStage,undefined);
+    const legacyEffect=await upload("effect",png),legacyPsd=await upload("psd",psd);
+    assert.equal((await worker(req("worker",{action:"submit",jobId:job.jobId,lease:job.lease,effectKey:legacyEffect,psdKey:legacyPsd}))).status,200);
+    assert.equal((await detail()).checks.flatStage,undefined);
   } finally {
     await (await getMysqlPool()).end();
     await root.query("DROP DATABASE " + database);

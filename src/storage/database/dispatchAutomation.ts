@@ -17,6 +17,15 @@ import { buyerMessages } from "./dispatchOrderManager";
 type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
 type Job = typeof jobs.$inferSelect;
 export type DraftAssets = { effectKey: string; psdKey: string; comparisonKey?: string | null; checks?: Record<string, unknown> | null };
+type ArchivedAssets = Omit<DraftAssets, "psdKey"> & { psdKey: string | null };
+// These fields describe a server-owned review decision, never worker assertions.
+const flatFields = ["flatStage", "flatEffect", "flatComparison", "flatReviewer", "flatVersion", "flatApprovedAt", "flatSha256"] as const;
+function workerChecks(checks?: Record<string, unknown> | null) {
+  return Object.fromEntries(Object.entries(checks ?? {}).filter(([key]) => !flatFields.some(field => field === key)));
+}
+export function resetFlatApproval(checks: Record<string, unknown> | null) {
+  return checks?.flatStage ? {...workerChecks(checks), flatStage:"preview"} : checks;
+}
 export { DispatchAutomationError } from "@/lib/dispatchAutomationError";
 
 const now = sql`UTC_TIMESTAMP(3)`;
@@ -36,21 +45,25 @@ const validTemplateSelection = or(
         AND JSON_EXTRACT(${orders.materialTemplate}, '$.key') IS NULL`)),
 );
 
+function verifyAssetKey(jobId:string, kind:"effect"|"psd"|"comparison",key:unknown) {
+  const prefix = `dispatch-review/${jobId}/${kind}-`;
+  const suffix = kind === "psd" ? /\.psd$/ : /\.(?:png|jpg|webp)$/;
+  const file = typeof key === "string" && key.startsWith(prefix) ? key.slice(prefix.length) : "";
+  if (!/^[0-9a-f-]{36}\.[a-z]+$/i.test(file) || !suffix.test(file)) {
+    throw new DispatchAutomationError(400, "稿件文件无效，请重新上传");
+  }
+}
+
 function verifyAssets(jobId: string, assets: Partial<DraftAssets>) {
   for (const [kind, key] of [["effect", assets.effectKey], ["psd", assets.psdKey], ["comparison", assets.comparisonKey]] as const) {
     if (kind === "comparison" && key == null) continue;
-    const prefix = `dispatch-review/${jobId}/${kind}-`;
-    const suffix = kind === "psd" ? /\.psd$/ : /\.(?:png|jpg|webp)$/;
-    const file = typeof key === "string" && key.startsWith(prefix) ? key.slice(prefix.length) : "";
-    if (!/^[0-9a-f-]{36}\.[a-z]+$/i.test(file) || !suffix.test(file)) {
-      throw new DispatchAutomationError(400, "稿件文件无效，请重新上传");
-    }
+    verifyAssetKey(jobId,kind,key);
   }
   if (!assets.effectKey || !assets.psdKey) throw new DispatchAutomationError(400, "请提供效果图和 PSD 文件");
   return { effectKey: assets.effectKey, psdKey: assets.psdKey, comparisonKey: assets.comparisonKey ?? null, checks: assets.checks ?? null };
 }
 
-export async function archiveDraft(tx: Transaction, job: Pick<Job, "id" | "round">, version: number, source: "worker" | "replacement" | "artist", assets: DraftAssets, request?:{clientId:string; fingerprint:string}) {
+export async function archiveDraft(tx: Transaction, job: Pick<Job, "id" | "round">, version: number, source: "worker" | "replacement" | "artist", assets: ArchivedAssets, request?:{clientId:string; fingerprint:string}) {
   const [previous] = job.round === null ? [] : await tx.select({ fileVersion: drafts.fileVersion }).from(drafts)
     .where(and(eq(drafts.jobId, job.id), eq(drafts.round, job.round))).orderBy(desc(drafts.fileVersion)).limit(1);
   await tx.insert(drafts).values({ ...assets, ...request, jobId: job.id, version, round: job.round,
@@ -60,10 +73,10 @@ export async function archiveDraft(tx: Transaction, job: Pick<Job, "id" | "round
 // Older installations can gain a live draft after initialization (e.g. restored test data).
 // Freeze it before its job state is overwritten. Do not assign an unverified round or submission date.
 export async function preserveLiveDraft(tx: Transaction, job: Job) {
-  if (!["approved","review"].includes(job.status) || !job.effectKey || !job.psdKey) return;
+  if (!["approved","review"].includes(job.status) || !job.effectKey || (!job.psdKey && job.checks?.flatStage !== "preview")) return;
   const [existing] = await tx.select({ version: drafts.version }).from(drafts)
     .where(and(eq(drafts.jobId, job.id), eq(drafts.version, job.version))).limit(1);
-  if (!existing && job.status === "approved") {
+  if (!existing && job.status === "approved" && job.psdKey) {
     // Reassigning an open after-sale ticket can advance the job version without producing a draft.
     const [archived] = await tx.select({ version: drafts.version }).from(drafts)
       .where(and(eq(drafts.jobId, job.id), eq(drafts.effectKey, job.effectKey), eq(drafts.psdKey, job.psdKey))).limit(1);
@@ -115,7 +128,7 @@ class DispatchAutomation {
       .where(and(eq(jobs.status, "processing"), leaseExpired, sql`${jobs.leaseRound} >= 3`));
   }
 
-  async claim(slots = 1) {
+  async claim(slots = 1, twoStage = false) {
     if (!Number.isInteger(slots) || slots < 1 || slots > maxProductionSlots) throw new DispatchAutomationError(400, "制作并发数无效");
     const designerIds = automationArtistIds();
     const db = await getDb();
@@ -137,8 +150,11 @@ class DispatchAutomation {
           sql`${jobs.leaseExpiresAt} > UTC_TIMESTAMP(3)`)).limit(slots);
       if (busy.length >= slots) return null;
 
+      // During a rolling upgrade, an older worker may still poll. It cannot resume
+      // jobs that have entered the flat-review protocol.
+      const compatible = twoStage ? undefined : sql`JSON_EXTRACT(${jobs.checks}, '$.flatStage') IS NULL`;
       const assigned = and(inArray(orders.status, ["in_progress", "delivered", "completed"]),
-        inArray(orders.id, tx.select({orderId:jobs.orderId}).from(jobs).where(and(eq(jobs.mode,"automation"),inArray(productionArtist,availableIds),reclaimable))));
+        inArray(orders.id, tx.select({orderId:jobs.orderId}).from(jobs).where(and(eq(jobs.mode,"automation"),inArray(productionArtist,availableIds),reclaimable,compatible))));
       const unassigned = and(eq(orders.status,"pending_assignment"), inArray(orders.deliveryHours,[3,9,24]),
         notInArray(orders.userId,designerIds), isNull(orders.designerUserId), isNull(orders.designerName),
         or(validTemplateSelection, sql`JSON_UNQUOTE(JSON_EXTRACT(${orders.materialTemplate}, '$.key')) REGEXP
@@ -151,11 +167,12 @@ class DispatchAutomation {
       const lease = randomUUID();
       let job: Job;
       if (order.status !== "pending_assignment") {
-        const [eligible] = await tx.select().from(jobs).where(and(eq(jobs.orderId, order.id), reclaimable)).for("update");
+        const [eligible] = await tx.select().from(jobs).where(and(eq(jobs.orderId, order.id), reclaimable,compatible)).for("update");
         if (!eligible) return null;
         job = { ...eligible, leaseRound: eligible.status === "processing" ? eligible.leaseRound + 1 : 1, status: "processing", attempt: eligible.attempt + 1, version: eligible.version + 1 };
+        if (twoStage || job.checks?.flatStage) job.checks = {...job.checks, flatStage:job.checks?.flatStage === "approved" ? "approved" : "preview"};
         await tx.update(jobs).set({ status: job.status, lease, leaseExpiresAt: leaseExpiry,
-          workerStage: null, workerProgressAt: null, attempt: job.attempt, leaseRound: job.leaseRound, version: job.version, updatedAt: now }).where(eq(jobs.id, job.id));
+          checks:job.checks, workerStage: null, workerProgressAt: null, attempt: job.attempt, leaseRound: job.leaseRound, version: job.version, updatedAt: now }).where(eq(jobs.id, job.id));
       } else {
         const idle = artists.filter(artist => !busy.some(job => job.artist === artist.id));
         const candidates = idle.length ? idle : artists;
@@ -169,11 +186,11 @@ class DispatchAutomation {
           .where(eq(orders.id, order.id));
         if (previous) {
           await tx.update(jobs).set({status:"processing", mode:"automation", productionArtistId:null, attempt:previous.attempt + 1,
-            leaseRound:1, lease, leaseExpiresAt:leaseExpiry, version:previous.version + 1, error:null, issue:null, updatedAt:now})
+            checks:twoStage ? {flatStage:"preview"} : null, leaseRound:1, lease, leaseExpiresAt:leaseExpiry, version:previous.version + 1, error:null, issue:null, updatedAt:now})
             .where(eq(jobs.id,id));
         } else {
           await tx.insert(jobs).values({ id, orderId: order.id, status: "processing", version: 1,
-            round: 0, attempt: 1, leaseRound: 1, lease, leaseExpiresAt: leaseExpiry, revisionNote: "", updatedAt: now });
+            checks:twoStage ? {flatStage:"preview"} : null, round: 0, attempt: 1, leaseRound: 1, lease, leaseExpiresAt: leaseExpiry, revisionNote: "", updatedAt: now });
         }
         [job] = await tx.select().from(jobs).where(eq(jobs.id, id));
         Object.assign(order, { status: "in_progress", designerUserId: designerId, designerName });
@@ -190,6 +207,11 @@ class DispatchAutomation {
       }
       const previous = await revisionBaseFiles(tx, order, job, baseVersion);
       return { jobId: job.id, order, artistChecks, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
+        flatStage:job.checks?.flatStage === "approved" ? "approved" as const : job.checks?.flatStage === "preview" ? "preview" as const : undefined,
+        flatReferenceKey:job.checks?.flatStage === "approved" ? job.checks.flatEffect as string : null,
+        flatComparisonKey:job.checks?.flatStage === "approved" ? job.checks.flatComparison as string : null,
+        flatVersion:job.checks?.flatStage === "approved" ? job.checks.flatVersion as number : null,
+        flatSha256:job.checks?.flatStage === "approved" ? job.checks.flatSha256 as string | undefined : undefined,
         revisionAttachments: job.revisionAttachments ?? [], ...previous };
     }, { isolationLevel: "read committed" });
   }
@@ -204,14 +226,38 @@ class DispatchAutomation {
 
   async workerBrief(jobId:string, lease:string) {
     const db = await getDb();
-    const [brief] = await db.select({version:jobs.version, note:jobs.revisionNote, attachments:jobs.revisionAttachments})
+    const [brief] = await db.select({version:jobs.version, note:jobs.revisionNote, attachments:jobs.revisionAttachments,checks:jobs.checks})
       .from(jobs).where(activeLease(jobId,lease));
     if (!brief) throw conflict();
-    return brief;
+    return {...brief, flatStage:brief.checks?.flatStage === "approved" ? "approved" : "preview"};
+  }
+
+  async submitFlat(jobId:string, lease:string, version:number, effectKey:string, comparisonKey:string, checks?:Record<string,unknown>) {
+    // Flat PNG bytes are the immutable input for the next production stage.
+    verifyAssetKey(jobId,"effect",effectKey);
+    verifyAssetKey(jobId,"comparison",comparisonKey);
+    if (!effectKey.endsWith(".png")) throw new DispatchAutomationError(400,"平面稿请上传无损 PNG 文件");
+    const db = await getDb();
+    return db.transaction(async tx => {
+      const [job] = await tx.select().from(jobs).where(eq(jobs.id,jobId)).for("update");
+      if (!job || job.mode !== "automation") throw conflict();
+      if (job.status === "review" && job.lease === lease && job.version === version+1 &&
+          job.checks?.flatStage === "preview" && job.effectKey === effectKey && job.comparisonKey === comparisonKey)
+        return {status:"review" as const,version:job.version};
+      if (job.checks?.flatStage === "approved") throw conflict();
+      const fresh = job.version === version;
+      const assets = {effectKey,psdKey:null,comparisonKey,checks:{...workerChecks(checks),flatStage:"preview",flatEffect:effectKey,
+        flatComparison:comparisonKey,...(typeof checks?.flatSha256 === "string" && /^[a-f0-9]{64}$/.test(checks.flatSha256) ? {flatSha256:checks.flatSha256} : {})}};
+      const [saved] = await tx.update(jobs).set({...assets,status:fresh ? "review" : "queued",version:job.version+1,
+        lease:fresh ? lease : null,leaseExpiresAt:null,error:null,issue:null,updatedAt:now}).where(activeLease(jobId,lease));
+      if (!saved.affectedRows) throw conflict();
+      await archiveDraft(tx,job,job.version+1,"worker",assets);
+      return {status:fresh ? "review" as const : "queued" as const,version:job.version+1};
+    });
   }
 
   async submit(jobId: string, lease: string, input: DraftAssets, briefVersion?:number) {
-    const assets = verifyAssets(jobId, input);
+    let assets = verifyAssets(jobId, input);
     const db = await getDb();
     return db.transaction(async tx => {
       const [job] = await tx.select().from(jobs).where(eq(jobs.id, jobId)).for("update");
@@ -222,11 +268,17 @@ class DispatchAutomation {
       const [unread] = briefVersion === undefined ? await tx.select({version:messages.version}).from(messages)
         .where(and(eq(messages.jobId,jobId),eq(messages.version,job.version-1),eq(messages.kind,"supplement"))) : [];
       if (unread || (briefVersion !== undefined && briefVersion !== job.version)) {
-        const [saved] = await tx.update(jobs).set({...assets,status:"queued",version:job.version+1,
+        const [saved] = await tx.update(jobs).set({...assets,checks:resetFlatApproval(job.checks),status:"queued",version:job.version+1,
           lease:null,leaseExpiresAt:null,updatedAt:now}).where(activeLease(jobId,lease));
         if (!saved.affectedRows) throw conflict();
         return {status:"queued" as const};
       }
+      if (job.checks?.flatStage === "preview") throw conflict();
+      if (job.checks?.flatStage === "approved") {
+        if (briefVersion === undefined || assets.effectKey !== job.checks.flatEffect || assets.comparisonKey !== job.checks.flatComparison) throw conflict();
+        assets = {...assets,checks:{...job.checks,...workerChecks(input.checks),
+          reviewPoints:job.checks.reviewPoints,psdChecks:workerChecks(input.checks)}};
+      } else assets = {...assets,checks:workerChecks(input.checks)};
       const version = job.version + 1;
       const [result] = await tx.update(jobs).set({ ...assets, status: "review", version,
         error: null, leaseExpiresAt: null, updatedAt: now }).where(activeLease(jobId, lease));
@@ -310,7 +362,7 @@ class DispatchAutomation {
     return row ?? null;
   }
 
-  async decide(jobId: string, version: number, action: "approve" | "revise" | "retry" | "replace" | "supplement", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string, screenshots: ReviewScreenshot[] = [], selectedVersion = version, artistCheck?: ArtistCheckId) {
+  async decide(jobId: string, version: number, action: "plate" | "approve" | "revise" | "retry" | "replace" | "supplement", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string, screenshots: ReviewScreenshot[] = [], selectedVersion = version, artistCheck?: ArtistCheckId) {
     const db = await getDb();
     return db.transaction(async tx => {
       const [ref] = await tx.select({ orderId: jobs.orderId }).from(jobs).where(eq(jobs.id, jobId));
@@ -324,7 +376,21 @@ class DispatchAutomation {
         if (prior && (prior.selectedVersion ?? prior.version) !== selectedVersion) throw conflict();
         if (prior) return { status: "approved" as const, version, deliveryVersion: prior.deliveryVersion };
       }
+      if (action === "plate") {
+        const [prior] = await tx.select().from(messages).where(and(eq(messages.jobId,jobId),eq(messages.version,version),eq(messages.kind,"plate")));
+        if (prior) return {status:job.status,version:job.version,deliveryVersion:null};
+      }
       if (job.version !== version || !["in_progress", "delivered", "completed"].includes(order.status)) throw conflict();
+
+      if (action === "plate") {
+        if (!reviewerId || job.mode !== "automation" || job.status !== "review" || job.checks?.flatStage !== "preview" ||
+            !job.effectKey || !job.comparisonKey || job.psdKey || job.checks.flatEffect !== job.effectKey || job.checks.flatComparison !== job.comparisonKey) throw conflict();
+        await tx.insert(messages).values({jobId,version,kind:"plate",reviewerId,note:"平面画面确认通过，继续制作 PSD",attachments:[],createdAt:now});
+        await tx.update(jobs).set({status:"queued",version:version+1,lease:null,leaseExpiresAt:null,
+          checks:{...job.checks,flatStage:"approved",flatReviewer:reviewerId,flatVersion:version,flatApprovedAt:new Date().toISOString()},updatedAt:now}).where(eq(jobs.id,jobId));
+        return {status:"queued" as const,version:version+1,deliveryVersion:null};
+      }
+      if (job.checks?.flatStage === "preview" && (action === "approve" || action === "replace")) throw conflict();
 
       if (artistCheck && (!order.designerUserId || job.mode !== "automation" || !["supplement","revise"].includes(action))) {
         throw new DispatchAutomationError(400, "只有自动接单画师的审核反馈可保存跨单提醒");
@@ -334,7 +400,7 @@ class DispatchAutomation {
         if (!["processing","queued"].includes(job.status) || !reviewerId) throw conflict();
         if (!note?.trim() && !screenshots.length) throw new DispatchAutomationError(400,"请填写补充要求或上传附件");
         await tx.insert(messages).values({...check,kind:"supplement",jobId,version,reviewerId,note:note?.trim() || "",attachments:screenshots,createdAt:now});
-        await tx.update(jobs).set({version:version+1,revisionNote:joinNotes(job.revisionNote,note || "请查看补充标注图"),
+        await tx.update(jobs).set({version:version+1,checks:resetFlatApproval(job.checks),revisionNote:joinNotes(job.revisionNote,note || "请查看补充标注图"),
           revisionAttachments:[...(job.revisionAttachments ?? []),...screenshots]}).where(eq(jobs.id,jobId));
         return {status:job.status,version:version+1,deliveryVersion:null};
       }
@@ -354,6 +420,7 @@ class DispatchAutomation {
           await tx.insert(messages).values({ ...check, jobId, version, reviewerId, note: note?.trim() || "", attachments: screenshots, createdAt: now });
         }
         await tx.update(jobs).set({ status: "queued", version: version + 1, lease: null, leaseExpiresAt: null, error: null, issue:null,
+          checks:revise || note?.trim() || screenshots.length ? resetFlatApproval(job.checks) : job.checks,
           round: revise && job.status === "review" && job.round !== null ? job.round + 1 : job.round,
           revisionNote: joinNotes(job.revisionNote, note || (screenshots.length ? "请按本轮截图标注修改。" : "")),
           // A failed attempt produced no new draft, so its outstanding annotations still apply.
@@ -364,10 +431,12 @@ class DispatchAutomation {
       if (action === "replace") {
         if (job.status !== "review" && job.status !== "failed") throw conflict();
         if (!replacement?.effectKey && !replacement?.psdKey) throw new DispatchAutomationError(400, "请选择需要替换的文件");
+        if (job.checks?.flatStage === "approved" && replacement.effectKey && replacement.effectKey !== job.checks.flatEffect)
+          throw new DispatchAutomationError(409,"画面已确认，请退回修改后重新确认平面稿");
         const base = job.status === "review" ? job : null;
         const assets = verifyAssets(jobId, { effectKey: replacement.effectKey ?? base?.effectKey ?? undefined,
-          psdKey: replacement.psdKey ?? base?.psdKey ?? undefined, comparisonKey: replacement.comparisonKey,
-          checks: replacement.checks });
+          psdKey: replacement.psdKey ?? base?.psdKey ?? undefined, comparisonKey: job.checks?.flatStage === "approved" ? job.comparisonKey : replacement.comparisonKey,
+          checks: job.checks?.flatStage === "approved" ? job.checks : workerChecks(replacement.checks) });
         await tx.update(jobs).set({ ...assets, status: "review", version: version + 1, error: null, lease: null,
           leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
         await archiveDraft(tx, job, version + 1, "replacement", assets);
@@ -376,7 +445,7 @@ class DispatchAutomation {
       if (action !== "approve" || job.status !== "review" || !job.effectKey || !job.psdKey || !order.designerUserId) throw conflict();
       if (!reviewerId) throw new DispatchAutomationError(403, "缺少审核人身份");
       const [chosen] = await tx.select().from(drafts).where(and(eq(drafts.jobId, jobId),eq(drafts.version,selectedVersion)));
-      if (!chosen || chosen.version > version) throw conflict();
+      if (!chosen || !chosen.psdKey || chosen.checks?.flatStage === "preview" || chosen.version > version) throw conflict();
       const {effectKey,psdKey,comparisonKey,checks} = chosen;
       const history = await tx.select().from(deliveries).where(eq(deliveries.orderId, order.id)).orderBy(asc(deliveries.version));
       const [counts] = await tx.select({ count: buyerMessages }).from(orders).where(eq(orders.id, order.id));

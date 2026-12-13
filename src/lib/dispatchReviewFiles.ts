@@ -35,7 +35,7 @@ export async function readDispatchPsd(file: File) {
 export async function uploadReviewFile(jobId: string, kind: ReviewFileKind, file: FormDataEntryValue | null) {
   if (!z.uuid().safeParse(jobId).success || !(file instanceof File)) throw new ReviewInputError("附件无效");
   const psd = kind === "psd" || (kind === "annotation" && isPsdName(file.name));
-  const maxBytes = kind === "annotation" ? MAX_DISPATCH_REVISION_ATTACHMENT_SIZE : 15 * 1024 * 1024;
+  const maxBytes = kind === "annotation" ? MAX_DISPATCH_REVISION_ATTACHMENT_SIZE : (kind === "effect" ? 120 : 15) * 1024 * 1024;
   if (!psd && (!file.size || file.size > maxBytes)) throw new ReviewInputError(`请选择 ${maxBytes / 1024 / 1024} MB 内的图片文件`);
   const bytes = psd ? await readDispatchPsd(file) : Buffer.from(await file.arrayBuffer());
   let ext: string;

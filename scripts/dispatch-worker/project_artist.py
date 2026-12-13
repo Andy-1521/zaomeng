@@ -14,10 +14,10 @@ import time
 import uuid
 import tempfile
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageDraw
 from psd_tools import PSDImage
 
-from artwork import ArtworkQuestion, Manual, Models, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
+from artwork import ArtworkQuestion, GenerationFailed, Manual, Models, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
 
 def configuration():
     project = Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve(strict=True)
@@ -63,6 +63,129 @@ def collect_review_points(action, directory, work):
                 pass
         points.append(point)
     return points
+
+
+def flat_instructions(stage):
+    common = ("先校正实拍透视，按原照位置、方向、比例、文字与细节临摹。遮挡本身不是停止理由："
+              "优先复用可信已有元素，用路径、画笔或局部生图推测补全；不要重生成已准确的整幅图。"
+              "关键文字看不清时不得声称精确还原，也不要编造已确认文字。把推测区域标在独立证据图，"
+              "reviewPoints 写明位置、依据与未知部分，先交平面方案给审核员判断。只有完全无法提出可审方案时才 blocked。"
+              "返修只修改反馈区域，提供同位置同倍率的改前改后图。保留 PNG 元素、遮罩和绘制参数供后续制版。")
+    common += ("历史审核的高频失误：印刷画面要补满画布，镜头孔、壳体圆角、手指和支架遮挡不是印花边界；"
+               "先找同图清晰重复元素复用。核对去透视原图的形状、数量、相对位置和字形，去掉材质反光。"
+               "奶白色等实际印刷底色不得误抠成镂空；分清底色、透明、半透明和白墨。"
+               "模糊小图案不能只放大锐化反复交回，要局部临摹或生成后再核对。每条返修要求都检查是否产生可见改善，"
+               "同部位两次无改善就换方法。已有订单授权脑补、类似文字或同图复用时继续沿用，不反复向买家要图；"
+               "类似文字必须保持可见字形和版式，并标注为推测，不能冒充原文。")
+    if stage == "preview":
+        return common + ('当前只做平面预审，禁止制作或校验 PSD，禁止 render/proof_psd/finish。'
+                         '提交 {"action":"flat","file":"flat.png","summary":"核对记录",'
+                         '"passed":false,"reviewPoints":[{"text":"待确认部位与推测依据","file":"evidence.png"}],'
+                         '"regions":[[左,上,右,下]]}。无待确认项才 passed:true。PNG 必须原尺寸，镂空必须真实透明。'
+                         '已有模板时平面稿使用模板完整画布像素尺寸，避免确认后制版改变比例。'
+                         'regions 是返修对照区域（最多3处），推测和未知文字必须提供带位置框及局部放大的证据图。')
+    if stage == "approved":
+        return common + ("flatReference.png 是本轮审核通过的准确平面稿，flat-assets/ 是其校验过的已有素材。"
+                         "只按这张图拆层制版，复用这些素材；不得重新生图或修改画面。导出与批准图逐像素比较，"
+                         "如确实需要改画面，应先说明原因并交新的 flat 预审，不能把改动当已批准。")
+    return ""
+
+
+def restore_flat_assets(work, directory, reference):
+    digest = hashlib.sha256(reference.read_bytes()).hexdigest()
+    prefix = work.name.partition("-")[0]
+    if not re.fullmatch("[a-f0-9]{16}", prefix):
+        return digest
+    for prior in sorted(work.parent.glob(prefix + "-*"), reverse=True):
+        manifest = prior / "flat-assets.json"
+        if prior == work or prior.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+            continue
+        try:
+            record = json.loads(manifest.read_text())
+            if record.get("flatSha256") != digest:
+                continue
+            target = directory / "flat-assets"
+            validated = []
+            for name, checksum in record.get("assets", {}).items():
+                asset = local_file(prior / "design", name, 120*1024*1024)
+                if hashlib.sha256(asset.read_bytes()).hexdigest() != checksum:
+                    raise Manual("已批准平面稿素材校验失败")
+                validated.append((name,asset))
+            target.mkdir(exist_ok=True)
+            for name,asset in validated:
+                shutil.copyfile(asset, target / name)
+            break
+        except (OSError, ValueError, Manual):
+            # The reviewed PNG remains authoritative if local source assets are absent.
+            continue
+    return digest
+
+
+def verify_approved_flat(reference, ink):
+    with Image.open(reference) as image:
+        approved = image.convert('RGBA')
+    candidate = ink.convert('RGBA')
+    if approved.size != candidate.size or ImageChops.difference(approved,candidate).getbbox(alpha_only=False):
+        raise Manual('PSD 合成与已确认平面稿不一致，请修正分层，不能改动已确认画面')
+
+
+def submit_flat(work, directory, action, source, previous, brief, generations):
+    path = local_file(directory, action.get("file"), 120*1024*1024, ("png",))
+    with Image.open(path) as image:
+        if image.format != "PNG" or image.width*image.height > MAX_PIXELS:
+            raise Manual("平面预审图尺寸或格式无效")
+        flat = image.convert("RGBA")
+    if not flat.getchannel("A").getbbox() or (brief.get("hollow") and flat.getchannel("A").getextrema()[0] == 255):
+        raise Manual("请核对平面稿印花及镂空透明区域")
+    if type(action.get("passed")) is not bool or not str(action.get("summary") or "").strip():
+        raise Manual("平面预审缺少逐区核对记录")
+    shutil.copyfile(path, work / "effect.png")
+    board = compare(work, raster(source), flat, flat, bool(brief.get("hollow")))
+    before = previous.get("flatReference") or previous.get("previousEffectUrl")
+    if before and isinstance(action.get("regions"), list):
+        old = raster(before)
+        if old.size == flat.size:
+            strips = []
+            for box in action["regions"][:3]:
+                if not isinstance(box, list) or len(box) != 4 or any(type(v) is not int for v in box):
+                    continue
+                x,y,r,b = box
+                if not (0 <= x < r <= flat.width and 0 <= y < b <= flat.height):
+                    continue
+                tile = Image.new("RGB", (board.width, 320), "white")
+                for index, image in enumerate((old, flat)):
+                    crop = image.crop(box).convert("RGBA")
+                    crop.thumbnail((board.width//2, 285))
+                    tile.paste(crop, (index*board.width//2, 28), crop.getchannel("A"))
+                    ImageDraw.Draw(tile).text((index*board.width//2+4, 6), ("A BEFORE", "B AFTER")[index], fill="black")
+                strips.append(tile)
+            if strips:
+                combined = Image.new("RGB", (board.width, board.height+320*len(strips)), "white")
+                combined.paste(board, (0,0))
+                for index,tile in enumerate(strips):
+                    combined.paste(tile, (0,board.height+320*index))
+                combined.save(work/"comparison.jpg", quality=93, subsampling=0)
+    points = collect_review_points(action, directory, work)
+    if action["passed"] is False and not points:
+        raise Manual("待确认平面稿须附具体核对项和推测说明")
+    digest = hashlib.sha256((work/"effect.png").read_bytes()).hexdigest()
+    assets = {}
+    for asset in directory.iterdir():
+        if asset.name in ("action.json", "order.json") or asset.suffix not in (".png", ".json"):
+            continue
+        try:
+            verified = local_file(directory, asset.name, 120*1024*1024)
+            assets[asset.name] = hashlib.sha256(verified.read_bytes()).hexdigest()
+        except (OSError, Manual):
+            continue
+    (work/"flat-assets.json").write_text(json.dumps({"flatSha256":digest,"assets":assets}))
+    checks = dict(flatPreview=True, flatSha256=digest, width=flat.width, height=flat.height,
+                  visualReview=str(action["summary"])[:650], visualPassed=action["passed"],
+                  requiresVisualAttention=not action["passed"], reviewPoints=points,
+                  generation=generations, hollow=bool(brief.get("hollow")), templateApplied=False,
+                  notes="平面预审 · 未制作 PSD · 推测区域待审核确认")
+    (work/"checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
+    return checks
 
 
 def codex_event(line):
@@ -134,21 +257,19 @@ def restore_artwork_inputs(work, directory, files):
 def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, session_file):
     # Keep the same step and directory. Host-side paid edits and Photoshop actions
     # run only after this invocation succeeds, outside the retry loop.
-    delays = (10, 30, 60)
-    deadline = time.monotonic() + 1800
-    for attempt in range(len(delays) + 1):
+    delays = (10, 30, 60, 120, 300)
+    deadline = time.monotonic() + 3600
+    for attempt in itertools.count():
         label = str(step) if not attempt else f"{step}-retry-{attempt}"
         try:
             return invoke_once(cli, project, directory, prompt, work, label, lease, progress, stage, session_file, deadline)
         except TemporaryConnectionFailure as error:
-            if attempt == len(delays):
-                raise Manual(f"{error}，本步骤已重试 {attempt} 次，服务仍不可用；请稍后续作") from error
             progress("reconnecting")
-            remaining = delays[attempt]
+            remaining = delays[min(attempt, len(delays) - 1)]
             while remaining:
                 lease()
                 if time.monotonic() + remaining >= deadline:
-                    raise Manual(f"{error}，本步骤等待恢复已达 30 分钟上限，请稍后续作") from error
+                    raise Manual(f"{error}，本步骤等待恢复已达 60 分钟上限，请稍后续作") from error
                 interval = min(5, remaining)
                 time.sleep(interval)
                 remaining -= interval
@@ -175,14 +296,25 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
             "-c",'approval_policy="never"', "-c",'features.apps=false', "-c",'features.plugins=false', "-c",'features.hooks=false',
             "-c","agents.enabled=false","-c","mcp_servers.node_repl.enabled=false",
             "-c","mcp_servers.computer-use.enabled=false","-o",str(message)]
+    args.extend(["--model", "gpt-6-astra", "-c", 'model_reasoning_effort="high"'])
     if thread_id:
         args.extend(["resume",thread_id])
     args.append("-")
     log_path = work / f"codex-{step}.log"
     last_error = None
     started_id = None
+    last_progress = time.monotonic()
+    disconnected_since = None
+
+    def resumable_failure(reason):
+        expected = thread_id or started_id
+        if (not expected or not session_file.exists() or session_file.read_text().strip() != expected
+                or (started_id and started_id != expected)):
+            raise Manual(f"{reason}，无法确认本单会话，请核对制作日志后续作")
+        raise TemporaryConnectionFailure(reason)
+
     def drain(events):
-        nonlocal last_error, started_id
+        nonlocal last_error, started_id, last_progress, disconnected_since
         activity = None
         while True:
             start = events.tell()
@@ -210,9 +342,13 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
             signal_type = codex_event(line)
             if signal_type == "active":
                 last_error = None
+                last_progress = time.monotonic()
+                disconnected_since = None
                 activity = stage
             elif signal_type:
                 last_error = signal_type
+                if disconnected_since is None and (isinstance(signal_type, int) or signal_type in ("network", "timeout", "reconnecting")):
+                    disconnected_since = time.monotonic()
                 activity = "reconnecting" if signal_type == "reconnecting" or isinstance(signal_type, int) else None
             elif isinstance(event, dict) and event.get("type") in ("turn.failed", "error"):
                 last_error = None
@@ -229,12 +365,14 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
                 except subprocess.TimeoutExpired:
                     drain(events)
                     lease()
-                    if time.monotonic() >= deadline:
-                        if last_error in ("reconnecting", "network", "timeout"):
-                            raise Manual("Codex 网络重连超时，制作已停止，请核对网络后重试")
-                        if isinstance(last_error, int):
-                            raise Manual(f"Codex 服务 HTTP {last_error}，本步骤等待恢复已达 30 分钟上限，请稍后续作")
-                        raise Manual("Codex 单步超过 30 分钟，制作已停止，请审核员核对后重试")
+                    now = time.monotonic()
+                    if now >= deadline:
+                        raise Manual("Codex 本步骤累计达到 60 分钟上限，请检查会话后续作")
+                    if disconnected_since is not None and now - disconnected_since >= 180:
+                        reason = f"Codex 服务 HTTP {last_error}" if isinstance(last_error, int) else "Codex 网络连接中断"
+                        resumable_failure(reason)
+                    if now - last_progress >= 1800:
+                        resumable_failure("Codex 本步骤连续 30 分钟没有新进展")
             drain(events)
         finally:
             if process.poll() is None:
@@ -247,11 +385,7 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
     if process.returncode:
         if isinstance(last_error, int) or last_error in ("network", "reconnecting", "timeout"):
             reason = f"Codex 服务 HTTP {last_error}" if isinstance(last_error, int) else "Codex 网络连接中断或超时"
-            expected_thread = thread_id or started_id
-            if (not expected_thread or not session_file.exists() or session_file.read_text().strip() != expected_thread
-                    or (started_id and started_id != expected_thread)):
-                raise Manual(f"{reason}，无法确认本单会话，请核对制作日志后续作")
-            raise TemporaryConnectionFailure(reason)
+            resumable_failure(reason)
         if last_error == "payload":
             raise ContextTooLarge("Codex 核稿请求过大（413），请从已保存的分层和回图续作")
         raise Manual("Codex 项目任务未完成，请检查本机 Codex 登录及制作日志")
@@ -339,12 +473,14 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
             if x >= width or y >= height:
                 raise Manual("图层超出了画布")
             layers.append(dict(name=str(layer["name"])[:80],path=png(layer["file"]),x=x,y=y))
-        if not layers or len(layers)>100:
-            raise Manual("请核对可编辑的印刷图层")
+        if len(layers)>100 or (not layers and (hollow or not g.get("base"))):
+            raise Manual(f"分组「{str(g.get('name', ''))[:80]}」需要 1–100 个可编辑图层；非镂空的独立底色组可只填 base")
         target = g.get("templateGroupId")
         if target is not None and (not template or type(target) is not int or target <= 0):
             raise Manual("模板目标图层组无效")
         groups.append(dict(templateGroupId=target,name=str(g["name"])[:80],left=left,top=top,layers=layers,bg=png(g["base"]) if not hollow and g.get("base") else None))
+    if not any(group["layers"] for group in groups):
+        raise Manual("缺少可编辑印刷图案，请核对图层")
     if not 1 <= len(groups) <= 20:
         raise Manual("请核对印刷分区数量")
     visible = plan.get("templateVisible", [])
@@ -443,11 +579,17 @@ def recover_render(work, directory, files, brief, workflow, modified):
         return None
 
 
-def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_MODEL):
-    if model not in (IMAGE_MODEL, "nano-banana-pro"):
+def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_MODEL,
+                       mode="single", background="auto", thinking_level="medium", failed_requests=None):
+    if model not in (IMAGE_MODEL, "nano-banana-pro", "nano-banana-3"):
         raise Manual("未知的临摹模型")
+    if mode not in ("single", "layers") or (mode == "layers" and model != "nano-banana-3"):
+        raise Manual("当前临摹模型不支持该输出模式")
     hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in references]
     request = [scope, model, "edits-high-v1", size, prompt, hashes]
+    if model == "nano-banana-3":
+        request.extend([mode, "auto" if mode == "layers" else background,
+                        "high" if mode == "layers" else thinking_level])
     key = hashlib.sha256(json.dumps(request, ensure_ascii=False).encode()).hexdigest()
     receipt_name = "paid-" + key + ".json"
     prefix = work.name.partition("-")[0]
@@ -458,24 +600,49 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
         receipt = folder / receipt_name
         if receipt.is_file():
             record = json.loads(receipt.read_text())
-            result = folder / ("generated-" + str(int(record["step"])) + ".png")
-            if result.is_file() and hashlib.sha256(result.read_bytes()).hexdigest() == record["sha256"]:
-                return result, True
+            filenames = record.get("files") or ["generated-" + str(int(record["step"])) + ".png"]
+            expected = record.get("sha256")
+            expected_hashes = expected if isinstance(expected, list) else [expected]
+            results = [folder / name for name in filenames]
+            if len(results) == len(expected_hashes) and all(
+                path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == checksum
+                for path, checksum in zip(results, expected_hashes)
+            ):
+                return (results if mode == "layers" else results[0]), True
+    if failed_requests is not None and key in failed_requests:
+        raise Manual("本单已经尝试过相同的失败生图方案，请核对参考图或改用现有素材")
     refs = [raster(path) for path in references]
     models = Models()
     if model == "nano-banana-pro":
         task_name = "rh-task-" + key + ".txt"
         task_file = next((folder/task_name for folder in candidates if (folder/task_name).is_file()), work/task_name)
         image = models.nano_pro(refs, prompt, size, work, task_file)
+        images = [image]
+    elif model == "nano-banana-3":
+        task_name = "rh-task-" + key + ".txt"
+        task_file = next((folder/task_name for folder in candidates if (folder/task_name).is_file()), work/task_name)
+        try:
+            images = models.nano_banana_3(refs, prompt, size, work, task_file, mode, background, thinking_level)
+        except GenerationFailed:
+            if failed_requests is not None:
+                failed_requests.add(key)
+            raise
     else:
         image = models.edit(refs, prompt, size, work, step)
-    result = work / f"generated-{step}.png"
-    image.save(result)
-    record = {"step": step, "sha256": hashlib.sha256(result.read_bytes()).hexdigest()}
+        images = [image]
+    if mode == "layers":
+        results = [work / f"generated-{step}-layer-{index}.png" for index in range(len(images))]
+    else:
+        results = [work / f"generated-{step}.png"]
+    for image, result in zip(images, results):
+        image.save(result)
+    checksums = [hashlib.sha256(result.read_bytes()).hexdigest() for result in results]
+    record = {"step": step, "files": [result.name for result in results],
+              "sha256": checksums if len(checksums) > 1 else checksums[0]}
     with tempfile.NamedTemporaryFile(mode="w", dir=work, delete=False) as temp:
         json.dump(record, temp)
     os.replace(temp.name, work / receipt_name)
-    return result, False
+    return (results if mode == "layers" else results[0]), False
 
 
 def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None):
@@ -502,10 +669,15 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             write_template_layers(template, directory)
     for label,path in previous.items():
         files[label]=material(label,path,".psd" if label=="previousPsdUrl" else ".png")
+    if brief.get('flatStage') == 'approved':
+        if 'flatReference' not in previous:
+            raise Manual('缺少已确认平面稿，不能开始制版')
+        restore_flat_assets(work,directory,previous['flatReference'])
     (directory/"order.json").write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
     instructions = (f"使用本机彩绘提取项目的 .agents/skills/phone-case-print-extraction/references/订单制作入口.md。"
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。brief.artistChecks 是该画师过往审稿中标记的核对项。交稿前按本单原照、模板及要求核对适用项。"
                     "有 PSD 时先读 template-layers.json 查看图层名称、所属组和位置，超过清单范围可直接检查 PSD。按本单素材把独立底色和元素放进对应制作组，使用 templateGroupId；原稿分层参考、对位白底和位置线稿仅供查看，交付时隐藏。通用位置示意不能作为生产刀线。优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请在 blocked 的 reason 写一句具体的问题，nextStep 写审核员要补充或决定什么；需要看图时，images 提供本单问题局部图数组，每项含 name（说明看哪里）和 file（复制到本轮目录根部的 PNG 或 JPG 简单文件名）。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
+    instructions += flat_instructions(brief.get('flatStage'))
     checks=None
     generations=[]
     stage="codex"
@@ -518,17 +690,25 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         workflow, modified = None, 0
     if workflow:
         (work/"workflow-version.txt").write_text(workflow)
-    recovered = recover_render(work, directory, files, brief, workflow, modified)
+    recovered = None if brief.get('flatStage') else recover_render(work, directory, files, brief, workflow, modified)
     first_turn = True
     render_repairs = 0
+    failed_requests = set()
     used_checkpoint = False
     restarted = False
+    phase_corrections = 0
+    reconstruction_prompted = False
     for step in itertools.count(1):
         lease()
         (directory/"action.json").unlink(missing_ok=True)
         update = updates()
         if update:
             recovered = None
+            checks = None
+            if brief.get('flatStage'):
+                brief['flatStage'] = 'preview'
+                state += flat_instructions('preview')
+            failed_requests.clear()
             brief["revision"], images = update
             for path in images:
                 psd = path.suffix == ".psd"
@@ -564,7 +744,22 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             first_turn = False
             action=json.loads(local_file(directory,"action.json",65536).read_text())
         kind=action["action"]
+        phase = brief.get('flatStage')
+        invalid_phase = (phase == 'preview' and (kind in ('render','proof_psd','finish') or kind == 'generate' and action.get('mode') == 'layers')) or (phase == 'approved' and kind in ('generate','flat'))
+        if invalid_phase:
+            phase_corrections += 1
+            if phase_corrections > 2:
+                raise Manual('制作阶段不匹配，请按当前审核阶段继续')
+            state = flat_instructions(phase)
+            continue
+        if phase == 'preview' and kind == 'flat':
+            return submit_flat(work,directory,action,sources[0],previous,brief,generations)
         if kind=="blocked":
+            question = str(action.get('reason','')) + str(action.get('nextStep',''))
+            if phase == 'preview' and not reconstruction_prompted and re.search('遮挡|补图|补拍|看不清|模糊|反光|清晰.*照',question):
+                reconstruction_prompted = True
+                state = '不要仅因遮挡或模糊停止。本单允许先推测补绘，复用同图元素或局部临摹生成，提交标明推测位置的平面候选稿。关键文字无法判断则单独标出。确实尝试后仍无法出可审稿，再具体说明原因。' + flat_instructions('preview')
+                continue
             reason = str(action["reason"])[:350]
             next_step = str(action.get("nextStep") or "").strip()[:500]
             if next_step:
@@ -591,15 +786,35 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 size=generation_size(*pair(action["size"],1,16000))
             checks=None
             progress("model")
-            model = action.get("model", IMAGE_MODEL)
-            generated, reused = generate_for_order(work, step, str(session_file.resolve()), refs, str(action["prompt"])[:12000], size, model)
-            with Image.open(generated) as image:
-                actual = list(image.size)
-            generations.append({"model":model,"requested":size,"actual":actual,"reused":reused})
-            publish_to_design(generated,directory,f"generated-{step}.png")
+            model = action.get("model", "nano-banana-3")
+            mode = action.get("mode", "single")
+            background = action.get("background", "auto")
+            thinking_level = action.get("thinkingLevel", "medium")
+            if len(failed_requests) >= 2:
+                raise Manual("连续两个生图方案失败，请审核员核对原图和处理方式")
+            try:
+                generated, reused = generate_for_order(work, step, str(session_file.resolve()), refs,
+                    str(action["prompt"])[:12000], size, model, mode, background, thinking_level, failed_requests=failed_requests)
+            except GenerationFailed as error:
+                stage = "layers"
+                state = (f"{error}。请利用本单已有分层、参考图或可核对的局部重建继续。如果确需生成，按失败部位调整参考或方案，避免重复相同请求。"
+                         "如果订单的要求确实无法完成，指出具体部位和需要的资料，交回审核员。")
+                continue
+            failed_requests.clear()
+            generated_files = generated if isinstance(generated, list) else [generated]
+            dimensions = []
+            names = []
+            for index, path in enumerate(generated_files):
+                with Image.open(path) as image:
+                    dimensions.append(list(image.size))
+                filename = f"generated-{step}-layer-{index}.png" if mode == "layers" else f"generated-{step}.png"
+                publish_to_design(path, directory, filename)
+                names.append(filename)
+            generations.append({"model":model,"mode":mode,"requested":size,
+                                "actual":dimensions,"reused":reused})
             stage="layers"
             source = "复用本单相同请求的回图" if reused else "已生成"
-            state=f"generated-{step}.png {source}。请求 {size}，实际 {actual[0]}×{actual[1]}。按项目流程检查并继续。"
+            state=f"{', '.join(names)} {source}。请求 {size}，实际尺寸 {dimensions}。逐张核对并按项目流程继续。"
         elif kind in ("render", "proof_psd"):
             # Each attempt has a fresh directory so old success markers cannot hide a failed render.
             attempt=work/f"photoshop-{step}"
@@ -626,6 +841,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                    "遮挡处补全、镜头区是否漏图、底图铺满范围和支架分层，区分印刷素材与刀模裁切效果。"
                    "能确定的问题先修正。finish 未通过时，reviewPoints 逐项写 {text:部位和仍需确认什么,file:对应原照或成稿局部截图文件名}，每项一句。局部图包含位置框及放大细节，无法附图时只写 text。summary 保存完整核对记录。")
         elif kind=="finish" and checks and type(action.get("passed")) is bool and str(action.get("summary") or "").strip():
+            if brief.get('flatStage') == 'approved':
+                verify_approved_flat(previous['flatReference'],ink if brief.get('hollow') else effect)
             for name in ("draft.psd","effect.png","comparison.jpg"):
                 shutil.copyfile(attempt/name,work/name)
             shutil.copyfile(attempt/"ink.png",work/"ink.png")

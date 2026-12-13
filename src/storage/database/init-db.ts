@@ -122,13 +122,15 @@ export async function initializeArtworkDraftArchive() {
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_automation_drafts (
       job_id VARCHAR(36) NOT NULL, review_version INT NOT NULL, revision_round INT NULL, file_version INT NULL,
-      source VARCHAR(16) NOT NULL, effect_key VARCHAR(500) NOT NULL, psd_key VARCHAR(500) NOT NULL,
+      source VARCHAR(16) NOT NULL, effect_key VARCHAR(500) NOT NULL, psd_key VARCHAR(500) NULL,
       comparison_key VARCHAR(500) NULL, checks_json JSON NULL, created_at DATETIME(3) NULL,
       UNIQUE KEY dispatch_draft_version (job_id, review_version),
       UNIQUE KEY dispatch_round_file (job_id, revision_round, file_version)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  const [draftPsdColumn] = await pool.query<RowDataPacket[]>("SHOW COLUMNS FROM dispatch_automation_drafts LIKE 'psd_key'");
+  if (draftPsdColumn[0]?.Null === "NO") await pool.query("ALTER TABLE dispatch_automation_drafts MODIFY psd_key VARCHAR(500) NULL");
   await ensureColumn('dispatch_automation_drafts','client_id','ALTER TABLE dispatch_automation_drafts ADD COLUMN client_id VARCHAR(36) NULL');
   await ensureColumn('dispatch_automation_drafts','fingerprint','ALTER TABLE dispatch_automation_drafts ADD COLUMN fingerprint VARCHAR(64) NULL');
   await ensureIndex('dispatch_automation_drafts','dispatch_draft_request','CREATE UNIQUE INDEX dispatch_draft_request ON dispatch_automation_drafts(job_id,client_id)');

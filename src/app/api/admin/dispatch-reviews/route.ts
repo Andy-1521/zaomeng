@@ -17,7 +17,7 @@ import { MAX_DISPATCH_REVISION_ATTACHMENTS } from "@/lib/dispatchRevision";
 import { signReviewScreenshot, uploadReviewFile, validReviewKey, ReviewInputError } from "@/lib/dispatchReviewFiles";
 
 const pin = z.object({ jobId: z.uuid(), version: z.number().int().min(0) });
-const decision = pin.extend({ action: z.enum(["approve", "revise", "retry"]), note: z.string().trim().max(2000).optional(), selectedVersion:z.number().int().positive().optional() });
+const decision = pin.extend({ action: z.enum(["plate", "approve", "revise", "retry"]), note: z.string().trim().max(2000).optional(), selectedVersion:z.number().int().positive().optional() });
 function imageFileName(label: string, key: string) {
   const suffix = /\.(png|jpe?g|webp|avif)$/i.exec(key)?.[1]?.toLowerCase();
   return suffix ? label + "." + suffix : label;
@@ -42,6 +42,12 @@ async function signedDraft(jobId: string, title: string, files: { effectKey: str
     effect && reviewImageDownload(effect, title + "-效果图"), psd && getAliyunOSSDownloadUrl(psd,title + ".psd",1800),
     comparison && getAliyunOSSUrl(comparison,1800), effect && reviewThumbnail(effect)]);
   return { effectUrl, effectPreviewUrl, effectDownload, psdUrl, comparisonUrl };
+}
+
+async function signedReviewPoints(jobId:string,checks:Record<string,unknown>|null) {
+  const points=Array.isArray(checks?.reviewPoints) ? checks.reviewPoints.slice(0,8) : [];
+  return Promise.all(points.filter(p=>p && typeof p.text === "string").map(async p=>({text:p.text,
+    url:typeof p.key === "string" && validReviewKey(jobId,"comparison",p.key) ? await getAliyunOSSUrl(p.key,1800) : null})));
 }
 
 async function signIssue(jobId: string, issue?: import("@/storage/database/shared/dispatchAutomationSchema").ArtworkIssue | null) {
@@ -96,13 +102,11 @@ export async function GET(request: NextRequest) {
         const approved=decisions.filter(d=>(d.selected ?? d.version)===draft.version && d.version<=row.version).at(-1);
         const files = draft.version === row.version && row.effectKey === draft.effectKey && row.psdKey === draft.psdKey &&
           row.comparisonKey === draft.comparisonKey ? currentFiles : await signedDraft(row.jobId,row.title,draft);
-        const points = Array.isArray(draft.checks?.reviewPoints) ? draft.checks.reviewPoints.slice(0,8) : [];
-        const reviewPoints = await Promise.all(points.filter(p => p && typeof p.text === "string").map(async p => ({
-          text:p.text, url:typeof p.key === "string" && validReviewKey(row.jobId,"comparison",p.key) ? await getAliyunOSSUrl(p.key,1800) : null,
-        })));
+        const reviewPoints = await signedReviewPoints(row.jobId,draft.checks);
+        const plate = (history.get(row.jobId) ?? []).find(message=>message.version === draft.version && message.kind === "plate");
         return { reviewPoints, version:draft.version, round:draft.round, fileVersion:draft.fileVersion, source:draft.source, label:dispatchDraftLabel(draft.round,draft.fileVersion),
           createdAt:deliveryIsoTime(draft.createdAt), checks:draft.checks, ...files,
-          status:approved ? "approved" : returnedAt ? "returned" : draft.version === row.version && row.status === "review" ? "review" : "superseded",
+          flatApprovedAt:plate?.createdAt, status:approved ? "approved" : plate ? "approved" : returnedAt ? "returned" : draft.version === row.version && row.status === "review" ? "review" : "superseded",
           approvedBy:actor.isAdmin ? approved?.by : undefined, decidedAt:deliveryIsoTime(approved?.at || returnedAt), returnNote };
       }));
       const sourceImageUrls = sourceImages.map(image => image.url);
@@ -127,7 +131,7 @@ export async function GET(request: NextRequest) {
       } : null;
       const approved=decisions.filter(d=>d.version<=row.version).at(-1);
       const currentDraftVersion = row.status === "approved" ? approved?.selected ?? approved?.version ?? row.version : row.status === "review" ? row.version : null;
-      return { reviewOwnership:reviewOwnership(row,actor,row.reviewerId ? profiles.get(row.reviewerId) : undefined), decisions:decisions.filter(d=>d.version<=row.version).map(d=>({version:d.version,selected:d.selected??d.version,by:actor.isAdmin ? d.by : "审核员",reviewerAccount:actor.isAdmin ? profiles.get(d.reviewerId) : undefined,at:deliveryIsoTime(d.at)})), artist: {...(row.artistId ? profiles.get(row.artistId) : undefined), name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:row.psdKey ? currentDraftVersion : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
+      return { reviewPoints:await signedReviewPoints(row.jobId,row.checks), reviewOwnership:reviewOwnership(row,actor,row.reviewerId ? profiles.get(row.reviewerId) : undefined), decisions:decisions.filter(d=>d.version<=row.version).map(d=>({version:d.version,selected:d.selected??d.version,by:actor.isAdmin ? d.by : "审核员",reviewerAccount:actor.isAdmin ? profiles.get(d.reviewerId) : undefined,at:deliveryIsoTime(d.at)})), artist: {...(row.artistId ? profiles.get(row.artistId) : undefined), name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:row.effectKey ? currentDraftVersion : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
         sourcePreviewUrls: sourceImages.map(image => image.previewUrl), sourceDownloads: sourceImages.map(image => image.download), ...currentFiles, deadline: row.deadline, material: row.material, notes: row.note, hollow: row.hollow,
         status: row.status === "failed" ? "intervention" : row.status === "approved" ? "delivered" : row.status,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, issue: targeted ? await signIssue(row.jobId, row.issue) : null, revisionNote: row.revisionNote, updatedAt: row.updatedAt };
