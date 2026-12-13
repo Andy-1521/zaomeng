@@ -3,7 +3,8 @@ import { join } from "path";
 import { randomUUID } from "crypto";
 import type { NormalizedDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
 import { adjustmentDelta, dispatchPricing, quoteDiamonds, type DiamondAdjustment, type DiamondBalance } from "./diamondWallet";
-import { canCancelPendingOrder } from "./dispatchCancellation";
+import { canCancelPendingOrder, checkCancellationChange, DispatchCancellationError, type CancellationChange, type CancellationEntry } from "./dispatchCancellation";
+import type { DispatchActor } from './dispatchActor';
 import { isDispatchTransitionAllowed } from "./dispatchTransitions";
 import { DeliveryConflict, deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "./dispatchDeliveryHistory";
 import { listPreviewRevisionMessages } from "./localPreviewRevisionMessages";
@@ -16,6 +17,7 @@ export type PreviewDispatchOrder = NormalizedDispatchOrderInput & {
   userId: string;
   status: "pending_assignment" | "in_progress" | "delivered" | "completed" | "cancelled";
   reviewerId?: string | null;
+  cancellationHistory?: CancellationEntry[];
   reviewerClaimedAt?: string | null;
   designerName: string | null;
   designerUserId: string | null;
@@ -176,10 +178,20 @@ export async function updatePreviewDispatchOrder(
   });
 }
 
-export function cancelPreviewDispatchOrder(id:string, userId:string) {
+export function cancelPreviewDispatchOrder(id:string, actorId:string, review?:{actor:DispatchActor; change:CancellationChange}) {
   return mutate(state => {
-    const order = state.orders.find(order => order.id === id && order.userId === userId);
-    const pending = canCancelPendingOrder(order);
+    const order = state.orders.find(order => order.id === id && (review || order.userId === actorId));
+    if (!order) throw new DispatchCancellationError('订单不存在',404);
+    const userId = order.userId;
+    if (review) {
+      const {actor,change} = review;
+      const history = order.cancellationHistory ??= [];
+      checkCancellationChange(order,history,actor,change);
+      order.updatedAt = new Date().toISOString();
+      history.push({action:change.action,reason:change.reason,at:order.updatedAt,actorId});
+      if (change.action === 'request' || change.action === 'reject') return 0;
+    }
+    const pending = review || canCancelPendingOrder(order);
     const charge = state.entries.find(entry => entry.userId === userId && entry.kind === "dispatch" &&
       (entry.reference_id === order!.orderNumber || "DP" + entry.reference_id === order!.orderNumber));
     const ordinary = -(charge?.ordinary_delta ?? 0);

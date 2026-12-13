@@ -24,7 +24,8 @@ export async function GET(request: NextRequest) {
     const where = keyword ? 'WHERE LOCATE(?,id)>0 OR LOCATE(?,email)>0 OR LOCATE(?,username)>0' : '';
     const args = keyword ? [keyword, keyword, keyword] : [];
     const [counts] = await db.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM users ' + where, args);
-    const [rows] = await db.query<RowDataPacket[]>(`SELECT id,username,email,avatar,points,ordinary_cents AS ordinaryCents,vip_cents AS vipCents,is_active AS isActive,is_admin AS isAdmin,is_designer AS isDesigner,is_reviewer AS isReviewer,created_at AS createdAt
+    const [rows] = await db.query<RowDataPacket[]>(`SELECT id,username,email,avatar,points,ordinary_cents AS ordinaryCents,vip_cents AS vipCents,is_active AS isActive,is_admin AS isAdmin,is_designer AS isDesigner,is_reviewer AS isReviewer,created_at AS createdAt,
+      (SELECT code FROM user_invite_codes WHERE user_id=users.id AND enabled=TRUE) AS inviteCode
       FROM users ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...args,pageSize,start]);
     return NextResponse.json({success: true, data: rows.map(u => ({...u, ordinaryCents: Number(u.ordinaryCents), vipCents: Number(u.vipCents), isVip: Number(u.vipCents) > 0, isActive: Boolean(u.isActive), isAdmin: Boolean(u.isAdmin), isDesigner: Boolean(u.isDesigner), isReviewer: Boolean(u.isReviewer)})), total: Number(counts[0].total), page, pageSize}, {headers});
   } catch (error) {

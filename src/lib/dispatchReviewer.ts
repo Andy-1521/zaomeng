@@ -21,8 +21,8 @@ export type ReviewOwnership = ReturnType<typeof reviewOwnership>;
 
 // Reviewer assignment is exposed only through the viewer-specific ownership projection.
 export function dispatchOrderFields<T extends {
-  sourceFileKey?: unknown; artistReleases?: unknown; reviewerId?: unknown; reviewerClaimedAt?: unknown;
+  sourceFileKey?: unknown; artistReleases?: unknown; reviewerId?: unknown; reviewerClaimedAt?: unknown; cancellationHistory?: unknown;
 }>(order: T) {
-  const { sourceFileKey, artistReleases, reviewerId, reviewerClaimedAt, ...fields } = order;
+  const { sourceFileKey, artistReleases, reviewerId, reviewerClaimedAt, cancellationHistory, ...fields } = order;
   return { ...fields, hasSourceFile: Boolean(sourceFileKey) };
 }

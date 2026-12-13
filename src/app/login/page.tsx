@@ -20,6 +20,7 @@ export default function AuthPage() {
   const { setUser } = useUser();
   const [mode, setMode] = useState<"login" | "register" | "reset">("login");
   const [countdown, setCountdown] = useState(0);
+  const [inviteCode, setInviteCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [isClient, setIsClient] = useState(false);
   const [nextPath, setNextPath] = useState("/market");
@@ -195,6 +196,7 @@ export default function AuthPage() {
         },
         body: JSON.stringify({
           username: formData.username,
+          inviteCode: inviteCode.trim(),
           email: formData.email,
           password: formData.password,
           verifyCode: formData.verifyCode,
@@ -205,7 +207,7 @@ export default function AuthPage() {
 
       if (result.success) {
         setUser(result.data);
-        showToast(`注册成功，已获得 ${result.data.points} 积分`, "success");
+        showToast(result.message || "注册成功", "success");
         router.replace(nextPath);
         router.refresh();
       } else {
@@ -613,6 +615,12 @@ export default function AuthPage() {
             )}
 
             {/* 新密码（仅找回密码时显示） */}
+            {mode === "register" && <div>
+              <label htmlFor="invite-code" className="mb-1.5 block text-sm text-neutral-400">邀请码（选填）</label>
+              <input id="invite-code" value={inviteCode} onChange={e=>setInviteCode(e.target.value.toUpperCase())} disabled={loading} maxLength={12}
+                placeholder="输入好友的邀请码" autoCapitalize="characters" spellCheck={false}
+                className="w-full rounded-lg border border-white/20 bg-white/10 px-4 py-2.5 text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-purple-500/40" />
+            </div>}
             {mode === "reset" && (
               <div>
                 <label className="block text-neutral-400 text-sm mb-1.5">
@@ -655,7 +663,7 @@ export default function AuthPage() {
                     placeholder="请输入6位验证码"
                     maxLength={6}
                     disabled={loading}
-                    className={`flex-1 px-4 py-2.5 bg-white/10 backdrop-blur-md border border-white/20 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-purple-500/60 focus:ring-2 focus:ring-purple-500/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+                    className={`min-w-0 flex-1 px-4 py-2.5 bg-white/10 backdrop-blur-md border border-white/20 rounded-lg text-white placeholder-neutral-500 focus:outline-none focus:border-purple-500/60 focus:ring-2 focus:ring-purple-500/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                       errors.verifyCode ? "border-red-500/60" : ""
                     }`}
                   />

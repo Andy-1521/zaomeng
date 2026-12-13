@@ -100,20 +100,35 @@ echo "[deploy] switch production"
 ssh_cmd "set -Eeuo pipefail
   test -d '${REMOTE_RELEASE}'
   test -f '${REMOTE_RELEASE}/.env.local'
+  cd '${REMOTE_RELEASE}'
+  node scripts/verification/release-idle.mjs
   mkdir -p '${REMOTE_RELEASE}/.coze-logs'
-  sudo systemctl stop '${SERVICE_NAME}'
   if [ -e '${REMOTE_PREVIOUS}' ]; then
     echo 'previous target already exists' >&2
+    exit 1
+  fi
+  sudo systemctl stop '${SERVICE_NAME}'
+  if ! node scripts/verification/release-idle.mjs; then
+    sudo systemctl start '${SERVICE_NAME}'
     exit 1
   fi
   mv '${REMOTE_APP}' '${REMOTE_PREVIOUS}'
   mv '${REMOTE_RELEASE}' '${REMOTE_APP}'
   sudo systemctl start '${SERVICE_NAME}'
-  sleep 3
-  systemctl is-active '${SERVICE_NAME}'
-  curl -fsS 'http://127.0.0.1:5000/api/plugin/version' >/dev/null
-  curl -fsSI 'http://127.0.0.1:5000/login' >/dev/null
-  curl -fsSI 'http://127.0.0.1:5000/home' >/dev/null"
+  ready=0
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fsS 'http://127.0.0.1:5000/api/plugin/version' >/dev/null && curl -fsSI 'http://127.0.0.1:5000/dispatch' >/dev/null; then ready=1; break; fi
+    sleep 2
+  done
+  if [ \"\$ready\" != 1 ]; then
+    sudo systemctl stop '${SERVICE_NAME}'
+    mv '${REMOTE_APP}' '${REMOTE_RELEASE}'
+    mv '${REMOTE_PREVIOUS}' '${REMOTE_APP}'
+    sudo systemctl start '${SERVICE_NAME}'
+    echo '[deploy] health check failed; previous release restored' >&2
+    exit 1
+  fi
+  systemctl is-active '${SERVICE_NAME}'"
 
 echo "[deploy] public smoke"
 for attempt in 1 2 3 4 5 6; do
@@ -128,12 +143,6 @@ for attempt in 1 2 3 4 5 6; do
   sleep 5
 done
 
-echo "[deploy] prune old remote releases"
-ssh_cmd "set -Eeuo pipefail
-  find '${REMOTE_HOME}' -maxdepth 1 -type d -name 'zaomeng-prev-*' -printf '%T@ %p\n' \
-    | sort -nr \
-    | awk 'NR>1 {print \$2}' \
-    | xargs -r rm -rf
-  find '${REMOTE_APP}' -name '.DS_Store' -type f -delete"
+echo "[deploy] rollback release retained: ${REMOTE_PREVIOUS}"
 
 echo "[deploy] production deploy completed: ${SHA}"

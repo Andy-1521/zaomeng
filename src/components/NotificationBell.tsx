@@ -14,7 +14,14 @@ import { showToast } from '@/lib/toast';
 import { UnreadBadge } from '@/components/ui/UnreadBadge';
 
 const sourceLabel: Record<InboxItem['kind'], string> = { wallet: '钱包', market: '图市', support: '反馈', dispatch: '派单', 'admin-market': '图市管理', 'admin-support': '客服管理', 'admin-artwork': '彩绘审稿' };
-type Filter = 'all' | 'todo' | 'unread';
+const channels = ['全部','订单','售后','客服','账户','图市'] as const;
+function channel(item: InboxItem) {
+  if (item.chat || item.href.includes('aftersale')) return '售后';
+  if (item.kind === 'support' || item.kind === 'admin-support') return '客服';
+  if (item.kind === 'wallet') return '账户';
+  if (item.kind === 'market' || item.kind === 'admin-market') return '图市';
+  return '订单';
+}
 const sections: { key: NotificationSection; label: string }[] = [
   { key: 'action', label: '需要你处理' },
   { key: 'chat', label: '未读售后消息' },
@@ -62,7 +69,7 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
     media.addEventListener('change', sync);
     return () => media.removeEventListener('change', sync);
   }, [mobileAlertHost]);
-  const [filter, setFilter] = useState<Filter>('all');
+  const [source,setSource] = useState<typeof channels[number]>('全部');
   const [saving, setSaving] = useState(false);
   const storageKey = 'dispatch-alerts:' + user?.id;
   const [dismissed, setDismissed] = useState(() => readDismissed(storageKey));
@@ -109,7 +116,8 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
     return candidate && !dismissed.has(candidate.key) ? [candidate] : [];
   }).sort((a,b) => compareNotificationPriority(a.item,b.item,now));
   const alert = alerts[0];
-  const visible = filter === 'todo' ? tasks : filter === 'unread' ? groupNotifications(unread, now) : groups;
+  const scoped = source === '全部' ? items : items.filter(item => channel(item) === source);
+  const visible = source === '全部' ? groups : groupNotifications(scoped, now);
   function openEvent(item: InboxItem) {
     const candidate = notificationAlert(item, now);
     if (candidate) dismiss(candidate.key);
@@ -136,7 +144,7 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
     </aside>;
   return <div className="relative" ref={root}>
     <Button type="button" ref={trigger} aria-label={['通知', ...counts, unread.length && unread.length + ' 条未读'].filter(Boolean).join('，')} aria-expanded={open}
-      onClick={() => { if (!open) { onOpen(); setFilter(tasks.length ? 'todo' : 'all'); } setOpen(!open); }}
+      onClick={() => { if (!open) { onOpen(); setSource('全部'); } setOpen(!open); }}
       className={'relative inline-flex h-9 items-center justify-center gap-1 rounded-full border ' + (label
         ? 'border-amber-300/45 bg-amber-300/10 px-2.5 text-amber-200' : 'w-9 border-white/10 bg-white/[0.05] text-white/75 hover:bg-white/10')}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 4-1 5-3 8h18c-2-3-3-4-3-8ZM10 20a2.1 2.1 0 0 0 4 0"/></svg>
@@ -146,15 +154,13 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
     {mobileAlertHost && inlineAlert ? createPortal(alertCard, mobileAlertHost) : alertCard}
     {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
       <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><Button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</Button></header>
-      <div className="mt-3 flex gap-1 border-b border-white/10 px-3 pb-2">
-        {([['all','全部',groups.length],['todo','需我处理',tasks.length],['unread','未读',unread.length]] as const).map(([key,label,count]) =>
-          <Button type="button" key={key} aria-label={label + ' ' + count} aria-pressed={filter === key} onClick={() => setFilter(key)} className={'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs ' + (filter === key ? 'bg-white/10 text-white' : 'text-white/55')}>
-            {label}{key === 'unread' && count > 0 ? <UnreadBadge count={count} /> : <span className="tabular-nums">{count}</span>}
-          </Button>)}
-      </div>
+      <div role="group" aria-label="通知来源" className="mt-2 flex flex-wrap gap-1 border-b border-white/10 px-3 py-2">{channels.map(c => {
+        const count = c === '全部' ? items.length : items.filter(item => channel(item) === c).length;
+        return <Button key={c} type="button" aria-label={`${c} ${count}`} aria-pressed={source===c} onClick={()=>setSource(c)} className={'inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs '+(source===c?'bg-white/10 text-white':'text-white/55')}>{c}<span className="tabular-nums">{count}</span></Button>;
+      })}</div>
       {warning && <div role="status" className="flex justify-between px-4 py-2 text-xs text-amber-200">{warning}<Button onClick={() => void refresh()}>重试</Button></div>}
       <div className="max-h-[min(62dvh,470px)] overflow-y-auto overscroll-contain px-3 pb-2">
-        {!visible.length && (!warning || !loaded) && <p className="p-8 text-center text-sm text-white/55">{!loaded ? '正在加载通知…' : filter === 'todo' ? '没有需要你处理的事项' : filter === 'unread' ? '未读消息已看完' : '暂无通知'}</p>}
+        {!visible.length && (!warning || !loaded) && <p className="p-8 text-center text-sm text-white/55">{!loaded ? '正在加载通知…' : source === '全部' ? '暂无通知' : `暂无${source}通知`}</p>}
         {sections.map(section => {
           const rows = visible.filter(group => group.section === section.key);
           if (!rows.length) return null;

@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { walletBalance } from "@/storage/database/diamondWallet";
 import { userManager } from '@/storage/database';
 import { getCookieUserId } from '@/lib/serverAuth';
+import { activeInviteCode } from '@/storage/database/invitations';
 import { readDevPreviewUserById } from '@/lib/devPreviewUser';
 
 
@@ -73,6 +74,7 @@ export async function GET(request: NextRequest) {
         avatar: user.avatar || '/images/avatar.png',
         points: user.points || 0,
         ...await walletBalance(userId),
+        inviteCode: await activeInviteCode(userId),
         isAdmin: user.isAdmin || false,
         isReviewer: user.isReviewer || false,
         isDesigner: user.isDesigner || false,

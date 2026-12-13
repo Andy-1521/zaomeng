@@ -327,6 +327,22 @@ export async function initializeDatabase() {
   `);
 
   await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS user_invite_codes (
+      user_id VARCHAR(36) PRIMARY KEY,
+      code CHAR(12) NOT NULL UNIQUE,
+      enabled BOOLEAN NOT NULL DEFAULT TRUE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS user_referrals (
+      invitee_id VARCHAR(36) PRIMARY KEY,
+      inviter_id VARCHAR(36) NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY referrals_inviter (inviter_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.execute(sql`
     CREATE TABLE IF NOT EXISTS market_items (
       id VARCHAR(36) PRIMARY KEY NOT NULL,
       seller_id VARCHAR(36) NOT NULL,
@@ -457,6 +473,7 @@ export async function initializeDatabase() {
   `);
 
   await ensureColumn('dispatch_orders', 'allow_market_listing', 'ALTER TABLE dispatch_orders ADD COLUMN allow_market_listing BOOLEAN NULL');
+  await ensureColumn('dispatch_orders', 'cancellation_history', 'ALTER TABLE dispatch_orders ADD COLUMN cancellation_history JSON NULL');
   await ensureColumn('dispatch_orders', 'material_template', 'ALTER TABLE dispatch_orders ADD COLUMN material_template JSON NULL');
   await ensureColumn('dispatch_orders', 'source_image_urls', 'ALTER TABLE dispatch_orders ADD COLUMN source_image_urls JSON NULL');
   await ensureColumn('dispatch_orders', 'designer_user_id', 'ALTER TABLE dispatch_orders ADD COLUMN designer_user_id VARCHAR(36) NULL');

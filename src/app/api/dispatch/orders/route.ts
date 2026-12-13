@@ -113,6 +113,7 @@ export async function GET(request: NextRequest) {
         getAliyunOSSThumbnailUrlFromUrl(url, 960, 1800 - Math.floor(Date.now() / 1000) % 900))) }),
       sourceThumbnailUrl: await getAliyunOSSThumbnailUrlFromUrl(order.sourceImageUrl, 256, 1800 - Math.floor(Date.now() / 1000) % 900),
       ...dispatchOrderFields(order), ...assignments?.get(order.id),
+      ...((order.userId === actor.id || staff) && {cancellationHistory:order.cancellationHistory?.map(({actorId,...entry})=>entry)}),
       ...(staff && {reviewOwnership:reviewOwnership(order,actor,names.get(order.reviewerId || "")),canAssign:!!assignments?.get(order.id)?.canAssign && mayReviewOrder(order,actor)}), artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
       manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...deliveryPreviewFields(order, histories.get(order.id)),
       ...(!mayViewConversation && {hasOrderConversation:undefined}), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
@@ -140,6 +141,8 @@ export async function GET(request: NextRequest) {
       if (detailOnlyId && linked) batch.push(linked);
       return NextResponse.json({ success: true, counts: getDispatchCounts(categories), detailOnlyId, hasMore: matching.length > paging.offset + pageSize, data: batch.map(order => ({
         ...dispatchOrderFields(order), ...deliveryPreviewFields(order, histories.get(order.id)),
+        ...((order.userId === actor.id || staff) && {cancellationHistory:order.cancellationHistory?.map(({actorId,...entry})=>entry)}),
+        ...(staff && {reviewOwnership:reviewOwnership({...order,reviewerId:order.reviewerId ?? null,reviewerClaimedAt:order.reviewerClaimedAt ?? null},actor)}),
       ...(!mayViewConversation && {hasOrderConversation:undefined}), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
       })), preview: true, serverTime: new Date().toISOString() });
     }

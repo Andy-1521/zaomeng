@@ -4,7 +4,8 @@ import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_ATTACHMENT_BYTES } from "@/lib
 import { randomUUID } from "crypto";
 import { queueReceivedDelivery } from "./dispatchMarketSubmission";
 import { dispatchPricing } from "@/lib/diamondWallet";
-import { canCancelPendingOrder } from "@/lib/dispatchCancellation";
+import { canCancelPendingOrder, checkCancellationChange, DispatchCancellationError, type CancellationChange, type CancellationEntry } from "@/lib/dispatchCancellation";
+import type { DispatchActor } from "@/lib/dispatchActor";
 import { postDiamonds, payDiamonds, walletBalance } from "./diamondWallet";
 import type { RowDataPacket } from "mysql2/promise";
 import { getDb, getMysqlPool } from "./client";
@@ -183,16 +184,31 @@ export class DispatchOrderManager {
     return this.getById(id);
   }
 
-  async cancel(id: string, userId: string) {
+  async cancel(id: string, actorId: string, change?: CancellationChange) {
     const connection = await (await getMysqlPool()).getConnection();
     try {
       await connection.beginTransaction();
       // Publishing takes the buyer wallet lock before the order lock as well.
+      const [owners] = await connection.execute<RowDataPacket[]>('SELECT user_id FROM dispatch_orders WHERE id=?',[id]);
+      const userId = owners[0]?.user_id;
+      if (!userId || ((!change || change.action === 'request') && actorId !== userId)) throw new DispatchCancellationError('订单不存在',404);
       await walletBalance(userId, connection);
-      const [orders] = await connection.execute<(RowDataPacket & {status:string; orderNumber:string; designerName:string|null; designerUserId:string|null})[]>(
-        "SELECT status,order_number AS orderNumber,designer_name AS designerName,designer_user_id AS designerUserId FROM dispatch_orders WHERE id=? AND user_id=? FOR UPDATE", [id,userId]);
+      const [orders] = await connection.execute<(RowDataPacket & {status:string; userId:string; orderNumber:string; designerName:string|null; designerUserId:string|null})[]>(
+        `SELECT status,user_id AS userId,order_number AS orderNumber,designer_name AS designerName,designer_user_id AS designerUserId,
+          reviewer_id AS reviewerId,delivered_at AS deliveredAt,confirmed_at AS confirmedAt,cancellation_history AS history FROM dispatch_orders WHERE id=? AND user_id=? FOR UPDATE`, [id,userId]);
       const order = orders[0];
-      const pending = canCancelPendingOrder(order);
+      if (!order) throw new DispatchCancellationError('订单不存在',404);
+      if (change) {
+        const [actors] = await connection.execute<(RowDataPacket & DispatchActor)[]>('SELECT id,is_admin AS isAdmin,is_reviewer AS isReviewer FROM users WHERE id=? AND is_active=1 FOR SHARE',[actorId]);
+        if (!actors[0]) throw new DispatchCancellationError('账号已停用',403);
+        const history:CancellationEntry[] = typeof order.history === 'string' ? JSON.parse(order.history) : order.history ?? [];
+        checkCancellationChange(order,history,actors[0],change);
+        history.push({action:change.action,reason:change.reason,actorId,at:new Date().toISOString()});
+        await connection.execute('UPDATE dispatch_orders SET cancellation_history=?,updated_at=UTC_TIMESTAMP() WHERE id=?',[JSON.stringify(history),id]);
+        if (change.action === 'request' || change.action === 'reject') { await connection.commit(); return 0; }
+        await connection.execute(`UPDATE dispatch_automation_jobs SET status='closed',version=version+1,production_artist_id=NULL,
+          lease=NULL,lease_expires_at=NULL,worker_stage=NULL,worker_progress_at=NULL,updated_at=UTC_TIMESTAMP(3) WHERE order_id=?`,[id]);
+      } else if (!canCancelPendingOrder(order)) { await connection.commit(); return 0; }
       const [charges] = await connection.execute<RowDataPacket[]>(
         "SELECT ordinary_delta,vip_delta,list_cents FROM diamond_entries WHERE user_id=? AND kind='dispatch' AND reference_id IN (?,?)",
         [userId,order.orderNumber,order.orderNumber.slice(2)]);
@@ -200,12 +216,10 @@ export class DispatchOrderManager {
       if (charges.length > 1 || Number(charge?.ordinary_delta) > 0 || Number(charge?.vip_delta) > 0) throw new Error("派单扣款记录异常");
       const ordinary = -Number(charge?.ordinary_delta ?? 0);
       const vip = -Number(charge?.vip_delta ?? 0);
-      if (pending) {
-        if (ordinary || vip) await postDiamonds(connection, userId, order.orderNumber, "dispatch-refund", ordinary, vip, Number(charge.list_cents));
-        await connection.execute("UPDATE dispatch_orders SET status='cancelled',updated_at=UTC_TIMESTAMP() WHERE id=?", [id]);
-      }
+      if (ordinary || vip) await postDiamonds(connection, userId, order.orderNumber, "dispatch-refund", ordinary, vip, Number(charge.list_cents));
+      await connection.execute("UPDATE dispatch_orders SET status='cancelled',updated_at=UTC_TIMESTAMP() WHERE id=?", [id]);
       await connection.commit();
-      return pending ? ordinary + vip : 0;
+      return ordinary + vip;
     } catch (error) {
       await connection.rollback();
       throw error;

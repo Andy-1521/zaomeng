@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { userManager } from '@/storage/database';
 import { verifyCodeStore } from '@/utils/verifyCodeStore';
+import { InvitationError, registerWithInvitation } from '@/storage/database/invitations';
 import { AUTH_COOKIE_NAME, buildAuthCookieUser, createAuthCookieValue, getAuthCookieOptions } from '@/lib/serverAuth';
 import { createDevPreviewUser, isLocalDevPreviewHost, readDevPreviewUserByEmail } from '@/lib/devPreviewUser';
 
@@ -37,6 +38,10 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const { verifyCode, email, username, password } = body;
+    const inviteCode = typeof body.inviteCode === 'string' ? body.inviteCode.trim().toUpperCase() : '';
+    if ((body.inviteCode != null && typeof body.inviteCode !== 'string') || (inviteCode && !/^[A-F0-9]{12}$/.test(inviteCode))) {
+      return NextResponse.json({success:false,message:'邀请码无效或已停用'},{status:400});
+    }
 
     // 验证验证码
     if (!verifyCode) {
@@ -82,17 +87,17 @@ export async function POST(request: NextRequest) {
       }
 
       // 在数据库中创建用户
-      const user = await userManager.createUser({
-        username,
-        email,
-        password,
-        points: 100,
-      });
+      const input = {username,email,password,points:100};
+      const user = inviteCode ? await registerWithInvitation(input, inviteCode) : await userManager.createUser(input);
 
       // 所有操作成功后，删除验证码
       await verifyCodeStore.remove(email);
-      return buildRegisterResponse(user, request);
+      return buildRegisterResponse(user, request, inviteCode ? '注册成功，已获得 100 积分和 5 普通钻石' : '注册成功，已获得 100 积分');
     } catch (databaseError) {
+      if (databaseError instanceof InvitationError) return NextResponse.json({success:false,message:databaseError.message},{status:databaseError.status});
+      if (databaseError instanceof Error && 'code' in databaseError && databaseError.code === 'ER_DUP_ENTRY')
+        return NextResponse.json({success:false,message:'该邮箱已注册'},{status:409});
+      if (inviteCode) throw databaseError;
       if (!isDatabaseUnavailable(databaseError) || !isLocalDevPreviewHost(request.nextUrl.hostname)) {
         throw databaseError;
       }

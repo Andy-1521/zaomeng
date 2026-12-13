@@ -279,6 +279,7 @@ export const dispatchOrders = mysqlTable(
     designerName: varchar("designer_name", { length: 80 }),
     designerUserId: varchar("designer_user_id", { length: 36 }),
     reviewerId: varchar("reviewer_id", { length: 36 }),
+    cancellationHistory: json('cancellation_history').$type<import('@/lib/dispatchCancellation').CancellationEntry[]>(),
     reviewerClaimedAt: datetime("reviewer_claimed_at", {mode:"string", fsp:3}),
     comparisonImageUrl: text("comparison_image_url"),
     sourceFileKey: varchar("source_file_key", { length: 500 }),

@@ -10,6 +10,7 @@ export interface User {
   avatar?: string;
   points: number;
   ordinaryCents?: number;
+  inviteCode?: string | null;
   vipCents?: number;
   isAdmin?: boolean;
   isReviewer?: boolean;

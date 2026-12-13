@@ -8,6 +8,8 @@ import { getMysqlPool } from "./client";
 import { initializeDatabase } from "./init-db";
 import { dispatchOrderManager } from "./dispatchOrderManager";
 import { POST } from "@/app/api/dispatch/orders/[id]/cancel/route";
+import { GET as notifications } from '@/app/api/notifications/route';
+import { dispatchAutomation } from './dispatchAutomation';
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
 test("cancellation enforces ownership and pending status, and reverses the original debit once", {skip: !socketPath}, async () => {
@@ -63,6 +65,38 @@ test("cancellation enforces ownership and pending status, and reverses the origi
     assert.equal((await (await cancel("buyer",legacy)).json()).refundedCents,0);
     const [refunds] = await pool.query<mysql.RowDataPacket[]>("SELECT reference_id FROM diamond_entries WHERE kind='dispatch-refund'");
     assert.deepEqual(refunds.map(row=>row.reference_id).sort(),["DP"+id,"DP"+ordinary].sort());
+    await pool.query("INSERT INTO users(id,username,password,is_reviewer,is_admin) VALUES ('reviewer','Review','test',1,0),('other','Other','test',1,0),('admin','Admin','test',0,1)");
+    const production = randomUUID();
+    async function change(user:string, action:string, version:number, reason:string, orderId=production) {
+      const req = new NextRequest('http://localhost/api/dispatch/orders/'+orderId+'/cancel',{method:'POST',body:JSON.stringify({action,reason,version})});
+      req.cookies.set('user',createAuthCookieValue({id:user}));
+      return POST(req,{params:Promise.resolve({id:orderId})});
+    }
+    await order(production);
+    await pool.query("UPDATE dispatch_orders SET reviewer_id='reviewer',status='in_progress' WHERE id=?",[production]);
+    await pool.query("INSERT INTO dispatch_automation_jobs(id,order_id,status,version,attempt,lease,lease_expires_at,revision_note,updated_at) VALUES (?,?,'processing',4,1,'worker-lease',UTC_TIMESTAMP()+INTERVAL 1 HOUR,'',UTC_TIMESTAMP())",[production,production]);
+    await pool.query("INSERT INTO diamond_entries(user_id,reference_id,kind,ordinary_delta,vip_delta,list_cents) VALUES ('buyer',?,'dispatch',-100,-341,490)",[production]);
+    assert.equal((await change('buyer','request',0,'改款')).status,200);
+    assert.equal((await change('other','approve',1,'越权')).status,403);
+    assert.equal((await change('reviewer','reject',1,'已开始绘图')).status,200);
+    assert.equal((await change('buyer','request',2,'仍需取消')).status,200);
+    assert.equal((await change('reviewer','approve',1,'旧申请')).status,409);
+    const approvals = await Promise.all([change('reviewer','approve',3,'同意改款'),change('admin','approve',3,'同意改款')]);
+    assert.deepEqual(approvals.map(r=>r.status).sort(),[200,409]);
+    const [job] = await pool.query<mysql.RowDataPacket[]>('SELECT status,version,lease FROM dispatch_automation_jobs WHERE order_id=?',[production]);
+    assert.deepEqual([job[0].status,job[0].version,job[0].lease],['closed',5,null]);
+    await assert.rejects(dispatchAutomation.fail(production,'worker-lease','迟到的回写'),{status:409});
+    const [money] = await pool.query<mysql.RowDataPacket[]>("SELECT ordinary_delta,vip_delta FROM diamond_entries WHERE kind='dispatch-refund' AND reference_id=?",['DP'+production]);
+    assert.deepEqual(money.map(x=>[x.ordinary_delta,x.vip_delta]),[[100,341]]);
+    const noticeReq = new NextRequest('http://localhost/api/notifications');
+    noticeReq.cookies.set('user',createAuthCookieValue({id:'buyer'}));
+    const feed=await (await notifications(noticeReq)).json();
+    assert.match(JSON.stringify(feed),/同意改款/); assert.match(JSON.stringify(feed),/已开始绘图/);
+    const direct = randomUUID(); await order(direct);
+    await pool.query("UPDATE dispatch_orders SET status='completed' WHERE id=?",[direct]);
+    assert.equal((await change('admin','direct',0,'取消',direct)).status,409);
+    await pool.query("UPDATE dispatch_orders SET status='in_progress' WHERE id=?",[direct]);
+    assert.equal((await change('admin','direct',0,'无法制作',direct)).status,200);
   } finally {
     await (await getMysqlPool()).end();
     if (oldUrl === undefined) delete process.env.MYSQL_URL; else process.env.MYSQL_URL=oldUrl;

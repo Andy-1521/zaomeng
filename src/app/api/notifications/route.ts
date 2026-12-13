@@ -12,6 +12,7 @@ import { supportTicketManager } from '@/storage/database/supportTicketManager';
 import { listAfterSaleIntake, listArtistRevisionTasks, listArtworkNotifications } from "@/storage/database/dispatchNotificationManager";
 import { dispatchTimestamp } from "@/lib/dispatchCardState";
 import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
+import { cancellationLabels, type CancellationEntry } from '@/lib/dispatchCancellation';
 import type { SupportTicket } from '@/storage/database/shared/schema';
 
 import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
@@ -36,6 +37,7 @@ type MarketNotificationSource = {
 };
 
 type DispatchNotificationSource = {
+  cancellationHistory?: CancellationEntry[] | null;
   id: string; orderNumber: string; userId: string; title: string; status: string;
   confirmedAt?: string | null; deliveryHours: number; designerUserId?: string | null; designerName: string | null; createdAt: string; updatedAt: string | null;
 };
@@ -202,8 +204,17 @@ async function listUserDispatchNotifications(request: NextRequest, userId: strin
     const delivered = orders.filter(order => order.status === 'delivered');
     const artistIds = [...new Set(orders.flatMap(order => order.designerUserId ? [order.designerUserId] : []))];
     const [afterSale, histories, artists] = await Promise.all([getOrdersWithAfterSale(delivered, preview), summaries(delivered), accountProfiles(artistIds, preview)]);
-    return orders.map(order => toDispatchNotification(order, designer, afterSale.has(order.id), histories.get(order.id), order.designerUserId ? artists.get(order.designerUserId) : undefined))
-      .filter((item): item is NotificationItem => !!item);
+    return orders.flatMap(order => {
+      const normal = toDispatchNotification(order, designer, afterSale.has(order.id), histories.get(order.id), order.designerUserId ? artists.get(order.designerUserId) : undefined);
+      const items: NotificationItem[] = normal ? [normal] : [];
+      if (!designer) order.cancellationHistory?.forEach((entry,index) => {
+        if (entry.action === 'request') return;
+        items.push({id:`dispatch-cancellation-${order.id}-${index}`,kind:'dispatch',orderId:order.id,orderTitle:order.title,title:cancellationLabels[entry.action],
+          description:entry.reason,status:cancellationLabels[entry.action],tone:entry.action === 'reject' ? 'warning' : 'info',createdAt:entry.at,
+          href:`/dispatch?view=mine&order=${encodeURIComponent(order.id)}`});
+      });
+      return items;
+    });
   }
   try {
     const role = designer ? { designerUserId: userId, designerName } : { userId };

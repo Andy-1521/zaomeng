@@ -124,8 +124,8 @@ export async function getMarketFileInfo(source: string, version: string, local: 
 type WatermarkStyle = 'market' | 'dispatch';
 
 function watermark(width: number, height: number, style: WatermarkStyle) {
-  const strokeOpacity = style === 'market' ? .26 : .45;
-  const fillOpacity = style === 'market' ? .34 : .56;
+  const strokeOpacity = style === 'market' ? .13 : .17;
+  const fillOpacity = style === 'market' ? .20 : .25;
   const size = Math.max(1, Math.min(26, width / 15, height / 5));
   const stepX = Math.ceil(size * 8.6);
   const stepY = Math.ceil(size * 4.8);

@@ -188,13 +188,14 @@ function draftFeedback(draft:Draft) {
 function DraftChecks({draft, onPreview}: {draft:Draft; onPreview:(url:string,name:string)=>void}) {
   const {flagged, summary, points} = draftFeedback(draft);
   if (!flagged && !summary) return null;
+  const pointRows = points.map((point,i) => <li key={i}>
+    {point.url ? <Button type="button" onClick={()=>onPreview(point.url!,point.text)} aria-label={'查看局部图 · '+point.text}>
+      <img loading="lazy" src={point.url} alt={point.text+'局部截图'} /><span>{point.text}</span>
+    </Button> : <span>{point.text}<small className="ml-2 text-white/45">未附局部图</small></span>}
+  </li>);
   return <div className={flagged ? styles.attention : undefined}>
     {flagged && <><strong>待核对</strong>
-      {points.length ? <ul className={styles.reviewPoints}>{points.map((point,i) => <li key={i}>
-        {point.url ? <Button type="button" onClick={()=>onPreview(point.url!,point.text)} aria-label={'查看局部图 · '+point.text}>
-          <img loading="lazy" src={point.url} alt="" /><span>{point.text}</span>
-        </Button> : point.text}
-      </li>)}</ul> : <p>{summary ? '请查看画师自检原文。' : '请对照原照和效果图核对。'}</p>}
+      {points.length ? <ul className={styles.reviewPoints}>{pointRows}</ul> : <p>{summary ? '请查看画师自检原文。' : '请对照原照和效果图核对。'}</p>}
     </>}
     {summary && <details className={styles.checkDetails}><summary>自检原文</summary><p>{summary}</p></details>}
   </div>;
@@ -379,11 +380,11 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     </section>
     <section aria-label="审稿与返修">
       <ArtistStatus item={item} disconnected={disconnected} onPreview={(url,name)=>setPreview({url,name})}/>
-      {!historyOpen && item.status === 'review' && draft?.version === item.currentDraftVersion &&
+      {!historyOpen && item.status === 'review' && draft && draft.version === item.currentDraftVersion &&
         (draft.checks?.visualPassed === false || draft.checks?.requiresVisualAttention === true) &&
         <DraftChecks draft={draft} onPreview={(url,name)=>setPreview({url,name})}/>}
       <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} onPreview={(url,name) => setPreview({url,name})}/>
-      {mayWrite && mode !== 'replace' && !['delivered','closed'].includes(item.status) && <ArtworkRevisionComposer chat artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || selecting}
+      {mayWrite && mode !== 'replace' && !['delivered','closed'].includes(item.status) && <ArtworkRevisionComposer chat reviewHint={(item.status === 'intervention' && item.issue?.nextStep) || (contactPoints.length ? `请对照原照核实以下疑点，只修正确认的差异：${contactPoints.map(point=>point.text).join('；')}` : undefined)} artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || selecting}
         submitLabel={canAct ? '发送并重新制作' : '发送补充要求'}
         submit={async data=>{
           const sent=await submit(item,canAct ? 'revise' : 'supplement',data);

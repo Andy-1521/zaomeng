@@ -384,6 +384,13 @@ export default function ProfilePage() {
                     {formatTime(user.createTime ?? user.createdAt ?? "")}
                   </span>
                 </div>
+                {user.inviteCode && <div className="border-t border-white/10 px-4 py-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm text-white/70">我的邀请码</span>
+                    <Button title="复制邀请码" onClick={()=>void copyText(user.inviteCode!)} className="font-mono text-sm text-violet-200">{user.inviteCode}</Button>
+                  </div>
+                  <p className="mt-1 text-xs text-white/60">好友使用此码注册后，你和好友各得 5 普通钻石。</p>
+                </div>}
               </section>
 
             </div>

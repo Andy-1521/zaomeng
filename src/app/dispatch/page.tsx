@@ -31,6 +31,8 @@ import DiamondPaymentButton from "@/components/DiamondPaymentButton";
 import OrderImageActions from "@/components/OrderImageActions";
 import DispatchReleaseOrder from "@/components/DispatchReleaseOrder";
 import DispatchCancelOrder from "@/components/DispatchCancelOrder";
+import DispatchCancellationReview from '@/components/DispatchCancellationReview';
+import type {CancellationEntry} from '@/lib/dispatchCancellation';
 import OrderNumber from "@/components/OrderNumber";
 import DispatchAfterSaleDialog from "@/components/DispatchAfterSaleDialog";
 import Navbar from "@/components/Navbar";
@@ -151,6 +153,7 @@ type DeliveryFile = { name: string; status: "uploading" | "ready" | "error"; val
 type DeliveryDraft = Partial<Record<DeliveryKind, DeliveryFile>>;
 
 type DispatchOrder = {
+  cancellationHistory?:Omit<CancellationEntry,'actorId'>[]|null;
   assignmentArtist?: DispatchProfile | null;
   reviewOwnership?:ReviewOwnership;
   canAssign?: boolean; assignmentVersion?: number | null; productionArtistId?: string | null;
@@ -343,6 +346,7 @@ function DispatchPageContent() {
   const selectedOrderId = !linkedChat || searchParams.get("detail") === "1" ? linkedOrder : null;
   const deliveryOrderId = searchParams.get("delivery");
   const [comparisonSelection, setComparisonSelection] = useState<{orderId: string; version: number} | null>(null);
+  const [effectSelection, setEffectSelection] = useState<{orderId:string; version:number} | null>(null);
   const [imagePreview, setImagePreview] = useState<{ url: string; title: string } | null>(null);
   const [sourceSelection, setSourceSelection] = useState<{ orderId: string; url: string } | null>(null);
   const openImagePreview = (url: string, title: string) => setImagePreview({ url, title });
@@ -387,6 +391,8 @@ function DispatchPageContent() {
   const sourceLabel = sourceImages.length > 1 ? `需求原图 ${sourceIndex + 1}` : "需求原图";
   const previousTitle = previousVersionIndex === 0 ? "首版交付" : `第 ${previousVersionIndex} 次修改`;
   const inheritedImage = Boolean(selectedOrder?.comparisonImageUrl && earlierVersions.at(-1)?.comparisonImageUrl === selectedOrder.comparisonImageUrl);
+  const chosenEffect = selectedOrder && effectSelection?.orderId === selectedOrder.id ? selectedOrder.deliveryVersions?.find(row => row.version === effectSelection.version && row.comparisonImageUrl) : undefined;
+  const effectUrl = chosenEffect?.comparisonImageUrl || selectedOrder?.comparisonImageUrl;
   const selectedOrderIsMine = selectedOrder?.userId === user?.id;
   const selectedOrderIsClaimedByMe = selectedOrder?.designerUserId
     ? selectedOrder.designerUserId === user?.id
@@ -688,7 +694,11 @@ function DispatchPageContent() {
   }
 
   const openOrder = (id: string) => openOverlay("order", { order: id });
-  const closeOrderDetail = () => closeOverlay("order", ["order", "files"]);
+  const closeOrderDetail = () => {
+    setComparisonSelection(null);
+    setEffectSelection(null);
+    closeOverlay("order", ["order", "files"]);
+  };
   const closeTicket = () => closeOverlay("ticket", selectedOrderId ? ["chat", "message", "detail"] : ["order", "chat", "message"]);
   const closePublish = () => closeOverlay("publish", ["compose", "image", "name"]);
   const closeDelivery = () => closeOverlay("delivery", ["delivery"]);
@@ -1048,9 +1058,9 @@ function DispatchPageContent() {
                   </Button>)}
                 </div>}
               </div>
-              {compareImages && selectedOrder.comparisonImageUrl && <OrderImage effect url={selectedOrder.comparisonImageUrl}
-                label={inheritedImage ? "沿用上一版效果图" : selectedOrder.revisionCount ? `第 ${selectedOrder.revisionCount} 次修改效果图` : "交付效果图"}
-                onView={openImagePreview} onDownload={fileAccess !== "original" ? undefined : () => downloadOrderImage(selectedOrder.comparisonImageUrl!, `dispatch-${selectedOrder.orderNumber}-delivery`)} />}
+              {compareImages && effectUrl && <OrderImage effect url={effectUrl}
+                label={chosenEffect ? `交付 V${chosenEffect.version + 1} 效果图` : inheritedImage ? "沿用上一版效果图" : selectedOrder.revisionCount ? `第 ${selectedOrder.revisionCount} 次修改效果图` : "交付效果图"}
+                onView={openImagePreview} onDownload={fileAccess !== "original" ? undefined : () => downloadOrderImage(effectUrl, `dispatch-${selectedOrder.orderNumber}-delivery${chosenEffect ? '-v'+(chosenEffect.version+1) : ''}`)} />}
 
               <details open={reviewDelivery ? undefined : true} className={compareImages ? "col-span-2 min-w-0" : "min-w-0"}>
                 <summary className="cursor-pointer py-2 text-xs font-medium text-white/65">需求与订单信息</summary>
@@ -1079,6 +1089,9 @@ function DispatchPageContent() {
               <DispatchReleaseOrder key={selectedOrder.id} id={selectedOrder.id} onReleased={() => {
                 closeOrderDetail(); window.dispatchEvent(new Event("dispatchOrdersChanged"));
               }} />}
+            {(selectedOrderIsMine || selectedOrder.reviewOwnership?.canWrite || isAdmin) && <DispatchCancellationReview key={selectedOrder.id + '-review'} id={selectedOrder.id}
+              history={selectedOrder.cancellationHistory} active={selectedOrder.status === 'in_progress' && !selectedOrder.deliveredAt && !selectedOrder.confirmedAt}
+              buyer={!!selectedOrderIsMine} staff={isAdmin || !!selectedOrder.reviewOwnership?.canWrite} onChanged={()=>{refreshOrders();void refreshUser();window.dispatchEvent(new Event('dispatchOrdersChanged'));}} />}
             {selectedOrder.status === "pending_assignment" && selectedOrderIsMine && !selectedOrder.designerName && !selectedOrder.designerUserId &&
               <DispatchCancelOrder key={selectedOrder.id} id={selectedOrder.id} onChanged={cancelled => {
                 if (cancelled) {
@@ -1125,6 +1138,10 @@ function DispatchPageContent() {
                 const query = "?version=" + row.version;
                 return <li key={row.version} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-xs">
                   <div className="mr-auto"><strong>{title}</strong>{row.deliveredAt && <time className="ml-2 text-white/55">{formatDate(row.deliveredAt)}</time>}</div>
+                  {row.comparisonImageUrl && <Button type="button" variant="secondary" onClick={() => {
+                    setEffectSelection({orderId:selectedOrder.id,version:row.version}); setComparisonSelection(null);
+                    document.getElementById('dispatch-order-detail-title')?.scrollIntoView({block:'start'});
+                  }}>对照原图</Button>}
                   {row.comparisonImageUrl && <FileAction action="view" onClick={() => openImagePreview(row.comparisonImageUrl!, title+"效果图")} />}
                   {row.comparisonImageUrl && fileAccess === "original" && <FileAction action="effect" onClick={() => void downloadOrderImage(row.comparisonImageUrl!, selectedOrder.orderNumber+"-"+title)} />}
                   {row.hasSourceFile && fileAccess === "original" && <FileAction action="psd" href={base+"/source"+query} />}

@@ -62,10 +62,13 @@ try {
     await expect.poll(() => full).toBeGreaterThan(1);
     await expect(alert).toHaveCount(0);
     await bell.click();
-    await expect(center.getByRole('button',{name:'需我处理 2'})).toHaveAttribute('aria-pressed','true');
+    await expect(center.getByRole('button',{name:'全部 3'})).toHaveAttribute('aria-pressed','true');
+    await center.getByRole('button',{name:'客服 0'}).click();
+    await expect(center.getByText('暂无客服通知')).toBeVisible();
+    await center.getByRole('button',{name:'订单 3'}).click();
     await center.getByRole('button',{name:'全部已读'}).click();
-    await expect(center.getByRole('button',{name:'未读 0'})).toBeVisible();
-    await expect(center.getByRole('button',{name:'需我处理 2'})).toBeVisible();
+    await expect(center.getByRole('button',{name:'全部已读'})).toBeDisabled();
+    await expect(center.getByRole('button',{name:'订单 3'})).toBeVisible();
     await center.getByRole('button',{name:/^全部 3$/}).click();
     await expect(center.getByRole('region',{name:'最近动态'}).getByText(done.title)).toBeVisible();
     await center.getByRole('button',{name:'忽略当前通知：' + done.title}).click();

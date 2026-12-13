@@ -14,7 +14,7 @@ import type { DiamondBalance } from '@/lib/diamondWallet';
 import { validPoints } from '@/lib/adminPointAdjustment';
 import { showToast } from '@/lib/toast';
 
-type Account = DiamondBalance & {id:string; username:string; email?:string|null; avatar?:string|null; isVip?:boolean; points:number; isActive?:boolean; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
+type Account = DiamondBalance & {id:string; username:string; email?:string|null; avatar?:string|null; inviteCode?:string|null; isVip?:boolean; points:number; isActive?:boolean; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
 const input = 'zaomeng-input min-w-0 rounded-lg px-3 py-2 text-sm';
 
 const roleOptions = Object.entries(accountRoleLabels).map(([value,label]) => ({value,label}));
@@ -29,6 +29,21 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
   const [error,setError] = useState('');
   const [pendingRole,setPendingRole] = useState<AccountRole|null>(null);
   const currentRole = accountRole(user);
+  async function toggleInvite() {
+    setSaving(true);
+    setError('');
+    try {
+      const response = await fetch('/api/admin/invite-code', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({userId:user.id,enabled:!user.inviteCode})
+      });
+      const result = await response.json();
+      if (!result.success) throw new Error(result.message || '邀请码更新失败');
+      onUpdate({inviteCode:result.data.inviteCode});
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '邀请码更新失败');
+    } finally { setSaving(false); }
+  }
   function edit(field:'points'|'avatar') {
     setEditing(field); setExpected(user.points); setValue(field === 'points' ? String(user.points) : user.avatar || '');
     setReason(''); setError(''); setRequestId(crypto.randomUUID());
@@ -76,6 +91,13 @@ function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:stri
     <section aria-label="积分余额" className="rounded-xl border border-white/10 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="inline-flex items-center gap-2 text-sm">积分余额 <PointsIconLabel points={user.points} /></strong>
       <Button variant="secondary" disabled={saving} onClick={()=>edit('points')}>调整积分</Button></div></section>
     <AdminDiamondEditor key={user.id} userId={user.id} balance={user} canEdit={user.isActive !== false} onBalance={balance=>onUpdate({...balance,isVip:balance.vipCents>0})}/>
+    <section aria-label="个人邀请码" className="border-t border-white/10 pt-3">
+      <label className="flex items-center justify-between gap-3 text-sm font-semibold">个人邀请码
+        <input type="checkbox" role="switch" aria-label="启用个人邀请码" checked={Boolean(user.inviteCode)} disabled={saving || user.isActive === false} onChange={()=>void toggleInvite()} className="h-5 w-5 accent-violet-400" />
+      </label>
+      {user.inviteCode && <p className="mt-2 font-mono text-sm text-violet-200">{user.inviteCode}</p>}
+      <p className="mt-1 text-xs text-white/60">好友使用邀请码注册后，双方各得 5 普通钻石。</p>
+    </section>
     <section aria-label="可用工作入口" className="border-t border-white/10 pt-3"><h3 className="mb-1 text-sm font-semibold">可用工作入口</h3>
       <p className="text-xs leading-5 text-white/65">{user.isActive === false ? "账号已停用" :
         [...dispatchWorkLinks(user).map(link => link.label), ...(user.isAdmin ? ["管理员后台"] : [])].join(" · ")}</p>

@@ -30,6 +30,7 @@ export type PointsRow = {
 
 const diamondLabels: Record<string, string> = {
   'admin-adjust': '管理员调整钻石', redeem: '兑换码充值', exchange: '钻石换积分',
+  'invite-reward': '邀请注册奖励',
   dispatch: '派单支付', 'dispatch-refund': '派单退款', 'market-buy': '图市购买', 'market-sale': '图市收益',
 };
 
