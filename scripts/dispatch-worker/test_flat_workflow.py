@@ -232,6 +232,22 @@ class FlatWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(artist.Manual, '底色.*从 groups 省略.*layers.*substrate'):
             artist.render(self.work, self.work, plan, None, True)
 
+    def test_native_proof_reads_missing_size_from_psd_and_rejects_mismatches(self):
+        source = self.work/'revised.psd'
+        doc = artist.PSDImage.new('RGB',(48,64))
+        doc.create_pixel_layer(Image.open(self.photo),name='ink')
+        doc.save(source)
+        plan = dict(action='proof_psd',file=source.name)
+        with patch.object(artist,'photoshop') as ps:
+            artist.render(self.work,self.work,plan,source,False)
+            self.assertEqual(ps.call_args.args[1]['size'],[48,64])
+            with self.assertRaisesRegex(artist.Manual,'画布或分层'):
+                artist.render(self.work,self.work,plan | {'size':[64,48]},source,False)
+            with patch.object(artist,'template_format',return_value=('.psd',(48,63))):
+                with self.assertRaisesRegex(artist.Manual,'与订单模板'):
+                    artist.render(self.work,self.work,plan,source,False)
+            ps.assert_called_once()
+
     def test_standard_layout_requires_matching_template_and_exact_approved_composite(self):
         assets = self.work/'flat-assets'
         assets.mkdir()

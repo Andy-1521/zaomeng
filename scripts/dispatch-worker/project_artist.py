@@ -552,23 +552,24 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
         for key, label in (("substrate", "底材预览"), ("white", "白墨")):
             if not plan.get(key):
                 raise Manual(f"镂空制版缺少{label}文件（{key}），请沿用现有图层补全方案")
-    width,height = pair(plan["size"],1,16000)
-    if width*height > MAX_PIXELS:
-        raise Manual("画布尺寸超过本机处理范围")
     if plan.get("action") == "proof_psd":
-        source = local_file(directory, plan["file"], 120*1024*1024, ("psd",))
+        source = local_file(directory, plan.get("file"), 120*1024*1024, ("psd",))
+        draft = work / "draft.psd"
+        shutil.copyfile(source, draft)
+        psd = PSDImage.open(draft)
+        width,height = pair(plan.get('size',list(psd.size)),1,16000)
+        if psd.size != (width, height) or width*height > MAX_PIXELS or not len(psd):
+            raise Manual("原生稿画布或分层无效")
         if template and template_format(template)[1] != (width, height):
             raise Manual("原生稿与订单模板的画布不符")
         hide = plan.get("hideForInk", [])
         if not isinstance(hide, list) or any(type(i) is not int or i <= 0 for i in hide):
             raise Manual("关底导出的图层 ID 无效")
-        draft = work / "draft.psd"
-        shutil.copyfile(source, draft)
-        psd = PSDImage.open(draft)
-        if psd.size != (width, height) or not len(psd):
-            raise Manual("原生稿画布或分层无效")
         return photoshop(work, dict(work=str(work), size=[width,height], existing=True,
                                     hideForInk=hide, hollow=hollow, whiteChannel=str(plan.get("whiteChannel") or "白墨参考_白印黑空")[:100]), progress, project_review=True)
+    width,height = pair(plan.get('size'),1,16000)
+    if width*height > MAX_PIXELS:
+        raise Manual("画布尺寸超过本机处理范围")
     if template:
         extension, canvas = template_format(template)
         if canvas != (width,height):
