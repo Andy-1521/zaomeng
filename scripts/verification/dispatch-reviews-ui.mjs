@@ -21,7 +21,7 @@ function addDraft(row, source, fileVersion = 1) {
 }
 async function createFixtures(context, page, account = reviewer) {
   const items = [
-    { jobId: 'a', orderId: 'order-a', orderNumber: 'K2801', title: '足球小新手机壳', status: 'review' },
+    { jobId: 'a', orderId: 'order-a', orderNumber: 'K2801', title: '足球小新手机壳', status: 'review', hollow:true },
     { jobId: 'b', orderId: 'order-b', orderNumber: 'K2802', title: '银色彩绘', status: 'intervention', reason: '图层文件读取失败' },
   ].map(row => ({
     artist:{name:'山雀',avatar:'/images/avatar.png'}, drafts: [], currentDraftVersion:null, round:0, version: 1, sourceImageUrl: '/fixture/source.jpg', comparisonUrl: '/fixture/comparison.jpg',
@@ -175,6 +175,21 @@ try {
       await page.keyboard.press('Enter');
       const viewer = page.getByRole('dialog',{name:label+'预览',exact:true});
       await expect(viewer).toBeVisible();
+      const palette = viewer.getByRole('group',{name:'预览底色'});
+      if (label==='独立效果图') {
+        const image = viewer.getByRole('img');
+        await viewer.getByRole('button',{name:'放大',exact:true}).click();
+        for (const [name,colour] of [['白底','rgb(255, 255, 255)'],['蓝底','rgb(36, 119, 220)'],['深色底','rgb(24, 24, 36)'],['棋盘格','rgb(23, 28, 36)']]) {
+          const swatch = palette.getByRole('button',{name});
+          await swatch.click();
+          await expect(swatch).toHaveAttribute('aria-pressed','true');
+          await expect(image).toHaveCSS('background-color',colour);
+          await expect(image).toHaveAttribute('src', item.effectUrl);
+          await expect(viewer.getByRole('button',{name:'适应窗口'})).toHaveText('150%');
+        }
+        assert.ok(await viewer.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        await viewer.screenshot({path:output+'/background-'+width+'.png'});
+      } else await expect(palette).toHaveCount(0);
       await viewer.getByRole('button',{name:'关闭截图预览'}).click();
       const [file] = await Promise.all([page.waitForEvent('download'),download.click()]);
       assert.equal(file.suggestedFilename(),name);
@@ -268,6 +283,15 @@ try {
     item.worker.stage = 'reconnecting';
     await expect(panel.getByText('制作端连接中断，正在重连')).toBeVisible({timeout:10000});
     await panel.getByRole('region',{name:'审稿与返修'}).screenshot({path:output + '/reconnecting-' + width + '.png'});
+    item.worker.stage = 'capacity_wait';
+    item.worker.quiet = true;
+    await expect(panel.getByText('制作服务并发已满，正在自动重试')).toBeVisible({timeout:10000});
+    await expect(panel.getByText(/最近重试/)).toBeVisible();
+    await expect(panel.getByText(/已有两分钟/)).toHaveCount(0);
+    await panel.getByRole('region',{name:'审稿与返修'}).screenshot({path:output + '/capacity-' + width + '.png'});
+    item.worker.stage = 'codex';
+    item.worker.quiet = false;
+    await expect(panel.getByText('正在核对原图、制作画稿')).toBeVisible({timeout:10000});
     item.worker.stale = true;
     const lightPoll = page.waitForResponse(r => r.request().headers()['x-review-revision']?.startsWith('fixture-'));
     await expect(panel.getByText('画师联系中断 · 等待重新连接')).toBeVisible({timeout:10000});

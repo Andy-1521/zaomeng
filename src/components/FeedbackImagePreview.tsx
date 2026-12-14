@@ -8,7 +8,11 @@ import styles from "./FeedbackImagePreview.module.css";
 
 import market from "@/app/market/Market.module.css";
 
-type PreviewImage = { name: string; url: string };
+type PreviewImage = { name: string; url: string; inspectTransparency?: boolean };
+const backdrops = [
+  { label: '棋盘格', color: '' }, { label: '白底', color: '#ffffff' },
+  { label: '蓝底', color: '#2477dc' }, { label: '深色底', color: '#181824' },
+];
 
 export default function FeedbackImagePreview({ image, close, zoomable = false }: { image: PreviewImage; close: () => void; zoomable?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -16,6 +20,7 @@ export default function FeedbackImagePreview({ image, close, zoomable = false }:
   const [natural, setNatural] = useState({ width: 0, height: 0 });
   const [bounds, setBounds] = useState({ width: 0, height: 0 });
   const [zoom, setZoom] = useState(1);
+  const [background, setBackground] = useState('');
   const fit = natural.width && bounds.width ? Math.min(bounds.width / natural.width, bounds.height / natural.height) : 0;
   useEffect(() => {
     const element = dialog.current!;
@@ -32,6 +37,12 @@ export default function FeedbackImagePreview({ image, close, zoomable = false }:
       <div className={styles.previewBody}>
         <div className={styles.previewHeader}>
           <strong>{image.name}</strong>
+          {zoomable && image.inspectTransparency && <div className={styles.swatches} role="group" aria-label="预览底色">
+            {backdrops.map(({label, color}) => <Button type="button" key={label} aria-label={label} title={label}
+              aria-pressed={background === color} onClick={() => setBackground(color)}>
+              <span className={color ? undefined : market.checker} style={{backgroundColor: color || undefined}} />
+            </Button>)}
+          </div>}
           {zoomable ? <>
             <Button type="button" aria-label="缩小" disabled={zoom === 1} onClick={() => zoomBy(-0.5)}>−</Button>
             <Button type="button" aria-label="适应窗口" title="适应窗口" onClick={() => setZoom(1)}>{zoom * 100}%</Button>
@@ -42,7 +53,7 @@ export default function FeedbackImagePreview({ image, close, zoomable = false }:
         {zoomable ? <div ref={viewport} className={styles.zoomViewport} tabIndex={0} aria-label="图片预览区域">
           <img src={image.url} alt={image.name} onLoad={event => setNatural({width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight})}
             onDoubleClick={() => setZoom(zoom === 1 ? 2 : 1)} className={styles.zoomImage + " " + market.checker}
-            style={fit ? { width: natural.width * fit * zoom, height: natural.height * fit * zoom } : undefined} />
+            style={{ background: background || undefined, ...(fit ? { width: natural.width * fit * zoom, height: natural.height * fit * zoom } : {}) }} />
         </div> : <Image className={market.checker} src={image.url} alt={image.name} width={1280} height={960} loading="eager" unoptimized />}
       </div>
     </dialog>

@@ -148,6 +148,7 @@ function IssueEvidence({issue, onPreview}: {issue:Issue; onPreview:(url:string,n
 
 function ArtistStatus({item, disconnected, onPreview}: {item:ArtworkReview; disconnected:boolean; onPreview:(url:string,name:string)=>void}) {
   const {worker, queue} = item;
+  const retrying = worker?.stage === 'reconnecting' || worker?.stage === 'capacity_wait';
   let label = {closed:'工单已解决',intervention:'制作中断 · 待审核员处理',queued:'等待画师接手',processing:'正在制作',review:'已返稿 · 待审核',delivered:'已交付'}[item.status];
   let tone = {closed:'done',intervention:'error', review:'review', processing:'active', queued:'neutral', delivered:'done'}[item.status];
   if (item.mode === 'manual' && item.status === 'queued') label = '等待上传手改稿';
@@ -163,7 +164,7 @@ function ArtistStatus({item, disconnected, onPreview}: {item:ArtworkReview; disc
   }
   if (worker) {
     label = worker.stale ? '画师联系中断 · 等待重新连接' : worker.stage ? workerStageLabel[worker.stage] : '已接单，等待画师上报制作阶段';
-    tone = worker.stale ? 'error' : worker.stage === 'reconnecting' ? 'waiting' : 'active';
+    tone = worker.stale ? 'error' : retrying ? 'waiting' : 'active';
   }
   if (disconnected) { label='网站连接中断，画师状态待更新'; tone='waiting'; }
   const contact = worker?.contactAt ?? queue?.contactAt;
@@ -171,9 +172,9 @@ function ArtistStatus({item, disconnected, onPreview}: {item:ArtworkReview; disc
     <AccountAvatar account={item.artist ?? {}} size={32}/>
     <div><div className={styles.statusLine}><strong><AccountName name={item.artist?.name || '画师'}/></strong><span data-tone={tone} aria-live="polite">{label}</span></div>
       {contact && <small>最近联系 {reviewDate.format(new Date(contact))}
-        {worker?.progressAt && <>　最近制作进展 {reviewDate.format(new Date(worker.progressAt))}</>}</small>}
+        {worker?.progressAt && <>　{retrying ? '最近重试' : '最近制作进展'} {reviewDate.format(new Date(worker.progressAt))}</>}</small>}
       {worker?.stale && worker.stage && <small>上次上报 · {workerStageLabel[worker.stage]}</small>}
-      {!disconnected && worker?.quiet && !worker.stale && worker.stage !== 'reconnecting' && <small>画师仍在线，已有两分钟以上未上报新进展。</small>}
+      {!disconnected && worker?.quiet && !worker.stale && !retrying && <small>画师仍在线，已有两分钟以上未上报新进展。</small>}
       {problem && <p className={styles.problem}>{problem.advice}</p>}
       {item.status === 'intervention' && item.issue && item.reason && <p className={styles.issueReason}>{artistMessage(item.reason)}</p>}
       {item.status === 'intervention' && item.issue && <IssueEvidence issue={item.issue} onPreview={onPreview}/>}
@@ -424,7 +425,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
       id:item.orderId, title:item.title, orderNumber:item.orderNumber, status:item.orderStatus, material:item.material,
       customMaterial:item.customMaterial, deliveryHours:item.deliveryHours, sourceImageUrl:item.sourceImageUrl,
     }} close={returnToReview}/>}
-    {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
+    {preview && <FeedbackImagePreview image={{...preview, inspectTransparency: !!item.hollow && drafts.some(d => d.effectUrl === preview.url)}} zoomable close={() => setPreview(null)} />}
     {canAct && <div className={styles.actions}>
       {flatReview && <Button variant="primary" type="button" disabled={disabled || !files.effectUrl || !files.comparisonUrl} onClick={()=>void submit(item,'plate')}>确认画面，开始 PSD 分层</Button>}
       {!flatReview && mode !== 'replace' && item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <Button variant="primary" type="button" disabled={disabled || !files.effectUrl || !files.psdUrl} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>选择交付版本</Button>}

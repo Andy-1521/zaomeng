@@ -269,7 +269,7 @@ class ProjectOrders(unittest.TestCase):
             self.assertEqual(brief["note"], "本单内容")
             self.assertEqual(brief["revision"], "")
 
-    def run_codex_steps(self, work, statuses, lease=None, write_action=False, emit_thread=True):
+    def run_codex_steps(self, work, statuses, lease=None, write_action=False, emit_thread=True, progress=None):
         directory = work / "design"
         directory.mkdir()
         session = work / "thread-id"
@@ -300,8 +300,23 @@ class ProjectOrders(unittest.TestCase):
             return Mock(returncode=int(bool(status)), poll=Mock(return_value=int(bool(status))))
         def run():
             with patch.object(artist.subprocess, "Popen", side_effect=launch), patch.object(artist.time, "sleep"):
-                artist.invoke("codex", work, directory, "核对本轮", work, 2, lease or Mock(), Mock(), "verify", session)
+                artist.invoke("codex", work, directory, "核对本轮", work, 2, lease or Mock(), progress or Mock(), "verify", session)
         return run, calls
+
+    def test_capacity_wait_resumes_same_thread_and_restores_stage(self):
+        reason = 'Concurrency limit exceeded for user, please retry later'
+        event = {'type':'error','message':f'Reconnecting... 1/5 (stream disconnected before completion: {reason})'}
+        self.assertEqual(artist.codex_event(json.dumps(event)), 'capacity_wait')
+        self.assertEqual(artist.codex_event(json.dumps({'type':'item.completed','message':reason})), 'active')
+        self.assertIsNone(artist.codex_event(json.dumps({'type':'error','message':'HTTP 429 quota exhausted'})))
+        with tempfile.TemporaryDirectory() as tmp:
+            stages=[]
+            run, calls = self.run_codex_steps(Path(tmp), [reason, None], write_action=True, progress=stages.append)
+            run()
+            self.assertEqual(len(calls), 2)
+            self.assertIn('capacity_wait', stages)
+            self.assertNotIn('reconnecting', stages)
+            self.assertEqual(stages[-1], 'verify')
 
     def test_codex_resumes_current_step_after_gateway_errors(self):
         with tempfile.TemporaryDirectory() as tmp:

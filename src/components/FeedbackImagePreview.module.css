@@ -10,3 +10,12 @@
 .zoomViewport { width: min(1120px, calc(100vw - 32px)); height: min(78dvh, 800px); overflow: auto; overscroll-behavior: contain; align-content: safe center; background: #111118; }
 .zoomImage { display: block; margin: 0 auto; max-width: none; object-fit: contain; }
 .previewHeader button:disabled { opacity: .4; }
+.swatches { display:flex; align-items:center; gap:2px; }
+.swatches button { width:30px; height:30px; border-radius:50%; padding:4px; }
+.swatches button[aria-pressed=true] { box-shadow:inset 0 0 0 2px #c8b4ec; }
+.swatches span { display:block; width:100%; height:100%; border-radius:50%; border:1px solid #86868e; background-size:10px 10px; }
+@media (max-width: 540px) {
+  .previewHeader { flex-wrap:wrap; gap:6px; padding:6px 10px; }
+  .swatches { order:1; flex-basis:100%; justify-content:center; gap:10px; }
+  .previewBody:has(.swatches) .zoomViewport { max-height:calc(100dvh - 124px); }
+}

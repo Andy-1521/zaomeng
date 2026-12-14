@@ -283,6 +283,8 @@ def codex_event(line):
             re.search(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*413\b', detail)
             or re.search(r'\b413 (?:payload|request entity|content) too large\b', detail)):
         return "payload"
+    if 'concurrency limit exceeded for user' in detail:
+        return 'capacity_wait'
     gateway = re.search(r"\b(?:http(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*(502|503|504)\b", detail)
     if gateway:
         return int(gateway.group(1))
@@ -299,8 +301,14 @@ class ContextTooLarge(Manual):
     pass
 
 
+class StepInterrupted(Manual):
+    """A verified session exhausted its time budget, with the child stopped."""
+
+
 class TemporaryConnectionFailure(Exception):
-    pass
+    def __init__(self, reason, stage='reconnecting'):
+        super().__init__(reason)
+        self.stage = stage
 
 
 def restore_artwork_inputs(work, directory, files):
@@ -328,8 +336,21 @@ def restore_artwork_inputs(work, directory, files):
         target.mkdir(mode=0o700)
         for f in images:
             shutil.copyfile(f,target/f.name)
+        # A partial flat can be inspected with its layer positions, never its old action.
+        for name in ('placement.json', 'layout.json', 'elements.json'):
+            try:
+                data = local_file(old, name, 65536, ('json',)).read_bytes()
+                layout = json.loads(data)
+            except (Manual, OSError, ValueError, RecursionError):
+                continue
+            if (isinstance(layout, dict) and 'action' not in layout
+                    and isinstance(layout.get('size'), list) and isinstance(layout.get('groups'), list)):
+                (target/name).write_bytes(data)
         if (attempt/"status.txt").is_file() and not (attempt/'status.txt').is_symlink():
-            (target/"last-review.txt").write_text((attempt/"status.txt").read_text()[:1200])
+            reason = (attempt/"status.txt").read_text()[:1200]
+            (target/"last-review.txt").write_text(reason)
+            if reason.startswith(('Codex ', '制作服务并发已满')) and '60 分钟上限' in reason:
+                return old
         return
 
 
@@ -343,12 +364,15 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, 
         try:
             return invoke_once(cli, project, directory, prompt, work, label, lease, progress, stage, session_file, deadline)
         except TemporaryConnectionFailure as error:
-            progress("reconnecting")
+            progress(error.stage)
             remaining = delays[min(attempt, len(delays) - 1)]
+            if error.stage == 'capacity_wait':
+                # Stagger workers that were refused in the same burst.
+                remaining += int.from_bytes(os.urandom(1), 'big') % 11
             while remaining:
                 lease()
                 if time.monotonic() + remaining >= deadline:
-                    raise Manual(f"{error}，本步骤等待恢复已达 60 分钟上限，请稍后续作") from error
+                    raise StepInterrupted(f"{error}，本步骤等待恢复已达 60 分钟上限，请稍后续作") from error
                 interval = min(5, remaining)
                 time.sleep(interval)
                 remaining -= interval
@@ -386,11 +410,14 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
     disconnected_since = None
 
     def resumable_failure(reason):
+        limited = last_error == 'capacity_wait'
+        if limited:
+            reason = '制作服务并发已满'
         expected = thread_id or started_id
         if (not expected or not session_file.exists() or session_file.read_text().strip() != expected
                 or (started_id and started_id != expected)):
             raise Manual(f"{reason}，无法确认本单会话，请核对制作日志后续作")
-        raise TemporaryConnectionFailure(reason)
+        raise TemporaryConnectionFailure(reason, 'capacity_wait' if limited else 'reconnecting')
 
     def drain(events):
         nonlocal last_error, started_id, last_progress, disconnected_since
@@ -426,9 +453,9 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
                 activity = stage
             elif signal_type:
                 last_error = signal_type
-                if disconnected_since is None and (isinstance(signal_type, int) or signal_type in ("network", "timeout", "reconnecting")):
+                if disconnected_since is None and (isinstance(signal_type, int) or signal_type in ("network", "timeout", "reconnecting", "capacity_wait")):
                     disconnected_since = time.monotonic()
-                activity = "reconnecting" if signal_type == "reconnecting" or isinstance(signal_type, int) else None
+                activity = 'capacity_wait' if signal_type == 'capacity_wait' else 'reconnecting' if disconnected_since is not None else None
             elif isinstance(event, dict) and event.get("type") in ("turn.failed", "error"):
                 last_error = None
         if activity:
@@ -446,7 +473,13 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
                     lease()
                     now = time.monotonic()
                     if now >= deadline:
-                        raise Manual("Codex 本步骤累计达到 60 分钟上限，请检查会话后续作")
+                        if (not started_id or (thread_id and thread_id != started_id) or not session_file.exists()
+                                or session_file.read_text().strip() != started_id):
+                            raise Manual('Codex 本步骤已达 60 分钟上限，无法确认本单会话')
+                        reason = '制作服务并发已满' if last_error == 'capacity_wait' else (
+                            f'Codex 服务 HTTP {last_error}' if isinstance(last_error, int) else
+                            'Codex 网络连接中断' if disconnected_since is not None else 'Codex 制作超时')
+                        raise StepInterrupted(f'{reason}，本步骤累计达到 60 分钟上限，请检查会话后续作')
                     # A rejected review payload will not shrink on transport retry.
                     # Let the existing one-time recovery reuse this order's saved files.
                     if (stage in ('layers', 'verify') and last_error == 'payload' and started_id
@@ -468,7 +501,7 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
                     os.killpg(process.pid, signal.SIGKILL)
                     process.wait()
     if process.returncode:
-        if isinstance(last_error, int) or last_error in ("network", "reconnecting", "timeout"):
+        if isinstance(last_error, int) or last_error in ("network", "reconnecting", "timeout", "capacity_wait"):
             reason = f"Codex 服务 HTTP {last_error}" if isinstance(last_error, int) else "Codex 网络连接中断或超时"
             resumable_failure(reason)
         if last_error == "payload":
@@ -508,16 +541,19 @@ def approved_placement(directory, reference, brief):
     if (brief.get('flatStage') != 'approved' or brief.get('material') != '通用'
             or brief.get('customTemplate') or brief.get('hollow')):
         return None
-    assets = directory/'flat-assets'
+    return verified_placement(directory, directory/'flat-assets', reference)
+
+
+def verified_placement(directory, assets, reference):
     try:
-        tree = directory/'template-layers.json'
-        if not filecmp.cmp(tree,assets/tree.name,shallow=False):
+        tree = local_file(directory,'template-layers.json',1024*1024,('json',))
+        if not filecmp.cmp(tree,local_file(assets,tree.name,1024*1024,('json',)),shallow=False):
             return None
         groups = {g['id']:g for g in json.loads(tree.read_text()) if g['kind']=='group'}
         layout = next((assets/n for n in ('placement.json','layout.json','elements.json') if (assets/n).is_file()),None)
-        if not layout or layout.stat().st_size > 65536:
+        if not layout:
             return None
-        plan = json.loads(layout.read_text())
+        plan = json.loads(local_file(assets,layout.name,65536,('json',)).read_text())
         base,art = plan['groups']
         if (base.get('layers') or art.get('base') or plan.get('templateVisible')
                 or not 2 <= len(art['layers']) <= 100):
@@ -551,8 +587,44 @@ def approved_placement(directory, reference, brief):
             canvas.alpha_composite(image.crop(bounds),(x,y))
         verify_approved_flat(reference,canvas)
         return dict(action='render',size=plan['size'],groups=[base,art])
-    except (OSError,ValueError,TypeError,KeyError,AttributeError,Manual,Image.DecompressionBombError):
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,Manual,RecursionError,Image.DecompressionBombError):
         return None
+
+
+def interrupted_flat(directory, assets, template, brief):
+    """Recover a complete standard first draft for human inspection only."""
+    if (brief.get('flatStage') != 'preview' or brief.get('material') != '通用' or not template
+            or brief.get('customTemplate') or brief.get('hollow') or brief.get('revision')):
+        return None
+    try:
+        ref = local_file(assets,'flat.png',120*1024*1024,('png',))
+        with Image.open(ref) as image:
+            if image.format != 'PNG' or image.size != template_format(template)[1]:
+                return None
+        record = {}
+        if (assets/'action.json').exists() or (assets/'action.json').is_symlink():
+            record = json.loads(local_file(assets,'action.json',65536,('json',)).read_text())
+            if (not isinstance(record,dict) or record.get('action') != 'flat' or record.get('file') != ref.name
+                    or type(record.get('passed')) is not bool or not isinstance(record.get('summary'),str)
+                    or not record['summary'].strip() or not isinstance(record.get('reviewPoints',[]),list)):
+                return None
+        plan = verified_placement(directory,assets,ref)
+        if not plan:
+            return None
+    except (OSError,ValueError,Manual,RecursionError,Image.DecompressionBombError):
+        return None
+    if assets != directory:
+        # Promote only the files validated by the layout. Never execute a prior action.
+        base, art = plan['groups']
+        names = {ref.name,base['base'],*(layer['file'] for layer in art['layers'])}
+        if any((directory/n).exists() or (directory/n).is_symlink() for n in names):
+            return None
+        for name in names:
+            publish_to_design(assets/name,directory,name)
+        (directory/'placement.json').write_text(json.dumps(dict(size=plan['size'],groups=plan['groups']),ensure_ascii=False))
+    notice = '制作中断，画师自检未完成。分件合成与草稿一致，请对照原照核对文字、遮挡补绘及四边。'
+    return dict(action='flat',file=ref.name,passed=False,summary=notice+' '+record.get('summary',''),
+                reviewPoints=[{'text':notice},*record.get('reviewPoints',[])])
 
 
 def render(directory, work, plan, template, hollow, progress=lambda stage: None):
@@ -825,20 +897,25 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     if brief.get('flatStage') in ('preview', 'approved') and reference:
         restore_flat_assets(work,directory,reference)
     (directory/"order.json").write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
+    prior_design = None
     if brief.get('flatStage') == 'preview':
-        restore_artwork_inputs(work,directory,files)
+        prior_design = restore_artwork_inputs(work,directory,files)
     instructions = (f"使用本机彩绘提取项目的 .agents/skills/phone-case-print-extraction/references/订单制作入口.md。"
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。brief.artistChecks 是该画师过往审稿中标记的核对项。交稿前按本单原照、模板及要求核对适用项。"
                     "有 PSD 时先读 template-layers.json 查看图层名称、所属组和位置，超过清单范围可直接检查 PSD。按本单素材把独立底色和元素放进对应制作组，使用 templateGroupId；原稿分层参考、对位白底和位置线稿仅供查看，交付时隐藏。通用位置示意不能作为生产刀线。优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请在 blocked 的 reason 写一句具体的问题，nextStep 写审核员要补充或决定什么；需要看图时，images 提供本单问题局部图数组，每项含 name（说明看哪里）和 file（复制到本轮目录根部的 PNG 或 JPG 简单文件名）。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
     instructions += ("订单附带的 PSD 是分层依据，优先使用买家上传的模板，核对其画布、原有分组和参考层，示例图与定位线不印刷。"
                      "通用模板按本款实际印刷区域分组，不能把示例机型当成印刷边界。全屏图对应菲林壳，背面按线稿定位，图案连续延展至四边及转角。")
     instructions += flat_instructions(brief.get('flatStage'))
+    instructions += ('每步含重连最多 60 分钟。先保存可复核稿和分件位置，再做局部修正。'
+                     '最后预留 10 分钟核对并写 action.json，未解决处如实列入待核项。')
     checks=None
     generations=[]
     stage = 'layers' if brief.get('flatStage') == 'approved' else 'codex'
     state="请以当前目录的 order.json 和输入文件为准，重新核对项目当前流程、模板和本轮要求。此前会话里的文件路径属于历史轮次。"
     if (directory/'recovered').is_dir():
-        state += ' recovered/ 是同一要求下中断前的 PNG 草稿。优先复核已完成部分，保留可用分件，按最新反馈补齐后从本轮目录提交。'
+        state += (' recovered/ 是同一要求下中断前的 PNG 草稿和可用的分件位置清单。先看 flat.png 和 placement.json（如有），'
+                  '对照实拍核对图案和文字，检查各分件复合是否一致。沿用核实过的部分，只补缺失和错误。'
+                  '将使用的分件及更新后的清单放入本轮根目录，核稿后重新提交 action.json。')
     try:
         workflow, modified = project_workflow(project)
     except PermissionError:
@@ -864,6 +941,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         (directory/"action.json").unlink(missing_ok=True)
         update = updates()
         if update:
+            prior_design = None
             inspected.clear()
             revision_attempts = 0
             recovered = None
@@ -888,6 +966,12 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             publish_to_design(refreshed,directory,"order.json")
             state += " 审核员有补充要求，请重新读取 order.json 及新增标注并落实修改，再核对返稿。"
         progress(stage)
+        first_draft = step == 1 and not previous and not files['annotation'] and not update
+        if first_draft and prior_design:
+            candidate = interrupted_flat(directory,prior_design,template,brief)
+            if candidate:
+                lease()
+                return submit_flat(work,directory,candidate,sources[0],previous,brief,generations,inspected)
         if placement:
             action = placement
             placement = None
@@ -900,6 +984,12 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             prompt = instructions if first_turn else f"继续本单，当前制作目录 {directory}。沿用本轮流程，写出下一步 action.json。"
             try:
                 invoke(cli,project,directory,prompt+"\n本轮进展："+state,work,step,lease,progress,stage,session_file)
+            except StepInterrupted:
+                lease()
+                candidate = interrupted_flat(directory,directory,template,brief) if first_draft else None
+                if not candidate:
+                    raise
+                return submit_flat(work,directory,candidate,sources[0],previous,brief,generations,inspected)
             except ContextTooLarge:
                 if restarted or not session_file.exists():
                     raise

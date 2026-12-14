@@ -193,10 +193,16 @@ class FlatWorkflow(unittest.TestCase):
         (directory/'order.json').write_text(json.dumps(dict(brief={'flatStage':'preview'},inputs={
             'photo':['photo-0.png'],'attachment':[],'annotation':[]}),sort_keys=True,indent=2))
         (directory/'action.json').write_text('{"action":"finish"}')
+        (directory/'placement.json').write_text('{"size":[48,64],"groups":[{"layers":[]}]}')
+        (directory/'layout.json').symlink_to(directory/'action.json')
+        (directory/'elements.json').write_text('{"action":"finish"}')
         checks,renderer,generate,prompts = self.produce([self.flat_action()])
         self.assertIn('中断前',prompts[0])
         recovered = self.work/'design/recovered'
         self.assertTrue((recovered/'flat.png').exists())
+        self.assertEqual((recovered/'placement.json').read_bytes(),(directory/'placement.json').read_bytes())
+        self.assertFalse((recovered/'layout.json').exists())
+        self.assertFalse((recovered/'elements.json').exists())
         self.assertFalse((recovered/'action.json').exists())
         self.assertNotEqual((recovered/'flat.png').read_bytes(), (self.work/'effect.png').read_bytes())
         renderer.assert_not_called()
@@ -247,6 +253,65 @@ class FlatWorkflow(unittest.TestCase):
                 with self.assertRaisesRegex(artist.Manual,'与订单模板'):
                     artist.render(self.work,self.work,plan,source,False)
             ps.assert_called_once()
+
+    def write_tree(self, template, directory):
+        tree = [dict(id=i,kind='group',name=n,parent=1) for i,n in enumerate(('本单制作','底色','图案元素'),1)]
+        (directory/'template-layers.json').write_text(json.dumps(tree))
+
+    def checkpoint(self, directory):
+        self.write_tree(None,directory)
+        Image.new('RGBA',(48,64),'blue').save(directory/'base.png')
+        Image.new('RGBA',(48,32),'red').save(directory/'part.png')
+        Image.new('RGBA',(48,64),'red').save(directory/'flat.png')
+        layers = [dict(file='part.png',name='分件',at=[0,y]) for y in (0,32)]
+        layout = dict(size=[48,64],groups=[dict(templateGroupId=2,base='base.png'),dict(templateGroupId=3,layers=layers)])
+        (directory/'placement.json').write_text(json.dumps(layout))
+
+    def test_timeout_flat_is_flagged_and_retry_reuses_only_matching_inputs(self):
+        def interrupt(cli, project, directory, *args):
+            self.checkpoint(directory)
+            (directory/'action.json').write_text(json.dumps(self.flat_action()))
+            raise artist.StepInterrupted('Codex 服务 HTTP 503')
+        brief = dict(flatStage='preview',material='通用')
+        def run():
+            return artist.produce(self.work,[self.photo],[],self.photo,{},brief,Mock())
+        with patch.object(artist, 'configuration',return_value=(self.root,'codex')), \
+             patch.object(artist,'write_template_layers',side_effect=self.write_tree), \
+             patch.object(artist,'template_format',return_value=('.psd',(48,64))), \
+             patch.object(artist,'invoke',side_effect=interrupt) as invoke, \
+             patch.object(artist,'generate_for_order') as generate:
+            checks = run()
+            self.assertFalse(checks['visualPassed'])
+            self.assertTrue(checks['requiresVisualAttention'])
+            self.assertIn('自检未完成',checks['reviewPoints'][0]['text'])
+            self.assertIn('逐区核对完成',checks['visualReview'])
+            (self.work/'status.txt').write_text('Codex 服务 HTTP 503，本步骤等待恢复已达 60 分钟上限，请稍后续作')
+            self.work=self.root/'0123456789abcdef-next'
+            self.work.mkdir()
+            checks = run()
+            self.assertFalse(checks['visualPassed'])
+            invoke.assert_called_once()
+            generate.assert_not_called()
+            self.assertFalse((self.work/'design/action.json').exists())
+
+    def test_checkpoint_refuses_revision_incomplete_or_different_pixels(self):
+        self.checkpoint(self.work)
+        brief = dict(flatStage='preview',material='通用')
+        def review(**changes):
+            return artist.interrupted_flat(self.work,self.work,self.photo,brief | changes)
+        with patch.object(artist,'template_format',return_value=('.psd',(48,64))):
+            self.assertFalse(review()['passed'])
+            for changes in (dict(revision='改字'),dict(hollow=True),dict(customTemplate=True),dict(flatStage='approved')):
+                self.assertIsNone(review(**changes))
+            action=self.work/'action.json'
+            for text in ('{"action":"generate"}', '{', '{"action":"blocked"}'):
+                action.write_text(text)
+                self.assertIsNone(review())
+            action.unlink()
+            Image.new('RGBA',(48,32),'green').save(self.work/'part.png')
+            self.assertIsNone(review())
+            (self.work/'part.png').unlink()
+            self.assertIsNone(review())
 
     def test_standard_layout_requires_matching_template_and_exact_approved_composite(self):
         assets = self.work/'flat-assets'

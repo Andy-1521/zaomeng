@@ -2,6 +2,7 @@
 export function dispatchFailure(reason?: string | null, stage?: string | null) {
   const text = reason ?? '';
   const result = (label:string, advice:string, retry='处理后按原要求重试') => ({label, advice, retry});
+  if (/制作服务并发已满/.test(text)) return result('制作服务并发已满','请管理员核对制作服务的并发额度和已有稿件。无需买家重新下单。','有空位后继续制作');
   if (/返修对照|返修画布/.test(text)) return result('返修改动待核实','检查是否沿用旧图、漏改标注位置或改了尺寸。请画师换方法修正并提供局部对照。');
   if (/合成与已确认平面稿不一致/.test(text)) return result('PSD 与确认稿不符','请画师按已确认的效果图修正分层，检查透明度、图层顺序和漏底。','保留确认稿，重试分层');
   if (/核稿请求过大/.test(text)) return result('核稿资料过大','请画师精简本轮核对用的图片，保留原图和已有分层。无需买家重新下单。','精简资料后继续核稿');
