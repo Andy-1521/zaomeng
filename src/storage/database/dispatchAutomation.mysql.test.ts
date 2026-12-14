@@ -264,6 +264,24 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     await jobs.submit(finished.jobId,finished.lease,{effectKey:`dispatch-review/${finished.jobId}/effect-${randomUUID()}.png`,
       psdKey:`dispatch-review/${finished.jobId}/psd-${randomUUID()}.psd`});
     assert.equal(await jobs.claim(10),null);
+
+    // Increase the limit with nine orders still active and the same ten artists.
+    await pool.query("UPDATE users SET ordinary_cents=8000 WHERE id='buyer'");
+    const extraOrders = await Promise.all(Array.from({length:12},()=>publish(24,490)));
+    await pool.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 4 MINUTE WHERE id IN (?)",[extraOrders.map(order=>order!.id)]);
+    const claimed = (await Promise.all(Array.from({length:24},()=>jobs.claim(20,true)))).filter(job=>job!==null);
+    assert.equal(claimed.length,11);
+    assert.ok(claimed.every(job=>job.flatStage==='preview'));
+    const running = [...active.slice(1), ...claimed];
+    assert.equal(new Set(running.map(job=>job.order.designerUserId)).size,10);
+    assert.equal(new Set(running.map(job=>job.order.id)).size,20);
+    assert.equal(new Set(running.map(job=>job.jobId)).size,20);
+    assert.equal(new Set(running.map(job=>job.lease)).size,20);
+    const waiting = extraOrders.filter(order=>!running.some(job=>job.order.id===order!.id));
+    assert.equal(waiting.length,1);
+    assert.equal((await orders.getById(waiting[0]!.id))?.status,'pending_assignment');
+    assert.equal(await jobs.claim(20,true),null);
+    await assert.rejects(jobs.claim(21,true),/制作并发数无效/);
   } finally {
     await (await getMysqlPool()).end();
     process.env = original;

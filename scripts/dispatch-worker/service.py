@@ -31,9 +31,9 @@ def main():
         return 0
     if not args.site or not args.asset_host:
         parser.error("安装需要 --site 和至少一个 --asset-host")
-    if not 1 <= args.concurrency <= 10:
-        parser.error("并发数须为 1 到 10")
-    from worker import Site
+    from worker import MAX_PRODUCTION_SLOTS, Site
+    if not 1 <= args.concurrency <= MAX_PRODUCTION_SLOTS:
+        parser.error(f"并发数须为 1 到 {MAX_PRODUCTION_SLOTS}")
     Site(args.site, "local-config-check", args.asset_host).client.close()
     os.umask(0o077)
     SUPPORT.mkdir(parents=True, exist_ok=True)

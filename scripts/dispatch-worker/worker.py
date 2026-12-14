@@ -24,6 +24,7 @@ from project_files import sync_archives, write_json
 from artwork import ArtworkQuestion, Manual, Models, keychain, produce
 
 MIB = 1024 * 1024
+MAX_PRODUCTION_SLOTS = 20
 ENDPOINT = "/api/dispatch/automation/worker"
 STOP = threading.Event()
 
@@ -331,8 +332,8 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     capacity = int(os.environ.get("DISPATCH_CONCURRENCY", "1"))
-    if not 1 <= capacity <= 10:
-        raise ValueError("并发数须为 1 到 10")
+    if not 1 <= capacity <= MAX_PRODUCTION_SLOTS:
+        raise ValueError(f"并发数须为 1 到 {MAX_PRODUCTION_SLOTS}")
     root = Path(os.environ.get("DISPATCH_WORK_DIR", "~/Library/Application Support/ZaomengDispatch/jobs")).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     token = os.environ.get("DISPATCH_WORKER_TOKEN") or keychain("zaomeng.dispatch.worker")
