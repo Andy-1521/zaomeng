@@ -364,6 +364,39 @@ class FlatWorkflow(unittest.TestCase):
         renderer.assert_called_once()
         generate.assert_not_called()
 
+    def test_checked_psd_recovery_is_bound_to_inputs_and_never_self_approves(self):
+        old = self.root/'0123456789abcdef-previous'
+        design = old/'design'
+        design.mkdir(parents=True)
+        files = dict(photo=['photo-0.png'],attachment=[],annotation=[],flatReference='flatReference.png')
+        for name in ('photo-0.png','flatReference.png'):
+            Image.open(self.photo).save(design/name)
+        (design/'order.json').write_text(json.dumps(dict(brief={'flatStage':'approved'},inputs=files)))
+        (old/'status.txt').write_text('Codex 本步骤累计达到 60 分钟上限')
+        psd = old/'verified.psd'
+        psd.write_bytes(b'mock PSD')
+        record = dict(sha256=hashlib.sha256(psd.read_bytes()).hexdigest(),hideForInk=[50],summary='核对独立文字图层')
+        (old/'verified-proof.json').write_text(json.dumps(record))
+        checks, renderer, generate, prompts = self.produce([],stage='approved',render=self.mock_render())
+        self.assertFalse(checks['visualPassed'])
+        self.assertTrue(checks['resumedRender'])
+        self.assertIn('核对独立文字图层',checks['visualReview'])
+        self.assertEqual(renderer.call_args.args[2]['hideForInk'],[50])
+        self.assertEqual(prompts,[])
+        generate.assert_not_called()
+        self.work.rename(self.root/'completed-recovery')
+        psd.write_bytes(b'changed')
+        self.work=self.root/'0123456789abcdef-changed'
+        self.work.mkdir()
+        with self.assertRaisesRegex(artist.Manual,'核验稿'):
+            self.produce([],stage='approved',render=self.mock_render())
+        self.work.rename(self.root/'hash-rejected')
+        Image.new('RGBA',(48,64),'blue').save(design/'photo-0.png')
+        self.work=self.root/'0123456789abcdef-new'
+        self.work.mkdir()
+        checks,renderer,_,_=self.produce([{'action':'render'},{'action':'finish','passed':True,'summary':'新稿'}],stage='approved',render=self.mock_render())
+        self.assertNotIn('resumedRender',checks)
+
     def test_approved_render_pixel_difference_cannot_finish(self):
         with self.assertRaisesRegex(artist.Manual,"已确认平面稿不一致.*颜色差异范围"):
             self.produce([{"action":"render"}]*3,

@@ -747,6 +747,37 @@ def project_workflow(project):
     return digest.hexdigest(), newest
 
 
+def checked_proof(work, directory, files, brief):
+    """A local operator can stage a reopened PSD alongside a failed attempt, outside design/."""
+    prefix = work.name.partition('-')[0]
+    if brief.get('flatStage') != 'approved' or not re.fullmatch('[a-f0-9]{16}',prefix):
+        return None
+    attempts = [p for p in work.parent.glob(prefix+'-*') if p != work and not p.is_symlink() and p.is_dir()]
+    if not attempts:
+        return None
+    last = max(attempts,key=lambda p:p.stat().st_mtime_ns)
+    old = last/'design'
+    if not (last/'verified-proof.json').is_file() or not (last/'status.txt').is_file() or old.is_symlink():
+        return None
+    try:
+        if json.loads(local_file(old,'order.json',1024*1024).read_text()) != dict(brief=brief,inputs=files):
+            return None
+        inputs = [n for entry in files.values() for n in (entry if isinstance(entry,list) else [entry])]
+        if any((old/n).is_symlink() or not filecmp.cmp(old/n,directory/n,shallow=False) for n in inputs):
+            return None
+        record = json.loads(local_file(last,'verified-proof.json',65536).read_text())
+        source = local_file(last,'verified.psd',120*1024*1024,('psd',))
+        target = directory/'verified.psd'
+        shutil.copyfile(source,target)
+        if (hashlib.sha256(target.read_bytes()).hexdigest() != record['sha256']
+                or not isinstance(record['summary'],str) or not record['summary'].strip()
+                or not isinstance(record['hideForInk'],list)):
+            raise ValueError('invalid proof')
+        return record
+    except (OSError,KeyError,TypeError,ValueError,RecursionError,Manual) as exc:
+        raise Manual('PSD 核验稿或核验记录不匹配，请检查文件后续作') from exc
+
+
 def recover_render(work, directory, files, brief, workflow, modified):
     # The worker names attempts with a job-specific prefix. Only reuse the latest
     # failed Photoshop plan, after matching the order and every input byte.
@@ -925,7 +956,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     if workflow:
         (work/"workflow-version.txt").write_text(workflow)
     recovered = None if brief.get('flatStage') else recover_render(work, directory, files, brief, workflow, modified)
-    placement = approved_placement(directory,previous.get('flatReference'),brief) if template else None
+    proof_record = checked_proof(work,directory,files,brief)
+    placement = approved_placement(directory,previous.get('flatReference'),brief) if template and not proof_record else None
     reused_placement = False
     first_turn = True
     render_repairs = 0
@@ -942,6 +974,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         update = updates()
         if update:
             prior_design = None
+            proof_record = None
             inspected.clear()
             revision_attempts = 0
             recovered = None
@@ -972,7 +1005,13 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             if candidate:
                 lease()
                 return submit_flat(work,directory,candidate,sources[0],previous,brief,generations,inspected)
-        if placement:
+        if proof_record and step == 1:
+            action = dict(action='proof_psd',file='verified.psd',hideForInk=proof_record['hideForInk'])
+            used_checkpoint = True
+        elif proof_record and checks and stage == 'verify':
+            note = '已恢复中断稿，Photoshop 重开与确认稿一致，待人工复核。'+proof_record['summary'][:450]
+            action = dict(action='finish',passed=False,summary=note,reviewPoints=[dict(text=note[:120])])
+        elif placement:
             action = placement
             placement = None
             reused_placement = True
@@ -1090,7 +1129,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 ink,effect,checks=render(source_dir,attempt,action,template,bool(brief.get("hollow")),progress)
             except Manual as error:
                 checks = None
-                if render_repairs >= 2:
+                if proof_record or render_repairs >= 2:
                     raise
                 render_repairs += 1
                 detail = attempt / "ps-error.txt"
@@ -1106,9 +1145,13 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             if phase == 'approved':
                 try:
                     verify_approved_flat(previous['flatReference'],ink if brief.get('hollow') else effect)
+                    if proof_record and brief.get('hollow'):
+                        with Image.open(attempt/'white.png') as mask:
+                            if mask.size != ink.size or ImageChops.subtract(mask.convert('L'),ink.getchannel('A')).getbbox():
+                                raise Manual('PSD 核验稿白墨越界，请核对分层')
                 except Manual as error:
                     checks = None
-                    if render_repairs >= 2:
+                    if proof_record or render_repairs >= 2:
                         raise
                     render_repairs += 1
                     stage = 'layers'
