@@ -346,6 +346,29 @@ class ProjectOrders(unittest.TestCase):
             stop.assert_called_once()
             self.assertLess(clock[0],1800)
 
+    def test_oversized_review_stops_repeating_rejected_payload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / 'session'
+            tid = 'a7a1e831-693b-4616-9ce2-348e749fc20a'
+            session.write_text(tid)
+            child = Mock(pid=123)
+            child.poll.return_value = None
+            child.wait.side_effect = [artist.subprocess.TimeoutExpired('codex', 10), 0]
+
+            def launch(args, stdout, **kwargs):
+                stdout.write((json.dumps({'type':'thread.started','thread_id':tid})+'\n').encode())
+                stdout.write(b'{"type":"error","message":"Reconnecting... 1/5 (unexpected status 413 Payload Too Large)"}\n')
+                stdout.flush()
+                return child
+
+            with patch.object(artist.subprocess, 'Popen', side_effect=launch), patch.object(artist.os, 'killpg') as stop:
+                with self.assertRaisesRegex(artist.ContextTooLarge, '413'):
+                    artist.invoke('codex', root, root, 'review', root, 2, Mock(), Mock(), 'verify', session)
+            stop.assert_called_once_with(child.pid, artist.signal.SIGTERM)
+            self.assertEqual(session.read_text(), tid)
+            self.assertIsNone(artist.codex_event(b'{"type":"error","message":"image 413 is too large"}'))
+
     def test_verified_thread_resumes_after_terminal_disconnect(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, calls = self.run_codex_steps(Path(tmp), ["stream disconnected before completion", None])

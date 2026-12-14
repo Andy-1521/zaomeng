@@ -74,6 +74,7 @@ test('review tasks show a safe next step without guessing the cause or exposing 
     ['当前临摹模型不支持该输出模式','生图模式不支持'],['生图服务返回 HTTP 502','生图服务暂不可用'],
     ['NOT_ENOUGH_BALANCE','生图额度待核对'],['返修对照未通过','返修改动待核实'],['Photoshop 制版失败','PSD 制作中断'],
     ['参考图上传失败','参考图上传失败'],['审稿文件上传失败','返稿上传中断'],['画师超时','制作超时'],
+    ['Codex 核稿请求过大（413），请从已保存的分层和回图续作','核稿资料过大'],
     ['模板尺寸不匹配','模板待核对'],['未知错误','中断原因待查'],['生图失败','生图未完成']]){
     const item=artworkReviewNotification({...job,failureReason:failureReason+' private-detail'})!;
     assert.equal(item.actionLabel,expected);

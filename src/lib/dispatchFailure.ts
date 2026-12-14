@@ -4,6 +4,7 @@ export function dispatchFailure(reason?: string | null, stage?: string | null) {
   const result = (label:string, advice:string, retry='处理后按原要求重试') => ({label, advice, retry});
   if (/返修对照|返修画布/.test(text)) return result('返修改动待核实','检查是否沿用旧图、漏改标注位置或改了尺寸。请画师换方法修正并提供局部对照。');
   if (/合成与已确认平面稿不一致/.test(text)) return result('PSD 与确认稿不符','请画师按已确认的效果图修正分层，检查透明度、图层顺序和漏底。','保留确认稿，重试分层');
+  if (/核稿请求过大/.test(text)) return result('核稿资料过大','请画师精简本轮核对用的图片，保留原图和已有分层。无需买家重新下单。','精简资料后继续核稿');
   if (/NOT_ENOUGH_BALANCE|额度不足/i.test(text)) return result('生图额度待核对','服务提示额度不足，请管理员核对可用额度和模型权限。无需买家重新下单。','额度恢复后重试');
   if (/不支持画面预审/.test(text)) return result('制作端需更新','请管理员更新画师程序，启用效果图预审后再继续。');
   if (/模型不支持|不支持该输出模式|背景模式无效|思考档位无效/.test(text)) return result('生图模式不支持','请画师调整输出模式或参数。用相同设置重试可能再次失败。');

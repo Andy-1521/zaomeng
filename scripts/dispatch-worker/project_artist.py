@@ -279,7 +279,9 @@ def codex_event(line):
     if not isinstance(detail, str):
         return None
     detail = detail.lower()
-    if "413" in detail and ("too large" in detail or "too big" in detail):
+    if re.search(r'\b413\b', detail) and ("too large" in detail or "too big" in detail) and (
+            re.search(r'\b(?:http(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*413\b', detail)
+            or re.search(r'\b413 (?:payload|request entity|content) too large\b', detail)):
         return "payload"
     gateway = re.search(r"\b(?:http(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*(502|503|504)\b", detail)
     if gateway:
@@ -445,6 +447,12 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
                     now = time.monotonic()
                     if now >= deadline:
                         raise Manual("Codex 本步骤累计达到 60 分钟上限，请检查会话后续作")
+                    # A rejected review payload will not shrink on transport retry.
+                    # Let the existing one-time recovery reuse this order's saved files.
+                    if (stage == 'verify' and last_error == 'payload' and started_id
+                            and started_id == thread_id and session_file.exists()
+                            and session_file.read_text().strip() == started_id):
+                        raise ContextTooLarge('Codex 核稿请求过大（413），请从已保存的分层和回图续作')
                     if disconnected_since is not None and now - disconnected_since >= 180:
                         reason = f"Codex 服务 HTTP {last_error}" if isinstance(last_error, int) else "Codex 网络连接中断"
                         resumable_failure(reason)
