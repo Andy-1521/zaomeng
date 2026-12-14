@@ -51,7 +51,7 @@ export default function AdminDispatchQueue() {
     void load();
     return () => controller.abort();
   }, [status, page, search, attempt]);
-  return <section aria-label="外派订单" className="min-h-0 overflow-y-auto">
+  return <section aria-label="临摹图需" className="min-h-0 overflow-y-auto">
     <form className="mb-3 flex flex-wrap gap-2 rounded-xl border border-white/10 bg-white/[.025] p-3" onSubmit={e => { e.preventDefault(); setSearch(keyword.trim()); setPage(1); }}>
       <input type="search" aria-label="搜索派单" placeholder="订单号、图案名称、买家或画师" value={keyword} onChange={e => setKeyword(e.target.value)} className="zaomeng-input min-w-44 flex-1 rounded-lg px-3 py-2 text-sm" />
       <Button variant="secondary">搜索</Button>
@@ -77,7 +77,7 @@ export default function AdminDispatchQueue() {
           <Button type="button" onClick={() => setSelected(order)} variant="secondary">查看订单档案</Button>
         </div>
       </article>)}
-      {(page>1 || more) && <Pagination label="外派订单分页" page={page} hasNext={more} onPage={setPage}/>}
+      {(page>1 || more) && <Pagination label="临摹图需分页" page={page} hasNext={more} onPage={setPage}/>}
     </>}
     {selected && <AdminDispatchRecord key={selected.id} order={selected} onClose={() => setSelected(null)}/>}
   </section>;

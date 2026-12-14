@@ -274,7 +274,7 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
                           items: [
                             { href: "/profile", label: "个人信息" },
                             { href: "/profile/security", label: "安全中心" },
-                            { href: "/dispatch", label: "外派订单" },
+                            { href: "/dispatch", label: "临摹图需" },
                           ],
                         },
                         {

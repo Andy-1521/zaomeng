@@ -57,7 +57,7 @@ try {
     const page = await context.newPage();
     page.on('pageerror', e=>errors.push(e.message));
     await page.goto(new URL('/admin/generations?tab=dispatch',origin).href);
-    const list = page.getByRole('region',{name:'外派订单'});
+    const list = page.getByRole('region',{name:'临摹图需'});
     await list.getByLabel('派单状态').selectOption('completed');
     const search = list.getByRole('searchbox');
     await search.fill('打样');

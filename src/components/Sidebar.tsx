@@ -4,8 +4,9 @@ import Button from "@/components/ui/Button";
 import { useRouter } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import MarketIcon from "@/components/MarketIcon";
+import { PenTool } from "lucide-react";
 
-type SidebarTabType = "market" | "material-library";
+type SidebarTabType = "market" | "material-library" | "dispatch";
 
 interface SidebarProps {
   activeTab: SidebarTabType;
@@ -17,16 +18,19 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
   const { user, isLoading } = useUser();
   const tabs: Array<{
     id: SidebarTabType;
+    href: string;
     name: string;
     icon: React.ReactNode;
   }> = [
     {
       id: "market",
+      href: "/market",
       name: "图市",
       icon: <MarketIcon />,
     },
     {
       id: "material-library",
+      href: "/home",
       name: "图库",
       icon: (
         <svg
@@ -44,6 +48,12 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
         </svg>
       ),
     },
+    {
+      id: "dispatch",
+      href: "/dispatch",
+      name: "临摹图需",
+      icon: <PenTool aria-hidden="true" className="size-5" />,
+    },
   ];
 
   return (
@@ -51,17 +61,18 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
       {tabs.map((tab) => (
         <Button
           key={tab.id}
+          aria-current={activeTab === tab.id ? "page" : undefined}
           onClick={() => {
-            if (tab.id === "material-library" && isLoading) return;
-            if (tab.id === "material-library" && !user?.id) {
-              router.push("/login?next=/home");
+            if (tab.id !== "market" && isLoading) return;
+            if (tab.id !== "market" && !user?.id) {
+              router.push(`/login?next=${tab.href}`);
               return;
             }
             onTabChange(tab.id);
-            router.push(tab.id === "market" ? "/market" : "/home");
+            router.push(tab.href);
           }}
           className={`
-            relative flex min-w-[4.25rem] flex-col items-center gap-1.5 rounded-2xl px-3 py-2.5 transition-all sm:min-w-0 sm:gap-2 sm:p-3
+            relative flex w-[4.25rem] flex-col items-center gap-1.5 whitespace-nowrap rounded-2xl py-2.5 transition-all sm:w-14 sm:gap-2 sm:py-3
             ${
               activeTab === tab.id
                 ? "bg-white/20 text-white backdrop-blur-xl"
