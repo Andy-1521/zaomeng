@@ -449,7 +449,7 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
                         raise Manual("Codex 本步骤累计达到 60 分钟上限，请检查会话后续作")
                     # A rejected review payload will not shrink on transport retry.
                     # Let the existing one-time recovery reuse this order's saved files.
-                    if (stage == 'verify' and last_error == 'payload' and started_id
+                    if (stage in ('layers', 'verify') and last_error == 'payload' and started_id
                             and started_id == thread_id and session_file.exists()
                             and session_file.read_text().strip() == started_id):
                         raise ContextTooLarge('Codex 核稿请求过大（413），请从已保存的分层和回图续作')
@@ -835,7 +835,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     instructions += flat_instructions(brief.get('flatStage'))
     checks=None
     generations=[]
-    stage="codex"
+    stage = 'layers' if brief.get('flatStage') == 'approved' else 'codex'
     state="请以当前目录的 order.json 和输入文件为准，重新核对项目当前流程、模板和本轮要求。此前会话里的文件路径属于历史轮次。"
     if (directory/'recovered').is_dir():
         state += ' recovered/ 是同一要求下中断前的 PNG 草稿。优先复核已完成部分，保留可用分件，按最新反馈补齐后从本轮目录提交。'
@@ -871,6 +871,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             checks = None
             if brief.get('flatStage'):
                 brief['flatStage'] = 'preview'
+                stage = 'codex'
                 state += flat_instructions('preview')
             failed_requests.clear()
             brief["revision"], images = update

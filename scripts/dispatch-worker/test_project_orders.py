@@ -347,6 +347,11 @@ class ProjectOrders(unittest.TestCase):
             self.assertLess(clock[0],1800)
 
     def test_oversized_review_stops_repeating_rejected_payload(self):
+        for stage in ('layers', 'verify'):
+            with self.subTest(stage=stage):
+                self.check_oversized_review(stage)
+
+    def check_oversized_review(self, stage):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             session = root / 'session'
@@ -364,7 +369,7 @@ class ProjectOrders(unittest.TestCase):
 
             with patch.object(artist.subprocess, 'Popen', side_effect=launch), patch.object(artist.os, 'killpg') as stop:
                 with self.assertRaisesRegex(artist.ContextTooLarge, '413'):
-                    artist.invoke('codex', root, root, 'review', root, 2, Mock(), Mock(), 'verify', session)
+                    artist.invoke('codex', root, root, 'review', root, 2, Mock(), Mock(), stage, session)
             stop.assert_called_once_with(child.pid, artist.signal.SIGTERM)
             self.assertEqual(session.read_text(), tid)
             self.assertIsNone(artist.codex_event(b'{"type":"error","message":"image 413 is too large"}'))
