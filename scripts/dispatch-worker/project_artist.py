@@ -93,6 +93,9 @@ def flat_instructions(stage):
     if stage == "approved":
         return common + ("flatReference.png 是本轮审核通过的准确平面稿，flat-assets/ 是其校验过的已有素材。"
                          "只按这张图拆层制版，复用这些素材；不得重新生图或修改画面。导出与批准图逐像素比较，"
+                         "render 的 groups 只列要写入的组，未使用的模板组保留原结构，无需空组占位。"
+                         "镂空单省略空底色组，底材预览 substrate 与白墨 white 单独提交，每组 layers 填 1–100 个实际印刷图层。"
+                         "确需印刷的浅色底纹放入 layers，不用 base，也不要填透明占位层。非镂空单的独立底色组可只填 base 和空 layers。"
                          "如确实需要改画面，应先说明原因并交新的 flat 预审，不能把改动当已批准。")
     return ""
 
@@ -527,7 +530,9 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
             if x >= width or y >= height:
                 raise Manual("图层超出了画布")
             layers.append(dict(name=str(layer["name"])[:80],path=png(layer["file"]),x=x,y=y))
-        if len(layers)>100 or (not layers and (hollow or not g.get("base"))):
+        if hollow and not layers:
+            raise Manual(f"镂空分组「{str(g.get('name', ''))[:80]}」缺少印刷图层。未使用的模板组从 groups 省略；实印底纹放入 layers，底材和白墨用 substrate、white")
+        if len(layers)>100 or (not layers and not g.get("base")):
             raise Manual(f"分组「{str(g.get('name', ''))[:80]}」需要 1–100 个可编辑图层；非镂空的独立底色组可只填 base")
         target = g.get("templateGroupId")
         if target is not None and (not template or type(target) is not int or target <= 0):

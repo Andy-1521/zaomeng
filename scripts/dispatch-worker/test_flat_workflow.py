@@ -174,6 +174,13 @@ class FlatWorkflow(unittest.TestCase):
             return ink, ink.copy(), {"reopened":True}
         return render
 
+    def test_hollow_plate_explains_unused_template_groups_before_photoshop(self):
+        self.assertIn('省略空底色组', artist.flat_instructions('approved'))
+        plan = dict(action='render', size=[100, 200], substrate='base.png', white='white.png',
+                    groups=[dict(name='底色', origin=[0, 0], layers=[], base='base.png')])
+        with self.assertRaisesRegex(artist.Manual, '底色.*从 groups 省略.*layers.*substrate'):
+            artist.render(self.work, self.work, plan, None, True)
+
     def test_approved_reuses_flat_without_generation_before_psd_completion(self):
         checks, renderer, generate, _ = self.produce([
             {"action":"generate", "mode":"single"}, {"action":"render"},
