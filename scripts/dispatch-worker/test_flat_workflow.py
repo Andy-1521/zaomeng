@@ -80,6 +80,8 @@ class FlatWorkflow(unittest.TestCase):
         action = self.flat_action() | {'regions':[[5,5,20,20]]}
         checks,_,generate,prompts = self.produce([self.flat_action(),action,action],base=base)
         self.assertIn('缺少有效对照区域',prompts[1])
+        self.assertIn('立即结束本轮',prompts[0])
+        self.assertNotIn('revision-check.jpg',prompts[0])
         self.assertIn('已生成 revision-check.jpg',prompts[2])
         self.assertTrue((self.work/'design/revision-check.jpg').exists())
         self.assertEqual(checks['revisionRegions'],1)
@@ -181,6 +183,24 @@ class FlatWorkflow(unittest.TestCase):
         (directory/'flat.png').write_bytes(b'changed')
         artist.restore_flat_assets(self.work,dest,prior/'effect.png')
         self.assertFalse((dest/'flat-assets').exists())
+
+    def test_retry_preserves_interrupted_flat_as_a_reference_only(self):
+        prior = self.root/'0123456789abcdef-timeout'
+        directory = prior/'design'
+        directory.mkdir(parents=True)
+        Image.open(self.photo).save(directory/'photo-0.png')
+        Image.new('RGBA',(48,64),'yellow').save(directory/'flat.png')
+        (directory/'order.json').write_text(json.dumps(dict(brief={'flatStage':'preview'},inputs={
+            'photo':['photo-0.png'],'attachment':[],'annotation':[]})))
+        (directory/'action.json').write_text('{"action":"finish"}')
+        checks,renderer,generate,prompts = self.produce([self.flat_action()])
+        self.assertIn('中断前',prompts[0])
+        recovered = self.work/'design/recovered'
+        self.assertTrue((recovered/'flat.png').exists())
+        self.assertFalse((recovered/'action.json').exists())
+        self.assertNotEqual((recovered/'flat.png').read_bytes(), (self.work/'effect.png').read_bytes())
+        renderer.assert_not_called()
+        generate.assert_not_called()
 
     def test_hollow_preview_requires_actual_transparency(self):
         directory = self.work / "design"

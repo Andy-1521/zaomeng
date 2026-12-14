@@ -90,7 +90,7 @@ def flat_instructions(stage):
                          '"regions":[[左,上,右,下]]}。无待确认项才 passed:true。PNG 必须原尺寸，镂空必须真实透明。'
                          '已有模板时平面稿使用模板完整画布像素尺寸，避免确认后制版改变比例。'
                          '有上版时 regions 必填，按最新反馈逐项框紧实际修正位置，用本版像素坐标，最多8处。同类可合并，不能用无关改动代替。'
-                         '系统生成 revision-check.jpg 后必须打开，逐条和原照、标注核对。左为上版，中为本版，右为变化位置。仍未解决就换方法修正，禁止为通过检查挪动无关像素。'
+                         '写完 action.json 立即结束本轮，不查找或等待系统对照图。系统只在本轮结束后生成对照图，下轮收到通知再打开核对。禁止为通过检查挪动无关像素。'
                          '只要求查验、修改分层而明确要保留画面，或本轮必须改变画布尺寸时，写 unchangedReason 说明依据，交审核员确认。推测和未知文字须附局部图。')
     if stage == "approved":
         return ("flatReference.png 是本轮审核通过的准确平面稿，flat-assets/ 是其校验过的已有素材。"
@@ -216,7 +216,7 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
             publish_to_design(work/'revision-check.jpg',directory,'revision-check.jpg')
             inspected.clear()
             inspected.add(signature)
-            raise RevisionNeedsWork('已生成 revision-check.jpg。打开逐项核对原照、上版和最新反馈，确认同类问题也已解决。若无误，保留文件和 regions，写明每项核对结果后再次提交 flat。')
+            raise RevisionNeedsWork('已生成 revision-check.jpg。左为上版，中为本版，右为变化位置。打开逐项核对原照、上版和最新反馈，确认同类问题也已解决。若无误，保留文件和 regions，写明每项核对结果后再次提交 flat。')
         if subtle:
             entries = action.get('reviewPoints')
             message = '第 '+'、'.join(subtle)+' 处变化很小，请对照上版确认反馈是否落实。'
@@ -303,9 +303,9 @@ def restore_artwork_inputs(work, directory, files):
     attempts = sorted(work.parent.glob(prefix+"-*"),key=lambda p:p.stat().st_mtime_ns,reverse=True)
     for attempt in attempts:
         old = attempt/"design"
-        if attempt == work or attempt.is_symlink() or old.is_symlink() or not (old/"order.json").is_file():
+        if attempt == work or attempt.is_symlink() or old.is_symlink() or (old/'order.json').is_symlink() or not (old/"order.json").is_file():
             continue
-        if json.loads((old/"order.json").read_text()) != json.loads((directory/"order.json").read_text()):
+        if not filecmp.cmp(old/'order.json', directory/'order.json', shallow=False):
             continue
         images = [f for f in old.glob("*.png") if f.name not in sources and not f.is_symlink() and f.is_file()]
         if not images or any((old/n).is_symlink() or not (old/n).is_file() or not filecmp.cmp(old/n,directory/n,shallow=False) for n in sources):
@@ -316,7 +316,7 @@ def restore_artwork_inputs(work, directory, files):
         target.mkdir(mode=0o700)
         for f in images:
             shutil.copyfile(f,target/f.name)
-        if (attempt/"status.txt").is_file():
+        if (attempt/"status.txt").is_file() and not (attempt/'status.txt').is_symlink():
             (target/"last-review.txt").write_text((attempt/"status.txt").read_text()[:1200])
         return
 
@@ -744,6 +744,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     if brief.get('flatStage') in ('preview', 'approved') and reference:
         restore_flat_assets(work,directory,reference)
     (directory/"order.json").write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
+    if brief.get('flatStage') == 'preview':
+        restore_artwork_inputs(work,directory,files)
     instructions = (f"使用本机彩绘提取项目的 .agents/skills/phone-case-print-extraction/references/订单制作入口.md。"
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。brief.artistChecks 是该画师过往审稿中标记的核对项。交稿前按本单原照、模板及要求核对适用项。"
                     "有 PSD 时先读 template-layers.json 查看图层名称、所属组和位置，超过清单范围可直接检查 PSD。按本单素材把独立底色和元素放进对应制作组，使用 templateGroupId；原稿分层参考、对位白底和位置线稿仅供查看，交付时隐藏。通用位置示意不能作为生产刀线。优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请在 blocked 的 reason 写一句具体的问题，nextStep 写审核员要补充或决定什么；需要看图时，images 提供本单问题局部图数组，每项含 name（说明看哪里）和 file（复制到本轮目录根部的 PNG 或 JPG 简单文件名）。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
@@ -754,6 +756,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     generations=[]
     stage="codex"
     state="请以当前目录的 order.json 和输入文件为准，重新核对项目当前流程、模板和本轮要求。此前会话里的文件路径属于历史轮次。"
+    if (directory/'recovered').is_dir():
+        state += ' recovered/ 是同一要求下中断前的 PNG 草稿。优先复核已完成部分，保留可用分件，按最新反馈补齐后从本轮目录提交。'
     try:
         workflow, modified = project_workflow(project)
     except PermissionError:
