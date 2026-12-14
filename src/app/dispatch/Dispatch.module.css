@@ -2,6 +2,17 @@
 .people { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 16px; margin-top: 9px; font-size: 12px; color: #b9beca; }
 .people > span { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; max-width: 100%; }
 .hallActions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 13rem; text-align: center; }
+.hallActions [data-action="review"] { --signal: #fcd481; }
+.hallActions [data-action="reply"] { --signal: #87d9ff; }
+.hallActions [data-action="error"] { --signal: #ff9b9f; }
+.hallActions [data-action="ticket"] { --signal: #78e4c1; }
+.hallActions button[data-action] {
+  background: var(--signal);
+  color: #121922;
+  border-color: transparent;
+  font-weight: 650;
+}
+.hallActions button[data-action]:hover:enabled { background: color-mix(in srgb, var(--signal), white 20%); }
 @media (max-width: 600px) {
   .hallCard { grid-template-columns: auto minmax(0,1fr); align-items: start; gap: 12px; }
   .hallActions { grid-column: 1 / -1; max-width: none; flex-direction: row; flex-wrap: wrap; align-items: center; padding-top: 10px; border-top: 1px solid #ffffff12; }

@@ -1,7 +1,25 @@
 import assert from "node:assert/strict";
-import { caseTemplates } from "@/lib/dispatchTemplates";
+import { caseTemplates, orderTemplatePreset, standardMaterialTemplate } from "@/lib/dispatchTemplates";
 import test from "node:test";
 import { normalizeDispatchOrderInput } from "./dispatchOrderManager";
+
+test('两种模板匹配原分层 PSD，镂空不需要附加文字', () => {
+  for (const [material, source] of [['通用','自定义'], ['全屏图','菲林壳']]) {
+    const base = {title:'测试印花', sourceImageUrl:'https://oss.example/main.jpg', material, hollow:true, deliveryHours:24, allowMarketListing:true};
+    const result = normalizeDispatchOrderInput(base);
+    assert.equal(result.hollow, true);
+    assert.equal(result.hollowDetails, null);
+    assert.deepEqual(result.hollowAttachments, []);
+    const preset = orderTemplatePreset(material, result.materialTemplate)!;
+    assert.equal(preset.object, standardMaterialTemplate(source)!.object);
+    assert.equal(caseTemplates.filter(item => item.id === preset.id).length, 1);
+    assert.throws(() => normalizeDispatchOrderInput({...base,materialTemplate:{id:standardMaterialTemplate(source)!.id}}), /模板/);
+    const upload = {key:'dispatch-templates/users/buyer/01234567-89ab-cdef-0123-456789abcdef.psd',name:'我的模板.psd'};
+    assert.deepEqual(normalizeDispatchOrderInput({...base, materialTemplate:upload}, 'buyer').materialTemplate, upload);
+    assert.equal(orderTemplatePreset(material, upload), undefined);
+    assert.throws(() => normalizeDispatchOrderInput({...base,materialTemplate:upload},'other'), /模板/);
+  }
+});
 
 test("normalizes a valid phone-case dispatch request", () => {
   const result = normalizeDispatchOrderInput({

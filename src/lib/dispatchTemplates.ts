@@ -14,6 +14,14 @@ const preparedTemplates = originalTemplates.map(original => {
   return { ...original, id: original.id + "-v2", guide, object: edition.object,
     filename: original.filename.replace(/\.[^.]+$/, ".psd") };
 });
+// Keep existing order IDs intact. New orders reuse the prepared PSD objects and guides.
+export const orderFormats = ["通用", "全屏图"] as const;
+const formatTemplates = orderFormats.map(material => {
+  const source = material === "通用" ? "自定义" : "菲林壳";
+  const preset = preparedTemplates.find(item => !item.archived && item.material === source)!;
+  return { ...preset, material, id: `format-${preset.id}`, filename: `${material}模板.psd` };
+});
+preparedTemplates.push(...formatTemplates);
 export const caseTemplates = [...preparedTemplates, ...originalTemplates.map(item => ({ ...item, guide: null }))];
 const standardTemplates = new Map(preparedTemplates.filter(item => !item.archived).map(item => [item.material, item]));
 export const dispatchMaterials = [...standardTemplates.keys()];
@@ -52,5 +60,5 @@ export function normalizeMaterialTemplate(material: string, input: unknown, user
       return { key: input.key, name: input.name };
     }
   }
-  throw new Error("请选择对应材质的模板或重新上传 PSD");
+  throw new Error("请选择对应的模板或重新上传 PSD");
 }

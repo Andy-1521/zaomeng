@@ -64,6 +64,15 @@ class FlatWorkflow(unittest.TestCase):
         self.assertIn('不要仅因遮挡或模糊停止',prompts[-1])
         renderer.assert_not_called()
 
+    def test_clipped_edges_do_not_immediately_block_preview(self):
+        checks, renderer, _, prompts = self.produce([
+            {"action":"blocked","reason":"上沿裁掉一截花纹"}, self.flat_action(),
+        ])
+        self.assertTrue(checks['flatPreview'])
+        self.assertIn('常规补绘', prompts[-1])
+        self.assertIn('优先使用买家上传的模板', prompts[0])
+        renderer.assert_not_called()
+
 
     def test_preview_blocks_layer_generation_but_allows_single_flat_generation(self):
         actions = [{"action":"generate", "mode":"layers", "references":["photo-0.png"],

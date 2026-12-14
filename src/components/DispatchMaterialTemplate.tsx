@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import DispatchPositionPreview, { type PositionGuide } from "./DispatchPositionPreview";
-import CloseButton from "@/components/ui/CloseButton";
 import FileAction from "@/components/ui/FileAction";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
@@ -60,7 +59,7 @@ export default function DispatchMaterialTemplate({ images = [], material, value,
         width: Math.min(64, 80 * guide.width / guide.height), height: "auto", aspectRatio: guide.width / guide.height
       } : { width: "auto", height: "auto" }} /></Button>}
     <div className="min-w-0 space-y-1.5">
-      <h3 className="text-xs font-medium text-white/55">材质模板{uploaded ? " · 自行上传" : ""}</h3>
+      <h3 className="text-xs font-medium text-white/55">{uploaded ? "优先使用上传的 PSD" : "PSD 分层参考"}</h3>
       <p className="break-words text-sm font-semibold text-white/90 [overflow-wrap:anywhere]">{title ?? "未使用模板"}</p>
       {customUrl && !guide && (loaded
         ? <Button type="button" className="text-xs text-violet-200 underline" onClick={() => { setCustom(null); setAttempt(value => value + 1); }}>预览暂不可用 · 重试</Button>
@@ -72,13 +71,12 @@ export default function DispatchMaterialTemplate({ images = [], material, value,
         {download && <FileAction action="template" href={download} />}
         {onUpload && <label className={button + " relative cursor-pointer border-violet-300/25 bg-violet-400/10 text-violet-100 hover:bg-violet-400/20 focus-within:outline has-disabled:opacity-50"}>
           <svg aria-hidden="true" className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 16V4m-4 4 4-4 4 4M4 16v4h16v-4" /></svg>
-          {busy ? "处理中…" : title ? "替换 PSD" : "上传 PSD 模板"}
+          {busy ? "处理中…" : uploaded ? "替换 PSD" : "上传自己的 PSD"}
           <input aria-label="上传 PSD 模板" disabled={busy} type="file" accept=".psd" className="absolute inset-0 w-full cursor-pointer opacity-0"
             onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) onUpload(file); }} />
         </label>}
         {standard && !preset && onSelect && <Button type="button" className={button + " border-white/10 text-white/65 hover:bg-white/10"} disabled={busy} onClick={() => onSelect({ id: standard.id })}>
           恢复默认模板</Button>}
-        {title && onSelect && <CloseButton aria-label="移除材质模板" title="移除材质模板" disabled={busy} onClick={() => onSelect({ none: true })} />}
     </div>
     {guide && comparing && <DispatchPositionPreview guide={guide} images={images} close={() => setComparing(false)}/>}
   </section>;

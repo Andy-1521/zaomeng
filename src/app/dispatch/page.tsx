@@ -52,7 +52,7 @@ import { getDispatchCardContentClassName, getDispatchCardDeliveryActionClassName
 type DispatchAttachment = { name: string; url: string; size: number };
 
 import DispatchMaterialTemplate from "@/components/DispatchMaterialTemplate";
-import { standardMaterialTemplate, dispatchMaterials, maxTemplateBytes, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import { standardMaterialTemplate, orderFormats, maxTemplateBytes, type MaterialTemplate } from "@/lib/dispatchTemplates";
 
 const ArtworkReviews = dynamic(() => import("@/components/AdminArtworkReviews"), {
   loading: () => <p role="status" className="py-8 text-sm text-white/55">正在加载审稿工作区…</p>,
@@ -96,57 +96,8 @@ function UsageScopeHint() {
   </span>;
 }
 
-function MaterialPicker({ value, customMaterial, onSelect, onCustomChange }: {
-  value: string;
-  customMaterial: string;
-  onSelect: (value: string) => void;
-  onCustomChange: (name: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const closeOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    return () => document.removeEventListener("pointerdown", closeOutside);
-  }, [open]);
-
-  return <div ref={root} onBlur={(event) => {
-    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-  }} onKeyDown={(event) => {
-    if (open && event.key === "Escape") {
-      event.stopPropagation();
-      trigger.current?.focus();
-      setOpen(false);
-    }
-  }}>
-    <label htmlFor="dispatch-material" className="mb-1.5 block text-xs font-medium text-white/60">手机壳材质 <span className="text-rose-200">必填</span></label>
-    <Button ref={trigger} id="dispatch-material" type="button" aria-expanded={open} aria-controls={open ? "dispatch-material-options" : undefined}
-      onClick={() => setOpen(!open)}
-      className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg border border-white/15 bg-white/[.035] px-3 py-2 text-sm hover:border-white/30 focus-visible:outline-violet-300 aria-expanded:border-violet-300/45">
-      <span className={`min-w-0 truncate ${value ? "text-white/90" : "text-white/55"}`}>{value === "自定义" ? customMaterial.trim() || "自定义" : value || "请选择材质"}</span>
-      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={`h-4 w-4 text-white/50 transition-transform ${open ? "rotate-180" : ""}`}><path d="m4 6 4 4 4-4" /></svg>
-    </Button>
-    {open && <div role="group" aria-label="选择手机壳材质" id="dispatch-material-options"
-      className="mt-1.5 grid max-h-52 grid-cols-2 gap-1 overflow-y-auto overscroll-contain rounded-xl border border-white/15 bg-[#16212c] p-1.5 shadow-lg">
-      {dispatchMaterials.map((material) =>
-        <Button key={material} type="button" aria-pressed={material === value} onClick={() => {
-          onSelect(material);
-          trigger.current?.focus();
-          setOpen(false);
-        }} className="flex min-h-9 items-center justify-between gap-1 rounded-md px-2.5 py-2 text-left text-xs text-white/80 hover:bg-white/[.08] focus-visible:outline-violet-300 aria-pressed:bg-violet-400/15 aria-pressed:text-violet-100">
-          {material}{material === value && <span aria-hidden="true">✓</span>}
-        </Button>
-      )}
-    </div>}
-    {value === "自定义" && <input aria-label="自定义材质" placeholder="填写材质名称" maxLength={60} value={customMaterial}
-      onChange={event => onCustomChange(event.target.value)} className="mt-2 w-full rounded-lg border border-white/15 bg-transparent px-3 py-2 text-sm" />}
-  </div>;
-}
+const initialOrder = { title: "", material: orderFormats[0] as string, hollow: false, note: "", deliveryHours: 24, allowMarketListing: true };
+const defaultTemplate = { id: standardMaterialTemplate(initialOrder.material)!.id };
 
 type DeliveryKind = "comparison" | "psd";
 type DeliveryFile = { name: string; status: "uploading" | "ready" | "error"; value?: string; error?: string };
@@ -252,7 +203,9 @@ function HallReviewButton({job, open, records = false}: {records?: boolean; job:
     labels.processing = '正在制作 PSD';
     labels.review = '待审 PSD';
   }
-  return <Button variant="secondary" type="button" aria-haspopup="dialog" onClick={() => open(job.id)}>
+  const action = job.connectionWarning ? 'error' : job.status === 'review' ? 'review'
+    : job.status === 'failed' ? (job.awaitingReply ? 'reply' : 'error') : undefined;
+  return <Button variant="secondary" type="button" data-action={records ? undefined : action} aria-haspopup="dialog" onClick={() => open(job.id)}>
     {records ? "审核记录" : <>
     {job.round != null && job.round > 0 && job.status !== "approved" && job.status !== "review" ? `第 ${job.round} 次修改 · ` : ""}{job.connectionWarning || (job.stage && workerStageLabel[job.stage]) || labels[job.status]}</>}
   </Button>;
@@ -340,8 +293,7 @@ function DispatchPageContent() {
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [materialTemplate, setMaterialTemplate] = useState<MaterialTemplate | null>(null);
-  const [hollowAttachments, setHollowAttachments] = useState<DispatchAttachment[]>([]);
+  const [materialTemplate, setMaterialTemplate] = useState<MaterialTemplate | null>(defaultTemplate);
   const [noteAttachments, setNoteAttachments] = useState<DispatchAttachment[]>([]);
   const linkedOrder = searchParams.get("order");
   const linkedChat = searchParams.get("chat") === "1";
@@ -363,17 +315,7 @@ function DispatchPageContent() {
   const [deliveryErrors, setDeliveryErrors] = useState<Record<string, string>>({});
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [sendingDelivery, setSendingDelivery] = useState(false);
-  const [form, setForm] = useState({
-    title: "",
-
-    material: "",
-    customMaterial: "",
-    hollow: false,
-    hollowDetails: "",
-    note: "",
-    deliveryHours: 24,
-    allowMarketListing: true,
-  });
+  const [form, setForm] = useState(initialOrder);
   const { list: listPrice, vip: vipPrice } = dispatchPricing(form.deliveryHours, form.allowMarketListing);
   const quote = quoteDiamonds(listPrice, user?.ordinaryCents || 0, user?.vipCents || 0, true, vipPrice);
   const alternate = dispatchPricing(form.deliveryHours, !form.allowMarketListing);
@@ -574,11 +516,11 @@ function DispatchPageContent() {
     return { name: file.name, url: result.data.url, size: file.size } satisfies DispatchAttachment;
   };
 
-  const uploadImageGroup = async (files: File[], group: "main" | "hollow" | "note") => {
+  const uploadImageGroup = async (files: File[], group: "main" | "note") => {
     if (!files.length || uploadInFlight.current || submitting) return;
     const main = group === "main";
     const limit = main ? MAX_DISPATCH_SOURCE_IMAGES : MAX_ATTACHMENTS;
-    const items = main ? mainImages : group === "hollow" ? hollowAttachments : noteAttachments;
+    const items = main ? mainImages : noteAttachments;
     if (items.length + files.length > limit) return showToast(`最多上传 ${limit} 张${main ? "主图" : "附图"}`, "info");
     const maxSize = main ? MAX_DISPATCH_SOURCE_BYTES : MAX_DISPATCH_ATTACHMENT_BYTES;
     if (files.some(file => !file.type.startsWith("image/") || !file.size || file.size > maxSize)) {
@@ -589,7 +531,7 @@ function DispatchPageContent() {
     try {
       const results = await Promise.allSettled(files.map(file => uploadImage(file, main ? DISPATCH_SOURCE_FOLDER : DISPATCH_ATTACHMENT_FOLDER)));
       const uploaded = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-      const setItems = main ? setMainImages : group === "hollow" ? setHollowAttachments : setNoteAttachments;
+      const setItems = main ? setMainImages : setNoteAttachments;
       setItems(current => [...current, ...uploaded]);
       const failed = results.length - uploaded.length;
       if (failed) showToast(`已上传 ${uploaded.length} 张，${failed} 张失败，请重新选择失败的图片`, "error");
@@ -602,9 +544,6 @@ function DispatchPageContent() {
   const submitOrder = async () => {
     if (form.title.trim().length < 2) return showToast("请填写至少两个字的彩绘图案名称", "error");
     if (!mainImages.length) return showToast("请先上传彩绘主图", "error");
-    if (!form.material) return showToast("请选择手机壳材质", "error");
-    if (form.material === "自定义" && !form.customMaterial.trim()) return showToast("请填写自定义材质", "error");
-    if (form.hollow && !form.hollowDetails.trim()) return showToast("请填写需要镂空的位置", "error");
     if (!quote.affordable) return showToast("钻石余额不足，请前往充值中心", "error");
     if (!requestId.current) requestId.current = crypto.randomUUID();
     setSubmitting(true);
@@ -618,10 +557,7 @@ function DispatchPageContent() {
           title: form.title,
           sourceImageUrls: mainImages.map(file => file.url),
           material: form.material, materialTemplate,
-          customMaterial: form.customMaterial,
           hollow: form.hollow,
-          hollowDetails: form.hollow ? form.hollowDetails : "",
-          hollowAttachments: form.hollow ? hollowAttachments : [],
           note: form.note,
           noteAttachments,
           deliveryHours: form.deliveryHours,
@@ -632,10 +568,9 @@ function DispatchPageContent() {
       if (!response.ok || !result.success) { await refreshUser(); throw new Error(result.message || "提交失败"); }
       requestId.current = "";
       await refreshUser();
-      setMaterialTemplate(null);
+      setMaterialTemplate(defaultTemplate);
       setMainImages([]);
-      setForm({ title: "", material: "", customMaterial: "", hollow: false, hollowDetails: "", note: "", deliveryHours: 24, allowMarketListing: true });
-      setHollowAttachments([]);
+      setForm(initialOrder);
       setNoteAttachments([]);
       refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
@@ -723,7 +658,7 @@ function DispatchPageContent() {
   function chatAction(order: DispatchOrder, inCard = false, label?: string) {
     if (order.userId !== user?.id && !reviewStaff) return null;
     const unread = unreadByOrder[order.id] || 0;
-    return <Button variant="secondary" type="button" onClick={event => {
+    return <Button variant="secondary" type="button" data-action={unread ? 'reply' : 'ticket'} onClick={event => {
       ticketTrigger.current = event.currentTarget;
       openOverlay("ticket", selectedOrderId === order.id ? { order: order.id, chat: "1", detail: "1" } : { order: order.id, chat: "1" });
     }}
@@ -1079,7 +1014,7 @@ function DispatchPageContent() {
                   {reviewStaff && <div><dt>下单用户</dt><dd><BuyerBadge order={selectedOrder}/></dd></div>}
                   <div><dt>接单设计师</dt><dd><DesignerBadge order={selectedOrder}/></dd></div>
                   {selectedOrder.reviewOwnership && <div><dt>审核员</dt><dd><DispatchReviewerControl orderId={selectedOrder.id} title={selectedOrder.title} state={selectedOrder.reviewOwnership}/></dd></div>}
-                  <div><dt>手机壳材质</dt><dd>{selectedOrder.material === "自定义" ? selectedOrder.customMaterial : selectedOrder.material}</dd></div>
+                  <div><dt>{orderFormats.some(name => name === selectedOrder.material) ? "PSD 模板" : "手机壳材质"}</dt><dd>{selectedOrder.material === "自定义" ? selectedOrder.customMaterial : selectedOrder.material}</dd></div>
                   <div><dt>期望交付</dt><dd><DeliveryTimeBadge hours={selectedOrder.deliveryHours} /></dd></div>
                   {selectedOrder.status === "pending_assignment" && <div><dt>接单进度</dt><dd><span className="text-amber-100">{formatDispatchWaitTime(selectedOrder.createdAt, clockNow)}</span></dd></div>}
                   {selectedOrder.hollow && <div><dt>工艺</dt><dd>需要镂空</dd></div>}
@@ -1087,7 +1022,7 @@ function DispatchPageContent() {
 
                 <DispatchMaterialTemplate images={sourceImages} material={selectedOrder.material} value={selectedOrder.materialTemplate} orderId={selectedOrder.id}
                   allowDownload={view !== "hall" || reviewStaff || selectedOrder.userId === user.id || selectedOrder.designerUserId === user.id} onPreview={openImagePreview} />
-                {selectedOrder.hollow ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">镂空位置</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.hollowDetails || "已勾选镂空"}</p>{selectedOrder.hollowAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.hollowAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}
+                  {selectedOrder.hollow ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-xs font-medium text-white/80">需要镂空</p>{selectedOrder.hollowDetails && <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.hollowDetails}</p>}{selectedOrder.hollowAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.hollowAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}
 
                 {(selectedOrder.note || selectedOrder.noteAttachments?.length) ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">需求备注</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.note}</p>{selectedOrder.noteAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.noteAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}
                 </div>
@@ -1216,14 +1151,17 @@ function DispatchPageContent() {
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <fieldset disabled={uploading || submitting} className="min-w-0"><MaterialPicker value={form.material} customMaterial={form.customMaterial}
-                    onCustomChange={(customMaterial) => setForm(current => ({ ...current, customMaterial }))}
-                    onSelect={material => {
-                      if (form.material === material) return;
-                      const preset = standardMaterialTemplate(material);
-                      setMaterialTemplate(current => current && !("id" in current) ? current : preset ? { id: preset.id } : null);
-                      setForm(current => ({ ...current, material, customMaterial: "" }));
-                    }} /></fieldset>
+                  <fieldset disabled={uploading || submitting} className="min-w-0">
+                    <legend className="mb-1.5 text-xs font-medium text-white/60">PSD 模板</legend>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {orderFormats.map(material => <Button key={material} type="button" aria-pressed={form.material === material}
+                        className="min-h-11 rounded-lg border border-white/15 bg-white/[.035] text-xs text-white/70 aria-pressed:border-violet-300/60 aria-pressed:bg-violet-400/20 aria-pressed:text-white"
+                        onClick={() => {
+                          setMaterialTemplate(current => current && 'key' in current ? current : { id: standardMaterialTemplate(material)!.id });
+                          setForm(current => ({ ...current, material }));
+                        }}>{material === '全屏图' ? '全屏图（菲林壳）' : material}</Button>)}
+                    </div>
+                  </fieldset>
                   <fieldset><legend className="mb-1.5 text-xs font-medium text-white/60">期望交付</legend><div className="grid grid-cols-3 gap-1.5">
                     {deliveryTiers.map(tier => {
                       const active = form.deliveryHours === tier.hours;
@@ -1236,19 +1174,13 @@ function DispatchPageContent() {
                   </div></fieldset>
                 </div>
 
-                <DispatchMaterialTemplate images={mainImages.map(file => file.url)} material={form.material} value={materialTemplate} busy={uploading || submitting}
-                  onSelect={setMaterialTemplate} onUpload={uploadTemplate} onPreview={openImagePreview} />
-
-                <div className="border-t border-white/[0.08] pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-white/75"><input type="checkbox" checked={form.hollow} onChange={(event) => setForm((value) => ({ ...value, hollow: event.target.checked }))} className="h-4 w-4 accent-violet-400" /><span>镂空</span></label>
-                  {form.hollow ? <div className="mt-3">
-                    <DispatchImageField label="镂空位置参考图" files={hollowAttachments} limit={MAX_ATTACHMENTS} busy={uploading || submitting}
-                      onUpload={files => void uploadImageGroup(files, "hollow")} onPreview={openImagePreview}
-                      onRemove={index => setHollowAttachments(items => items.filter((_, i) => i !== index))} counter={`${form.hollowDetails.length}/800`}>
-                      <textarea aria-label="镂空位置" value={form.hollowDetails} onChange={event => setForm(value => ({ ...value, hollowDetails: event.target.value }))}
-                        rows={2} maxLength={800} placeholder="填写需要镂空的位置，例如摄像头孔、按键位…" className="block w-full resize-y bg-transparent text-sm outline-none placeholder:text-white/40" />
-                    </DispatchImageField>
-                  </div> : null}
+                  <details className="min-w-0 max-w-full text-xs text-violet-200 open:w-full">
+                    <summary className="cursor-pointer break-all py-2 open:mb-2">{materialTemplate && 'key' in materialTemplate ? `优先使用 ${materialTemplate.name}` : '查看或上传 PSD 模板'}</summary>
+                    <DispatchMaterialTemplate images={mainImages.map(file => file.url)} material={form.material} value={materialTemplate} busy={uploading || submitting}
+                      onSelect={setMaterialTemplate} onUpload={uploadTemplate} onPreview={openImagePreview} />
+                  </details>
                 </div>
 
                 <div><label htmlFor="dispatch-note" className="mb-1.5 block text-xs font-medium text-white/60">备注 <span className="font-normal text-white/40">（选填）</span></label>

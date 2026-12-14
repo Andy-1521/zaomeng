@@ -69,7 +69,7 @@ def flat_instructions(stage):
     common = ("先校正实拍透视，按原照位置、方向、比例、文字与细节临摹。遮挡本身不是停止理由："
               "优先复用可信已有元素，用路径、画笔或局部生图推测补全；不要重生成已准确的整幅图。"
               "关键文字看不清时不得声称精确还原，也不要编造已确认文字。把推测区域标在独立证据图，"
-              "reviewPoints 写明位置、依据与未知部分，先交平面方案给审核员判断。只有完全无法提出可审方案时才 blocked。"
+              "summary 记录推补位置、依据与未知部分，先交平面方案给审核员判断。只有完全无法提出可审方案时才 blocked。"
               "返修只修改反馈区域，提供同位置同倍率的改前改后图。保留 PNG 元素、遮罩和绘制参数供后续制版。")
     common += ("历史审核的高频失误：印刷画面要补满画布，镜头孔、壳体圆角、手指和支架遮挡不是印花边界；"
                "先找同图清晰重复元素复用。核对去透视原图的形状、数量、相对位置和字形，去掉材质反光。"
@@ -78,9 +78,13 @@ def flat_instructions(stage):
                "同部位两次无改善就换方法。已有订单授权脑补、类似文字或同图复用时继续沿用，不反复向买家要图；"
                "类似文字必须保持可见字形和版式，并标注为推测，不能冒充原文。")
     if stage == "preview":
-        return common + ('当前只做平面预审，禁止制作或校验 PSD，禁止 render/proof_psd/finish。'
+        return common + ('除订单明确要求留缺口外，先主动补齐镜头、支架、手指下方和裁掉的四角。关掉遮挡层，沿四边和接缝逐一核对线条、花纹节奏、色差与漏底，再交完整画面。'
+                         '镂空按印花判断透明区，保留应露底的部分，不照搬相机孔。无需买家另写位置。'
+                         '常规补绘、重复纹样和机型裁切说明只记入自检，勿逐处询问是否接受。reviewPoints 仅列会改变成稿且无法自行解决的选择，如原文不明、目标款冲突、白墨分区不明。'
+                         '优先列影响最大的问题，同因合并，一项一句，不漏独立风险。推补和已证实内容分开记录。'
+                         '当前只做平面预审，禁止制作或校验 PSD，禁止 render/proof_psd/finish。'
                          '提交 {"action":"flat","file":"flat.png","summary":"核对记录",'
-                         '"passed":false,"reviewPoints":[{"text":"待确认部位与推测依据","file":"evidence.png"}],'
+                         '"passed":false,"reviewPoints":[{"text":"待决定部位与可选处理","file":"evidence.png"}],'
                          '"regions":[[左,上,右,下]]}。无待确认项才 passed:true。PNG 必须原尺寸，镂空必须真实透明。'
                          '已有模板时平面稿使用模板完整画布像素尺寸，避免确认后制版改变比例。'
                          'regions 是返修对照区域（最多3处），推测和未知文字必须提供带位置框及局部放大的证据图。')
@@ -183,7 +187,7 @@ def submit_flat(work, directory, action, source, previous, brief, generations):
                   visualReview=str(action["summary"])[:650], visualPassed=action["passed"],
                   requiresVisualAttention=not action["passed"], reviewPoints=points,
                   generation=generations, hollow=bool(brief.get("hollow")), templateApplied=False,
-                  notes="平面预审 · 未制作 PSD · 推测区域待审核确认")
+                  notes="平面预审 · 未制作 PSD · 等待审核员确认画面")
     (work/"checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
     return checks
 
@@ -296,7 +300,7 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
             "-c",'approval_policy="never"', "-c",'features.apps=false', "-c",'features.plugins=false', "-c",'features.hooks=false',
             "-c","agents.enabled=false","-c","mcp_servers.node_repl.enabled=false",
             "-c","mcp_servers.computer-use.enabled=false","-o",str(message)]
-    args.extend(["--model", "gpt-6-astra", "-c", 'model_reasoning_effort="high"'])
+    args.extend(["--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="high"'])
     if thread_id:
         args.extend(["resume",thread_id])
     args.append("-")
@@ -677,6 +681,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     instructions = (f"使用本机彩绘提取项目的 .agents/skills/phone-case-print-extraction/references/订单制作入口.md。"
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。brief.artistChecks 是该画师过往审稿中标记的核对项。交稿前按本单原照、模板及要求核对适用项。"
                     "有 PSD 时先读 template-layers.json 查看图层名称、所属组和位置，超过清单范围可直接检查 PSD。按本单素材把独立底色和元素放进对应制作组，使用 templateGroupId；原稿分层参考、对位白底和位置线稿仅供查看，交付时隐藏。通用位置示意不能作为生产刀线。优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请在 blocked 的 reason 写一句具体的问题，nextStep 写审核员要补充或决定什么；需要看图时，images 提供本单问题局部图数组，每项含 name（说明看哪里）和 file（复制到本轮目录根部的 PNG 或 JPG 简单文件名）。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
+    instructions += ("订单附带的 PSD 是分层依据，优先使用买家上传的模板，核对其画布、原有分组和参考层，示例图与定位线不印刷。"
+                     "通用模板按本款实际印刷区域分组，不能把示例机型当成印刷边界。全屏图对应菲林壳，背面按线稿定位，图案连续延展至四边及转角。")
     instructions += flat_instructions(brief.get('flatStage'))
     checks=None
     generations=[]
@@ -756,7 +762,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             return submit_flat(work,directory,action,sources[0],previous,brief,generations)
         if kind=="blocked":
             question = str(action.get('reason','')) + str(action.get('nextStep',''))
-            if phase == 'preview' and not reconstruction_prompted and re.search('遮挡|补图|补拍|看不清|模糊|反光|清晰.*照',question):
+            if phase == 'preview' and not reconstruction_prompted and re.search('遮挡|遮住|挡住|缺失|残缺|裁掉|补图|补拍|看不清|模糊|反光|清晰.*照',question):
                 reconstruction_prompted = True
                 state = '不要仅因遮挡或模糊停止。本单允许先推测补绘，复用同图元素或局部临摹生成，提交标明推测位置的平面候选稿。关键文字无法判断则单独标出。确实尝试后仍无法出可审稿，再具体说明原因。' + flat_instructions('preview')
                 continue

@@ -42,7 +42,7 @@ const draftStatuses = { review: '待审', returned: '已退回', approved: '已�
 
 type ArtworkReview = ReviewFiles & {
   reviewOwnership:ReviewOwnership;
-  orderStatus: string; customMaterial: string | null; deliveryHours: number;
+  orderStatus: string; customMaterial: string | null; deliveryHours: number; hollow?: boolean;
   sourceDownloads?: (ImageDownload | null)[];
   jobId: string; orderId: string; orderNumber: string; title: string; version: number;
   sourceImageUrl: string; sourceImageUrls?: string[]; sourcePreviewUrls?: (string | null)[]; material: string;
@@ -191,14 +191,18 @@ function draftFeedback(draft:Draft) {
 function DraftChecks({draft, onPreview}: {draft:Draft; onPreview:(url:string,name:string)=>void}) {
   const {flagged, summary, points} = draftFeedback(draft);
   if (!flagged && !summary) return null;
-  const pointRows = points.map((point,i) => <li key={i}>
+  // Sort a display copy only. Buyer contact images use the original point indexes.
+  const priority = (text:string) => Number(/原文|文字|字形|标识|款式|目标款|白墨|半透|分版|冲突/.test(text));
+  const pointRows = [...points].sort((a,b)=>priority(b.text)-priority(a.text)).map(point => <li key={points.indexOf(point)}>
     {point.url ? <Button type="button" onClick={()=>onPreview(point.url!,point.text)} aria-label={'查看局部图 · '+point.text}>
       <img loading="lazy" src={point.url} alt={point.text+'局部截图'} /><span>{point.text}</span>
-    </Button> : <span>{point.text}<small className="ml-2 text-white/45">未附局部图</small></span>}
+    </Button> : <span>{point.text}</span>}
   </li>);
   return <div className={flagged ? styles.attention : undefined}>
-    {flagged && <><strong>待核对</strong>
-      {points.length ? <ul className={styles.reviewPoints}>{pointRows}</ul> : <p>{summary ? '请查看画师自检原文。' : '请对照原照和效果图核对。'}</p>}
+    {flagged && <><strong>待核对{points.length ? ` · ${points.length} 处` : ''}</strong>
+      {points.length ? <ul className={styles.reviewPoints}>{pointRows.slice(0,2)}</ul> : <p>{summary ? '请查看画师自检原文。' : '请对照原照和效果图核对。'}</p>}
+      {points.length > 2 && <details className={styles.checkDetails}><summary>另有 {points.length - 2} 处待核对</summary>
+        <ul className={styles.reviewPoints}>{pointRows.slice(2)}</ul></details>}
     </>}
     {summary && <details className={styles.checkDetails}><summary>自检原文</summary><p>{summary}</p></details>}
   </div>;
@@ -353,7 +357,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
   }
   return <article className={styles.detail} aria-label="审稿详情">
     <header className={styles.detailHeader}>
-      <div className={styles.meta}><span>订单号 {item.orderNumber}</span><span>{item.material}</span><span>{status}</span>{round && <span>{round}</span>}</div>
+      <div className={styles.meta}><span>订单号 {item.orderNumber}</span><span>{item.customMaterial || item.material}{item.hollow && ' · 镂空'}</span><span>{status}</span>{round && <span>{round}</span>}</div>
       <div className={styles.reviewTitle}><h2>{item.title}</h2>
         <Button variant="secondary" type="button" aria-haspopup="dialog" onClick={() => {setContactText('');setTicketOpen(true);}}>{mayWrite && upload ? '联系买家' : '查看买家工单'}</Button>
       </div>
@@ -392,7 +396,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
         (draft.checks?.visualPassed === false || draft.checks?.requiresVisualAttention === true) &&
         <DraftChecks draft={draft} onPreview={(url,name)=>setPreview({url,name})}/>}
       <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} onPreview={(url,name) => setPreview({url,name})}/>
-      {mayWrite && mode !== 'replace' && !['delivered','closed'].includes(item.status) && <ArtworkRevisionComposer chat reviewHint={(item.status === 'intervention' && item.issue?.nextStep) || (contactPoints.length ? `请对照原照核实以下疑点，只修正确认的差异：${contactPoints.map(point=>point.text).join('；')}` : undefined)} artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || selecting}
+      {mayWrite && mode !== 'replace' && !['delivered','closed'].includes(item.status) && <ArtworkRevisionComposer chat quickReply={canAct} artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || selecting}
         requestPhoto={mayWrite && upload ? () => {setContactText('这张图有局部遮挡或细节不清，方便补充这些位置的清晰照片吗？');setTicketOpen(true);} : undefined}
         submitLabel={canAct ? '发送并重新制作' : '发送补充要求'}
         submit={async data=>{

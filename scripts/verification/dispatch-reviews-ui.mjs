@@ -50,7 +50,7 @@ async function createFixtures(context, page, account = reviewer) {
         hasAfterSale:Boolean(item.hasOpenTickets), hasOpenTickets:Boolean(item.hasOpenTickets), material: item.material, deliveryHours: 24,
         createdAt: new Date().toISOString(), status: item.status === 'delivered' ? 'delivered' : 'in_progress',
         sourceImageUrl: item.sourceImageUrl, artworkReview: {
-          id: item.jobId, status: item.status === 'delivered' ? 'approved' : item.status === 'intervention' ? 'failed' : item.status, flatStage:item.checks?.flatStage, round:item.round, isRevision: !!item.reviewHistory.length,
+          id: item.jobId, awaitingReply:!!item.issue, status: item.status === 'delivered' ? 'approved' : item.status === 'intervention' ? 'failed' : item.status, flatStage:item.checks?.flatStage, round:item.round, isRevision: !!item.reviewHistory.length,
         },
       }));
       return route.fulfill({ json: { success: true, data, hasMore: false, serverTime: new Date().toISOString() } });

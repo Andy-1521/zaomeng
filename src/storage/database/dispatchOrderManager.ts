@@ -80,7 +80,6 @@ export function normalizeDispatchOrderInput(value: unknown, userId?: string): No
   if (material === "自定义" && !customMaterial) throw new Error("请填写自定义材质");
   const hollow = record.hollow === true;
   const hollowDetails = cleanText(record.hollowDetails, 800);
-  if (hollow && !hollowDetails) throw new Error("请填写需要镂空的位置");
   if (!hollow && (hollowDetails || (Array.isArray(record.hollowAttachments) && record.hollowAttachments.length))) {
     throw new Error("未选择镂空，不能填写镂空位置或附件");
   }
@@ -101,7 +100,7 @@ export function normalizeDispatchOrderInput(value: unknown, userId?: string): No
     customMaterial: customMaterial || null,
     materialTemplate: normalizeMaterialTemplate(material, record.materialTemplate, userId),
     hollow,
-    hollowDetails: hollow ? hollowDetails : null,
+    hollowDetails: hollow && hollowDetails ? hollowDetails : null,
     hollowAttachments: hollow ? normalizeAttachments(record.hollowAttachments) : [],
     note: cleanText(record.note, 2000),
     noteAttachments: normalizeAttachments(record.noteAttachments),

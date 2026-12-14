@@ -107,10 +107,9 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
         {section === "订单详情" && <div className="space-y-5">
           <section aria-label="制作需求" className={styles.brief}>
             <header className={styles.briefHead}><h3>制作需求</h3><span>{order.material === "自定义" ? order.customMaterial || "自定义材质" : order.material} · {order.hollow ? "镂空" : "实底"}</span></header>
-            {order.hollow && <div className={styles.instruction}><h4>镂空位置</h4>
+            {order.hollow && (order.hollowDetails || !!order.hollowAttachments?.length) && <div className={styles.instruction}><h4>镂空位置</h4>
               {order.hollowDetails && <p>{order.hollowDetails}</p>}
               <DispatchThumbnails files={order.hollowAttachments ?? []} onPreview={showImage}/>
-              {!order.hollowDetails && !order.hollowAttachments?.length && <small>未填写</small>}
             </div>}
             {(order.note || !!order.noteAttachments?.length) && <div className={styles.instruction}><h4>需求备注</h4>
               {order.note && <p>{order.note}</p>}<DispatchThumbnails files={order.noteAttachments ?? []} onPreview={showImage}/>

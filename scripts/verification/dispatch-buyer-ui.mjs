@@ -12,7 +12,7 @@ try {
   for (const width of [1280,390]) {
     const context = await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
     const page = await context.newPage();
-    const errors = [], sent = [];
+    const errors = [], sent = [], orders = [];
     page.on('pageerror',e => errors.push(e.message));
     const user = {id:'buyer',username:'测试买家',ordinaryCents:2000,vipCents:0};
     const now = new Date().toISOString();
@@ -29,6 +29,11 @@ try {
       if (path === '/api/user/profile' || path === '/api/auth/refresh') return reply(user);
       if (path === '/api/notifications') return reply({items:[alert],userId:user.id});
       if (path === '/api/dispatch/orders' && request.method()==='GET') return reply([order]);
+      if (path === '/api/dispatch/orders' && request.method()==='POST') {
+        orders.push(request.postDataJSON()); return reply({});
+      }
+      if (path === '/api/upload/file') return reply({url:photo});
+      if (path === '/api/dispatch/templates' && request.method()==='POST') return route.fulfill({json:{success:true,key:'dispatch-templates/users/buyer/test.psd',name:'图层参考.psd'}});
       if (path === '/api/dispatch/orders/sample/revision') {
         if (request.method()==='POST') {
           const body = request.postDataJSON();
@@ -58,9 +63,32 @@ try {
     await capture('订单');
     await publish.click();
     await expect(button('确认发布，实付 4.9 钻')).toHaveText(/确认发布/);
+    const listing=page.getByRole('checkbox',{name:/允许图市展示、出售成品及 PSD/});
+    await expect(listing).toBeChecked();
+    await expect(button('通用')).toHaveAttribute('aria-pressed','true');
+    await page.getByPlaceholder('例如：海浪蓝鲸').fill('彩绘样稿');
+    await page.getByLabel('选择彩绘主图文件').setInputFiles('public/assets/phone-case-demo.jpg');
+    await page.getByRole('checkbox',{name:'镂空'}).check();
+    await expect(page.getByLabel('镂空位置')).toHaveCount(0);
+    await capture('默认下单');
+    await button('全屏图（菲林壳）').click();
+    await page.getByText('查看或上传 PSD 模板').click();
+    await expect(page.getByText('全屏图模板.psd',{exact:true})).toBeVisible();
+    await page.getByLabel('上传 PSD 模板',{exact:true}).setInputFiles({name:'custom.psd',mimeType:'image/vnd.adobe.photoshop',buffer:Buffer.from('test')});
+    await expect(page.getByText('图层参考.psd',{exact:true})).toBeVisible();
+    await button('通用').click();
+    await expect(page.getByText('图层参考.psd',{exact:true})).toBeVisible();
+    await button('恢复默认模板').click();
+    await expect(page.getByText('通用模板.psd',{exact:true})).toBeVisible();
+    await page.getByText('查看或上传 PSD 模板').click();
     await page.getByRole('checkbox',{name:/允许图市展示、出售成品及 PSD/}).uncheck();
     await expect(button('确认发布，实付 5.4 钻')).toBeVisible();
     await capture('下单');
+    await button('确认发布，实付 5.4 钻').click();
+    await expect.poll(()=>orders.length).toBe(1);
+    assert.equal(orders[0].hollow,true); assert.equal(orders[0].allowMarketListing,false);
+    assert.equal(orders[0].material,'通用'); assert.match(orders[0].materialTemplate.id,/^format-/);
+    await publish.click();await expect(listing).toBeChecked();await expect(page.getByRole('checkbox',{name:'镂空'})).not.toBeChecked();
     await button('关闭发布需求窗口').click();
     await button('查看交付效果图和原图对比').click();
     await expect(page.getByText('确认收货后可下载 PSD 源文件')).toBeVisible();
