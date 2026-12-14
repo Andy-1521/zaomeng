@@ -84,7 +84,15 @@ async function createFixtures(context, page, account = reviewer) {
       return route.fulfill({ json: { width: 1200, height: 2400, layers } });
     }
     if (path === '/api/admin/dispatch-reviews') {
-      if (request.method() === 'GET') return route.fulfill({ json: { items: items.filter(row => row.jobId === params.get('job')) } });
+      if (request.method() === 'GET') {
+        const rows = items.filter(row => row.jobId === params.get('job'));
+        const row = rows[0];
+        const revision = row?.status === 'processing' ? `fixture-${row.version}` : undefined;
+        if (revision && request.headers()['x-review-revision'] === revision) {
+          return route.fulfill({json:{revision, progress:{jobId:row.jobId,worker:row.worker}}});
+        }
+        return route.fulfill({json:{items:rows,revision}});
+      }
       const headers = request.headers();
       if (headers['content-type'].includes('multipart/form-data')) {
         const data = await new Response(request.postDataBuffer(), { headers }).formData();
@@ -261,7 +269,10 @@ try {
     await expect(panel.getByText('制作端连接中断，正在重连')).toBeVisible({timeout:10000});
     await panel.getByRole('region',{name:'审稿与返修'}).screenshot({path:output + '/reconnecting-' + width + '.png'});
     item.worker.stale = true;
+    const lightPoll = page.waitForResponse(r => r.request().headers()['x-review-revision']?.startsWith('fixture-'));
     await expect(panel.getByText('画师联系中断 · 等待重新连接')).toBeVisible({timeout:10000});
+    assert.ok((await (await lightPoll).json()).progress.worker.stale);
+    await expect(versions.getByText('补齐边框')).toBeVisible();
     delete item.worker;
     Object.assign(item, { status: 'intervention', reason: '返修生成出错' });
     await page.keyboard.press('Escape');

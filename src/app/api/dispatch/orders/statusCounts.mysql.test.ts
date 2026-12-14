@@ -47,6 +47,28 @@ test("status filters count distinct visible orders across pages, including curre
     assert.equal(all.counts.pending_assignment, 101);
     assert.equal(all.counts.aftersale, 2);
     assert.equal(all.counts.delivered, 3);
+    const first = await list("admin", "view=hall&pageSize=20");
+    const ids = new Set<string>();
+    for (let page = 1; page <= 6; page++) {
+      const result = page === 1 ? first : await list("admin", `view=hall&pageSize=20&page=${page}`);
+      assert.deepEqual(result.counts, all.counts);
+      assert.equal(result.data.length, page === 6 ? 9 : 20);
+      assert.equal(result.hasMore, page < 6);
+      for (const row of result.data) ids.add(row.id);
+    }
+    assert.equal(ids.size, 109);
+    const linked = await list("admin", `view=hall&pageSize=20&page=6&order=${first.data[0].id}`);
+    assert.equal(linked.detailOnlyId, first.data[0].id);
+    assert.equal(linked.data.length, 10);
+    const size = (data: unknown) => Buffer.byteLength(JSON.stringify(data));
+    const fullBytes = size((await list('admin', 'view=hall')).data);
+    console.log('dispatch bytes (default, compact)', fullBytes, size(first.data));
+    assert.ok(size(first.data) < fullBytes / 3);
+    for (const pageSize of ['0', '1.2', '101', 'invalid']) {
+      const invalid = new NextRequest(`http://localhost/api/dispatch/orders?view=hall&pageSize=${pageSize}`);
+      invalid.cookies.set('user', createAuthCookieValue({id:'admin'}));
+      assert.equal((await GET(invalid)).status, 400);
+    }
     const afterSale = await list("reviewer", "view=hall&status=aftersale&order=revised");
     assert.equal(afterSale.detailOnlyId, "revised");
     assert.deepEqual(afterSale.data.map((row: { id: string }) => row.id).sort(), ["legacy", "open", "revised"]);

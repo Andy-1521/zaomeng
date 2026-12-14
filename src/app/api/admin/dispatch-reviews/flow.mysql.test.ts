@@ -235,11 +235,32 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal(new URL(job.previousPsdUrl).pathname,'/'+psdKey);
     const reusable = "逐字对照原照，核对文字内容、方向和相对位置。";
     assert.deepEqual(job.artistChecks,[reusable]);
+    async function pollReview(revision?: string, actor = reviewer) {
+      const request = req(actor,undefined,'?job='+job.jobId);
+      if (revision) request.headers.set('x-review-revision',revision);
+      const response = await admin.GET(request);
+      assert.equal(response.status,200);
+      return response.json();
+    }
+    const full = await pollReview();
+    assert.ok(full.revision);
+    await pool.execute("UPDATE dispatch_automation_jobs SET worker_stage='model',worker_progress_at=UTC_TIMESTAMP(3) WHERE id=?", [job.jobId]);
+    const short = await pollReview(full.revision);
+    assert.equal(short.progress.worker.stage,'model');
+    assert.equal(short.items,undefined);
+    console.log('review bytes (full, progress)',Buffer.byteLength(JSON.stringify(full)),Buffer.byteLength(JSON.stringify(short)));
+    assert.ok((await pollReview(full.revision,supervisor)).items);
+    assert.equal((await changeOwner(supervisor,{action:'assign',expectedReviewerId:reviewer,reviewerId:second})).status,200);
+    assert.equal((await pollReview(full.revision)).items[0].reviewOwnership.canWrite,false);
+    assert.equal((await changeOwner(supervisor,{action:'assign',expectedReviewerId:second,reviewerId:reviewer})).status,200);
+    const restored = await pollReview();
     const extra=revise(job.version,"请补齐分层后的画布",1);
     extra.set("action","supplement");
     extra.set("artistCheck","lettering");
     assert.equal((await admin.POST(req(buyer,extra))).status,403);
     assert.equal((await admin.POST(req(reviewer,extra))).status,200);
+    const amended = await pollReview(restored.revision);
+    assert.match(amended.items[0].revisionNote,/补齐分层后的画布/);
     const brief=(await (await worker(req("worker",{action:"brief",jobId:job.jobId,lease:job.lease,version:job.version}))).json());
     assert.match(brief.note,/补齐分层后的画布/);
     assert.equal(brief.attachments.length,2);
@@ -247,6 +268,7 @@ test("worker, reviewer and buyer see the same approved version across the public
     assert.equal(brief.flatStage,"preview");
     const supplementVersion=job.version;
     await submitFlatAndResume(brief.version);
+    assert.equal((await pollReview(amended.revision)).items[0].status,'review');
     const first = await draft();
     assert.deepEqual(first.reviewHistory.filter((row:{kind:string})=>row.kind!=="plate").map((row: {version:number})=>row.version),[failed.version,initial.version,supplementVersion]);
     assert.equal((await effect(req(buyer,undefined,"?version=0"),context)).status,404);

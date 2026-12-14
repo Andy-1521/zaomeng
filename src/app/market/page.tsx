@@ -28,6 +28,7 @@ import { PsdLayerInspector } from "@/components/DispatchReviewPsdPreview";
 import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import { defaultMarketPriceCents, quoteDiamonds, marketDiamondPrice, formatDiamonds } from "@/lib/diamondWallet";
+import NearViewport from "@/components/ui/NearViewport";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
 import {
@@ -1160,8 +1161,8 @@ export default function MarketPage() {
                             <Button type="button" onClick={openItemDetail} className={styles.cardOpen}
                               aria-label={`查看${item.title}，${cardPrice < original ? "VIP 九折，" : ""}${formatDiamonds(cardPrice)} 钻石${showListingStatus ? `，已售 ${item.purchaseCount ?? 0} 次` : ""}`}>
                               <div className={styles.cardImage} style={{ aspectRatio: `${1 / imageRatio}` }}>
-                                {imageUrl && <img src={imageUrl} alt="" loading="lazy" decoding="async"
-                                  onLoad={event => rememberMarketImageRatio(item.id, event.currentTarget)} />}
+                                {imageUrl && <NearViewport><img src={imageUrl} alt="" loading="lazy" decoding="async"
+                                  onLoad={event => rememberMarketImageRatio(item.id, event.currentTarget)} /></NearViewport>}
                                 {item.hasPsd && <span className={`${styles.imageBadge} left-2 top-2`}>
                                   PSD{item.psdLayerCount ? ` · ${item.psdLayerCount} 层` : ""}
                                 </span>}
@@ -1191,7 +1192,11 @@ export default function MarketPage() {
 
               {!loading && total > MARKET_PAGE_SIZE && !publicMarketLocked && (
                 <Pagination label="素材分页" page={page} pages={Math.ceil(total / MARKET_PAGE_SIZE)} hasNext={page * MARKET_PAGE_SIZE < total}
-                  onPage={next => imageSearchActive ? void loadImagePage(next, marketPurchase) : void loadItems(next)}/>
+                  onPage={next => {
+                    browseSectionRef.current?.scrollIntoView({ block: "start", behavior: "instant" });
+                    if (imageSearchActive) void loadImagePage(next, marketPurchase);
+                    else void loadItems(next);
+                  }}/>
               )}
               {!loading && publicMarketLocked && total > MARKET_PAGE_SIZE ? (
                 <div className="mt-8 flex justify-center">

@@ -12,6 +12,7 @@ import type { ReviewOwnership } from "@/lib/dispatchReviewer";
 import DispatchArtistPicker from "@/components/DispatchArtistPicker";
 import { deliveryThumbnail } from "@/components/DispatchEffectThumbnail";
 import DispatchThumbnail from "@/components/DispatchThumbnail";
+import NearViewport from "@/components/ui/NearViewport";
 import DispatchAutoClaimSwitch from "@/components/DispatchAutoClaimSwitch";
 import DispatchMarketSubmission from "@/components/DispatchMarketSubmission";
 import DispatchManualRevision from "@/components/DispatchManualRevision";
@@ -442,7 +443,7 @@ function DispatchPageContent() {
         const activeOrder = linkedOrder || deliveryOrderId;
         const orderQuery = activeOrder ? "&order=" + encodeURIComponent(activeOrder) : "";
         const filterQuery = view === "hall" ? `&status=${hallStatus}&page=${page}` : `&group=${group}&page=${page}`;
-        const response = await fetch(`/api/dispatch/orders?view=${view}${filterQuery}${orderQuery}`, { credentials: "include", signal: controller.signal });
+        const response = await fetch(`/api/dispatch/orders?view=${view}${filterQuery}&pageSize=20${orderQuery}`, { credentials: "include", signal: controller.signal });
         const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: DispatchOrder[]; counts: DispatchCounts; detailOnlyId?: string; hasMore?: boolean; serverTime?: string };
         if (controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403) {
@@ -899,7 +900,7 @@ function DispatchPageContent() {
             >
               <div className={getDispatchCardContentClassName()}>
                 <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-black/20 sm:h-24 sm:w-24">
-                  <DispatchThumbnail preview={order.sourceThumbnailUrl} original={order.sourceImageUrl} alt={`${order.title}主图`} loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
+                  <NearViewport><DispatchThumbnail preview={order.sourceThumbnailUrl} original={order.sourceImageUrl} alt={`${order.title}主图`} loading="lazy" className="absolute inset-0 h-full w-full object-cover" /></NearViewport>
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
@@ -953,7 +954,7 @@ function DispatchPageContent() {
             >
               <div className={dispatchStyle.hallCard}>
                 <div className="relative h-[72px] w-[72px] shrink-0 overflow-hidden rounded-xl border border-white/10 bg-black/20 sm:h-24 sm:w-24">
-                  <DispatchThumbnail preview={order.sourceThumbnailUrl} original={order.sourceImageUrl} alt={`${order.title}主图`} loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
+                  <NearViewport><DispatchThumbnail preview={order.sourceThumbnailUrl} original={order.sourceImageUrl} alt={`${order.title}主图`} loading="lazy" className="absolute inset-0 h-full w-full object-cover" /></NearViewport>
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="break-words text-sm font-semibold leading-snug text-white sm:text-base">{order.title}</h2>

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { reviewOwnership, mayReviewOrder } from "@/lib/dispatchReviewer";
 import { accountProfiles } from "@/lib/dispatchAccountBadges";
 import { NextRequest } from "next/server";
@@ -57,12 +58,35 @@ async function signIssue(jobId: string, issue?: import("@/storage/database/share
   return { nextStep: issue.nextStep, images };
 }
 
+type ReviewRow = NonNullable<Awaited<ReturnType<typeof dispatchAutomation.get>>>;
+
+function workerProgress(row: ReviewRow) {
+  if (row.mode !== "automation" || row.status !== "processing") return null;
+  return {
+    stage: row.workerStage, progressAt: row.workerProgressAt, contactAt: row.updatedAt,
+    quiet: row.workerProgressAt !== null && Date.now() - Date.parse(row.workerProgressAt) >= 120000,
+    stale: Date.now() - Date.parse(row.updatedAt) >= 90000,
+  };
+}
+
 export async function GET(request: NextRequest) {
   try {
     const actor = await getDispatchActor(request);
     if (!actor || !(actor.isAdmin || actor.isReviewer)) return reviewJson({ message: "需要审稿权限" }, 403);
     const id = request.nextUrl.searchParams.get("job");
     const targeted = id === null ? null : await dispatchAutomation.get(z.uuid().parse(id), request.nextUrl.searchParams.get("archive") === "1");
+    const queue = targeted?.mode === "automation" && targeted.status === "queued" ? await dispatchAutomation.queueContact() : null;
+    let revision: string | undefined;
+    if (targeted && (targeted.status === 'processing' || targeted.status === 'queued')) {
+      // Keep heartbeat changes out of the version; refresh signed links at least every 10 minutes.
+      const { workerStage, workerProgressAt, updatedAt, ...content } = targeted;
+      revision = createHash('sha256').update(JSON.stringify([
+        actor.id, actor.isAdmin, actor.isReviewer, request.nextUrl.searchParams.get('archive'), content, Math.floor(Date.now() / 600000),
+      ])).digest('hex');
+      if (request.headers.get('x-review-revision') === revision) {
+        return reviewJson({ revision, progress: { jobId: id, worker: workerProgress(targeted), updatedAt, queue } });
+      }
+    }
     const rows = id === null ? await dispatchAutomation.list() : targeted ? [targeted] : [];
     const jobIds = rows.map(row => row.jobId);
     const [history, snapshots, failures, work, decisions] = await Promise.all([dispatchAutomation.reviewHistory(jobIds),
@@ -84,7 +108,6 @@ export async function GET(request: NextRequest) {
       if (actor.isAdmin && entry.reviewerId) participantIds.add(entry.reviewerId);
     }
     const profiles = await accountProfiles([...participantIds]);
-    const queue = targeted?.mode === "automation" && targeted.status === "queued" ? await dispatchAutomation.queueContact() : null;
     const items = await Promise.all(rows.map(async row => {
       const sources = [...new Set([row.sourceImageUrl, ...row.sourceImageUrls].filter(Boolean))];
       const [sourceImages, currentFiles] = await Promise.all([
@@ -124,11 +147,7 @@ export async function GET(request: NextRequest) {
         version:f.version, round:f.round, reason:f.reason, failedAt:deliveryIsoTime(f.failedAt),
         action:f.action, handledAt:deliveryIsoTime(f.handledAt),
       })));
-      const worker = row.mode === "automation" && row.status === "processing" ? {
-        stage: row.workerStage, progressAt: row.workerProgressAt, contactAt: row.updatedAt,
-        quiet: row.workerProgressAt !== null && Date.now() - Date.parse(row.workerProgressAt) >= 120000,
-        stale: Date.now() - Date.parse(row.updatedAt) >= 90000,
-      } : null;
+      const worker = workerProgress(row);
       const approved=decisions.filter(d=>d.version<=row.version).at(-1);
       const currentDraftVersion = row.status === "approved" ? approved?.selected ?? approved?.version ?? row.version : row.status === "review" ? row.version : null;
       return { reviewPoints:await signedReviewPoints(row.jobId,row.checks), reviewOwnership:reviewOwnership(row,actor,row.reviewerId ? profiles.get(row.reviewerId) : undefined), decisions:decisions.filter(d=>d.version<=row.version).map(d=>({version:d.version,selected:d.selected??d.version,by:actor.isAdmin ? d.by : "审核员",reviewerAccount:actor.isAdmin ? profiles.get(d.reviewerId) : undefined,at:deliveryIsoTime(d.at)})), artist: {...(row.artistId ? profiles.get(row.artistId) : undefined), name:row.artistName, avatar:row.artistAvatar ? await refreshAliyunOSSUrlFromUrl(row.artistAvatar,1800) : null}, queue, worker, mode:row.mode, failureHistory, workHistory, reviewHistory, drafts, round:row.round, currentDraftVersion:row.effectKey ? currentDraftVersion : null, jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, orderStatus: row.orderStatus, customMaterial: row.customMaterial, deliveryHours: row.deliveryHours, title: row.title, sourceImageUrl: sourceImageUrls[0], sourceImageUrls,
@@ -137,7 +156,7 @@ export async function GET(request: NextRequest) {
         failureStage:row.status === 'failed' ? row.workerStage : undefined,
         version: row.version, attempt: row.attempt, checks: row.checks, reason: row.error, issue: targeted ? await signIssue(row.jobId, row.issue) : null, revisionNote: row.revisionNote, updatedAt: row.updatedAt };
     }));
-    return reviewJson({ items });
+    return reviewJson({ items, revision });
   } catch (error) { return reviewError(error); }
 }
 

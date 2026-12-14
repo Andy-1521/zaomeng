@@ -91,11 +91,11 @@ export default function HomePage() {
         <Sidebar activeTab="material-library" onTabChange={() => undefined} />
 
         {/* 右侧任务历史 */}
-        <TaskHistory activeTab="color-extraction" userId={user?.id} />
+        <TaskHistory key={user?.id} activeTab="color-extraction" userId={user?.id} />
 
         {/* 主要内容区 */}
         <div className="px-3 pb-28 sm:pl-20 sm:pr-28 sm:pb-0">
-          <QuickCreatePage />
+          <QuickCreatePage key={user?.id} />
         </div>
       </div>
     </div>

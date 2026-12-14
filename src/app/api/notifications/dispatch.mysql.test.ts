@@ -51,6 +51,18 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     await pool.query("INSERT INTO users(id,username,password,is_reviewer) VALUES ('staff','接待员','x',1)");
     await pool.query("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES ('question','chat','buyer','buyer','效果需要调整','[]',UTC_TIMESTAMP(3))");
     const intake = await inbox('staff');
+    const originalFeed = await GET(request('staff'));
+    const tag = originalFeed.headers.get('etag');
+    assert.ok(tag);
+    const conditional = (id: string) => {
+      const next = request(id);
+      next.headers.set('if-none-match',tag);
+      return GET(next);
+    };
+    const same = await conditional('staff');
+    assert.equal(same.status,304);
+    assert.equal(await same.text(),'');
+    assert.equal((await conditional('buyer')).status,200);
     assert.ok(intake.some(n => n.alertType==='review-ready'));
     assert.ok(intake.some(n => n.status==='待接待' && n.actionable && n.href.includes('view=hall')));
     await pool.query("INSERT INTO users(id,username,password,is_reviewer) VALUES ('colleague','其他审核员','x',1)");
@@ -59,6 +71,7 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.ok(!other.some(n=>n.alertType==="review-ready" || n.status==="待接待" || n.chat?.messageId==="question"),"已接手订单仅通知负责审核员和管理员");
     assert.ok((await inbox("staff")).some(n=>n.alertType==="review-ready"));
     await changeDispatchReviewer("work","admin",{action:"assign",reviewerId:"colleague",expectedReviewerId:"staff"});
+    assert.equal((await conditional('staff')).status,200);
     assert.ok(!(await inbox("staff")).some(n=>n.alertType==="review-ready"));
     assert.ok((await inbox("colleague")).some(n=>n.alertType==="review-ready"));
     await changeDispatchReviewer("work","admin",{action:"assign",reviewerId:"staff",expectedReviewerId:"colleague"});

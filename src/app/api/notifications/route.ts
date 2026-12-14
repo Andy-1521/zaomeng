@@ -511,9 +511,15 @@ export async function GET(request: NextRequest) {
     const chatOnly = request.nextUrl.searchParams.get('scope') === 'dispatch-chat';
     const messages = items.filter(item => !read.has(ignoredKey(item.key))).map(({ versionKey, ...item }) => ({ ...item, read: !!item.handled || read.has(item.key) || read.has(versionKey) }))
       .filter(item => !chatOnly || !item.read);
-    return NextResponse.json({ success: true, data: { userId, deliverySignal: signal, items: messages, partial, totalCount: messages.length,
-      actionableCount: messages.filter(n => n.actionable).length, unreadCount: messages.filter(n => !n.read).length } },
-      { headers: { 'Cache-Control': 'private, no-store' } });
+    const payload = JSON.stringify({ success: true, data: { userId, deliverySignal: signal, items: messages, partial, totalCount: messages.length,
+      actionableCount: messages.filter(n => n.actionable).length, unreadCount: messages.filter(n => !n.read).length } });
+    const headers = new Headers({ 'Cache-Control': 'private, no-store', 'Content-Type': 'application/json' });
+    if (!partial) {
+      const tag = `"${createHash('sha256').update(payload).digest('hex')}"`;
+      headers.set('ETag', tag);
+      if (request.headers.get('if-none-match') === tag) return new NextResponse(null, {status:304, headers});
+    }
+    return new NextResponse(payload, {headers});
   } catch {
     return NextResponse.json({ message: '通知暂时无法加载' }, { status: 503 });
   }

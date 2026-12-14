@@ -1,6 +1,7 @@
 "use client";
 
 import { defaultMarketPriceCents } from "@/lib/diamondWallet";
+import NearViewport from "@/components/ui/NearViewport";
 import FileAction from "@/components/ui/FileAction";
 import BackToTop from "@/components/ui/BackToTop";
 import Button from "@/components/ui/Button";
@@ -1467,12 +1468,10 @@ export default function QuickCreatePage() {
   const orderResultsRequestIdRef = useRef(0);
   const hasLoadedMaterialsRef = useRef(false);
   const hasLoadedOrderResultsRef = useRef(false);
-  const loadingMaterialKeysRef = useRef<Set<string>>(new Set());
-  const prefetchedMaterialKeysRef = useRef<Set<string>>(new Set());
-  const prefetchedMaterialPaginationRef = useRef<
+  const loadingMaterialKeyRef = useRef("");
+  const materialPaginationByView = useRef<
     Map<string, CapturedImagesPagination>
   >(new Map());
-  const prefetchingMaterialKeysRef = useRef<Set<string>>(new Set());
   const locallyInsertedMaterialIdsRef = useRef<Set<string>>(new Set());
   const requestedLatestCaptureRef = useRef(false);
   const isPageLeavingRef = useRef(false);
@@ -1483,7 +1482,6 @@ export default function QuickCreatePage() {
   const uploadPlaceholderObjectUrlsRef = useRef<Record<string, string>>({});
   const retryUploadFilesRef = useRef<Record<string, File>>({});
   const materialRecoveryInFlightRef = useRef(false);
-  const preloadedOrderThumbnailUrlsRef = useRef<Set<string>>(new Set());
   const [capturedImages, setCapturedImages] = useState<CapturedImageRecord[]>(
     [],
   );
@@ -1957,17 +1955,15 @@ export default function QuickCreatePage() {
       const preserveCurrent = options?.preserveCurrent === true;
       const pageSize = append ? MATERIAL_PAGE_SIZE : MATERIAL_INITIAL_PAGE_SIZE;
       const requestKey = `${materialScope}:${materialFilter}:${offset}:${pageSize}:${append ? "append" : "replace"}:${preserveCurrent ? "preserve" : "fresh"}`;
-      if (loadingMaterialKeysRef.current.has(requestKey)) return;
-      loadingMaterialKeysRef.current.add(requestKey);
+      if (loadingMaterialKeyRef.current === requestKey) return;
+      loadingMaterialKeyRef.current = requestKey;
       const requestId = materialRequestIdRef.current + 1;
       materialRequestIdRef.current = requestId;
 
       if (!user?.id) {
-        loadingMaterialKeysRef.current.delete(requestKey);
+        loadingMaterialKeyRef.current = "";
         hasLoadedMaterialsRef.current = false;
-        prefetchedMaterialKeysRef.current.clear();
-        prefetchedMaterialPaginationRef.current.clear();
-        prefetchingMaterialKeysRef.current.clear();
+        materialPaginationByView.current.clear();
         setCapturedImages([]);
         setMaterialsPagination(EMPTY_CAPTURED_IMAGES_PAGINATION);
         setIsLoadingMaterials(false);
@@ -2031,10 +2027,7 @@ export default function QuickCreatePage() {
         };
 
         hasLoadedMaterialsRef.current = true;
-        prefetchedMaterialKeysRef.current.add(
-          `${materialScope}:${materialFilter}`,
-        );
-        prefetchedMaterialPaginationRef.current.set(
+        materialPaginationByView.current.set(
           `${materialScope}:${materialFilter}`,
           nextPagination,
         );
@@ -2069,6 +2062,7 @@ export default function QuickCreatePage() {
           ];
         });
       } catch (error) {
+        if (requestId !== materialRequestIdRef.current) return;
         console.warn("[素材库] 加载失败:", error);
         setMaterialsUnavailableMessage(
           toUserFacingErrorFromUnknown(error, "素材库加载失败，请稍后重试"),
@@ -2080,8 +2074,8 @@ export default function QuickCreatePage() {
           );
         }
       } finally {
-        loadingMaterialKeysRef.current.delete(requestKey);
         if (requestId === materialRequestIdRef.current) {
+          loadingMaterialKeyRef.current = "";
           setIsLoadingMaterials(false);
           setIsLoadingMoreMaterials(false);
         }
@@ -2135,85 +2129,6 @@ export default function QuickCreatePage() {
     [activeFolderId, materialFilter, materialScope],
   );
 
-  const mergeCapturedImages = useCallback(
-    (materials: CapturedImageRecord[]) => {
-      if (materials.length === 0) return;
-      setCapturedImages((prev) => {
-        const nextById = new Map(prev.map((image) => [image.id, image]));
-        for (const material of materials) {
-          nextById.set(material.id, material);
-        }
-
-        return Array.from(nextById.values()).sort(
-          (left, right) =>
-            parseMaterialDate(right.createdAt).getTime() -
-            parseMaterialDate(left.createdAt).getTime(),
-        );
-      });
-    },
-    [],
-  );
-
-  const prefetchMaterialScope = useCallback(
-    async (scope: MaterialScope) => {
-      if (!user?.id) return;
-
-      const key = `${scope}:${materialFilter}`;
-      if (
-        prefetchedMaterialKeysRef.current.has(key) ||
-        prefetchingMaterialKeysRef.current.has(key)
-      )
-        return;
-      prefetchingMaterialKeysRef.current.add(key);
-
-      try {
-        const params = new URLSearchParams({
-          limit: String(MATERIAL_INITIAL_PAGE_SIZE),
-          offset: "0",
-          scope,
-          date: materialFilter,
-          timezoneOffset: String(new Date().getTimezoneOffset()),
-        });
-        const response = await fetch(
-          `/api/plugin/captured-images?${params.toString()}`,
-          { credentials: "include" },
-        );
-        const data = await parseJsonApiResponse<CapturedImagesResponse>(
-          response,
-          "素材库预取失败",
-        );
-        if (!response.ok || !data.success || !Array.isArray(data.data)) return;
-        const pagination = data.pagination;
-        const nextPagination: CapturedImagesPagination = {
-          limit: Number(pagination?.limit ?? MATERIAL_INITIAL_PAGE_SIZE),
-          offset: Number(pagination?.offset ?? 0),
-          total: Number(pagination?.total ?? data.data.length),
-          hasMore: Boolean(pagination?.hasMore),
-          nextOffset: Number(pagination?.nextOffset ?? data.data.length),
-        };
-        prefetchedMaterialKeysRef.current.add(key);
-        prefetchedMaterialPaginationRef.current.set(key, nextPagination);
-        mergeCapturedImages(data.data);
-      } catch (error) {
-        console.warn("[素材库] 预取素材失败:", error);
-      } finally {
-        prefetchingMaterialKeysRef.current.delete(key);
-      }
-    },
-    [materialFilter, mergeCapturedImages, user?.id],
-  );
-
-  const handleMaterialScopeChange = useCallback(
-    (scope: MaterialScope) => {
-      if (scope === materialScope) return;
-      setMaterialScope(scope);
-      if (scope === "favorite") {
-        void prefetchMaterialScope(scope);
-      }
-    },
-    [materialScope, prefetchMaterialScope],
-  );
-
   const prependUploadedMaterials = useCallback(
     (materials: CapturedImageRecord[]) => {
       const visibleMaterials = materials.filter(materialMatchesCurrentView);
@@ -2229,6 +2144,7 @@ export default function QuickCreatePage() {
       }
 
       materialRequestIdRef.current += 1;
+      loadingMaterialKeyRef.current = "";
       setIsLoadingMaterials(false);
       setIsLoadingMoreMaterials(false);
 
@@ -2277,7 +2193,6 @@ export default function QuickCreatePage() {
         setOrderResults([]);
         setHasProcessingOrders(false);
         hasLoadedOrderResultsRef.current = false;
-        preloadedOrderThumbnailUrlsRef.current.clear();
         trackedProcessingOrdersRef.current = {};
         return;
       }
@@ -2559,10 +2474,7 @@ export default function QuickCreatePage() {
           }));
         }
         if (typeof updates.isFavorite === "boolean") {
-          prefetchedMaterialKeysRef.current.delete(
-            `favorite:${materialFilter}`,
-          );
-          prefetchedMaterialPaginationRef.current.delete(
+          materialPaginationByView.current.delete(
             `favorite:${materialFilter}`,
           );
         }
@@ -2606,8 +2518,7 @@ export default function QuickCreatePage() {
           );
         }
 
-        prefetchedMaterialKeysRef.current.delete(`favorite:${materialFilter}`);
-        prefetchedMaterialPaginationRef.current.delete(
+        materialPaginationByView.current.delete(
           `favorite:${materialFilter}`,
         );
         showToast(image.isFavorite ? "已取消收藏" : "已加入收藏", "success");
@@ -4824,22 +4735,19 @@ export default function QuickCreatePage() {
     clearSelectionState();
     const materialViewKey = `${materialScope}:${materialFilter}`;
     const cachedPagination =
-      prefetchedMaterialPaginationRef.current.get(materialViewKey);
+      materialPaginationByView.current.get(materialViewKey);
     if (hasLoadedMaterialsRef.current && cachedPagination) {
+      // A cached view issues no new request to supersede the previous response.
+      materialRequestIdRef.current += 1;
+      loadingMaterialKeyRef.current = "";
+      setIsLoadingMaterials(false);
+      setIsLoadingMoreMaterials(false);
       setMaterialsPagination(cachedPagination);
       return;
     }
+    setIsLoadingMaterials(true);
     void loadCapturedImages({ preserveCurrent: hasLoadedMaterialsRef.current });
   }, [clearSelectionState, loadCapturedImages, materialFilter, materialScope]);
-
-  useEffect(() => {
-    if (!user?.id || materialFilter !== "all" || !hasLoadedMaterialsRef.current)
-      return;
-    const cancelFavoritePrefetch = scheduleIdleTask(() => {
-      void prefetchMaterialScope("favorite");
-    }, 1400);
-    return cancelFavoritePrefetch;
-  }, [capturedImages.length, materialFilter, prefetchMaterialScope, user?.id]);
 
   useEffect(() => {
     const handleTaskUpdate = () => {
@@ -4853,22 +4761,6 @@ export default function QuickCreatePage() {
   }, [hasProcessingOrders, libraryView, loadOrderResults]);
 
   useEffect(() => {
-    if (libraryView !== "orders" || orderResults.length === 0) return;
-
-    const urls = orderResults
-      .map((image) => getDisplayImageUrl(image.thumbnailUrl || image.imageUrl))
-      .filter((url) => url && !preloadedOrderThumbnailUrlsRef.current.has(url))
-      .slice(0, 24);
-
-    for (const url of urls) {
-      preloadedOrderThumbnailUrlsRef.current.add(url);
-      const img = new window.Image();
-      img.decoding = "async";
-      img.src = url;
-    }
-  }, [libraryView, orderResults]);
-
-  useEffect(() => {
     if (!user?.id) {
       return;
     }
@@ -4877,11 +4769,15 @@ export default function QuickCreatePage() {
       return;
     }
 
-    const intervalId = window.setInterval(() => {
-      void loadOrderResults({ silent: true });
-    }, PROCESSING_ORDER_POLL_INTERVAL_MS);
-
-    return () => window.clearInterval(intervalId);
+    const refreshVisible = () => {
+      if (!document.hidden) void loadOrderResults({ silent: true });
+    };
+    const intervalId = window.setInterval(refreshVisible, PROCESSING_ORDER_POLL_INTERVAL_MS);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
   }, [hasProcessingOrders, loadOrderResults, user?.id]);
 
   useEffect(() => {
@@ -5407,7 +5303,7 @@ export default function QuickCreatePage() {
                     <Button
                       type="button"
                       key={scope}
-                      onClick={() => handleMaterialScopeChange(scope)}
+                      onClick={() => setMaterialScope(scope)}
                       className={`shrink-0 rounded-full border px-3 py-1.5 text-xs transition-all sm:px-3.5 sm:py-2 ${materialScope === scope ? "border-white/18 bg-white/16 text-white shadow-[0_8px_22px_rgba(255,255,255,0.06)]" : "border-white/[0.07] bg-white/[0.045] text-white/48 hover:bg-white/[0.08] hover:text-white/78"}`}
                     >
                       {label}
@@ -5425,7 +5321,7 @@ export default function QuickCreatePage() {
                       <Button
                         type="button"
                         key={folder.id}
-                        onClick={() => handleMaterialScopeChange(scope)}
+                        onClick={() => setMaterialScope(scope)}
                         className={`shrink-0 rounded-full border px-3 py-1.5 text-xs transition-all sm:px-3.5 sm:py-2 ${materialScope === scope ? "border-blue-300/28 bg-blue-400/18 text-blue-50 shadow-[0_10px_26px_rgba(59,130,246,0.12)]" : "border-white/[0.07] bg-white/[0.045] text-white/48 hover:bg-white/[0.08] hover:text-white/78"}`}
                       >
                         {folder.name}
@@ -6010,7 +5906,7 @@ export default function QuickCreatePage() {
                                     className="relative w-full overflow-hidden"
                                     style={{ aspectRatio: `${1 / imageRatio}` }}
                                   >
-                                    <SafeImage
+                                    <NearViewport><SafeImage
                                       key={`${image.imageUrl}-${imageRetryTokens[image.imageUrl] || 0}`}
                                       src={displayThumbnailUrl}
                                       alt={`素材图片 ${cardIndex + 1}`}
@@ -6028,7 +5924,7 @@ export default function QuickCreatePage() {
                                       onError={() => {
                                         scheduleImageRetry(image.imageUrl);
                                       }}
-                                    />
+                                    /></NearViewport>
                                   </div>
                                 )}
                               </div>

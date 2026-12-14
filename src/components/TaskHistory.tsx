@@ -1329,11 +1329,10 @@ export default function TaskHistory({
 
   // 监听 localStorage 变化（用于自动刷新）
   useEffect(() => {
-    const handleStorageChange = () => {
-      debugTaskHistory(
-        "[TaskHistory] 检测到 localStorage 变化，重新加载历史记录",
-      );
-      void loadTasks();
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== getTaskCacheStorageKey(userId)) return;
+      taskRecordCacheByUser.delete(getTaskCacheKey(userId));
+      void loadTasks(userId);
     };
 
     const handleTaskHistoryUpdate = (event: Event) => {
@@ -1412,12 +1411,15 @@ export default function TaskHistory({
       return;
     }
 
-    const intervalId = window.setInterval(() => {
-      void loadTasks(userId);
-    }, 4000);
+    const refreshVisible = () => {
+      if (!document.hidden) void loadTasks(userId);
+    };
+    const intervalId = window.setInterval(refreshVisible, 4000);
+    document.addEventListener("visibilitychange", refreshVisible);
 
     return () => {
       window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", refreshVisible);
     };
   }, [loadTasks, tasks, userId]);
 

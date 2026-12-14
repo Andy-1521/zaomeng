@@ -86,7 +86,10 @@ export async function GET(request: NextRequest) {
   const adminHall = dispatchView === "hall" && staff;
   const mayViewConversation = dispatchView === "mine" || staff;
   const hallStatus = getHallStatus(adminHall, request.nextUrl.searchParams.get("status"));
-  const pageSize = 100;
+  const pageSize = Number(request.nextUrl.searchParams.get("pageSize") ?? 100);
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+    return NextResponse.json({ message: "每页订单数无效" }, { status: 400 });
+  }
   const paging = { limit: pageSize + 1, offset: (page - 1) * pageSize };
   const scope = dispatchView === "mine" ? { userId: actor.id }
     : dispatchView === "accepted" ? { designerUserId: actor.id, designerName: actor.username }

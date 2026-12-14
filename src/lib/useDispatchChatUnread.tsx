@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useUser } from '@/contexts/UserContext';
+import { usePathname } from 'next/navigation';
 import { countUnreadChats, type InboxItem } from './notificationFeed';
 
 const endpoint = '/api/notifications';
@@ -28,12 +29,15 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
   const receipts = useRef(new Set<string>());
   const notifier = useRef<BroadcastChannel | null>(null);
   const { refreshUser } = useUser();
+  const quietPage = /^\/(home|market|profile|plugin)\/?$/.test(usePathname());
   useEffect(() => {
     if (!userId) return;
     let disposed = false, polling = false, dirty = false;
     let controller: AbortController | undefined;
     let timer: number | undefined;
     let lastRead = 0;
+    let tag: string | null = null;
+    let idle = false;
     let deliveryKeys: string | undefined;
     const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('zaomeng-inbox-' + userId);
     notifier.current = channel;
@@ -45,15 +49,21 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
       dirty = false;
       controller = new AbortController();
       try {
-        const response = await fetch(endpoint, { cache:'no-store', signal:controller.signal });
+        const response = await fetch(endpoint, { cache:'no-store', signal:controller.signal,
+          headers: tag ? {'If-None-Match':tag} : undefined });
         if (disposed) return;
+        if (response.status === 304 && tag) { setWarning(''); return; }
+        tag = null;
+        idle = false;
         if (response.status === 401) { setItems(emptyItems); void refreshUser(); return; }
         if (!response.ok) throw new Error();
         const { data } = await response.json();
         if (disposed) return;
         if (data.userId !== userId) { setItems(emptyItems); void refreshUser(); return; }
         if (!Array.isArray(data.items)) throw new Error();
+        if (!data.partial) tag = response.headers.get('ETag');
         const incoming = (data.items as InboxItem[]).filter(item => !ignored.current.has(item.key)).map(item => receipts.current.has(item.key) ? { ...item, read:true } : item);
+        idle = !data.partial && incoming.every(item => item.read && !item.actionable);
         setItems(incoming);
         setWarning(data.partial ? '部分通知暂时无法加载' : '');
         if (!data.partial) {
@@ -62,12 +72,13 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
           deliveryKeys = keys;
         }
       } catch {
+        idle = false;
         if (!disposed && !controller.signal.aborted) setWarning('通知暂时无法加载');
       } finally {
         polling = false;
         if (!disposed) {
           lastRead = Date.now(); setNow(lastRead); setLoaded(true);
-          if (!document.hidden) timer = window.setTimeout(poll, dirty ? 0 : 10000);
+          if (!document.hidden) timer = window.setTimeout(poll, dirty ? 0 : idle && quietPage ? 30000 : 10000);
         }
       }
     }
@@ -77,13 +88,13 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
       else { window.clearTimeout(timer); timer = window.setTimeout(poll, 25); }
     };
     const resume = () => { if (!document.hidden && !polling && Date.now() - lastRead > 750) request(); };
-    const visibility = () => { if (document.hidden) window.clearTimeout(timer); else resume(); };
+    const visibility = () => { if (document.hidden) window.clearTimeout(timer); else if (!polling) request(); };
     const changed = () => { request(); channel?.postMessage('changed'); };
     const storageChanged = (event: StorageEvent) => {
       if (event.key !== 'user') return;
       let cachedId: string | undefined;
       try { cachedId = JSON.parse(event.newValue || 'null')?.id; } catch { /* Verify an invalid cache with the server. */ }
-      if (cachedId !== userId) { setItems(emptyItems); void refreshUser(); }
+      if (cachedId !== userId) { tag = null; setItems(emptyItems); void refreshUser(); }
     };
     refreshRef.current = request;
     if (channel) channel.onmessage = request;
@@ -100,7 +111,7 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
       document.removeEventListener('visibilitychange', visibility);
       for (const name of changeEvents) window.removeEventListener(name, changed);
     };
-  }, [userId, refreshUser]);
+  }, [userId, refreshUser, quietPage]);
 
   const markRead = useCallback(async (ids: string[], orderId?: string) => {
     if (!userId) return;

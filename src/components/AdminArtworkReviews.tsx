@@ -467,23 +467,34 @@ export default function AdminArtworkReviews({jobId, upload, archive = false}: {j
   const newer = item && inbox.find(event => event.artworkJobId === jobId && event.actionable &&
     event.artworkVersion !== undefined && event.artworkVersion > item.version);
   const previousStatus = useRef<ArtworkReview['status'] | null>(null);
+  const revision = useRef<string | undefined>(undefined);
   const sequence = useRef(0);
   const mutating = useRef(false);
-  const load = useCallback(async () => {
+  const load = useCallback(async (poll = false) => {
     const seq = ++sequence.current;
     setLoading(true);
     let retryable = true;
     try {
-      const response = await fetch(endpoint + '?job=' + encodeURIComponent(jobId) + (archive ? '&archive=1' : ''), {cache:'no-store',signal:AbortSignal.timeout(12000)});
+      const known = poll ? revision.current : undefined;
+      const response = await fetch(endpoint + '?job=' + encodeURIComponent(jobId) + (archive ? '&archive=1' : ''), {
+        cache:'no-store', signal:AbortSignal.timeout(12000), headers:known ? {'x-review-revision':known} : undefined,
+      });
       retryable = response.ok || response.status >= 500 || response.status === 429;
       if (response.status === 401 || response.status === 403) {
         if (seq === sequence.current) { setItem(null); setLoaded(false); }
         throw new Error('需要审稿权限，请检查当前登录账号。');
       }
       const body = await response.json();
-      if (!response.ok || !Array.isArray(body.items)) throw new Error(body.message || '稿件读取失败，请重试。');
       if (seq !== sequence.current) return;
+      if (response.ok && known && body.revision === known && body.progress?.jobId === jobId) {
+        const {worker, queue, updatedAt} = body.progress;
+        setItem(old => old?.jobId === jobId ? {...old, worker, queue, updatedAt} : old);
+        setError(''); setLocked(false); setRetryRead(false);
+        return;
+      }
+      if (!response.ok || !Array.isArray(body.items)) throw new Error(body.message || '稿件读取失败，请重试。');
       const current: ArtworkReview | null = body.items.find((row: ArtworkReview) => row.jobId === jobId) ?? null;
+      revision.current = current ? body.revision : undefined;
       if (current?.status === 'review' && (previousStatus.current === 'queued' || previousStatus.current === 'processing')) {
         const label = current.drafts?.find(draft => draft.version === current.currentDraftVersion)?.label || '稿件';
         setMessage(`${label}已就绪，请复审。`);
@@ -497,14 +508,16 @@ export default function AdminArtworkReviews({jobId, upload, archive = false}: {j
     } finally { if (seq === sequence.current) setLoading(false); }
   }, [jobId, archive]);
   useEffect(() => {
-    previousStatus.current = null; setHistoryOpen(archive); setItem(null); setLoaded(false); setMessage('');
+    revision.current = undefined; previousStatus.current = null; setHistoryOpen(archive); setItem(null); setLoaded(false); setMessage('');
     void load();
     return () => { ++sequence.current; };
   }, [load, archive]);
   useEffect(() => {
     if (busy || loading || (!retryRead && (locked || !item || !['queued','processing'].includes(item.status)))) return;
-    const timer = window.setInterval(()=>{ if (!document.hidden && !mutating.current) void load(); },5000);
-    return ()=>window.clearInterval(timer);
+    const refresh = () => { if (!document.hidden && !mutating.current) void load(!retryRead); };
+    const timer = window.setInterval(refresh,5000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
   }, [busy, loading, item, locked, retryRead, load]);
 
   async function submit(item: ArtworkReview, action: Action, payload?: number | FormData) {
