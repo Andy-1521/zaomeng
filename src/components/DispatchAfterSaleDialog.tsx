@@ -154,7 +154,8 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
 
   const canSend = !readOnly && thread?.canSend;
   const preDelivery = order.status === "in_progress";
-  const inChat = preDelivery || Boolean(thread?.messages.length || order.hasAfterSale);
+  const hasAfterSale = thread ? thread.messages.some(message => !message.beforeDelivery) : !!order.hasAfterSale;
+  const inChat = preDelivery || hasAfterSale;
   const tickets = thread?.messages.filter(m => m.ticketNo) ?? [];
   const task = thread?.workingTask;
   const working = tickets.find(m => m.ticketState === "working");
@@ -162,7 +163,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
   const headerStatus = order.revisionInProgress ? "修稿处理中" : order.status === "delivered" && order.revisionAwaitingReview ? "修改稿待验收"
     : (tickets.length ? outstanding > 0 : inChat) && order.status === "delivered" ? "售后中" : getDispatchStatusLabel(order.status);
   const messages = new Map(thread?.messages.map(message => [message.id, message]));
-  const applying = !!thread?.canApply && (newTicket || !thread.messages.some(message=>!message.beforeDelivery));
+  const applying = !!thread?.canApply && (newTicket || !hasAfterSale);
   const quoted = tickets.find(m=>m.ticketNo===quote);
   const summary = (m:RevisionMessage) => m.text || m.attachments[0]?.name || "图片问题";
   const jump = (no:number) => {
@@ -307,7 +308,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       {!embedded && <header className="flex shrink-0 items-center gap-3 border-b border-white/10 px-5 py-4">
         <Image src={order.sourceImageUrl} alt="" width={44} height={44} unoptimized className="h-11 w-11 rounded-lg border border-white/10 object-cover" />
         <div className="min-w-0 grow">
-          <h2 id={titleId} className="text-base font-semibold">{preDelivery ? "订单沟通" : readOnly ? "买家工单记录" : inChat ? "订单售后" : "申请售后工单"}</h2>
+          <h2 id={titleId} className="text-base font-semibold">{preDelivery ? "订单沟通" : readOnly ? "买家工单记录" : inChat ? "售后工单" : "申请售后工单"}</h2>
           <p className="mt-0.5 truncate text-sm text-white/85">{order.title}</p>
           <details className="mt-1 text-xs text-white/55">
             <summary className="cursor-pointer">{headerStatus} · {order.material === "自定义" ? order.customMaterial : order.material} · {order.deliveryHours} 小时内交付</summary>
@@ -329,7 +330,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
       </div>}
       {!!thread?.timeline.length && <div ref={history} role="log" tabIndex={0} aria-label="交付与售后时间线" aria-live="polite"
         onScroll={event => { const el = event.currentTarget; followLatest.current = el.scrollHeight - el.clientHeight - el.scrollTop < 72; }}
-        className={"min-h-0 grow space-y-4 overflow-y-auto px-4 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-300 sm:px-5 " + (embedded ? "bg-transparent" : "bg-[#0b101a]")} style={{height:"min(42dvh, 340px)"}}>
+        className={"min-h-0 grow space-y-4 overflow-y-auto px-4 py-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-300 sm:px-5 " + (embedded ? "bg-transparent" : "bg-[#0b101a]")} style={{maxHeight:"min(42dvh, 340px)"}}>
         {thread.timeline.map(event => {
           if (event.kind === "receipt") return <article key="receipt" className="border-t border-white/10 pt-3 text-center text-xs text-white/65">
             {event.buyer || "买家"} 已确认收货 {event.at && <EventTime value={event.at} />}

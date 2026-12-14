@@ -56,19 +56,10 @@ function readDismissed(storageKey: string): Set<string> {
   } catch { return new Set(); }
 }
 
-export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: () => void; mobileAlertHost?: HTMLElement | null }) {
+export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => void; alertHost?: HTMLElement | null }) {
   const { user } = useUser();
   const { items, loaded, now, warning, refresh, ignore, markRead: persist } = useNotificationInbox();
   const [open, setOpen] = useState(false);
-  const [inlineAlert, setInlineAlert] = useState(false);
-  useEffect(() => {
-    if (!mobileAlertHost) return;
-    const media = window.matchMedia('(max-width: 639px)');
-    const sync = () => setInlineAlert(media.matches);
-    sync();
-    media.addEventListener('change', sync);
-    return () => media.removeEventListener('change', sync);
-  }, [mobileAlertHost]);
   const [source,setSource] = useState<typeof channels[number]>('全部');
   const [saving, setSaving] = useState(false);
   const storageKey = 'dispatch-alerts:' + user?.id;
@@ -124,9 +115,9 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
     setOpen(false);
     if (!item.read && !item.chat) void markRead([item]);
   }
-  const alertCard = !open && alert && <aside aria-label="订单提醒" className={inlineAlert && mobileAlertHost ? 'mb-4 rounded-xl border border-white/15 bg-[#101923] text-white' : getNotificationPanelClassName()}>
+  const alertCard = !open && alert && <aside aria-label="订单提醒" className={alertHost ? 'mb-4 rounded-lg border border-white/15 bg-[#101923] text-white' : getNotificationPanelClassName()}>
       <div className="flex items-start justify-between gap-2 p-3.5">
-        <Link className="min-w-0 flex-1 rounded-md focus-visible:outline-cyan-300" href={alert.item.href}
+        <Link className={'min-w-0 flex-1 rounded-md focus-visible:outline-cyan-300 ' + (alertHost ? 'flex flex-wrap items-center gap-x-4 gap-y-1 [&>span]:mt-0 [&>span:last-child]:ml-auto' : '')} href={alert.item.href}
           prefetch={false} onClick={() => openEvent(alert.item)}>
           <span role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-amber-200">
             <span aria-hidden="true" className="size-2 rounded-full bg-rose-400" />
@@ -151,7 +142,7 @@ export default function NotificationBell({ onOpen, mobileAlertHost }: { onOpen: 
       {label && <span className="whitespace-nowrap text-xs font-semibold">{label}</span>}
       <UnreadBadge count={unread.length} className="absolute -right-1 -top-1 ring-2 ring-[#101722]" />
     </Button>
-    {mobileAlertHost && inlineAlert ? createPortal(alertCard, mobileAlertHost) : alertCard}
+    {alertHost ? createPortal(alertCard, alertHost) : alertCard}
     {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
       <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><Button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</Button></header>
       <div role="group" aria-label="通知来源" className="mt-2 flex flex-wrap gap-1 border-b border-white/10 px-3 py-2">{channels.map(c => {

@@ -157,7 +157,7 @@ type DispatchOrder = {
   assignmentArtist?: DispatchProfile | null;
   reviewOwnership?:ReviewOwnership;
   canAssign?: boolean; assignmentVersion?: number | null; productionArtistId?: string | null;
-  artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; connectionWarning?: string | null; stage?: WorkerStage | null; isRevision?: boolean; awaitingReply?:boolean; round?: number | null };
+  artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; flatStage?: 'preview' | 'approved'; connectionWarning?: string | null; stage?: WorkerStage | null; isRevision?: boolean; awaitingReply?:boolean; round?: number | null };
   hasOrderConversation?: boolean;
   revisionInProgress?: boolean;
   managedProduction?: boolean;
@@ -246,6 +246,12 @@ function DeliveryTimeBadge({ hours }: { hours: number }) {
 
 function HallReviewButton({job, open, records = false}: {records?: boolean; job: NonNullable<DispatchOrder["artworkReview"]>; open: (id: string) => void}) {
   const labels = { approved: "查看审稿记录", review: "待审核", failed: job.awaitingReply ? "等待审核员回复" : job.isRevision ? "返修异常" : "处理制作异常", queued: job.isRevision ? "等待返修" : "等待制作", processing: job.isRevision ? "正在返修" : "查看制作进度" };
+  if (job.flatStage === 'preview') labels.review = '待审效果图';
+  if (job.flatStage === 'approved') {
+    labels.queued = '等待 PSD 分层';
+    labels.processing = '正在制作 PSD';
+    labels.review = '待审 PSD';
+  }
   return <Button variant="secondary" type="button" aria-haspopup="dialog" onClick={() => open(job.id)}>
     {records ? "审核记录" : <>
     {job.round != null && job.round > 0 && job.status !== "approved" && job.status !== "review" ? `第 ${job.round} 次修改 · ` : ""}{job.connectionWarning || (job.stage && workerStageLabel[job.stage]) || labels[job.status]}</>}
@@ -312,7 +318,7 @@ function DispatchPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, isLoading, refreshUser } = useUser();
-  const [mobileAlertHost,setMobileAlertHost] = useState<HTMLDivElement | null>(null);
+  const [alertHost,setAlertHost] = useState<HTMLDivElement | null>(null);
   const publishOpen = user && canAccessDispatchView(user, "mine") && (searchParams.get("compose") === "1" || !!searchParams.get("image"));
   const [orders, setOrders] = useState<DispatchOrder[]>([]);
   const view = searchParams.has("view") ? getDispatchView(searchParams.get("view")) : dispatchLandingView(user ?? {});
@@ -370,6 +376,9 @@ function DispatchPageContent() {
   });
   const { list: listPrice, vip: vipPrice } = dispatchPricing(form.deliveryHours, form.allowMarketListing);
   const quote = quoteDiamonds(listPrice, user?.ordinaryCents || 0, user?.vipCents || 0, true, vipPrice);
+  const alternate = dispatchPricing(form.deliveryHours, !form.allowMarketListing);
+  const alternateQuote = quoteDiamonds(alternate.list, user?.ordinaryCents || 0, user?.vipCents || 0, true, alternate.vip);
+  const listingSavings = Math.abs(alternateQuote.payable - quote.payable);
   const paymentLabel = `确认发布，实付 ${formatDiamonds(quote.payable)} 钻`;
 
   const requestId = useRef("");
@@ -899,7 +908,7 @@ function DispatchPageContent() {
 
   return (
     <>
-      <Navbar mobileAlertHost={mobileAlertHost} />
+      <Navbar alertHost={alertHost} />
       <main onKeyDown={cycleDialogFocus} className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-9">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -910,8 +919,8 @@ function DispatchPageContent() {
           </Button> : null}
         </div>
 
-        <div ref={setMobileAlertHost} />
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div ref={setAlertHost} />
+        {canAccessDispatchView(user, "hall") && <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex rounded-full border border-white/[0.08] bg-white/[0.035] p-1" role="tablist" aria-label="派单视图">
             {([
               ...(canAccessDispatchView({ isAdmin, isDesigner, isReviewer }, "hall") ? [["hall", "接单大厅"]] : []),
@@ -924,7 +933,7 @@ function DispatchPageContent() {
             ))}
           </div>
           {view === "hall" && (isAdmin ? <DispatchAutoClaimSwitch/> : <span className="text-[11px] text-white/45">{isReviewer ? "审核员 · 全部用户的订单" : DISPATCH_HALL_HINT}</span>)}
-        </div>
+        </div>}
 
         {view !== "hall" ? <section aria-label={view === "mine" ? "我的派单" : "我接的单"} className={getDispatchOrderListClassName()}>
           <div role="group" aria-label="订单状态" className="mb-4 flex flex-wrap gap-x-1 gap-y-2 border-b border-white/10 pb-3">
@@ -1127,7 +1136,7 @@ function DispatchPageContent() {
                 }}>交付记录 <span>{selectedOrder.deliveryVersions.length} 版</span></Button>}
               {reviewStaff && view === "hall" && selectedOrder.artworkReview && <HallReviewButton records job={selectedOrder.artworkReview} open={setReviewJob}/>}
               {selectedOrder.status === "in_progress" && (selectedOrder.hasOrderConversation || !!unreadByOrder[selectedOrder.id]) && chatAction(selectedOrder,false,"订单沟通")}
-              {reviewDelivery && chatAction(selectedOrder, false, selectedOrderIsMine ? "联系客服" : selectedOrder.hasAfterSale ? "买家工单" : undefined)}
+              {reviewDelivery && chatAction(selectedOrder, false, !selectedOrderIsMine && selectedOrder.hasAfterSale ? "买家工单" : undefined)}
                   {fileAccess && selectedOrderIsMine && selectedOrder.status === "delivered" &&
                     <Button variant="primary" type="button" disabled={Boolean(confirmingId) || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => setReceiptOrder(selectedOrder)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
             </nav>
@@ -1259,12 +1268,12 @@ function DispatchPageContent() {
               <label className="flex min-h-9 cursor-pointer items-center gap-2 text-xs text-white/80">
                 <input type="checkbox" className="size-4 shrink-0 accent-violet-400" checked={form.allowMarketListing} disabled={submitting}
                   onChange={event => setForm(current => ({ ...current, allowMarketListing: event.target.checked }))}/>
-                授权平台使用成品
+                允许图市展示、出售成品及 PSD（省 {formatDiamonds(listingSavings)} 钻）
               </label>
               <UsageScopeHint />
               </div>
               <Button variant="secondary" type="button" onClick={() => closePublish()} disabled={submitting || uploading} className="rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</Button>
-              <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel}
+              <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel} actionText="确认发布"
                 pendingLabel={submitting ? "提交中…" : undefined} disabled={uploading} onClick={() => void submitOrder()} />
             </div>
           </FormDialog>}

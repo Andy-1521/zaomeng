@@ -8,12 +8,13 @@ type Props = {
   payable: number;
   listPrice: number;
   label: string;
+  actionText?: string;
   pendingLabel?: string;
   disabled?: boolean;
   onClick: () => void;
 };
 
-export default function DiamondPaymentButton({ payable, listPrice, label, pendingLabel, disabled, onClick }: Props) {
+export default function DiamondPaymentButton({ payable, listPrice, label, actionText, pendingLabel, disabled, onClick }: Props) {
   const discounted = payable < listPrice;
   const description = discounted ? `${label}，VIP 九折，原价 ${formatDiamonds(listPrice)} 钻石` : label;
   return (
@@ -22,6 +23,7 @@ export default function DiamondPaymentButton({ payable, listPrice, label, pendin
         aria-label={pendingLabel || description} title={description}
         className={form.primary + " min-w-24 gap-1.5 tabular-nums disabled:opacity-45"}>
         {pendingLabel || <>
+          {actionText}
           <span className="text-[15px] leading-none"><DiamondAmount cents={payable}/></span>
           {discounted && <OriginalDiamondAmount className="text-[11px] leading-none" cents={listPrice}/>}
         </>}

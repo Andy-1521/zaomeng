@@ -50,7 +50,7 @@ async function createFixtures(context, page, account = reviewer) {
         hasAfterSale:Boolean(item.hasOpenTickets), hasOpenTickets:Boolean(item.hasOpenTickets), material: item.material, deliveryHours: 24,
         createdAt: new Date().toISOString(), status: item.status === 'delivered' ? 'delivered' : 'in_progress',
         sourceImageUrl: item.sourceImageUrl, artworkReview: {
-          id: item.jobId, status: item.status === 'delivered' ? 'approved' : item.status === 'intervention' ? 'failed' : item.status, round:item.round, isRevision: !!item.reviewHistory.length,
+          id: item.jobId, status: item.status === 'delivered' ? 'approved' : item.status === 'intervention' ? 'failed' : item.status, flatStage:item.checks?.flatStage, round:item.round, isRevision: !!item.reviewHistory.length,
         },
       }));
       return route.fulfill({ json: { success: true, data, hasMore: false, serverTime: new Date().toISOString() } });
@@ -301,7 +301,7 @@ try {
     await page.getByRole('button',{name:'关闭截图预览'}).click();
     await page.screenshot({path:output + '/previous-draft-' + width + '.png'});
     await panel.getByRole('button',{name:'联系买家'}).click();
-    const customerTicket=page.getByRole('dialog',{name:'订单售后',exact:true});
+    const customerTicket=page.getByRole('dialog',{name:'售后工单',exact:true});
     await expect(customerTicket.getByText('边框颜色需要调整')).toBeVisible();
     await expect(customerTicket.getByRole('textbox')).toBeEditable();
     await page.keyboard.press('Escape');

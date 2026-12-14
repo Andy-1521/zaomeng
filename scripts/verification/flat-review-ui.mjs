@@ -2,7 +2,7 @@ import {readFile,mkdir} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
 const fixture=(await readFile('scripts/verification/dispatch-reviews-ui.mjs','utf8')).split('const browser = await chromium.launch();')[0];
 const run=async()=>{
-  const out='/Users/andy/Documents/zaomeng/ui-audit/2026-12-14-画师流程';
+  const out=process.env.SCREENSHOT_DIR || '.cache/flat-review-ui';
   await mkdir(out,{recursive:true});
   const browser=await chromium.launch();
   try {for(const width of [1080,390]){
@@ -24,11 +24,21 @@ const run=async()=>{
     item.drafts=[{version:item.version,label:'画面稿',round:0,fileVersion:1,source:'worker',status:'review',checks:item.checks,effectUrl:'/fixture/effect.jpg',comparisonUrl:'/fixture/comparison.jpg',psdUrl:null,reviewPoints:[{text:'身体遮挡处已补绘，待确认',url:'/fixture/annotation.jpg'}]}];
     item.issue=null;item.effectUrl='/fixture/effect.jpg';
     await page.reload();await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('待审效果图',{exact:true})).toBeVisible();
     const approve=dialog.getByRole('button',{name:'确认画面，开始 PSD 分层'});await approve.scrollIntoViewIfNeeded();
     await expect(dialog.getByRole('button',{name:'通过并交付',exact:true})).toHaveCount(0);
     await expect(dialog.getByRole('link',{name:'下载 PSD',exact:true})).toHaveCount(0);
     await page.screenshot({path:`${out}/先审画面-${width}.png`});
     await approve.click();await expect.poll(()=>sent.length).toBe(2);assert.equal(sent[1].action,'plate');
+    item.checks={flatStage:'approved'};item.reviewHistory.push({kind:'plate',version:item.version,note:'画面已确认',createdAt:new Date().toISOString(),attachments:[]});
+    for(const [status,label] of [['queued','等待 PSD 分层'],['processing','正在制作 PSD'],['review','待审 PSD']]){
+      item.status=status;
+      await page.goto(new URL(orderQuery,origin).href);
+      const stageButton=page.getByRole('button',{name:new RegExp(`^(第 ${item.round} 次修改 · )?${label}$`)});
+      await expect(stageButton).toBeVisible();
+      await stageButton.click();
+      await expect(dialog.getByText(label,{exact:true})).toBeVisible();
+    }
     assert.deepEqual(errors,[]);assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     console.log(width,'recommend/contact/flat-approval PASS');await ctx.close();
   }}finally{await browser.close()}

@@ -14,7 +14,7 @@ export async function listArtworkNotifications(staff:Staff) {
       (j.status='failed' AND j.issue_json IS NOT NULL) AS awaitingReply,
       IF(j.status='processing','failed',j.status) AS status, j.version, j.updated_at AS updatedAt,
       DATE_ADD(d.created_at, INTERVAL d.delivery_hours HOUR) AS deadline,
-      (EXISTS(SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id=j.id AND m.message_kind<>'reassign')
+      (EXISTS(SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id=j.id AND m.message_kind NOT IN ('reassign','plate'))
         OR d.delivered_at IS NOT NULL OR (j.status='review' AND j.lease IS NULL AND j.production_mode='automation')) AS isRevision
       FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
       LEFT JOIN dispatch_automation_drafts snapshot ON snapshot.job_id=j.id AND snapshot.review_version=j.version

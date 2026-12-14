@@ -338,9 +338,12 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
   const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
   const sources = Array.from(new Set([item.sourceImageUrl, ...(item.sourceImageUrls ?? [])].filter(Boolean)));
   const disabled = busy || locked;
-  const revision = !!(item.round || item.revisionNote || item.reviewHistory?.some(entry => entry.kind !== "reassign"));
+  const revision = !!(item.round || item.revisionNote || item.reviewHistory?.some(entry => entry.kind !== 'reassign' && entry.kind !== 'plate'));
   const repairLabels = { queued: '等待返修', processing: '正在返修', intervention: '返修异常' } as const;
-  const status = item.status === 'intervention' && item.issue ? '等待审核员回复' : revision && item.status in repairLabels ? repairLabels[item.status as keyof typeof repairLabels] : statusLabel[item.status];
+  const plateLabels = {queued:'等待 PSD 分层',processing:'正在制作 PSD',review:'待审 PSD'} as const;
+  const status = flatReview ? '待审效果图'
+    : item.checks?.flatStage === 'approved' && item.status in plateLabels ? plateLabels[item.status as keyof typeof plateLabels]
+    : item.status === 'intervention' && item.issue ? '等待审核员回复' : revision && item.status in repairLabels ? repairLabels[item.status as keyof typeof repairLabels] : statusLabel[item.status];
   function saveReplacement(event: FormEvent) {
     event.preventDefault();
     const form = new FormData();
