@@ -111,7 +111,7 @@ type DispatchOrder = {
   assignmentArtist?: DispatchProfile | null;
   reviewOwnership?:ReviewOwnership;
   canAssign?: boolean; assignmentVersion?: number | null; productionArtistId?: string | null;
-  artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; failureLabel?:string; flatStage?: 'preview' | 'approved'; connectionWarning?: string | null; stage?: WorkerStage | null; isRevision?: boolean; awaitingReply?:boolean; round?: number | null };
+  artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; progressAt?: string; failureLabel?:string; flatStage?: 'preview' | 'approved'; connectionWarning?: string | null; stage?: WorkerStage | null; isRevision?: boolean; awaitingReply?:boolean; round?: number | null };
   hasOrderConversation?: boolean;
   revisionInProgress?: boolean;
   managedProduction?: boolean;
@@ -198,7 +198,32 @@ function DeliveryTimeBadge({ hours }: { hours: number }) {
   return <span className={`inline-flex items-center whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-semibold ${tier.color}`} title={`${hours} 小时内交付`}>{tier.name} · {hours} 小时</span>;
 }
 
-function HallReviewButton({job, open, records = false}: {records?: boolean; job: NonNullable<DispatchOrder["artworkReview"]>; open: (id: string) => void}) {
+function hasActiveTicket(order: DispatchOrder) {
+  return (order.status === 'completed' || order.status === 'delivered') &&
+    (order.hasOpenTickets ?? (!!order.hasAfterSale && !order.revisionAwaitingReview));
+}
+
+function TicketProgress({order, now}: {order: DispatchOrder; now: number}) {
+  if (!hasActiveTicket(order)) return null;
+  const job = order.artworkReview;
+  const active = job && job.status !== 'approved' ? job : undefined;
+  const minutes = active?.progressAt ? Math.max(0, Math.floor((now - Date.parse(active.progressAt)) / 60000)) : NaN;
+  const tone = active?.connectionWarning || active?.status === 'failed' ? 'text-rose-200'
+    : !active || active.status === 'review' ? 'text-amber-200' : 'text-cyan-200';
+  const status = !active ? (order.revisionInProgress ? '返修处理中' : '待跟进工单')
+    : active.status === 'failed' ? (active.awaitingReply ? '待回复画师' : active.failureLabel || '返修中断')
+    : active.status === 'review' ? (active.flatStage === 'preview' ? '效果图待审核' : active.flatStage === 'approved' ? 'PSD 待审核' : '修改稿待审核')
+    : active.status === 'queued' ? (active.flatStage === 'approved' ? '等待 PSD 分层' : '等待画师返修')
+    : active.connectionWarning || (active.stage && workerStageLabel[active.stage]) || '画师返修中';
+  return <div role="group" aria-label="售后进度" className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5">
+    <span className={`font-medium ${tone}`}>{active?.round ? `第 ${active.round} 次修改 · ` : ''}{status}</span>
+    {active?.progressAt && Number.isFinite(minutes) && <time className="text-white/60" dateTime={active.progressAt} title={formatDate(active.progressAt)}>
+      {minutes < 1 ? '刚刚更新' : minutes < 60 ? `${minutes} 分钟前更新` : `${formatDate(active.progressAt)} 更新`}
+    </time>}
+  </div>;
+}
+
+function HallReviewButton({job, open, records = false, compact = false}: {records?: boolean; compact?: boolean; job: NonNullable<DispatchOrder["artworkReview"]>; open: (id: string) => void}) {
   const labels = { approved: "查看审稿记录", review: "待审核", failed: job.awaitingReply ? "待回复画师" : job.failureLabel || "查看中断原因", queued: job.isRevision ? "等待返修" : "等待制作", processing: job.isRevision ? "正在返修" : "查看制作进度" };
   if (job.flatStage === 'preview') labels.review = '待审效果图';
   if (job.flatStage === 'approved') {
@@ -209,7 +234,7 @@ function HallReviewButton({job, open, records = false}: {records?: boolean; job:
   const action = job.connectionWarning ? 'error' : job.status === 'review' ? 'review'
     : job.status === 'failed' ? (job.awaitingReply ? 'active' : 'error') : undefined;
   return <Button variant="secondary" type="button" className={reviewStyle.statusAction} data-tone={records ? undefined : action} aria-haspopup="dialog" onClick={() => open(job.id)}>
-    {records ? "审核记录" : <>
+    {records ? "审核记录" : compact ? (job.status === 'failed' ? (job.awaitingReply ? '回复画师' : '查看中断原因') : job.status === 'review' ? '去审核' : '查看制作进度') : <>
     {job.round != null && job.round > 0 && job.status !== "approved" && job.status !== "review" ? `第 ${job.round} 次修改 · ` : ""}{job.connectionWarning || (job.stage && workerStageLabel[job.stage]) || labels[job.status]}</>}
   </Button>;
 }
@@ -821,6 +846,10 @@ function DispatchPageContent() {
   };
   function hallAction(order: DispatchOrder) {
     const job = order.artworkReview;
+    if (hasActiveTicket(order)) return <>
+      {job && job.status !== 'approved' && <HallReviewButton job={job} compact open={setReviewJob}/>}
+      {chatAction(order, false, '处理工单')}
+    </>;
     if (job && (job.status === "review" || job.status === "failed")) return <HallReviewButton job={job} open={setReviewJob}/>;
     if (unreadByOrder[order.id] || order.hasOpenTickets || (order.hasOpenTickets == null && order.hasAfterSale && !order.revisionAwaitingReview))
       return chatAction(order, false, "处理工单");
@@ -967,6 +996,7 @@ function DispatchPageContent() {
                   {(order.designerName || order.canAssign) && <span>画师 <DesignerBadge order={order}/></span>}
                   {order.reviewOwnership && <span>审核员 <DispatchReviewerControl orderId={order.id} title={order.title} state={order.reviewOwnership}/></span>}
                   </div>
+                  {reviewStaff && <TicketProgress order={order} now={clockNow}/>}
                 </div>
                 <div className={dispatchStyle.hallActions}><DispatchStatusBadge status={order.status} afterSale={order.hasOpenTickets ?? order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview} />
                   {reviewStaff && order.status !== "pending_assignment" && hallAction(order)}
@@ -984,6 +1014,7 @@ function DispatchPageContent() {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2"><DispatchStatusBadge status={selectedOrder.status} revisionAwaitingReview={selectedOrder.revisionAwaitingReview} afterSale={selectedOrder.hasOpenTickets ?? !!(selectedOrder.hasAfterSale || unreadByOrder[selectedOrder.id])} /></div>
                 <h2 id="dispatch-order-detail-title" className="mt-2 break-words text-lg font-semibold text-white sm:text-xl">{selectedOrder.title}</h2>
+                {reviewStaff && view === 'hall' && <TicketProgress order={selectedOrder} now={clockNow}/>}
                 <div className="mt-1 text-xs text-white/55">{selectedOrder.confirmedAt ? `收货于 ${formatDate(selectedOrder.confirmedAt)}` : selectedOrder.deliveredAt ? `交付于 ${formatDate(selectedOrder.deliveredAt)}` : `发布于 ${formatDate(selectedOrder.createdAt)}`}</div>
               </div>
               <CloseButton type="button" aria-label="关闭订单详情" onClick={closeOrderDetail} />

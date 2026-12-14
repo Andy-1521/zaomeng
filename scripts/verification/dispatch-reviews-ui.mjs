@@ -51,7 +51,7 @@ async function createFixtures(context, page, account = reviewer) {
         createdAt: new Date().toISOString(), status: item.status === 'delivered' ? 'delivered' : 'in_progress',
         sourceImageUrl: item.sourceImageUrl, artworkReview: {
           failureLabel:item.reason === '图层文件读取失败' ? 'PSD 制作中断' : '生图未完成',
-          id: item.jobId, awaitingReply:!!item.issue, status: item.status === 'delivered' ? 'approved' : item.status === 'intervention' ? 'failed' : item.status, flatStage:item.checks?.flatStage, round:item.round, isRevision: !!item.reviewHistory.length,
+          id: item.jobId, awaitingReply:!!item.issue, status: item.workStatus ?? (item.status === 'delivered' ? 'approved' : item.status === 'intervention' ? 'failed' : item.status), stage:item.stage, progressAt:item.progressAt, flatStage:item.checks?.flatStage, round:item.round, isRevision: !!item.reviewHistory.length,
         },
       }));
       return route.fulfill({ json: { success: true, data, hasMore: false, serverTime: new Date().toISOString() } });
@@ -407,7 +407,31 @@ try {
       await expect(page.getByRole('button',{name:'接单设置'})).toHaveCount(0);
       await expect(page.getByRole('tab',{name:'我接的单'})).toHaveCount(0);
       item.status = 'delivered'; item.hasOpenTickets = true;
+      const progress = page.getByRole('group',{name:'售后进度'});
+      item.round = 2;
+      item.progressAt = new Date(Date.now()-180000).toISOString();
+      for (const width of [390,1080]) {
+        await page.setViewportSize({width,height:844});
+        item.workStatus = 'processing'; item.stage = 'verify';
+        await page.reload();
+        await expect(progress).toContainText('第 2 次修改 · 正在核对效果图和图层');
+        await expect(progress).toContainText('3 分钟前更新');
+        await expect(page.getByRole('button',{name:'处理工单',exact:true})).toBeVisible();
+        await expect(page.getByRole('button',{name:'查看制作进度',exact:true})).toBeVisible();
+        await page.screenshot({path:`${output}/ticket-progress-${width}.png`});
+        assert.ok(await progress.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
+      }
+      item.stage = null;
+      for(const [state,label,action] of [['queued','等待画师返修','查看制作进度'],['failed','生图未完成','查看中断原因'],['review','修改稿待审核','去审核']]) {
+        item.workStatus=state;
+        await page.reload();
+        await expect(progress).toContainText(label);
+        await expect(page.getByRole('button',{name:action,exact:true}).first()).toBeVisible();
+      }
+      item.workStatus = 'approved';
       await page.reload();
+      await expect(progress).toContainText('待跟进工单');
+      await expect(progress).not.toContainText('第 2 次修改');
       await page.getByRole('button',{name:'处理工单',exact:true}).click();
       await expect(page.getByRole('log')).toContainText('边框颜色需要调整');
     } else {
