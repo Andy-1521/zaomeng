@@ -387,7 +387,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
                   {thread?.canHandle && message.ticketState === "open" && <>
                     {working?.ticketNo ? <Button variant="secondary" type="button" onClick={()=>jump(working.ticketNo!)}>等待工单 #{working.ticketNo} 返稿</Button> : order.revisionInProgress ? <span className="text-white/55">等待当前修稿交付</span> :
                       <>
-                        <Button variant="primary" type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"artist")}>处理修稿</Button></>}
+                        <Button variant="primary" type="button" disabled={!!action} onClick={()=>openWork(message.ticketNo!,"artist")}>安排修稿</Button></>}
                     <Button variant="secondary" type="button" disabled={!!action} onClick={()=>reference(message.ticketNo!,true)}>解决工单</Button></>}
                 </div>}
               </div>
@@ -418,10 +418,10 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           onPreview={(url, name) => setPreview({url, name})}
           onRemove={index => setFiles(current => current.filter((_, i) => i !== index))}
           counter={`${text.length}/3000`}
-          footerAction={<Button variant="primary" type="submit" disabled={!!action || (!text.trim() && !files.length)} >{action === "send" ? "发送中…" : (applying ? "提交工单" : resolve ? "确认解决" : "发送")}</Button>}>
+          footerAction={<Button variant="primary" type="submit" disabled={!!action || (!text.trim() && !files.length)} >{action === "send" ? "发送中…" : (applying ? "提交工单" : resolve ? `回复并解决 #${resolve}` : "发送")}</Button>}>
         <ChatTextarea ref={field} id={messageFieldId} value={text} disabled={!!action} onChange={e => setText(e.target.value)} rows={inChat ? 2 : 4}
           enterToSend={inChat && !applying && !resolve}
-          maxLength={3000} placeholder={applying ? "描述这次申请的问题，可粘贴截图或拖入 PSD…" : resolve ? "填写解决说明给买家…" : inChat ? "写消息，粘贴截图或拖入图片、PSD…" : "描述需要处理的地方，可粘贴截图或拖入 PSD…"}
+          maxLength={3000} placeholder={applying ? "哪里需要修改？可附截图或 PSD…" : resolve ? "填写解决说明给买家…" : preDelivery ? "补充订单要求或回复消息…" : thread?.canApply ? "补充当前问题，其他问题请申请新工单…" : "回复买家，可附图片或 PSD…"}
           />
         </DispatchImageField>
         {actionError && <p role="alert" className="text-xs text-rose-200">{actionError}</p>}

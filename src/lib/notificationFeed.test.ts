@@ -68,6 +68,20 @@ test("outstanding deadlines cross the warning threshold even after reading; hand
   assert.deepEqual(groupNotifications([future,soon,overdue],now).map(g=>g.primary.id),["late","soon","later"]);
 });
 
+test('review tasks show a safe next step without guessing the cause or exposing diagnostics',()=>{
+  const job = {jobId:'j',orderNumber:'DP1',title:'返稿',status:'failed',version:1,updatedAt:'2026-12-14T01:00:00Z'};
+  for(const [failureReason,expected] of [
+    ['当前临摹模型不支持该输出模式','生图模式不支持'],['生图服务返回 HTTP 502','生图服务暂不可用'],
+    ['NOT_ENOUGH_BALANCE','生图额度待核对'],['返修对照未通过','返修改动待核实'],['Photoshop 制版失败','PSD 制作中断'],
+    ['参考图上传失败','参考图上传失败'],['审稿文件上传失败','返稿上传中断'],['画师超时','制作超时'],
+    ['模板尺寸不匹配','模板待核对'],['未知错误','中断原因待查'],['生图失败','生图未完成']]){
+    const item=artworkReviewNotification({...job,failureReason:failureReason+' private-detail'})!;
+    assert.equal(item.actionLabel,expected);
+    assert.doesNotMatch(JSON.stringify(item),/private-detail/);
+  }
+  assert.equal(artworkReviewNotification({...job,status:'review',flatStage:'approved'})!.actionLabel,'审核 PSD');
+});
+
 test("a question from the artist asks for a reply without reporting a technical failure", () => {
   const item = artworkReviewNotification({ jobId:"q", orderNumber:"DP1", title:"画稿", status:"failed",
     version:3, updatedAt:"2026-12-03T01:00:00Z", awaitingReply:true })!;

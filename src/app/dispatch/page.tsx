@@ -19,6 +19,7 @@ import { DispatchPsdPreview } from "@/components/DispatchReviewPsdPreview";
 import FormDialog, { FormDialogHeader } from "@/components/FormDialog";
 import modal from "@/components/FormDialog.module.css";
 import dispatchStyle from "./Dispatch.module.css";
+import reviewStyle from "@/components/AdminArtworkReviews.module.css";
 
 import { Suspense, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import Image from "next/image";
@@ -96,7 +97,8 @@ function UsageScopeHint() {
   </span>;
 }
 
-const initialOrder = { title: "", material: orderFormats[0] as string, hollow: false, note: "", deliveryHours: 24, allowMarketListing: true };
+const templateOptions = [...orderFormats, '自定义'].map(value => ({value, label:value === '全屏图' ? '全屏图（菲林壳）' : value}));
+const initialOrder = { title: "", material: orderFormats[0] as string, customMaterial: '', hollow: false, note: "", deliveryHours: 24, allowMarketListing: true };
 const defaultTemplate = { id: standardMaterialTemplate(initialOrder.material)!.id };
 
 type DeliveryKind = "comparison" | "psd";
@@ -108,7 +110,7 @@ type DispatchOrder = {
   assignmentArtist?: DispatchProfile | null;
   reviewOwnership?:ReviewOwnership;
   canAssign?: boolean; assignmentVersion?: number | null; productionArtistId?: string | null;
-  artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; flatStage?: 'preview' | 'approved'; connectionWarning?: string | null; stage?: WorkerStage | null; isRevision?: boolean; awaitingReply?:boolean; round?: number | null };
+  artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; failureLabel?:string; flatStage?: 'preview' | 'approved'; connectionWarning?: string | null; stage?: WorkerStage | null; isRevision?: boolean; awaitingReply?:boolean; round?: number | null };
   hasOrderConversation?: boolean;
   revisionInProgress?: boolean;
   managedProduction?: boolean;
@@ -196,7 +198,7 @@ function DeliveryTimeBadge({ hours }: { hours: number }) {
 }
 
 function HallReviewButton({job, open, records = false}: {records?: boolean; job: NonNullable<DispatchOrder["artworkReview"]>; open: (id: string) => void}) {
-  const labels = { approved: "查看审稿记录", review: "待审核", failed: job.awaitingReply ? "等待审核员回复" : job.isRevision ? "返修异常" : "处理制作异常", queued: job.isRevision ? "等待返修" : "等待制作", processing: job.isRevision ? "正在返修" : "查看制作进度" };
+  const labels = { approved: "查看审稿记录", review: "待审核", failed: job.awaitingReply ? "待回复画师" : job.failureLabel || "查看中断原因", queued: job.isRevision ? "等待返修" : "等待制作", processing: job.isRevision ? "正在返修" : "查看制作进度" };
   if (job.flatStage === 'preview') labels.review = '待审效果图';
   if (job.flatStage === 'approved') {
     labels.queued = '等待 PSD 分层';
@@ -204,8 +206,8 @@ function HallReviewButton({job, open, records = false}: {records?: boolean; job:
     labels.review = '待审 PSD';
   }
   const action = job.connectionWarning ? 'error' : job.status === 'review' ? 'review'
-    : job.status === 'failed' ? (job.awaitingReply ? 'reply' : 'error') : undefined;
-  return <Button variant="secondary" type="button" data-action={records ? undefined : action} aria-haspopup="dialog" onClick={() => open(job.id)}>
+    : job.status === 'failed' ? (job.awaitingReply ? 'active' : 'error') : undefined;
+  return <Button variant="secondary" type="button" className={reviewStyle.statusAction} data-tone={records ? undefined : action} aria-haspopup="dialog" onClick={() => open(job.id)}>
     {records ? "审核记录" : <>
     {job.round != null && job.round > 0 && job.status !== "approved" && job.status !== "review" ? `第 ${job.round} 次修改 · ` : ""}{job.connectionWarning || (job.stage && workerStageLabel[job.stage]) || labels[job.status]}</>}
   </Button>;
@@ -544,6 +546,8 @@ function DispatchPageContent() {
   const submitOrder = async () => {
     if (form.title.trim().length < 2) return showToast("请填写至少两个字的彩绘图案名称", "error");
     if (!mainImages.length) return showToast("请先上传彩绘主图", "error");
+    const custom = form.customMaterial.trim() || (materialTemplate && 'key' in materialTemplate ? materialTemplate.name.slice(0,60) : '');
+    if (form.material === '自定义' && !custom) return showToast('请填写自定义模板名称或上传 PSD', 'error');
     if (!quote.affordable) return showToast("钻石余额不足，请前往充值中心", "error");
     if (!requestId.current) requestId.current = crypto.randomUUID();
     setSubmitting(true);
@@ -557,6 +561,7 @@ function DispatchPageContent() {
           title: form.title,
           sourceImageUrls: mainImages.map(file => file.url),
           material: form.material, materialTemplate,
+          customMaterial: form.material === '自定义' ? custom : undefined,
           hollow: form.hollow,
           note: form.note,
           noteAttachments,
@@ -658,11 +663,11 @@ function DispatchPageContent() {
   function chatAction(order: DispatchOrder, inCard = false, label?: string) {
     if (order.userId !== user?.id && !reviewStaff) return null;
     const unread = unreadByOrder[order.id] || 0;
-    return <Button variant="secondary" type="button" data-action={unread ? 'reply' : 'ticket'} onClick={event => {
+    return <Button variant="secondary" type="button" data-tone={unread ? 'active' : 'done'} onClick={event => {
       ticketTrigger.current = event.currentTarget;
       openOverlay("ticket", selectedOrderId === order.id ? { order: order.id, chat: "1", detail: "1" } : { order: order.id, chat: "1" });
     }}
-      className={inCard ? getDispatchCardDeliveryActionClassName() : undefined}>
+      className={inCard ? getDispatchCardDeliveryActionClassName() : view === 'hall' ? reviewStyle.statusAction : undefined}>
       {unread ? <span className="inline-flex items-center gap-1.5">{order.status === "in_progress" ? "订单新消息" : "售后新消息"}<UnreadBadge count={unread} /></span> : label ?? (order.hasAfterSale ? "售后工单" : reviewStaff && order.userId !== user?.id ? "订单工单" : "申请售后工单")}
     </Button>;
   }
@@ -1153,13 +1158,15 @@ function DispatchPageContent() {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <fieldset disabled={uploading || submitting} className="min-w-0">
                     <legend className="mb-1.5 text-xs font-medium text-white/60">PSD 模板</legend>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {orderFormats.map(material => <Button key={material} type="button" aria-pressed={form.material === material}
-                        className="min-h-11 rounded-lg border border-white/15 bg-white/[.035] text-xs text-white/70 aria-pressed:border-violet-300/60 aria-pressed:bg-violet-400/20 aria-pressed:text-white"
-                        onClick={() => {
+                    <div className="grid [&>span]:w-full">
+                      <WorkspaceSelect label="PSD 模板" options={templateOptions} value={form.material} disabled={uploading || submitting}
+                        onChange={material => {
                           setMaterialTemplate(current => current && 'key' in current ? current : { id: standardMaterialTemplate(material)!.id });
                           setForm(current => ({ ...current, material }));
-                        }}>{material === '全屏图' ? '全屏图（菲林壳）' : material}</Button>)}
+                        }} />
+                      {form.material === '自定义' && <input className="zaomeng-input mt-2 min-w-0 rounded-lg px-3 py-2 text-sm" aria-label="自定义模板名称" maxLength={60}
+                        placeholder={materialTemplate && 'key' in materialTemplate ? '模板名称（选填）' : '填写名称或上传 PSD'} value={form.customMaterial}
+                        onChange={event => setForm(current => ({...current,customMaterial:event.target.value}))}/>}
                     </div>
                   </fieldset>
                   <fieldset><legend className="mb-1.5 text-xs font-medium text-white/60">期望交付</legend><div className="grid grid-cols-3 gap-1.5">
@@ -1200,7 +1207,7 @@ function DispatchPageContent() {
               <label className="flex min-h-9 cursor-pointer items-center gap-2 text-xs text-white/80">
                 <input type="checkbox" className="size-4 shrink-0 accent-violet-400" checked={form.allowMarketListing} disabled={submitting}
                   onChange={event => setForm(current => ({ ...current, allowMarketListing: event.target.checked }))}/>
-                允许图市展示、出售成品及 PSD（省 {formatDiamonds(listingSavings)} 钻）
+                允许平台使用成品（{form.allowMarketListing ? '已省' : '可省'} {formatDiamonds(listingSavings)} 钻）
               </label>
               <UsageScopeHint />
               </div>

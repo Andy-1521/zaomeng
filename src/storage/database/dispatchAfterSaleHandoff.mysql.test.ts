@@ -1,4 +1,3 @@
-import { changeDispatchReviewer } from "./dispatchReviewer";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -6,14 +5,14 @@ import mysql from "mysql2/promise";
 import { NextRequest } from "next/server";
 import { createAuthCookieValue } from "@/lib/serverAuth";
 
-import { dispatchAutomation } from "./dispatchAutomation";
-import { getMysqlPool } from "./client";
-import { initializeDatabase } from "./init-db";
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
 test("staff can route a new ticket or its existing queued manual job to automation on the delivered files", {skip:!socketPath}, async()=>{
   const dbName = "dispatch_handoff_" + randomUUID().replaceAll("-","");
   Object.assign(process.env,{ALIYUN_OSS_REGION:"oss-cn-hangzhou",ALIYUN_OSS_BUCKET:"fixture",ALIYUN_OSS_ACCESS_KEY_ID:"fixture",ALIYUN_OSS_ACCESS_KEY_SECRET:"fixture"});
+  // Database modules can initialize storage as a transitive import.
+  const [{changeDispatchReviewer},{dispatchAutomation},{getMysqlPool},{initializeDatabase}] = await Promise.all([
+    import('./dispatchReviewer'),import('./dispatchAutomation'),import('./client'),import('./init-db')]);
   const [work,worker,revision,{submitManualAfterSaleDraft}]=await Promise.all([
     import("@/app/api/dispatch/orders/[id]/after-sale-work/route"),import("@/app/api/dispatch/automation/worker/route"),
     import("@/app/api/dispatch/orders/[id]/revision/route"),import("./dispatchAfterSaleWork")]);

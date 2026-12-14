@@ -50,6 +50,7 @@ async function createFixtures(context, page, account = reviewer) {
         hasAfterSale:Boolean(item.hasOpenTickets), hasOpenTickets:Boolean(item.hasOpenTickets), material: item.material, deliveryHours: 24,
         createdAt: new Date().toISOString(), status: item.status === 'delivered' ? 'delivered' : 'in_progress',
         sourceImageUrl: item.sourceImageUrl, artworkReview: {
+          failureLabel:item.reason === '图层文件读取失败' ? 'PSD 制作中断' : '生图未完成',
           id: item.jobId, awaitingReply:!!item.issue, status: item.status === 'delivered' ? 'approved' : item.status === 'intervention' ? 'failed' : item.status, flatStage:item.checks?.flatStage, round:item.round, isRevision: !!item.reviewHistory.length,
         },
       }));
@@ -202,13 +203,13 @@ try {
     await expect(page).toHaveURL(new URL('/dispatch?view=hall&panel=reviews&job=a', origin).href);
     await panel.getByText('文件核验详情', { exact: true }).click();
     await expect(panel.getByRole("region",{name:"文件核验"}).getByText(/边缘清晰/)).toBeVisible();
-    const approve = panel.getByRole('button', { name: '通过并交付', exact:true });
+    const approve = panel.getByRole('button', { name: '选择交付版本', exact:true });
     await approve.click();
     await panel.getByRole('button',{name:/^确认交付/}).click();
     await expect(panel.getByRole('alert')).toContainText('版本');
     await expect(approve).toBeDisabled();
     await panel.getByRole('button', { name: '重新加载' }).click();
-    await expect(panel.getByRole('button', { name: '通过并交付', exact:true })).toBeEnabled();
+    await expect(panel.getByRole('button', { name: '选择交付版本', exact:true })).toBeEnabled();
     const ticket = panel.getByRole('form', { name: '画师对话' });
     await ticket.getByLabel('修改要求').fill('恢复足球轮廓');
     await expect(ticket.getByLabel('选择附件文件')).toHaveAttribute('accept', /\.psd/);
@@ -231,7 +232,7 @@ try {
     await canvas.click();
     await editor.getByRole('button', { name: '使用标注图' }).click();
     await expect(editor).toHaveCount(0);
-    await ticket.getByRole('button', { name: '发送并重新制作' }).click();
+    await ticket.getByRole('button', { name: '退回修改' }).click();
     const versions = panel.getByRole('list', {name:'审稿时间线'});
     const history = versions.getByRole('listitem').filter({hasText:'退回修改'});
     const disclosure = panel.locator('summary').filter({hasText:'审核记录'});
@@ -265,15 +266,15 @@ try {
     Object.assign(item, { status: 'intervention', reason: '返修生成出错' });
     await page.keyboard.press('Escape');
     await page.reload();
-    await page.getByRole('button',{name:'第 1 次修改 · 返修异常',exact:true}).click();
-    await expect(panel.getByText('返修异常',{exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'第 1 次修改 · 生图未完成',exact:true}).click();
+    await expect(panel.getByText('返修中断',{exact:true})).toBeVisible();
     const feedback = panel.getByRole('region',{name:'审稿与返修'});
-    await expect(feedback.getByText('制作中断 · 待审核员处理')).toBeVisible();
+    await expect(panel.getByText('生图未完成',{exact:true})).toBeVisible();
     await disclosure.click();
     await expect(history.getByText('恢复足球轮廓')).toBeVisible();
     await disclosure.click();
-    await expect(feedback.locator('[aria-label=画师状态]').getByText('返修生成出错')).toBeVisible();
-    await expect(panel.getByText('最新效果图 · V1')).toBeVisible();
+    await expect(panel.locator('[aria-label=画师状态]').getByText(/还不能确定/)).toBeVisible();
+    await expect(panel.getByText('上次效果图 · V1')).toBeVisible();
     await expect(panel.getByRole('img',{name:'独立效果图',exact:true})).toHaveAttribute('src','/fixture/effect.jpg');
     Object.assign(item, { status: 'review', version: 5, effectUrl: '/fixture/revised.jpg', psdUrl: '/fixture/revised.psd' });
     addDraft(item,'worker');
@@ -329,15 +330,15 @@ try {
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
 
-    const intervene = page.getByRole('button', { name:'处理制作异常', exact:true });
+    const intervene = page.getByRole('button', { name:'PSD 制作中断', exact:true });
     await intervene.click();
-    await expect(panel.locator('[aria-label=画师状态]').getByText('图层文件读取失败')).toBeVisible();
+    await expect(panel.locator('[aria-label=画师状态]').getByText('PSD 制作中断')).toBeVisible();
     await expect(panel.getByRole('form', { name: '画师对话' })).toBeVisible();
     const inline = panel.getByRole('region',{name:'审稿与返修'});
     await expect(inline.getByRole('button',{name:'按原要求重试'})).toBeEnabled();
-    await expect(inline.getByRole('button',{name:'发送并重新制作'})).toBeDisabled();
+    await expect(inline.getByRole('button',{name:'调整要求并重试'})).toBeDisabled();
     await inline.getByLabel('修改要求').fill('请按 2K 重新输出。');
-    await expect(inline.getByRole('button',{name:'发送并重新制作'})).toBeEnabled();
+    await expect(inline.getByRole('button',{name:'调整要求并重试'})).toBeEnabled();
     await inline.getByLabel('修改要求').fill('');
     await panel.getByRole('button', { name:'手工替换文件' }).click();
     await panel.getByLabel('效果图文件').setInputFiles({ name:'effect.jpg', mimeType:'image/jpeg', buffer:await readFile(photo) });
@@ -348,7 +349,7 @@ try {
     await expect(panel.getByRole('button', {name:'关闭审稿'})).toBeInViewport();
     assert.equal(await panel.evaluate(dialog => dialog.scrollTop),0);
     await saveVersion.click();
-    await panel.getByRole('button', { name:'通过并交付', exact:true }).click();
+    await panel.getByRole('button', { name:'选择交付版本', exact:true }).click();
     await panel.getByRole('button',{name:/^确认交付/}).click();
     await expect(panel.getByRole('status')).toContainText('稿件已交付');
     assert.equal(sent.at(-1).action, 'approve');
@@ -370,7 +371,7 @@ try {
     Object.assign(failed, {status:'intervention', reason:'本轮尺寸不足'});
     await page.reload();
     await inline.getByLabel('修改要求').fill('保持分层，重新输出 2K。');
-    await inline.getByRole('button',{name:'发送并重新制作'}).click();
+    await inline.getByRole('button',{name:'调整要求并重试'}).click();
     await expect(inline.getByText('等待画师接手')).toBeVisible();
     assert.equal(sent.at(-1).action,'revise');
     assert.equal(sent.at(-1).note,'保持分层，重新输出 2K。');
@@ -388,7 +389,7 @@ try {
       await page.goto(new URL('/dispatch?view=hall&order=order-a',origin).href);
       const details = page.getByRole('dialog',{name:item.title});
       await details.getByRole('button',{name:'审核记录'}).click();
-      await expect(page.getByRole('button',{name:'通过并交付'})).toBeEnabled();
+      await expect(page.getByRole('button',{name:'选择交付版本'})).toBeEnabled();
       await page.keyboard.press('Escape');
       await expect(details).toBeVisible();
       await details.getByRole('button',{name:'关闭订单详情'}).click();
@@ -413,7 +414,7 @@ try {
       await task.getByRole('button',{name:'提交稿件审核'}).click();
       await expect(task.getByText('稿件已提交，等待审核。')).toBeVisible();
       assert.deepEqual(sent,[{action:'manualDraft'}]);
-      await expect(page.getByRole('button',{name:'通过并交付'})).toHaveCount(0);
+      await expect(page.getByRole('button',{name:'选择交付版本'})).toHaveCount(0);
     }
     assert.deepEqual(errors,[]);
     await context.close();

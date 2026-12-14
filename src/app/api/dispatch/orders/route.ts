@@ -1,4 +1,5 @@
 import { dispatchOrderFields, mayReviewOrder, reviewOwnership } from "@/lib/dispatchReviewer";
+import { dispatchFailure } from '@/lib/dispatchFailure';
 import { assignmentStates } from "@/storage/database/dispatchAssignment";
 import { deliveryPreviewFields, deliveryImageUrl } from "@/lib/dispatchDeliveryPreview";
 import { assertAliyunOSSObjectExists, getAliyunOSSThumbnailUrlFromUrl } from "@/lib/aliyunOSS";
@@ -16,11 +17,11 @@ import { getMysqlPool } from "@/storage/database/client";
 import type { RowDataPacket } from "mysql2/promise";
 
 async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
-  const links = new Map<string, { id: string; status: string; flatStage?: 'preview' | 'approved'; isRevision: boolean; awaitingReply:boolean; round: number | null; stage: string | null; connectionWarning: string | null }>();
+  const links = new Map<string, { id: string; status: string; failureLabel?:string; flatStage?: 'preview' | 'approved'; isRevision: boolean; awaitingReply:boolean; round: number | null; stage: string | null; connectionWarning: string | null }>();
   if (adminHall && orders.length) {
     const pool = await getMysqlPool();
     const [jobs] = await pool.query<RowDataPacket[]>(
-      `SELECT order_id, id, status, revision_round, production_mode, worker_stage,
+      `SELECT order_id, id, status, revision_round, production_mode, worker_stage, j.error,
         JSON_UNQUOTE(JSON_EXTRACT(j.checks_json, '$.flatStage')) AS flat_stage,
         (status='failed' AND issue_json IS NOT NULL) AS awaiting_reply,
         CASE WHEN status='processing' AND production_mode='automation' THEN
@@ -35,6 +36,7 @@ async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
       const isRevision = Number(job.is_revision) === 1;
       if (job.production_mode === "automation" || isRevision || job.status === "review" || job.status === "failed" || job.status === "approved")
         links.set(job.order_id, { id: job.id, status: job.status, isRevision, awaitingReply:Boolean(job.awaiting_reply),
+          failureLabel: job.status === 'failed' && !job.awaiting_reply ? dispatchFailure(job.error,job.worker_stage).label : undefined,
           flatStage: job.flat_stage === 'preview' || job.flat_stage === 'approved' ? job.flat_stage : undefined,
           stage: job.status === "processing" && job.production_mode === "automation" ? job.worker_stage : null, round: job.revision_round ?? null, connectionWarning: job.connection_warning ?? null });
     }

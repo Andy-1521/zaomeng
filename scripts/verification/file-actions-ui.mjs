@@ -157,7 +157,7 @@ try {
     await detail.locator("summary").filter({hasText:"审核记录"}).click();
     const history=detail.getByRole("list",{name:"审稿时间线"});
     await inspectLayers(history,"审稿时间线");
-    await detail.getByRole("button",{name:"通过并交付"}).click();
+    await detail.getByRole("button",{name:"选择交付版本"}).click();
     await inspectLayers(detail.getByRole("region",{name:"选择交付稿件"}),"审稿交付选择");
     actor = buyer;
     await page.evaluate(user=>sessionStorage.setItem("test-user",JSON.stringify(user)),buyer);

@@ -70,7 +70,7 @@ def flat_instructions(stage):
               "优先复用可信已有元素，用路径、画笔或局部生图推测补全；不要重生成已准确的整幅图。"
               "关键文字看不清时不得声称精确还原，也不要编造已确认文字。把推测区域标在独立证据图，"
               "summary 记录推补位置、依据与未知部分，先交平面方案给审核员判断。只有完全无法提出可审方案时才 blocked。"
-              "返修只修改反馈区域，提供同位置同倍率的改前改后图。保留 PNG 元素、遮罩和绘制参数供后续制版。")
+              "返修先读最新反馈、标注和上一版。把每个问题对应到画面位置，检查全图同类漏改、轮廓断线和底色误镂空，保留正确区域。保留 PNG 元素、遮罩和绘制参数供后续制版。")
     common += ("历史审核的高频失误：印刷画面要补满画布，镜头孔、壳体圆角、手指和支架遮挡不是印花边界；"
                "先找同图清晰重复元素复用。核对去透视原图的形状、数量、相对位置和字形，去掉材质反光。"
                "奶白色等实际印刷底色不得误抠成镂空；分清底色、透明、半透明和白墨。"
@@ -87,7 +87,9 @@ def flat_instructions(stage):
                          '"passed":false,"reviewPoints":[{"text":"待决定部位与可选处理","file":"evidence.png"}],'
                          '"regions":[[左,上,右,下]]}。无待确认项才 passed:true。PNG 必须原尺寸，镂空必须真实透明。'
                          '已有模板时平面稿使用模板完整画布像素尺寸，避免确认后制版改变比例。'
-                         'regions 是返修对照区域（最多3处），推测和未知文字必须提供带位置框及局部放大的证据图。')
+                         '有上版时 regions 必填，按最新反馈逐项框紧实际修正位置，用本版像素坐标，最多8处。同类可合并，不能用无关改动代替。'
+                         '系统生成 revision-check.jpg 后必须打开，逐条和原照、标注核对。左为上版，中为本版，右为变化位置。仍未解决就换方法修正，禁止为通过检查挪动无关像素。'
+                         '只要求查验、修改分层而明确要保留画面，或本轮必须改变画布尺寸时，写 unchangedReason 说明依据，交审核员确认。推测和未知文字须附局部图。')
     if stage == "approved":
         return common + ("flatReference.png 是本轮审核通过的准确平面稿，flat-assets/ 是其校验过的已有素材。"
                          "只按这张图拆层制版，复用这些素材；不得重新生图或修改画面。导出与批准图逐像素比较，"
@@ -133,7 +135,50 @@ def verify_approved_flat(reference, ink):
         raise Manual('PSD 合成与已确认平面稿不一致，请修正分层，不能改动已确认画面')
 
 
-def submit_flat(work, directory, action, source, previous, brief, generations):
+class RevisionNeedsWork(Manual):
+    pass
+
+
+def revision_proof(old, flat, action):
+    # Premultiply alpha: changing hidden RGB is not a change to the print.
+    regions = action.get('regions')
+    if not isinstance(regions, list) or not 1 <= len(regions) <= 8:
+        raise RevisionNeedsWork('返修缺少有效对照区域，请按本轮反馈标出 1 至 8 处实际修改位置')
+    if old.size != flat.size:
+        raise RevisionNeedsWork('返修画布尺寸已变，无法原位对照，请核对订单模板和上一版')
+    proof = Image.new('RGB', (1200, 320 * len(regions)), '#27272b')
+    draw = ImageDraw.Draw(proof)
+    subtle = []
+    for i, box in enumerate(regions):
+        if not isinstance(box,list) or len(box) != 4 or any(type(v) is not int for v in box):
+            raise RevisionNeedsWork('返修对照区域必须是四个整数坐标')
+        x,y,r,b = box
+        if not (0 <= x < r <= flat.width and 0 <= y < b <= flat.height):
+            raise RevisionNeedsWork(f'返修对照第 {i+1} 处超出画布')
+        a, z = old.crop(box), flat.crop(box)
+        delta = ImageChops.difference(a.convert('RGBa'),z.convert('RGBa'))
+        red, green, blue, alpha = delta.split()
+        mask = ImageChops.lighter(ImageChops.lighter(red,green), ImageChops.lighter(blue,alpha))
+        if not mask.getbbox():
+            raise RevisionNeedsWork(f'返修第 {i+1} 处与上版无可见变化，请检查实际导出、图层遮挡和标注位置')
+        # A tiny correction can be intentional. Surface it for review, never score quality by area.
+        if sum(mask.histogram()[8:]) < 8:
+            subtle.append(str(i+1))
+        highlight = Image.new('RGB', a.size, '#25252a')
+        highlight.paste('#ff6792', mask=mask.point(lambda v:min(255,v*6)))
+        scale = min(390/a.width, 282/a.height)
+        size = (max(1,round(a.width*scale)), max(1,round(a.height*scale)))
+        for col, image in enumerate((a,z,highlight)):
+            tile = image.resize(size, Image.Resampling.LANCZOS)
+            left,top = 400*col,320*i
+            draw.text((left+6,top+6), f'{i+1} '+('BEFORE','AFTER','DIFF')[col],fill='white')
+            target = (left+5,top+26,left+5+size[0],top+26+size[1])
+            proof.paste('#72747b', target)
+            proof.paste(tile,target,tile.getchannel('A') if col < 2 else None)
+    return proof, subtle
+
+
+def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None):
     path = local_file(directory, action.get("file"), 120*1024*1024, ("png",))
     with Image.open(path) as image:
         if image.format != "PNG" or image.width*image.height > MAX_PIXELS:
@@ -143,32 +188,33 @@ def submit_flat(work, directory, action, source, previous, brief, generations):
         raise Manual("请核对平面稿印花及镂空透明区域")
     if type(action.get("passed")) is not bool or not str(action.get("summary") or "").strip():
         raise Manual("平面预审缺少逐区核对记录")
+    before = previous.get("flatReference") or previous.get("previousEffectUrl")
+    proof = None
+    subtle = []
+    exception = str(action.get('unchangedReason') or '').strip()[:96] if before else ''
+    if exception:
+        entries = action.get('reviewPoints')
+        action = {**action,'passed':False,'reviewPoints':[{'text':'未通过原位对照，待确认：'+exception},*(entries if isinstance(entries,list) else [])]}
+    elif before:
+        proof, subtle = revision_proof(raster(before),flat,action)
+        signature = (hashlib.sha256(path.read_bytes()).digest(),json.dumps(action['regions']))
+        if inspected is not None and signature not in inspected:
+            proof.save(work/'revision-check.jpg', quality=95, subsampling=0)
+            publish_to_design(work/'revision-check.jpg',directory,'revision-check.jpg')
+            inspected.clear()
+            inspected.add(signature)
+            raise RevisionNeedsWork('已生成 revision-check.jpg。打开逐项核对原照、上版和最新反馈，确认同类问题也已解决。若无误，保留文件和 regions，写明每项核对结果后再次提交 flat。')
+        if subtle:
+            entries = action.get('reviewPoints')
+            message = '第 '+'、'.join(subtle)+' 处变化很小，请对照上版确认反馈是否落实。'
+            action = {**action,'passed':False,'reviewPoints':[{'text':message},*(entries if isinstance(entries,list) else [])]}
     shutil.copyfile(path, work / "effect.png")
     board = compare(work, raster(source), flat, flat, bool(brief.get("hollow")))
-    before = previous.get("flatReference") or previous.get("previousEffectUrl")
-    if before and isinstance(action.get("regions"), list):
-        old = raster(before)
-        if old.size == flat.size:
-            strips = []
-            for box in action["regions"][:3]:
-                if not isinstance(box, list) or len(box) != 4 or any(type(v) is not int for v in box):
-                    continue
-                x,y,r,b = box
-                if not (0 <= x < r <= flat.width and 0 <= y < b <= flat.height):
-                    continue
-                tile = Image.new("RGB", (board.width, 320), "white")
-                for index, image in enumerate((old, flat)):
-                    crop = image.crop(box).convert("RGBA")
-                    crop.thumbnail((board.width//2, 285))
-                    tile.paste(crop, (index*board.width//2, 28), crop.getchannel("A"))
-                    ImageDraw.Draw(tile).text((index*board.width//2+4, 6), ("A BEFORE", "B AFTER")[index], fill="black")
-                strips.append(tile)
-            if strips:
-                combined = Image.new("RGB", (board.width, board.height+320*len(strips)), "white")
-                combined.paste(board, (0,0))
-                for index,tile in enumerate(strips):
-                    combined.paste(tile, (0,board.height+320*index))
-                combined.save(work/"comparison.jpg", quality=93, subsampling=0)
+    if proof:
+        combined = Image.new('RGB',(max(board.width,proof.width),board.height+proof.height),'white')
+        combined.paste(proof,(0,0))
+        combined.paste(board,(0,proof.height))
+        combined.save(work/'comparison.jpg',quality=93,subsampling=0)
     points = collect_review_points(action, directory, work)
     if action["passed"] is False and not points:
         raise Manual("待确认平面稿须附具体核对项和推测说明")
@@ -188,6 +234,10 @@ def submit_flat(work, directory, action, source, previous, brief, generations):
                   requiresVisualAttention=not action["passed"], reviewPoints=points,
                   generation=generations, hollow=bool(brief.get("hollow")), templateApplied=False,
                   notes="平面预审 · 未制作 PSD · 等待审核员确认画面")
+    if proof:
+        checks['revisionRegions'] = len(action['regions'])
+    if exception:
+        checks['revisionException'] = exception
     (work/"checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
     return checks
 
@@ -703,12 +753,16 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     used_checkpoint = False
     restarted = False
     phase_corrections = 0
+    inspected = set()
+    revision_attempts = 0
     reconstruction_prompted = False
     for step in itertools.count(1):
         lease()
         (directory/"action.json").unlink(missing_ok=True)
         update = updates()
         if update:
+            inspected.clear()
+            revision_attempts = 0
             recovered = None
             checks = None
             if brief.get('flatStage'):
@@ -759,7 +813,14 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             state = flat_instructions(phase)
             continue
         if phase == 'preview' and kind == 'flat':
-            return submit_flat(work,directory,action,sources[0],previous,brief,generations)
+            try:
+                return submit_flat(work,directory,action,sources[0],previous,brief,generations,inspected)
+            except RevisionNeedsWork as error:
+                revision_attempts += 1
+                if revision_attempts > 4:
+                    raise Manual('返修对照未通过：'+str(error)) from error
+                state = str(error) + '。' + flat_instructions(phase)
+                continue
         if kind=="blocked":
             question = str(action.get('reason','')) + str(action.get('nextStep',''))
             if phase == 'preview' and not reconstruction_prompted and re.search('遮挡|遮住|挡住|缺失|残缺|裁掉|补图|补拍|看不清|模糊|反光|清晰.*照',question):

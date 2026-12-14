@@ -12,6 +12,8 @@ export async function listArtworkNotifications(staff:Staff) {
   const [active, decisions] = await Promise.all([
     db.query<RowDataPacket[]>(`SELECT j.id AS jobId, d.id AS orderId, d.order_number AS orderNumber, d.title, j.revision_round AS currentRound, snapshot.file_version AS fileVersion,
       (j.status='failed' AND j.issue_json IS NOT NULL) AS awaitingReply,
+      IF(j.status='processing','制作端失联',j.error) AS failureReason,j.worker_stage AS failureStage,
+      JSON_UNQUOTE(JSON_EXTRACT(j.checks_json,'$.flatStage')) AS flatStage,
       IF(j.status='processing','failed',j.status) AS status, j.version, j.updated_at AS updatedAt,
       DATE_ADD(d.created_at, INTERVAL d.delivery_hours HOUR) AS deadline,
       (EXISTS(SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id=j.id AND m.message_kind NOT IN ('reassign','plate'))
@@ -36,6 +38,7 @@ export async function listArtworkNotifications(staff:Staff) {
   ]);
   const notices = active[0].flatMap(row => {
     const item = artworkReviewNotification({ jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, title: row.title,
+      failureReason:row.failureReason, failureStage:row.failureStage, flatStage:row.flatStage,
       version: row.version, round: row.currentRound, fileVersion: row.fileVersion, status: row.status, awaitingReply:Boolean(row.awaitingReply), updatedAt: row.updatedAt.toISOString(), deadline: row.deadline.toISOString(), isRevision: !!row.isRevision });
     return item ? [item] : [];
   });

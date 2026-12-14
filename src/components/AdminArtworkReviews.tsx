@@ -23,6 +23,8 @@ import { workerStageLabel, type WorkerStage } from "@/lib/dispatchWorkerStage";
 import styles from './AdminArtworkReviews.module.css';
 import market from '@/app/market/Market.module.css';
 
+import { dispatchFailure } from '@/lib/dispatchFailure';
+
 const endpoint = '/api/admin/dispatch-reviews';
 const statusLabel = { closed:'已结案', review: '待审稿', intervention: '需人工介入', processing: '制作中', queued: '待制作', delivered: '已交付' };
 type ImageDownload = { url: string; name: string };
@@ -41,6 +43,7 @@ type Draft = ReviewFiles & {
 const draftStatuses = { review: '待审', returned: '已退回', approved: '已交付', superseded: '已替换' };
 
 type ArtworkReview = ReviewFiles & {
+  failureStage?:string|null;
   reviewOwnership:ReviewOwnership;
   orderStatus: string; customMaterial: string | null; deliveryHours: number; hollow?: boolean;
   sourceDownloads?: (ImageDownload | null)[];
@@ -82,7 +85,7 @@ function urgency(item: ArtworkReview) {
 const checkLabels: Record<string,string> = {
   summary:'摘要', findings:'核验项', comment:'备注', pass:'通过', name:'名称', status:'状态',
   workflowVersion:'开工时彩绘流程版本', previousPsdSha256:'返修依据 PSD SHA-256', templateName:'订单模板', templateSha256:'模板文件 SHA-256',
-  visualReview:'视觉核对', notes:'核验备注', layers:'图层', layerCount:'图层数',
+  visualReview:'视觉核对', notes:'核验备注', layers:'图层', layerCount:'图层数', revisionRegions:'返修对照区域数', revisionException:'未能原位对照',
 };
 function artistMessage(text: string) {
   return text.replace(/Codex\s*/gi, '制作端');
@@ -148,7 +151,9 @@ function ArtistStatus({item, disconnected, onPreview}: {item:ArtworkReview; disc
   let label = {closed:'工单已解决',intervention:'制作中断 · 待审核员处理',queued:'等待画师接手',processing:'正在制作',review:'已返稿 · 待审核',delivered:'已交付'}[item.status];
   let tone = {closed:'done',intervention:'error', review:'review', processing:'active', queued:'neutral', delivered:'done'}[item.status];
   if (item.mode === 'manual' && item.status === 'queued') label = '等待上传手改稿';
-  if (item.status === 'intervention' && item.issue) { label = '等待审核员回复'; tone = 'review'; }
+  const problem = item.status === 'intervention' && !item.issue ? dispatchFailure(item.reason,item.failureStage) : null;
+  if (problem) label = problem.label;
+  if (item.status === 'intervention' && item.issue) { label = '待回复画师'; tone = 'active'; }
   if (item.status === 'review' && item.checks?.flatStage === 'preview') label = '画面待确认';
   if (item.checks?.flatStage === 'approved' && ['processing','queued'].includes(item.status)) label = '画面已确认 · 等待制版';
   if (queue) {
@@ -169,7 +174,8 @@ function ArtistStatus({item, disconnected, onPreview}: {item:ArtworkReview; disc
         {worker?.progressAt && <>　最近制作进展 {reviewDate.format(new Date(worker.progressAt))}</>}</small>}
       {worker?.stale && worker.stage && <small>上次上报 · {workerStageLabel[worker.stage]}</small>}
       {!disconnected && worker?.quiet && !worker.stale && worker.stage !== 'reconnecting' && <small>画师仍在线，已有两分钟以上未上报新进展。</small>}
-      {item.status === 'intervention' && item.reason && <p className={item.issue ? styles.issueReason : styles.problem}>{artistMessage(item.reason)}</p>}
+      {problem && <p className={styles.problem}>{problem.advice}</p>}
+      {item.status === 'intervention' && item.issue && item.reason && <p className={styles.issueReason}>{artistMessage(item.reason)}</p>}
       {item.status === 'intervention' && item.issue && <IssueEvidence issue={item.issue} onPreview={onPreview}/>}
     </div>
   </div>;
@@ -315,6 +321,9 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
   const drafts = item.drafts ?? [];
   const draft = drafts.at(-1);
   const flatReview = item.status === 'review' && item.checks?.flatStage === 'preview';
+  const stopped = item.status === 'intervention';
+  const problem = stopped && !item.issue ? dispatchFailure(item.reason,item.failureStage) : null;
+  const approvedFlat = item.checks?.flatStage === 'approved';
   const files: ReviewFiles = draft ?? item;
   const selecting = choice?.review===item.version && item.status==='review';
   const selected = selecting ? drafts.find(d=>d.version===choice.selected) : null;
@@ -347,11 +356,11 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
   const plateLabels = {queued:'等待 PSD 分层',processing:'正在制作 PSD',review:'待审 PSD'} as const;
   const status = flatReview ? '待审效果图'
     : item.checks?.flatStage === 'approved' && item.status in plateLabels ? plateLabels[item.status as keyof typeof plateLabels]
-    : item.status === 'intervention' && item.issue ? '等待审核员回复' : revision && item.status in repairLabels ? repairLabels[item.status as keyof typeof repairLabels] : statusLabel[item.status];
+    : stopped ? item.issue ? '待回复画师' : approvedFlat ? '制版中断' : revision ? '返修中断' : '制作中断' : revision && item.status in repairLabels ? repairLabels[item.status as keyof typeof repairLabels] : statusLabel[item.status];
   function saveReplacement(event: FormEvent) {
     event.preventDefault();
     const form = new FormData();
-    if (effect) form.set('effect', effect);
+    if (!approvedFlat && effect) form.set('effect', effect);
     if (psd) form.set('psd', psd);
     void submit(item, 'replace', form).then(ok=>{if(ok){setMode(null);setEffect(null);setPsd(null);}});
   }
@@ -364,6 +373,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
       {item.reviewOwnership && <div>审核员 <DispatchReviewerControl orderId={item.orderId} title={item.title} state={item.reviewOwnership} onSaved={reload}/></div>}
       <p>交付时限 <time dateTime={item.deadline || undefined}>{displayDeadline(item)}</time> {urgency(item) && <strong className={styles.urgent}>{urgency(item)}</strong>}</p>
     </header>
+    {stopped && <ArtistStatus item={item} disconnected={disconnected} onPreview={(url,name)=>setPreview({url,name})}/>}
     {item.notes && <p className={styles.note}><strong>订单备注</strong><span>{item.notes}</span></p>}
     <div className={styles.pair}>
       <figure>
@@ -374,7 +384,7 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
         </div> : <p>暂无原照</p>}
       </figure>
       <figure>
-        <figcaption>最新效果图{draft && " · V"+draft.version}{item.status === 'delivered' && item.currentDraftVersion != null && item.currentDraftVersion !== draft?.version && "（已交付 V"+item.currentDraftVersion+"）"}</figcaption>
+        <figcaption>{stopped && draft ? '上次效果图' : '最新效果图'}{draft && " · V"+draft.version}{item.status === 'delivered' && item.currentDraftVersion != null && item.currentDraftVersion !== draft?.version && "（已交付 V"+item.currentDraftVersion+"）"}</figcaption>
         {files.effectUrl ? <div className={`group relative ${styles.imageFrame}`}>
           <DispatchThumbnail className={market.checker} preview={files.effectPreviewUrl} original={files.effectUrl} alt="独立效果图" />
           <OrderImageActions label="独立效果图" effect download={files.effectDownload ?? null} onView={() => setPreview({ url: files.effectUrl!, name: '独立效果图' })} />
@@ -384,28 +394,30 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     {sources.length > 1 && <div className={styles.sourceTabs} aria-label="切换原照">{sources.map((url,i) => <Button type="button" key={url} aria-pressed={sourceIndex === i} onClick={()=>setSourceIndex(i)}>原照 {i+1}</Button>)}</div>}
     <section className={styles.files} aria-label="文件核验">
       <div className={styles.filesHead}><h3>{flatReview ? '画面预审' : '文件核验'}{draft && " · V"+draft.version}</h3><div>
-        {files.comparisonUrl && <FileAction action="comparison" onClick={() => setPreview({ url: files.comparisonUrl!, name: '内部对比图' })} />}
+        {files.comparisonUrl && (typeof files.checks?.revisionRegions === 'number'
+          ? <Button type="button" variant="secondary" onClick={()=>setPreview({url:files.comparisonUrl!,name:'上版、本版和改动位置'})}>对照改动 · {files.checks.revisionRegions} 处</Button>
+          : <FileAction action="comparison" onClick={() => setPreview({ url: files.comparisonUrl!, name: '内部对比图' })} />)}
         {files.psdUrl && <FileAction action="psd" href={files.psdUrl} download />}
       </div></div>
       {files.psdUrl && <DispatchReviewPsdPreview jobId={item.jobId} version={draft?.version ?? item.version}/>}
       <details className={styles.checkDetails}><summary>文件核验详情</summary><FileChecks value={files.checks}/></details>
     </section>
     <section aria-label="审稿与返修">
-      <ArtistStatus item={item} disconnected={disconnected} onPreview={(url,name)=>setPreview({url,name})}/>
+      {!stopped && <ArtistStatus item={item} disconnected={disconnected} onPreview={(url,name)=>setPreview({url,name})}/>}
+      {mayWrite && problem && <div className={styles.actions}><Button variant="secondary" type="button" disabled={disabled || mode!==null}
+        onClick={()=>void submit(item,'retry')}>{approvedFlat ? '保留确认稿，重试分层' : problem.retry}</Button></div>}
       {!historyOpen && item.status === 'review' && draft && draft.version === item.currentDraftVersion &&
         (draft.checks?.visualPassed === false || draft.checks?.requiresVisualAttention === true) &&
         <DraftChecks draft={draft} onPreview={(url,name)=>setPreview({url,name})}/>}
       <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} onPreview={(url,name) => setPreview({url,name})}/>
-      {mayWrite && mode !== 'replace' && !['delivered','closed'].includes(item.status) && <ArtworkRevisionComposer chat quickReply={canAct} artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || selecting}
+      {mayWrite && mode !== 'replace' && !['delivered','closed'].includes(item.status) && <ArtworkRevisionComposer chat quickReply={canAct && !problem} artistName={item.mode === "automation" ? item.artist?.name : undefined} disabled={disabled || selecting}
         requestPhoto={mayWrite && upload ? () => {setContactText('这张图有局部遮挡或细节不清，方便补充这些位置的清晰照片吗？');setTicketOpen(true);} : undefined}
-        submitLabel={canAct ? '发送并重新制作' : '发送补充要求'}
+        submitLabel={approvedFlat ? '改要求并重审画面' : !canAct ? '发送补充要求' : !stopped ? '退回修改' : item.issue ? '回复并继续制作' : '调整要求并重试'}
         submit={async data=>{
           const sent=await submit(item,canAct ? 'revise' : 'supplement',data);
           if (sent) setHistoryOpen(true);
           return sent;
         }}/>}
-      {mayWrite && item.status==='intervention' && <div className={styles.actions}><Button variant="secondary" type="button" disabled={disabled || mode!==null}
-        onClick={()=>void submit(item,'retry')}>按原要求重试</Button></div>}
     </section>
     {ticketOpen && <DispatchAfterSaleDialog initialText={contactText} onMessagesRendered={markRendered} {...(mayWrite && upload && ["in_progress","delivered","completed"].includes(item.orderStatus) ?
       { readOnly:false as const, upload, contactPoints, onSent:()=>window.dispatchEvent(new Event("dispatchOrdersChanged")), onReview:returnToReview } : {readOnly:true as const})} order={{
@@ -415,8 +427,8 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}
     {canAct && <div className={styles.actions}>
       {flatReview && <Button variant="primary" type="button" disabled={disabled || !files.effectUrl || !files.comparisonUrl} onClick={()=>void submit(item,'plate')}>确认画面，开始 PSD 分层</Button>}
-      {!flatReview && mode !== 'replace' && item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <Button variant="primary" type="button" disabled={disabled || !files.effectUrl || !files.psdUrl} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>通过并交付</Button>}
-      {!flatReview && <Button variant="secondary" type="button" disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>{mode === 'replace' ? '取消替换' : '手工替换文件'}</Button>}
+      {!flatReview && mode !== 'replace' && item.status === 'review' && draft?.status === 'review' && draft.version === item.currentDraftVersion && <Button variant="primary" type="button" disabled={disabled || !files.effectUrl || !files.psdUrl} aria-expanded={selecting} onClick={()=>setChoice({review:item.version,selected:draft.version})}>选择交付版本</Button>}
+      {item.checks?.flatStage !== 'preview' && !(approvedFlat && stopped) && <Button variant="secondary" type="button" disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>setMode(mode === 'replace' ? null : 'replace')}>{mode === 'replace' ? '取消替换' : approvedFlat ? '替换 PSD' : '手工替换文件'}</Button>}
     </div>}
     {mayWrite && selected && <section className={styles.deliveryChoice} aria-label="选择交付稿件">
       <label>交付版本<WorkspaceSelect label="交付版本" autoFocus value={String(selected.version)} disabled={disabled}
@@ -432,9 +444,9 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
         <Button variant="primary" type="button" disabled={disabled} onClick={()=>void submit(item,'approve',selected.version)}>确认交付 · V{selected.version}</Button></div>
     </section>}
     {canAct && mode === 'replace' && <form className={styles.form} onSubmit={saveReplacement}>
-      <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={disabled}/>
-      <p className={styles.muted}>{item.status === 'intervention' ? '请上传效果图和 PSD，保存后可审阅新版本。' : '可单独替换一个文件，保存后需审阅新版本。'}</p>
-      <Button variant="primary" type="submit" disabled={disabled || (!effect && !psd) || (item.status === 'intervention' && (!effect || !psd))}>{busy ? '正在上传并保存…' : '保存为新版本'}</Button>
+      <DispatchDraftFiles effect={effect} psd={psd} setEffect={setEffect} setPsd={setPsd} disabled={disabled} psdOnly={approvedFlat}/>
+      <p className={styles.muted}>{approvedFlat ? '保留已确认的效果图，保存后重新审核 PSD。' : stopped ? '请上传效果图和 PSD，保存后可审阅新版本。' : '可单独替换一个文件，保存后需审阅新版本。'}</p>
+      <Button variant="primary" type="submit" disabled={disabled || (!effect && !psd) || (approvedFlat && !psd) || (stopped && (!effect || !psd))}>{busy ? '正在上传并保存…' : '保存为新版本'}</Button>
     </form>}
   </article>;
 }
@@ -509,7 +521,7 @@ export default function AdminArtworkReviews({jobId, upload, archive = false}: {j
         if (response.status === 409) setLocked(true);
         throw new Error(result?.message || (response.status === 413 ? '上传文件合计超过服务器限制，本次未保存。' : '未收到保存确认，请重新加载并核对稿件版本。'));
       }
-      const success = {supplement:'补充要求已保存，画师将在后续制作步骤读取。',approve:'稿件已交付，等待买家确认。', revise:item.status==='review' ? '已退回修改，返稿后会通知你。' : '回复已发送，画师将继续制作。', retry:'已重新加入制作队列。', replace:'已保存 V'+result.version+'。请核对最新稿件，再点「通过并交付」。'};
+      const success = {supplement:'补充要求已保存，画师将在后续制作步骤读取。',approve:'稿件已交付，等待买家确认。', revise:item.status==='review' ? '已退回修改，返稿后会通知你。' : '要求已发送，画师将继续制作。', retry:'已重新加入制作队列。', replace:'已保存 V'+result.version+'。请核对新稿，再选择交付版本。'};
       setMessage(action === 'plate' ? '画面已确认，已安排 PSD 分层。' : success[action]);
       window.dispatchEvent(new Event('dispatchOrdersChanged'));
       await load();

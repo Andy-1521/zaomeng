@@ -26,12 +26,14 @@ class FlatWorkflow(unittest.TestCase):
     def flat_action(self):
         return {"action":"flat", "file":"flat.png", "passed":True, "summary":"逐区核对完成"}
 
-    def produce(self, actions, stage="preview", updates=lambda: None, render=None):
+    def produce(self, actions, stage="preview", updates=lambda: None, render=None, base=None, paint=None):
         prompts = []
         pending = iter(actions)
         def invoke(cli, project, directory, prompt, *unused):
             prompts.append(prompt)
             Image.open(self.photo).save(directory / "flat.png")
+            if paint:
+                paint(directory)
             (directory / "action.json").write_text(json.dumps(next(pending)))
         with patch.object(artist, "configuration", return_value=(self.root,"codex")), \
              patch.object(artist, "project_workflow", return_value=(None,0)), \
@@ -39,9 +41,49 @@ class FlatWorkflow(unittest.TestCase):
              patch.object(artist, "render", side_effect=render) as renderer, \
              patch.object(artist, "generate_for_order", return_value=(self.photo,False)) as generate:
             previous = {"flatReference":self.photo} if stage == "approved" else {}
+            if base:
+                previous['previousEffectUrl'] = base
             result = artist.produce(self.work, [self.photo], [], None, previous,
                                     {"flatStage":stage}, lambda: None, updates=updates)
         return result, renderer, generate, prompts
+
+    def test_revision_checks_each_region_and_ignores_hidden_pixels(self):
+        old = Image.new('RGBA',(48,64),(0,0,0,0))
+        new = Image.new('RGBA',old.size,(255,255,255,0))
+        new.putpixel((8,10),(255,255,255,255))
+        action = {'regions':[[4,5,10,15],[20,20,30,30]]}
+        with self.assertRaisesRegex(artist.RevisionNeedsWork,'第 2 处'):
+            artist.revision_proof(old,new,action)
+        for boxes in ([], [[-1,1,4,5]], [[1,2,3]], [[0,0,48,64]]*9):
+            with self.assertRaises(artist.RevisionNeedsWork):
+                artist.revision_proof(old,new,{'regions':boxes})
+        new.putpixel((21,21),(255,255,255,255))
+        proof, subtle = artist.revision_proof(old,new,action)
+        self.assertEqual(proof.size,(1200,640))
+        self.assertEqual(subtle,['1','2'])
+
+    def test_unchanged_revision_never_returns_as_passed(self):
+        action = self.flat_action() | {'regions':[[0,0,10,10]]}
+        with self.assertRaisesRegex(artist.Manual,'返修对照未通过'):
+            self.produce([action]*5,base=self.photo)
+        self.assertFalse((self.work/'effect.png').exists())
+
+    def test_layer_only_feedback_needs_explicit_review(self):
+        exception = self.flat_action() | {'unchangedReason':'只调整分组，保留原画面'}
+        checks,_,_,_ = self.produce([exception],base=self.photo)
+        self.assertFalse(checks['visualPassed'])
+        self.assertIn('只调整分组',checks['reviewPoints'][0]['text'])
+
+    def test_revision_proof_is_generated_before_asking_for_self_review(self):
+        base = self.root/'old.png'
+        Image.new('RGBA',(48,64),'yellow').save(base)
+        action = self.flat_action() | {'regions':[[5,5,20,20]]}
+        checks,_,generate,prompts = self.produce([self.flat_action(),action,action],base=base)
+        self.assertIn('缺少有效对照区域',prompts[1])
+        self.assertIn('已生成 revision-check.jpg',prompts[2])
+        self.assertTrue((self.work/'design/revision-check.jpg').exists())
+        self.assertEqual(checks['revisionRegions'],1)
+        generate.assert_not_called()
 
     def test_preview_never_calls_photoshop_for_render_proof_or_finish(self):
         for action in ("render", "proof_psd", "finish"):
@@ -172,12 +214,19 @@ class FlatWorkflow(unittest.TestCase):
         self.assertEqual(captured,{"filename":"large.png","mime":"image/png","digest":expected})
 
     def test_new_brief_during_psd_work_discards_verification_and_returns_flat(self):
-        updates = Mock(side_effect=[None,("修改镜头遮挡处",[]),None])
+        updates = Mock(side_effect=[None,("修改镜头遮挡处",[]),None,None])
+        revised = self.flat_action() | {'regions':[[1,1,12,12]]}
+        def paint(workdir):
+            with Image.open(workdir/'flat.png') as image:
+                image.putpixel((5,5),(255,255,255,255))
+                image.save(workdir/'flat.png')
         checks, renderer, generate, prompts = self.produce([
-            {"action":"render"}, {"action":"finish","passed":True,"summary":"过期核验"}, self.flat_action()],
-            stage="approved",updates=updates,render=self.mock_render())
+            {"action":"render"}, {"action":"finish","passed":True,"summary":"过期核验"}, revised, revised],
+            stage="approved",updates=updates,render=self.mock_render(),paint=paint)
         self.assertTrue(checks["flatPreview"])
         renderer.assert_called_once()
+        self.assertFalse(checks['visualPassed'])
+        self.assertIn('变化很小',checks['reviewPoints'][0]['text'])
         generate.assert_not_called()
         self.assertFalse((self.work / "draft.psd").exists())
         self.assertIn("当前只做平面预审",prompts[-1])

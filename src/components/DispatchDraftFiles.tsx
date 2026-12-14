@@ -8,9 +8,10 @@ type Props = {
   setEffect: (file: File) => void;
   setPsd: (file: File) => void;
   disabled?: boolean;
+  psdOnly?: boolean;
 };
 
-export default function DispatchDraftFiles({effect, psd, setEffect, setPsd, disabled}: Props) {
+export default function DispatchDraftFiles({effect, psd, setEffect, setPsd, disabled, psdOnly}: Props) {
   const id = useId();
   const [error, setError] = useState("");
   const [over, setOver] = useState(false);
@@ -19,6 +20,7 @@ export default function DispatchDraftFiles({effect, psd, setEffect, setPsd, disa
     const batch: Partial<Record<"psd" | "effect", File>> = {};
     for (const file of files) {
       const kind = /\.psd$/i.test(file.name) ? "psd" : "effect";
+      if (psdOnly && kind !== 'psd') { setError('画面已确认，只能替换 PSD 文件'); return; }
       const max = kind === "psd" ? 120 : 15;
       if ((expected && kind !== expected) || (kind === "effect" && !/\.(png|jpe?g|webp)$/i.test(file.name))) {
         setError("请选择 PNG、JPG、WebP 效果图或 PSD 文件"); return;
@@ -36,6 +38,7 @@ export default function DispatchDraftFiles({effect, psd, setEffect, setPsd, disa
     onDrop={e => {e.preventDefault(); e.stopPropagation(); setOver(false); select(Array.from(e.dataTransfer.files));}}
     className={'grid gap-2 rounded-lg sm:grid-cols-2 ' + (over ? 'ring-2 ring-indigo-300' : '')}>
     {(["effect","psd"] as const).map(kind => {
+      if (psdOnly && kind === 'effect') return null;
       const file = kind === "effect" ? effect : psd;
       const title = kind === "effect" ? "效果图文件" : "PSD 文件";
       return <label key={kind} htmlFor={id+kind} className="relative grid min-w-0 cursor-pointer gap-1 rounded-lg border border-dashed border-white/25 px-3 py-2 text-sm focus-within:ring-2 focus-within:ring-indigo-300">
