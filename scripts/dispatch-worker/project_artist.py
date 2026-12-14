@@ -95,7 +95,7 @@ def flat_instructions(stage):
     if stage == "approved":
         return ("flatReference.png 是本轮审核通过的准确平面稿，flat-assets/ 是其校验过的已有素材。"
                          "优先读取已有摆放清单和分件，按模板组装。已确认的补绘、文字和位置沿用，无需重复临摹或重做初稿分析。"
-                         "只按这张图拆层制版，复用这些素材；不得重新生图或修改画面。导出与批准图逐像素比较，"
+                         "只按这张图拆层制版，复用这些素材；不得重新生图或修改画面。系统会逐像素比较导出图与批准稿。"
                          "render 的 groups 只列要写入的组，未使用的模板组保留原结构，无需空组占位。"
                          "镂空单省略空底色组，底材预览 substrate 与白墨 white 单独提交，每组 layers 填 1–100 个实际印刷图层。"
                          "确需印刷的浅色底纹放入 layers，不用 base，也不要填透明占位层。非镂空单的独立底色组可只填 base 和空 layers。"
@@ -143,9 +143,15 @@ def verify_approved_flat(reference, ink):
             # Photoshop can replace RGB under zero alpha. Keep every partially visible pixel exact.
             transparent = approved.getchannel('A').point(lambda a: 255 if a == 0 else 0)
             diff.paste((0, 0, 0, 0), (0, 0, *diff.size), transparent)
-            if not diff.getbbox(alpha_only=False):
+            box = diff.getbbox(alpha_only=False)
+            if not box:
                 return
-    raise Manual('PSD 合成与已确认平面稿不一致，请修正分层，不能改动已确认画面')
+            detail = f'可见颜色差异范围 {box}'
+        else:
+            detail = f'透明度差异范围 {diff.getchannel("A").getbbox()}'
+    else:
+        detail = f'画布应为 {approved.size}，当前为 {candidate.size}'
+    raise Manual(f'PSD 合成与已确认平面稿不一致，{detail}，请修正分层，不能改动已确认画面')
 
 
 class RevisionNeedsWork(Manual):
@@ -305,7 +311,11 @@ def restore_artwork_inputs(work, directory, files):
         old = attempt/"design"
         if attempt == work or attempt.is_symlink() or old.is_symlink() or (old/'order.json').is_symlink() or not (old/"order.json").is_file():
             continue
-        if not filecmp.cmp(old/'order.json', directory/'order.json', shallow=False):
+        try:
+            same_order = json.loads((old/'order.json').read_text()) == json.loads((directory/'order.json').read_text())
+        except (OSError, ValueError):
+            continue
+        if not same_order:
             continue
         images = [f for f in old.glob("*.png") if f.name not in sources and not f.is_symlink() and f.is_file()]
         if not images or any((old/n).is_symlink() or not (old/n).is_file() or not filecmp.cmp(old/n,directory/n,shallow=False) for n in sources):
@@ -485,6 +495,58 @@ def write_template_layers(template, directory):
     (directory / "template-layers.json").write_text(json.dumps(entries, ensure_ascii=False))
 
 
+def approved_placement(directory, reference, brief):
+    """Reuse a verified, complete two-group layout only for standard solid artwork."""
+    if (brief.get('flatStage') != 'approved' or brief.get('material') != '通用'
+            or brief.get('customTemplate') or brief.get('hollow')):
+        return None
+    assets = directory/'flat-assets'
+    try:
+        tree = directory/'template-layers.json'
+        if not filecmp.cmp(tree,assets/tree.name,shallow=False):
+            return None
+        groups = {g['id']:g for g in json.loads(tree.read_text()) if g['kind']=='group'}
+        layout = next((assets/n for n in ('placement.json','layout.json','elements.json') if (assets/n).is_file()),None)
+        if not layout or layout.stat().st_size > 65536:
+            return None
+        plan = json.loads(layout.read_text())
+        base,art = plan['groups']
+        if (base.get('layers') or art.get('base') or plan.get('templateVisible')
+                or not 2 <= len(art['layers']) <= 100):
+            return None
+        for group,name in ((base,'底色'),(art,'图案元素')):
+            target = groups[group['templateGroupId']]
+            if target['name'] != name or groups[target['parent']]['name'] != '本单制作' or group.get('origin',[0,0]) != [0,0]:
+                return None
+            group.update(name=name,origin=[0,0])
+        base['layers'] = []
+        with Image.open(reference) as ref:
+            if list(ref.size) != plan['size'] or ref.width*ref.height > MAX_PIXELS:
+                return None
+            width,height = ref.size
+        def piece(name):
+            with Image.open(local_file(assets,name,120*1024*1024,('png',))) as image:
+                if image.format != 'PNG' or image.width > width or image.height > height:
+                    raise ValueError('invalid piece')
+                return image.convert('RGBA')
+        canvas = piece(base['base'])
+        if canvas.size != (width,height) or canvas.getchannel('A').getextrema() != (255,255):
+            return None
+        for layer in art['layers']:
+            if set(layer) != {'file','name','at'} or not isinstance(layer['name'],str) or not layer['name'].strip():
+                return None
+            x,y = pair(layer['at'],0,16000)
+            image = piece(layer['file'])
+            bounds = image.getchannel('A').getbbox()
+            if not bounds or x+bounds[2]-bounds[0]>width or y+bounds[3]-bounds[1]>height:
+                return None
+            canvas.alpha_composite(image.crop(bounds),(x,y))
+        verify_approved_flat(reference,canvas)
+        return dict(action='render',size=plan['size'],groups=[base,art])
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,Manual,Image.DecompressionBombError):
+        return None
+
+
 def render(directory, work, plan, template, hollow, progress=lambda stage: None):
     if hollow and plan.get("action") == "render":
         for key, label in (("substrate", "底材预览"), ("white", "白墨")):
@@ -562,7 +624,17 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
     if hollow and plan["substrate"] in empty_layers:
         spec["preview"] = None
     if spec.get("white"):
-        shutil.copyfile(spec["white"], work/"white.png")
+        # Pasting RGB into a Photoshop alpha channel applies a tone conversion.
+        # Keep an opaque neutral mask as one byte per pixel, separate from artwork.
+        with Image.open(spec['white']) as mask:
+            if mask.size != (width, height):
+                raise Manual('白墨参考图须与模板画布同尺寸')
+            r,g,b,a = mask.split()
+            if a.getextrema() == (255,255) and not ImageChops.difference(r,g).getbbox() and not ImageChops.difference(r,b).getbbox():
+                r.save(work/'white.png')
+            else:
+                shutil.copyfile(spec['white'], work/'white.png')
+        spec['white'] = str(work/'white.png')
     return photoshop(work,spec,progress,project_review=True)
 
 
@@ -767,6 +839,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     if workflow:
         (work/"workflow-version.txt").write_text(workflow)
     recovered = None if brief.get('flatStage') else recover_render(work, directory, files, brief, workflow, modified)
+    placement = approved_placement(directory,previous.get('flatReference'),brief) if template else None
+    reused_placement = False
     first_turn = True
     render_repairs = 0
     failed_requests = set()
@@ -784,6 +858,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             inspected.clear()
             revision_attempts = 0
             recovered = None
+            placement = None
             checks = None
             if brief.get('flatStage'):
                 brief['flatStage'] = 'preview'
@@ -803,7 +878,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             publish_to_design(refreshed,directory,"order.json")
             state += " 审核员有补充要求，请重新读取 order.json 及新增标注并落实修改，再核对返稿。"
         progress(stage)
-        if recovered:
+        if placement:
+            action = placement
+            placement = None
+            reused_placement = True
+        elif recovered:
             action = recovered
             recovered = None
             used_checkpoint = True
@@ -907,7 +986,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             attempt=work/f"photoshop-{step}"
             attempt.mkdir()
             try:
-                ink,effect,checks=render(directory,attempt,action,template,bool(brief.get("hollow")),progress)
+                source_dir = directory/'flat-assets' if reused_placement and step == 1 else directory
+                ink,effect,checks=render(source_dir,attempt,action,template,bool(brief.get("hollow")),progress)
             except Manual as error:
                 checks = None
                 if render_repairs >= 2:
@@ -923,7 +1003,22 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             for source,dest in (("effect.png","proof.png"),("ink.png","ink-proof.png"),("draft.psd","proof.psd")):
                 publish_to_design(attempt/source,directory,dest)
             stage="verify"
-            state=("Photoshop 已重开。打开本轮 proof.png、ink-proof.png 与原照及最新标注逐区比对，"
+            if phase == 'approved':
+                try:
+                    verify_approved_flat(previous['flatReference'],ink if brief.get('hollow') else effect)
+                except Manual as error:
+                    checks = None
+                    if render_repairs >= 2:
+                        raise
+                    render_repairs += 1
+                    stage = 'layers'
+                    state = f'{error}。核对本轮 proof.png、ink-proof.png 和 proof.psd，只修正偏差，保留独立图层。重新提交 render 或 proof_psd。'
+                    continue
+                state = ('Photoshop 已重开，系统已逐像素核实批准稿的可见颜色和透明度一致，无需重复计算。'
+                         '打开 proof.png、ink-proof.png 目审并检查 proof.psd 的可编辑分层、模板归属、底材和适用的白墨通道。'
+                         '核实后用 finish 记录实际结果和未决项，未通过时在 reviewPoints 逐项写明部位、待确认事项和局部图。')
+            else:
+                state=("Photoshop 已重开。打开本轮 proof.png、ink-proof.png 与原照及最新标注逐区比对，"
                    "单看合成图无法确认分层是否完整时，在 proof.psd 中检查独立图层。按本款要求核查主图边缘、"
                    "遮挡处补全、镜头区是否漏图、底图铺满范围和支架分层，区分印刷素材与刀模裁切效果。"
                    "能确定的问题先修正。finish 未通过时，reviewPoints 逐项写 {text:部位和仍需确认什么,file:对应原照或成稿局部截图文件名}，每项一句。局部图包含位置框及放大细节，无法附图时只写 text。summary 保存完整核对记录。")
@@ -945,6 +1040,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 checks["previousPsdSha256"] = digest.hexdigest()
             if used_checkpoint:
                 checks["resumedRender"] = True
+            if reused_placement:
+                checks['reusedPlacement'] = True
             checks.update(generation=generations,visualReview=str(action["summary"])[:650],visualPassed=action["passed"],
                           requiresVisualAttention=not action["passed"],hollow=bool(brief.get("hollow")),templateApplied=bool(template),
                           notes="Codex 彩绘提取项目制作 · Photoshop 重开核验")

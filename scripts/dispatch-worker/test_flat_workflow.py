@@ -26,7 +26,7 @@ class FlatWorkflow(unittest.TestCase):
     def flat_action(self):
         return {"action":"flat", "file":"flat.png", "passed":True, "summary":"逐区核对完成"}
 
-    def produce(self, actions, stage="preview", updates=lambda: None, render=None, base=None, paint=None):
+    def produce(self, actions, stage="preview", updates=lambda: None, render=None, base=None, paint=None, template=None):
         prompts = []
         pending = iter(actions)
         def invoke(cli, project, directory, prompt, *unused):
@@ -43,7 +43,7 @@ class FlatWorkflow(unittest.TestCase):
             previous = {"flatReference":self.photo} if stage == "approved" else {}
             if base:
                 previous['previousEffectUrl'] = base
-            result = artist.produce(self.work, [self.photo], [], None, previous,
+            result = artist.produce(self.work, [self.photo], [], template, previous,
                                     {"flatStage":stage}, lambda: None, updates=updates)
         return result, renderer, generate, prompts
 
@@ -191,7 +191,7 @@ class FlatWorkflow(unittest.TestCase):
         Image.open(self.photo).save(directory/'photo-0.png')
         Image.new('RGBA',(48,64),'yellow').save(directory/'flat.png')
         (directory/'order.json').write_text(json.dumps(dict(brief={'flatStage':'preview'},inputs={
-            'photo':['photo-0.png'],'attachment':[],'annotation':[]})))
+            'photo':['photo-0.png'],'attachment':[],'annotation':[]}),sort_keys=True,indent=2))
         (directory/'action.json').write_text('{"action":"finish"}')
         checks,renderer,generate,prompts = self.produce([self.flat_action()])
         self.assertIn('中断前',prompts[0])
@@ -232,6 +232,48 @@ class FlatWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(artist.Manual, '底色.*从 groups 省略.*layers.*substrate'):
             artist.render(self.work, self.work, plan, None, True)
 
+    def test_standard_layout_requires_matching_template_and_exact_approved_composite(self):
+        assets = self.work/'flat-assets'
+        assets.mkdir()
+        tree = json.dumps([dict(id=i,kind='group',name=n,parent=1) for i,n in enumerate(('本单制作','底色','图案元素'),1)])
+        for d in (assets,self.work):
+            (d/'template-layers.json').write_text(tree)
+        brief = dict(flatStage='approved',material='通用')
+        Image.new('RGBA',(48,64),'blue').save(assets/'base.png')
+        Image.new('RGBA',(48,32),'red').save(assets/'part.png')
+        layers = [dict(file='part.png',name='分件',at=[0,y]) for y in (0,32)]
+        layout = dict(size=[48,64],groups=[dict(templateGroupId=2,base='base.png'),dict(templateGroupId=3,layers=layers)])
+        (assets/'placement.json').write_text(json.dumps(layout))
+        def plan(**changes):
+            return artist.approved_placement(self.work,self.photo,brief | changes)
+        self.assertEqual(plan()['action'],'render')
+        for changes in (dict(hollow=True),dict(material='全屏图'),dict(customTemplate=True),dict(flatStage='preview')):
+            self.assertIsNone(plan(**changes))
+        (self.work/'template-layers.json').write_text('[]')
+        self.assertIsNone(plan())
+        (self.work/'template-layers.json').write_text(tree)
+        Image.new('RGBA',(48,32),'blue').save(assets/'part.png')
+        self.assertIsNone(plan())
+        (assets/'part.png').unlink()
+        self.assertIsNone(plan())
+
+    def test_reused_layout_still_needs_visual_review_and_is_cancelled_on_feedback(self):
+        with patch.object(artist,'template_format',return_value=('.psd',(48,64))), \
+             patch.object(artist,'write_template_layers'), \
+             patch.object(artist,'approved_placement',return_value={'action':'render'}):
+            checks,renderer,generate,prompts=self.produce([{'action':'finish','passed':True,'summary':'已目审'}],
+                stage='approved',render=self.mock_render(),template=self.photo)
+            self.assertEqual(len(prompts),1)
+            self.assertIn('目审',prompts[0])
+            self.assertTrue(checks['reusedPlacement'])
+            renderer.assert_called_once()
+            generate.assert_not_called()
+            self.work=self.root/'0123456789abcdef-change'
+            self.work.mkdir()
+            with self.assertRaisesRegex(artist.Manual,'当前审核阶段'):
+                self.produce([{'action':'render'}]*3,stage='approved',render=Mock(side_effect=AssertionError),
+                             updates=Mock(side_effect=[('新的标注',[]),None,None]),template=self.photo)
+
     def test_approved_reuses_flat_without_generation_before_psd_completion(self):
         checks, renderer, generate, _ = self.produce([
             {"action":"generate", "mode":"single"}, {"action":"render"},
@@ -242,10 +284,41 @@ class FlatWorkflow(unittest.TestCase):
         generate.assert_not_called()
 
     def test_approved_render_pixel_difference_cannot_finish(self):
-        with self.assertRaisesRegex(artist.Manual,"已确认平面稿不一致"):
-            self.produce([{"action":"render"}, {"action":"finish", "passed":True,"summary":"声称相同"}],
+        with self.assertRaisesRegex(artist.Manual,"已确认平面稿不一致.*颜色差异范围"):
+            self.produce([{"action":"render"}]*3,
                          stage="approved",render=self.mock_render(different=True))
         self.assertFalse((self.work / "draft.psd").exists())
+
+    def test_difference_goes_to_repair_before_finish_and_requires_new_proof(self):
+        attempts = iter([self.mock_render(True),self.mock_render()])
+        checks,renderer,generate,prompts = self.produce([
+            {'action':'render'}, {'action':'proof_psd'},
+            {'action':'finish','passed':True,'summary':'已复查独立分层'}],
+            stage='approved',render=lambda *args:next(attempts)(*args))
+        self.assertIn('可见颜色差异范围 (0, 0, 48, 64)',prompts[1])
+        self.assertIn('目审',prompts[2])
+        self.assertTrue(checks['visualPassed'])
+        self.assertEqual(renderer.call_count,2)
+        generate.assert_not_called()
+
+    def test_white_mask_gray_values_survive_without_converting_print_layers(self):
+        directory = self.work/'design'
+        directory.mkdir()
+        mask = Image.linear_gradient('L').convert('RGBA')
+        mask.save(directory/'mask.png')
+        plan = dict(action='render',size=[256,256],white='mask.png',substrate='mask.png',
+                    groups=[dict(origin=[0,0],name='印刷',layers=[dict(at=[0,0],name='印花',file='mask.png')])])
+        with patch.object(artist,'photoshop') as ps:
+            artist.render(directory,self.work,plan,None,True)
+            spec=ps.call_args.args[1]
+            with Image.open(spec['white']) as out, Image.open(spec['preview']) as preview:
+                self.assertEqual(out.mode,'L')
+                self.assertEqual(out.tobytes(),mask.getchannel('R').tobytes())
+                self.assertEqual(preview.mode,'RGBA')
+            plan['size']=[256,255]
+            with self.assertRaisesRegex(artist.Manual,'白墨参考图'):
+                artist.render(directory,self.work,plan,None,True)
+            ps.assert_called_once()
 
     def test_rgb_change_with_equal_alpha_and_canvas_size_change_are_rejected(self):
         for image in (Image.new("RGBA",(48,64),"blue"), Image.new("RGBA",(47,64),"red")):
