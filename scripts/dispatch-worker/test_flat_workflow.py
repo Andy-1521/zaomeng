@@ -389,7 +389,7 @@ class FlatWorkflow(unittest.TestCase):
         self.assertFalse((self.work / "draft.psd").exists())
         self.assertIn("当前只做平面预审",prompts[-1])
 
-    def transport(self, stage, change_brief=False):
+    def transport(self, stage, change_brief=False, previous_url=None, corrupt=False):
         site = Mock()
         site.origin = urlsplit("https://example.test")
         events = []
@@ -400,7 +400,7 @@ class FlatWorkflow(unittest.TestCase):
             return {"status":"flat_review" if name == "flat" else "review"}
         site.action.side_effect = action
         def fetch(url, path, limit):
-            path.write_bytes(self.photo.read_bytes())
+            path.write_bytes(b'corrupt' if corrupt and url=='flat' else self.photo.read_bytes())
             return path
         site.fetch.side_effect = fetch
         site.upload.side_effect = lambda kind,path,ownership: "uploaded-" + kind
@@ -408,11 +408,13 @@ class FlatWorkflow(unittest.TestCase):
                "order":{"id":"order", "deliveryHours":24, "sourceImageUrl":"source",
                         "title":"测试", "material":"透明", "createdAt":"2026-12-14"}}
         if stage == "approved":
-            job.update(flatReferenceUrl="flat", flatReferenceKey="original-effect",
+            job.update(flatReferenceUrl="flat", previousEffectUrl=previous_url, flatReferenceKey="original-effect",
                        flatComparisonKey="original-comparison",
                        flatSha256=hashlib.sha256(self.photo.read_bytes()).hexdigest())
         seen = {}
         def produce(work, sources, attachments, template, previous, brief, lease, **options):
+            if previous_url:
+                seen['distinct'] = not previous['flatReference'].samefile(previous['previousEffectUrl'])
             if change_brief:
                 seen["update"] = options["updates"]()
                 seen["stage"] = brief["flatStage"]
@@ -422,8 +424,17 @@ class FlatWorkflow(unittest.TestCase):
         with patch.dict("os.environ", {"DISPATCH_CODEX_PROJECT":str(self.root)}), \
              patch.object(artist,"produce",side_effect=produce):
             worker.run_job(site,job,self.root)
-        self.assertFalse(any(name == "fail" for name, _ in events), events)
+        self.assertEqual(any(name == "fail" for name, _ in events), corrupt, events)
         return site, events, seen
+
+    def test_identical_signed_effect_downloads_once_and_keeps_both_files(self):
+        for url, urls in [('flat',['source','flat']), ('old',['source','old','flat'])]:
+            site, _, seen = self.transport('approved', previous_url=url)
+            self.assertEqual([call.args[0] for call in site.fetch.call_args_list], urls)
+            self.assertTrue(seen['distinct'])
+        site, events, _ = self.transport('approved', previous_url='flat', corrupt=True)
+        self.assertIn('校验不一致', next(v['reason'] for n,v in events if n=='fail'))
+        site.upload.assert_not_called()
 
     def test_preview_transport_uploads_only_effect_and_comparison_with_version(self):
         site, events, _ = self.transport("preview")

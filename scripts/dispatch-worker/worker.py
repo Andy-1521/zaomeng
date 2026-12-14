@@ -6,6 +6,7 @@ import http.client
 import ipaddress
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -218,7 +219,11 @@ def run_job(site, job, root):
                 raise Manual('当前制作端不支持画面预审，请更新制作端配置')
             brief['flatStage'] = job['flatStage']
             if job.get('flatReferenceUrl'):
-                previous['flatReference'] = site.fetch(job['flatReferenceUrl'],work/'flat-reference.png',120*MIB)
+                reference = work/'flat-reference.png'
+                if job['flatReferenceUrl'] == job.get('previousEffectUrl'):
+                    previous['flatReference'] = shutil.copyfile(previous['previousEffectUrl'], reference)
+                else:
+                    previous['flatReference'] = site.fetch(job['flatReferenceUrl'],reference,120*MIB)
                 if job.get('flatSha256') and hashlib.sha256(previous['flatReference'].read_bytes()).hexdigest() != job['flatSha256']:
                     raise Manual('已确认平面稿校验不一致，请刷新任务')
             if job['flatStage'] == 'approved' and ('flatReference' not in previous or not job.get('flatReferenceKey') or not job.get('flatComparisonKey')):

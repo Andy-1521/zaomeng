@@ -54,8 +54,10 @@ export async function POST(request: NextRequest) {
         Promise.all(job.revisionAttachments.map(image => "key" in image
           ? signReviewScreenshot(job.jobId, image) : refreshAliyunOSSUrlsInValue(image))), signed(templateKey), effectKey ? signed(effectKey) : deliveredEffect, signed(job.previousPsdKey),
       ]);
+      const flatReferenceUrl = job.flatReferenceKey && job.flatReferenceKey === effectKey
+        ? previousEffectUrl : await signed(job.flatReferenceKey);
       return reviewJson({ job: { jobId: job.jobId, lease: job.lease, attempt: job.attempt, version: job.version,
-        flatStage:job.flatStage,flatReferenceKey:job.flatReferenceKey,flatReferenceUrl:await signed(job.flatReferenceKey),
+        flatStage:job.flatStage,flatReferenceKey:job.flatReferenceKey,flatReferenceUrl,
         flatComparisonKey:job.flatComparisonKey,flatVersion:job.flatVersion,flatSha256:job.flatSha256,
         order: { id: order.id, orderNumber: order.orderNumber, title: order.title, material: order.material,
           customMaterial: order.customMaterial, customTemplate: Boolean(template && "key" in template),
