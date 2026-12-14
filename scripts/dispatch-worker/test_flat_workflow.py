@@ -151,6 +151,37 @@ class FlatWorkflow(unittest.TestCase):
         artist.restore_flat_assets(restored, restored / "design", self.work / "effect.png")
         self.assertEqual((restored / "design/flat-assets/drawing.json").read_bytes(), (directory / "drawing.json").read_bytes())
 
+    def test_revision_reuses_matching_preview_parts_without_rendering(self):
+        prior = self.root/'0123456789abcdef-prior'
+        directory = prior/'design'
+        directory.mkdir(parents=True)
+        Image.new('RGBA', (48,64), 'blue').save(directory/'flat.png')
+        Image.new('RGBA', (12,12), 'green').save(directory/'flower.png')
+        artist.submit_flat(prior,directory,self.flat_action(),self.photo,{}, {},[])
+        action = self.flat_action() | {'regions':[[0,0,48,64]]}
+        checks, renderer, generate, prompts = self.produce([action,action],base=prior/'effect.png')
+        self.assertEqual((self.work/'design/flat-assets/flower.png').read_bytes(), (directory/'flower.png').read_bytes())
+        self.assertIn('flat-assets/',prompts[0])
+        self.assertEqual(checks['revisionRegions'],1)
+        renderer.assert_not_called()
+        generate.assert_not_called()
+
+    def test_no_revision_asset_reuse_for_changed_flat_tampering_or_another_order(self):
+        prior = self.root/'0123456789abcdef-prior'
+        directory = prior/'design'
+        directory.mkdir(parents=True)
+        Image.new('RGBA',(48,64),'blue').save(directory/'flat.png')
+        artist.submit_flat(prior,directory,self.flat_action(),self.photo,{}, {},[])
+        dest = self.work/'design'
+        dest.mkdir()
+        artist.restore_flat_assets(self.work,dest,self.photo)
+        self.assertFalse((dest/'flat-assets').exists())
+        artist.restore_flat_assets(self.root/'fedcba9876543210-other',dest,prior/'effect.png')
+        self.assertFalse((dest/'flat-assets').exists())
+        (directory/'flat.png').write_bytes(b'changed')
+        artist.restore_flat_assets(self.work,dest,prior/'effect.png')
+        self.assertFalse((dest/'flat-assets').exists())
+
     def test_hollow_preview_requires_actual_transparency(self):
         directory = self.work / "design"
         directory.mkdir()

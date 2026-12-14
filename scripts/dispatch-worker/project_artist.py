@@ -83,6 +83,8 @@ def flat_instructions(stage):
                          '常规补绘、重复纹样和机型裁切说明只记入自检，勿逐处询问是否接受。reviewPoints 仅列会改变成稿且无法自行解决的选择，如原文不明、目标款冲突、白墨分区不明。'
                          '优先列影响最大的问题，同因合并，一项一句，不漏独立风险。推补和已证实内容分开记录。'
                          '当前只做平面预审，禁止制作或校验 PSD，禁止 render/proof_psd/finish。'
+                         '返修先查 flat-assets/ 下上版分件和摆放清单，只重做受影响部分，保留其余分件并复制到本轮根目录，不能把旧画面压成一层。'
+                         '若平面稿已有分件，顺手将已有的合成清单保存为 placement.json，含 size 和 groups，每组含 name、templateGroupId、origin、layers，实底可用 base。每层含中文 name、file、at，按从下到上排列，at 为可见左上角。无需为此提前拆层。'
                          '提交 {"action":"flat","file":"flat.png","summary":"核对记录",'
                          '"passed":false,"reviewPoints":[{"text":"待决定部位与可选处理","file":"evidence.png"}],'
                          '"regions":[[左,上,右,下]]}。无待确认项才 passed:true。PNG 必须原尺寸，镂空必须真实透明。'
@@ -91,12 +93,13 @@ def flat_instructions(stage):
                          '系统生成 revision-check.jpg 后必须打开，逐条和原照、标注核对。左为上版，中为本版，右为变化位置。仍未解决就换方法修正，禁止为通过检查挪动无关像素。'
                          '只要求查验、修改分层而明确要保留画面，或本轮必须改变画布尺寸时，写 unchangedReason 说明依据，交审核员确认。推测和未知文字须附局部图。')
     if stage == "approved":
-        return common + ("flatReference.png 是本轮审核通过的准确平面稿，flat-assets/ 是其校验过的已有素材。"
+        return ("flatReference.png 是本轮审核通过的准确平面稿，flat-assets/ 是其校验过的已有素材。"
+                         "优先读取已有摆放清单和分件，按模板组装。已确认的补绘、文字和位置沿用，无需重复临摹或重做初稿分析。"
                          "只按这张图拆层制版，复用这些素材；不得重新生图或修改画面。导出与批准图逐像素比较，"
                          "render 的 groups 只列要写入的组，未使用的模板组保留原结构，无需空组占位。"
                          "镂空单省略空底色组，底材预览 substrate 与白墨 white 单独提交，每组 layers 填 1–100 个实际印刷图层。"
                          "确需印刷的浅色底纹放入 layers，不用 base，也不要填透明占位层。非镂空单的独立底色组可只填 base 和空 layers。"
-                         "如确实需要改画面，应先说明原因并交新的 flat 预审，不能把改动当已批准。")
+                         "如确实需要改画面，用 blocked 说明具体部位并请审核员退回画面预审，不得自行修改。")
     return ""
 
 
@@ -107,7 +110,7 @@ def restore_flat_assets(work, directory, reference):
         return digest
     for prior in sorted(work.parent.glob(prefix + "-*"), reverse=True):
         manifest = prior / "flat-assets.json"
-        if prior == work or prior.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+        if prior == work or prior.is_symlink() or (prior/'design').is_symlink() or manifest.is_symlink() or not manifest.is_file():
             continue
         try:
             record = json.loads(manifest.read_text())
@@ -735,10 +738,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             write_template_layers(template, directory)
     for label,path in previous.items():
         files[label]=material(label,path,".psd" if label=="previousPsdUrl" else ".png")
-    if brief.get('flatStage') == 'approved':
-        if 'flatReference' not in previous:
-            raise Manual('缺少已确认平面稿，不能开始制版')
-        restore_flat_assets(work,directory,previous['flatReference'])
+    if brief.get('flatStage') == 'approved' and 'flatReference' not in previous:
+        raise Manual('缺少已确认平面稿，不能开始制版')
+    reference = previous.get('flatReference') or previous.get('previousEffectUrl')
+    if brief.get('flatStage') in ('preview', 'approved') and reference:
+        restore_flat_assets(work,directory,reference)
     (directory/"order.json").write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
     instructions = (f"使用本机彩绘提取项目的 .agents/skills/phone-case-print-extraction/references/订单制作入口.md。"
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。brief.artistChecks 是该画师过往审稿中标记的核对项。交稿前按本单原照、模板及要求核对适用项。"
