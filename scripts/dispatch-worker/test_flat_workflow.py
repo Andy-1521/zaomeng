@@ -364,6 +364,75 @@ class FlatWorkflow(unittest.TestCase):
         renderer.assert_called_once()
         generate.assert_not_called()
 
+    def staged_revision(self):
+        old = self.root/'0123456789abcdef-previous'
+        design = old/'design'
+        design.mkdir(parents=True)
+        (old/'status.txt').write_text('Codex 本步骤累计达到 60 分钟上限')
+        stage = old/'verified-revision'
+        stage.mkdir()
+        files = dict(photo=['photo-0.png'],attachment=[],annotation=[],previousEffectUrl='previousEffectUrl.png')
+        for name in ('photo-0.png','previousEffectUrl.png'):
+            Image.open(self.photo).save(design/name)
+        order = design/'order.json'
+        order.write_text(json.dumps(dict(brief={'revision':'改色'},inputs=files)))
+        image = Image.new('RGBA',(48,64),'blue')
+        image.save(stage/'flat.png')
+        regions = [[0,0,20,20]]
+        proof,_ = artist.revision_proof(artist.raster(self.photo),image,dict(regions=regions))
+        proof.save(stage/'revision-check.jpg',quality=95,subsampling=0)
+        digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+        record = dict(order=digest(order),assets={'flat.png':digest(stage/'flat.png')},passed=True,
+                      proof=digest(stage/'revision-check.jpg'),regions=regions,summary='改色',reviewPoints=[dict(text='复核蓝色')])
+        (stage/'verified-revision.json').write_text(json.dumps(record))
+        return stage,record
+
+    def resume_revision(self, note='改色', updates=lambda:None):
+        with patch.object(artist,'configuration',return_value=(self.root,'codex')), \
+             patch.object(artist,'invoke',side_effect=AssertionError), \
+             patch.object(artist,'generate_for_order',side_effect=AssertionError):
+            return artist.produce(self.work,[self.photo],[],None,{'previousEffectUrl':self.photo},
+                                  dict(flatStage='preview',revision=note),Mock(),updates=updates)
+
+    def test_checked_revision_recomputes_proof_and_never_self_approves(self):
+        stage,record = self.staged_revision()
+        checks = self.resume_revision()
+        self.assertTrue(checks['resumedRevision'])
+        self.assertFalse(checks['visualPassed'])
+        self.assertEqual(checks['revisionRegions'],1)
+        self.assertEqual(checks['generation'],[])
+        self.assertEqual((self.work/'effect.png').read_bytes(),(stage/'flat.png').read_bytes())
+        self.assertEqual((self.work/'revision-check.jpg').read_bytes(),(stage/'revision-check.jpg').read_bytes())
+
+    def test_checked_revision_stops_on_changed_inputs_assets_or_proof(self):
+        import shutil
+        for case in ('note','update','photo','flat','regions','same','action','link','proof'):
+            with self.subTest(case=case):
+                stage,record = self.staged_revision()
+                if case=='photo':
+                    (stage.parent/'design/photo-0.png').write_bytes(b'changed')
+                if case=='flat':
+                    (stage/'flat.png').write_bytes(b'changed')
+                if case=='regions':
+                    record['regions']=[[3,3,40,9]]
+                if case=='same':
+                    shutil.copyfile(self.photo,stage/'flat.png')
+                    record['assets']['flat.png']=hashlib.sha256(self.photo.read_bytes()).hexdigest()
+                if case=='action':
+                    (stage/'action.json').write_bytes(b'{}')
+                    record['assets']['action.json']=hashlib.sha256(b'{}').hexdigest()
+                if case=='link':
+                    (stage/'extra.png').symlink_to(self.photo)
+                    record['assets']['extra.png']=hashlib.sha256(self.photo.read_bytes()).hexdigest()
+                if case=='proof':
+                    (stage/'revision-check.jpg').write_bytes(b'changed')
+                (stage/'verified-revision.json').write_text(json.dumps(record))
+                with self.assertRaises(artist.Manual):
+                    self.resume_revision('补字' if case=='note' else '改色',lambda: ('更新',[]) if case=='update' else None)
+                self.assertFalse((self.work/'effect.png').exists())
+                shutil.rmtree(self.work/'design')
+                shutil.rmtree(stage.parent)
+
     def test_checked_psd_recovery_is_bound_to_inputs_and_never_self_approves(self):
         old = self.root/'0123456789abcdef-previous'
         design = old/'design'

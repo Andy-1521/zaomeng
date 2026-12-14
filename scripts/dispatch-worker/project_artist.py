@@ -197,7 +197,7 @@ def revision_proof(old, flat, action):
     return proof, subtle
 
 
-def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None):
+def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None, checked_digest=None):
     path = local_file(directory, action.get("file"), 120*1024*1024, ("png",))
     with Image.open(path) as image:
         if image.format != "PNG" or image.width*image.height > MAX_PIXELS:
@@ -222,7 +222,10 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
             publish_to_design(work/'revision-check.jpg',directory,'revision-check.jpg')
             inspected.clear()
             inspected.add(signature)
-            raise RevisionNeedsWork('已生成 revision-check.jpg。左为上版，中为本版，右为变化位置。打开逐项核对原照、上版和最新反馈，确认同类问题也已解决。若无误，保留文件和 regions，写明每项核对结果后再次提交 flat。')
+            if checked_digest is None:
+                raise RevisionNeedsWork('已生成 revision-check.jpg。左为上版，中为本版，右为变化位置。打开逐项核对原照、上版和最新反馈，确认同类问题也已解决。若无误，保留文件和 regions，写明每项核对结果后再次提交 flat。')
+            if hashlib.sha256((work/'revision-check.jpg').read_bytes()).hexdigest() != checked_digest:
+                raise Manual('返修原位对照与核验记录不一致，请重新核对')
         if subtle:
             entries = action.get('reviewPoints')
             message = '第 '+'、'.join(subtle)+' 处变化很小，请对照上版确认反馈是否落实。'
@@ -255,6 +258,8 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
                   notes="平面预审 · 未制作 PSD · 等待审核员确认画面")
     if proof:
         checks['revisionRegions'] = len(action['regions'])
+        if checked_digest:
+            checks['resumedRevision'] = True
     if exception:
         checks['revisionException'] = exception
     (work/"checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
@@ -747,15 +752,62 @@ def project_workflow(project):
     return digest.hexdigest(), newest
 
 
-def checked_proof(work, directory, files, brief):
-    """A local operator can stage a reopened PSD alongside a failed attempt, outside design/."""
+def last_attempt(work):
     prefix = work.name.partition('-')[0]
-    if brief.get('flatStage') != 'approved' or not re.fullmatch('[a-f0-9]{16}',prefix):
+    if not re.fullmatch('[a-f0-9]{16}',prefix):
         return None
     attempts = [p for p in work.parent.glob(prefix+'-*') if p != work and not p.is_symlink() and p.is_dir()]
-    if not attempts:
+    return max(attempts,key=lambda p:p.stat().st_mtime_ns,default=None)
+
+
+def checked_revision(work, directory, files, brief):
+    """Only a separately staged, inspected revision may resume without another model call."""
+    last = last_attempt(work)
+    if not last or not (last/'verified-revision').exists():
         return None
-    last = max(attempts,key=lambda p:p.stat().st_mtime_ns)
+    old = last/'design'
+    staged = last/'verified-revision'
+    try:
+        if (staged.is_symlink() or old.is_symlink() or not (last/'status.txt').is_file()
+                or (last/'status.txt').is_symlink() or brief.get('flatStage') != 'preview'
+                or not brief.get('revision') or 'previousEffectUrl' not in files or 'flatReference' in files):
+            raise ValueError('not a failed revision')
+        record = json.loads(local_file(staged,'verified-revision.json',65536).read_text())
+        raw = local_file(old,'order.json',1024*1024).read_bytes()
+        prior = json.loads(raw)
+        # Orders predating two-stage review have no flatStage field.
+        prior['brief'].setdefault('flatStage','preview')
+        if hashlib.sha256(raw).hexdigest() != record['order'] or prior != dict(brief=brief,inputs=files):
+            raise ValueError('brief changed')
+        for entry in files.values():
+            for name in entry if isinstance(entry,list) else [entry]:
+                if (old/name).is_symlink() or not filecmp.cmp(old/name,directory/name,shallow=False):
+                    raise ValueError('input changed')
+        proof = local_file(staged,'revision-check.jpg',15*1024*1024,('jpg',))
+        if (hashlib.sha256(proof.read_bytes()).hexdigest() != record['proof']
+                or not isinstance(record['assets'],dict) or 'flat.png' not in record['assets']
+                or not isinstance(record['summary'],str) or not record['summary'].strip()):
+            raise ValueError('missing proof or draft')
+        for name,digest in record['assets'].items():
+            asset = local_file(staged,name,120*1024*1024)
+            if name in ('action.json','verified-revision.json') or (directory/name).exists() or (directory/name).is_symlink():
+                raise ValueError('reserved filename')
+            publish_to_design(asset,directory,name)
+            if hashlib.sha256((directory/name).read_bytes()).hexdigest() != digest:
+                raise ValueError('asset changed')
+        return dict(file='flat.png',passed=False,summary='中断后复核返稿，待人工审核。'+record['summary'],
+                    regions=record['regions'],reviewPoints=record['reviewPoints']),record['proof']
+    except (OSError,KeyError,TypeError,ValueError,AttributeError,RecursionError,Manual) as exc:
+        raise Manual('返修核验稿与当前要求或素材不匹配，请重新核对后续作') from exc
+
+
+def checked_proof(work, directory, files, brief):
+    """A local operator can stage a reopened PSD alongside a failed attempt, outside design/."""
+    if brief.get('flatStage') != 'approved':
+        return None
+    last = last_attempt(work)
+    if not last:
+        return None
     old = last/'design'
     if not (last/'verified-proof.json').is_file() or not (last/'status.txt').is_file() or old.is_symlink():
         return None
@@ -928,6 +980,13 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     if brief.get('flatStage') in ('preview', 'approved') and reference:
         restore_flat_assets(work,directory,reference)
     (directory/"order.json").write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
+    revision = checked_revision(work,directory,files,brief)
+    if revision:
+        lease()
+        if updates():
+            raise Manual('返修核验后有新增要求，请按最新反馈重新核对')
+        action,digest = revision
+        return submit_flat(work,directory,action,sources[0],previous,brief,[],set(),checked_digest=digest)
     prior_design = None
     if brief.get('flatStage') == 'preview':
         prior_design = restore_artwork_inputs(work,directory,files)
