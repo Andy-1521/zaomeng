@@ -134,8 +134,15 @@ def verify_approved_flat(reference, ink):
     with Image.open(reference) as image:
         approved = image.convert('RGBA')
     candidate = ink.convert('RGBA')
-    if approved.size != candidate.size or ImageChops.difference(approved,candidate).getbbox(alpha_only=False):
-        raise Manual('PSD 合成与已确认平面稿不一致，请修正分层，不能改动已确认画面')
+    if approved.size == candidate.size:
+        diff = ImageChops.difference(approved, candidate)
+        if not diff.getchannel('A').getbbox():
+            # Photoshop can replace RGB under zero alpha. Keep every partially visible pixel exact.
+            transparent = approved.getchannel('A').point(lambda a: 255 if a == 0 else 0)
+            diff.paste((0, 0, 0, 0), (0, 0, *diff.size), transparent)
+            if not diff.getbbox(alpha_only=False):
+                return
+    raise Manual('PSD 合成与已确认平面稿不一致，请修正分层，不能改动已确认画面')
 
 
 class RevisionNeedsWork(Manual):

@@ -202,6 +202,17 @@ class FlatWorkflow(unittest.TestCase):
                 artist.verify_approved_flat(self.photo,image)
         artist.verify_approved_flat(self.photo,Image.new("RGBA",(48,64),"red"))
 
+    def test_only_fully_transparent_rgb_can_change_during_psd_export(self):
+        art = Image.new('RGBA', (4, 4), (0, 0, 0, 0))
+        art.putpixel((1, 1), (42, 44, 46, 1))
+        art.save(self.photo)
+        art.putpixel((0, 0), (255, 255, 255, 0))
+        artist.verify_approved_flat(self.photo, art)
+        for pixel in ((43, 44, 46, 1), (42, 44, 46, 0), (42, 44, 46, 2)):
+            art.putpixel((1, 1), pixel)
+            with self.assertRaises(artist.Manual):
+                artist.verify_approved_flat(self.photo, art)
+
     def test_large_effect_upload_keeps_original_png_bytes(self):
         large = self.root / "large.png"
         Image.new("RGBA",(2100,2100),"red").save(large,compress_level=0)

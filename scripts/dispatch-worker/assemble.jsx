@@ -89,7 +89,12 @@
         }
         if (spec.hollow && spec.preview) {
             var substrate = place(doc, spec.preview, "底材预览_不印刷", null, 0, 0);
-            substrate.move(doc, ElementPlacement.PLACEATBEGINNING);
+            // Template artwork is nested. A root-level preview above it hides the entire print.
+            var bottom = doc.layers[doc.layers.length - 1];
+            if (bottom.id != substrate.id) {
+                var lockedBackground = bottom.typename == "ArtLayer" && bottom.isBackgroundLayer;
+                substrate.move(bottom, lockedBackground ? ElementPlacement.PLACEBEFORE : ElementPlacement.PLACEAFTER);
+            }
             hideForInk.push(substrate.id);
         }
         for (var i = 0; i < spec.groups.length; i++) {
