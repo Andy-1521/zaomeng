@@ -9,6 +9,7 @@ import { GET as adminOrders } from "@/app/api/admin/dispatch-orders/route";
 import { createAuthCookieValue } from "@/lib/serverAuth";
 import { getMysqlPool } from "./client";
 import { initializeDatabase } from "./init-db";
+import { dispatchTimestamp, formatDispatchWaitTime } from "@/lib/dispatchCardState";
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
 test("publishes multiple source images through the API and reads them back for buyers and admins", { skip: !socketPath }, async () => {
@@ -30,6 +31,7 @@ test("publishes multiple source images through the API and reads them back for b
       "require('./src/storage/database/init-db').initializeDatabase().then(async () => (await require('./src/storage/database/client').getMysqlPool()).end())"],
       { env: process.env });
     const pool = await getMysqlPool();
+    await pool.query("SET SESSION time_zone = '+08:00'");
     await pool.query("INSERT INTO users(id,username,is_admin,password,ordinary_cents) VALUES ('buyer','买家',0,'fixture',1000),('admin','管理员',1,'fixture',0)");
     // Simulate a single-image order created before the source_image_urls migration.
     await pool.query("ALTER TABLE dispatch_orders DROP COLUMN source_image_urls, DROP COLUMN material_template, DROP COLUMN allow_market_listing");
@@ -44,11 +46,15 @@ test("publishes multiple source images through the API and reads them back for b
       assert.equal(response.status, 200);
       assert.deepEqual((await response.json()).data.sourceImageUrls, urls);
     }
+    const published = Date.parse('2026-12-14T07:01:44Z');
+    await pool.query("UPDATE dispatch_orders SET created_at=FROM_UNIXTIME(?) WHERE order_number=?", [published / 1000, 'DP' + body.requestId]);
     for (const response of [await listOrders(request("buyer")), await adminOrders(request("admin"))]) {
       assert.equal(response.status, 200);
       const { data } = await response.json();
       assert.equal(data.length, 2);
       const order = data.find((item: {title: string}) => item.title === body.title);
+      assert.equal(dispatchTimestamp(order.createdAt), published);
+      assert.equal(formatDispatchWaitTime(order.createdAt, published + 240000), '已等4分');
       assert.ok(order.materialTemplate.id);
       assert.equal(order.sourceImageUrl, urls[0]);
       assert.deepEqual(order.sourceImageUrls, urls);

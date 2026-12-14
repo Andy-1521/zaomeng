@@ -15,7 +15,7 @@ export async function listArtworkNotifications(staff:Staff) {
       IF(j.status='processing','制作端失联',j.error) AS failureReason,j.worker_stage AS failureStage,
       JSON_UNQUOTE(JSON_EXTRACT(j.checks_json,'$.flatStage')) AS flatStage,
       IF(j.status='processing','failed',j.status) AS status, j.version, j.updated_at AS updatedAt,
-      DATE_ADD(d.created_at, INTERVAL d.delivery_hours HOUR) AS deadline,
+      UNIX_TIMESTAMP(d.created_at) + d.delivery_hours * 3600 AS deadlineEpoch,
       (EXISTS(SELECT 1 FROM dispatch_automation_review_messages m WHERE m.job_id=j.id AND m.message_kind NOT IN ('reassign','plate'))
         OR d.delivered_at IS NOT NULL OR (j.status='review' AND j.lease IS NULL AND j.production_mode='automation')) AS isRevision
       FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
@@ -39,7 +39,7 @@ export async function listArtworkNotifications(staff:Staff) {
   const notices = active[0].flatMap(row => {
     const item = artworkReviewNotification({ jobId: row.jobId, orderId: row.orderId, orderNumber: row.orderNumber, title: row.title,
       failureReason:row.failureReason, failureStage:row.failureStage, flatStage:row.flatStage,
-      version: row.version, round: row.currentRound, fileVersion: row.fileVersion, status: row.status, awaitingReply:Boolean(row.awaitingReply), updatedAt: row.updatedAt.toISOString(), deadline: row.deadline.toISOString(), isRevision: !!row.isRevision });
+      version: row.version, round: row.currentRound, fileVersion: row.fileVersion, status: row.status, awaitingReply:Boolean(row.awaitingReply), updatedAt: row.updatedAt.toISOString(), deadline: new Date(Number(row.deadlineEpoch) * 1000).toISOString(), isRevision: !!row.isRevision });
     return item ? [item] : [];
   });
   const history = decisions[0].map((row): NotificationItem => {

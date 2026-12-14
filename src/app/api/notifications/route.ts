@@ -249,9 +249,10 @@ async function listPendingAssignmentNotifications(request: NextRequest, userId: 
   type Pending = { id: string; title: string; createdAt: string; deliveryHours: number };
   let orders: Pending[];
   try {
-    [orders] = await (await getMysqlPool()).query<(RowDataPacket & Pending)[]>(
-      `SELECT id, title, created_at AS createdAt, delivery_hours AS deliveryHours FROM dispatch_orders
+    const [rows] = await (await getMysqlPool()).query<(RowDataPacket & Omit<Pending,'createdAt'> & {createdEpoch:number})[]>(
+      `SELECT id, title, UNIX_TIMESTAMP(created_at) AS createdEpoch, delivery_hours AS deliveryHours FROM dispatch_orders
        WHERE status = 'pending_assignment' AND user_id <> ? ORDER BY created_at DESC`, [userId]);
+    orders = rows.map(({createdEpoch, ...order}) => ({...order, createdAt:new Date(Number(createdEpoch) * 1000).toISOString()}));
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
     const preview = await listPreviewDispatchOrders(undefined, true);

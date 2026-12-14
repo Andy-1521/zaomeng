@@ -39,9 +39,10 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     const pool = await getMysqlPool();
     await pool.query("INSERT INTO users (id,username,password,is_admin,is_designer) VALUES ('buyer','买家','x',0,0),('designer','画师','x',0,1),('admin','审核甲','x',1,0),('second-admin','审核乙','x',1,0)");
     await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,designer_name,created_at)
-      VALUES ('open','DP1','buyer','待认领','test','测试',3,'pending_assignment',NULL,NULL,'2026-11-01 02:00:00'),
-      ('work','DP2','buyer','自动制作','test','测试',9,'in_progress','designer','画师','2026-11-01 04:00:00'),
-      ('chat','DP3','buyer','已交稿','test','测试',24,'delivered','designer','画师','2026-11-01 05:00:00')`);
+      VALUES ('open','DP1','buyer','待认领','test','测试',3,'pending_assignment',NULL,NULL,FROM_UNIXTIME(?)),
+      ('work','DP2','buyer','自动制作','test','测试',9,'in_progress','designer','画师',FROM_UNIXTIME(?)),
+      ('chat','DP3','buyer','已交稿','test','测试',24,'delivered','designer','画师','2026-11-01 05:00:00')`,
+      [Date.parse('2026-11-01T02:00:00Z') / 1000, Date.parse('2026-11-01T04:00:00Z') / 1000]);
     const done = Array.from({length:30},(_,i)=>['done'+i,'DP-done'+i,'buyer','已完成'+i,'test','测试',24,'completed','designer','画师']);
     await pool.query('INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,designer_name) VALUES ?', [done]);
     const chat = Array.from({length:30},(_,i)=>['msg'+i,'chat','designer','designer','消息'+i,'[]','2026-11-02 04:00:00']);
@@ -89,7 +90,7 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     const artist = await inbox('designer');
     assert.ok(artist.some(item=>item.alertType==='design-due' && item.orderId==='work' && item.deadline==='2026-11-01T13:00:00.000Z'));
     assert.ok(!artist.some(item=>item.pendingClaim), '画师只收到已指派订单的制作提醒');
-    assert.ok((await inbox('admin')).some(item=>item.pendingClaim && item.actionLabel==='指派画师'));
+    assert.ok((await inbox('admin')).some(item=>item.pendingClaim && item.actionLabel==='指派画师' && item.deadline==='2026-11-01T05:00:00.000Z'));
     assert.ok(!artist.some(item=>item.kind==='admin-artwork' || item.alertType==='chat'));
     await pool.query("INSERT INTO support_tickets(id,user_id,type,title,description,handled_by,admin_note,status) VALUES ('support-case','buyer','other','测试问题','需要帮助','admin','已经处理','resolved')");
     const personalTickets = await import("@/app/api/support/tickets/route");

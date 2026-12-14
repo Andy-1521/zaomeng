@@ -1,4 +1,4 @@
-import { and, asc, inArray, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, inArray, desc, eq, getTableColumns, isNull, or, sql } from "drizzle-orm";
 import type { DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
 import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_ATTACHMENT_BYTES } from "@/lib/dispatchPublishImages";
 import { randomUUID } from "crypto";
@@ -150,6 +150,13 @@ function scopeFilters(options: OrderScope) {
   return filters;
 }
 
+// MySQL renders this CURRENT_TIMESTAMP in its session zone. Read the instant
+// directly, like the artwork review queue, without shifting UTC delivery fields.
+const orderFields = {
+  ...getTableColumns(dispatchOrders),
+  createdAt: sql`UNIX_TIMESTAMP(${dispatchOrders.createdAt})`.mapWith(epoch => new Date(Number(epoch) * 1000).toISOString()),
+};
+
 export class DispatchOrderManager {
   async create(userId: string, input: NormalizedDispatchOrderInput, expectedCents: number, requestId: string) {
     const connection = await (await getMysqlPool()).getConnection();
@@ -227,7 +234,7 @@ export class DispatchOrderManager {
 
   async getById(id: string): Promise<DispatchOrder | null> {
     const db = await getDb();
-    const [order] = await db.select().from(dispatchOrders).where(eq(dispatchOrders.id, id)).limit(1);
+    const [order] = await db.select(orderFields).from(dispatchOrders).where(eq(dispatchOrders.id, id)).limit(1);
     return order ?? null;
   }
 
@@ -248,7 +255,7 @@ export class DispatchOrderManager {
     if (options.group === "review") filters.push(eq(dispatchOrders.status,"delivered"), sql`NOT ${needsRevision}`);
     if (options.group === "aftersale") filters.push(inAfterSale);
     if (options.recentUpdates) filters.push(sql`${dispatchOrders.status} <> 'pending_assignment'`);
-    const query = db.select().from(dispatchOrders);
+    const query = db.select(orderFields).from(dispatchOrders);
     return (filters.length ? query.where(and(...filters)) : query)
       .orderBy(options.recentUpdates ? desc(sql`COALESCE(${dispatchOrders.updatedAt},${dispatchOrders.createdAt})`) : desc(dispatchOrders.createdAt), desc(dispatchOrders.id))
       .limit(Math.max(1, Math.min(200, options.limit || 80))).offset(options.offset || 0);
