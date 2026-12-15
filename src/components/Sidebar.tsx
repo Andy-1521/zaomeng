@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import MarketIcon from "@/components/MarketIcon";
 import { LoaderCircle, PenTool } from "lucide-react";
-import { startWorkspaceList, type WorkspacePath } from "@/lib/workspaceNavigation";
+import type { WorkspacePath } from "@/lib/workspaceNavigation";
 
 type SidebarTabType = "market" | "material-library" | "dispatch";
 
@@ -81,7 +81,6 @@ export default function Sidebar({ activeTab }: SidebarProps) {
               window.scrollTo({ top: 0, behavior: "smooth" });
               return;
             }
-            startWorkspaceList(active ? null : tab.href, workspaceIdentity);
             navigate(active ? window.location.href : href);
           }}
           className={`

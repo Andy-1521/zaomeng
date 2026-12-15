@@ -1,6 +1,7 @@
 'use client';
 
-import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react';
+import { createContext, startTransition, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react';
+import { useRouter } from 'next/navigation';
 
 export interface User {
   id: string;
@@ -81,6 +82,7 @@ async function fetchCurrentUser() {
 }
 
 export function UserProvider({ children }: { children: ReactNode }) {
+  const router = useRouter();
   const [user, setUserState] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   // Keep in-flight navigation scoped to this provider and role, independent of balance updates.
@@ -234,17 +236,15 @@ export function UserProvider({ children }: { children: ReactNode }) {
   }, [user?.id, refreshUser]);
 
   const logout = useCallback(async () => {
-    setUser(null);
-
-    try {
-      await fetch('/api/auth/logout', {
-        method: 'POST',
-        credentials: 'include',
-      });
-    } catch (error) {
-      console.error('[UserContext] 退出登录失败:', error);
-    }
-  }, [setUser]);
+    const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    const result = await parseJsonApiResponse<{ success?: boolean }>(response);
+    if (!response.ok || !result?.success) throw new Error('退出登录失败');
+    // Commit both changes together so a protected page cannot redirect the guest to login first.
+    startTransition(() => {
+      setUser(null);
+      router.replace('/market');
+    });
+  }, [router, setUser]);
 
   return (
     <UserContext.Provider value={{ user, workspaceIdentity, isLoading, setUser, updatePoints, setPoints, refreshUser, logout }}>

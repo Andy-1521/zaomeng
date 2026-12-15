@@ -13,6 +13,8 @@ try {
   for (const width of [1360,390,320]) {
     const context = await launch.newContext({ viewport:{width,height:820}, serviceWorkers:'block' });
     const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror',error=>errors.push(error.message));
     const user = { id:'owner', username:'验收管理员', isAdmin:true, isDesigner:false };
     let full = 0, chatPolls = 0, historyPolls = 0, active = [];
     function event(key, alertType, title, extra = {}) {
@@ -47,6 +49,7 @@ try {
         return route.fulfill({json:{success:true,data:{userId:user.id,items:active,partial:false}}});
       }
       if (pathname === '/api/user/profile' || pathname === '/api/auth/refresh') return route.fulfill({json:{success:true,data:user}});
+      if (pathname === '/api/admin/generations') return route.fulfill({json:{success:true,data:{records:[],total:0}}});
       if (pathname === '/api/admin/dispatch-reviews') return route.fulfill({json:{items:[]}});
       if (pathname === '/api/admin/dispatch-reviews/settings') return route.fulfill({json:{settings:{enabled:true,startHour:0,endHour:0,capacity:1,urgent9:false,urgent3:false}}});
       return route.fulfill({json:{success:true,data:[],items:[],records:[],stats:{}}});
@@ -157,12 +160,13 @@ try {
     // Simulate a background tab and advance both foreground and background timers.
     await page.clock.install();
     const beforeRouteChange = full;
-    const previousPath = new URL(page.url()).pathname;
+    const previousPath = new URL(page.url()).pathname + new URL(page.url()).search;
     for (const path of ['/home', previousPath]) {
       await page.evaluate(path => history.pushState(null, '', path), path);
       await page.clock.fastForward(100);
     }
     assert.equal(full, beforeRouteChange, 'switching pages must not restart inbox polling');
+    assert.deepEqual(errors,[]);
     await page.evaluate(() => { Object.defineProperty(document,'hidden',{configurable:true,value:true}); document.dispatchEvent(new Event('visibilitychange')); });
     const before = full; await page.clock.fastForward(35000); assert.equal(full,before);
     await page.evaluate(() => { Object.defineProperty(document,'hidden',{configurable:true,value:false}); document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); });
@@ -170,6 +174,7 @@ try {
     await page.clock.fastForward(10050); await expect.poll(() => full).toBe(before+2);
     assert.equal(chatPolls,0);
     assert.equal(historyPolls,0);
+    assert.deepEqual(errors,[]);
     await context.close();
   }
   console.log('PASS desktop/mobile active-only notifications, read/handled counts, dismissal, deadline re-alert, navigation, account isolation and shared foreground polling (mock APIs)');

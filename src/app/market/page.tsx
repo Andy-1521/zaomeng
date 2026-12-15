@@ -123,6 +123,23 @@ function MarketQueryObserver({ onChange }: { onChange: (params: string) => void 
   return null;
 }
 
+function changeMarketTab(tab: MarketTab) {
+  const url = new URL(window.location.href);
+  if (url.pathname !== '/market') return;
+  if (tab === 'market') url.searchParams.delete('tab');
+  else url.searchParams.set('tab', tab);
+  url.searchParams.delete('item');
+  url.searchParams.delete('searchImage');
+  if (url.href !== window.location.href) window.history.replaceState(null, '', url);
+}
+
+function clearLinkedItem(id: string) {
+  const url = new URL(window.location.href);
+  if (url.pathname !== '/market' || url.searchParams.get('item') !== id) return;
+  url.searchParams.delete('item');
+  window.history.replaceState(null, '', url);
+}
+
 function imageSearchSummary(results: MarketItem[]) {
   if (!results.length) return "没有找到可推荐的素材";
   return results.some(item => item.patternMatch) ? "找到图案吻合的素材" : "未找到可靠同款，以下为相似推荐";
@@ -227,15 +244,15 @@ function getFileTitle(fileName: string) {
 
 export default function MarketPage() {
   const navigate = usePageNavigation();
-  const [query, setQuery] = useState("");
-  const searchParams = useMemo(() => new URLSearchParams(query), [query]);
+  const [query, setQuery] = useState<string | null>(null);
+  const searchParams = useMemo(() => new URLSearchParams(query ?? ''), [query]);
+  const linkedImage = searchParams.get('searchImage');
   const marketSectionRef = useRef<HTMLElement | null>(null);
   const browseSectionRef = useRef<HTMLDivElement | null>(null);
   const imageSearchInputRef = useRef<HTMLInputElement | null>(null);
   const imageSearchUrlRef = useRef("");
   const { user, workspaceIdentity, isLoading, refreshUser } = useUserOnPageEntry();
   const [alertHost, setAlertHost] = useState<HTMLDivElement | null>(null);
-  const [activeTab, setActiveTab] = useState<MarketTab>("market");
   const [purchaseFilter, setPurchaseFilter] = useState<"all" | "bought" | "unbought">("all");
   const [mineStatus, setMineStatus] = useState<"all" | MarketItem["status"]>("all");
   const [keyword, setKeyword] = useState("");
@@ -291,6 +308,7 @@ export default function MarketPage() {
     return base;
   }, [pendingCount, user?.id, user?.isAdmin]);
 
+  const activeTab = tabs.find(tab => tab.key === searchParams.get('tab'))?.key ?? 'market';
   const publicMarketLocked = !user?.id && activeTab === "market";
   const marketPurchase = activeTab === "market" && user?.id ? purchaseFilter : "all";
   const visibleItems = items;
@@ -316,24 +334,13 @@ export default function MarketPage() {
     [navigate],
   );
 
-  useEffect(() => {
-    if (user?.id && searchParams.get("tab") === "mine") setActiveTab("mine");
-    if (user?.isAdmin && searchParams.get("tab") === "pending") {
-      setActiveTab("pending");
-    }
-  }, [searchParams, user?.id, user?.isAdmin]);
-
-  useEffect(() => {
-    if (!user?.id && activeTab !== "market") {
-      setActiveTab("market");
-    }
-  }, [activeTab, user?.id]);
-
   const requestedItem = searchParams.get("item");
-  const openedLink = useRef<string | null>(null);
+  function closeDetails() {
+    if (selectedItem) clearLinkedItem(selectedItem.id);
+    setSelectedItem(null);
+  }
   useEffect(() => {
-    if (!requestedItem) { openedLink.current = null; return; }
-    if (!user?.id || openedLink.current === requestedItem) return;
+    if (!requestedItem || !user?.id) return;
     const mode = searchParams.get("tab") || "approved";
     const controller = new AbortController();
     const params = new URLSearchParams({ id: requestedItem, mode });
@@ -344,10 +351,12 @@ export default function MarketPage() {
         if (controller.signal.aborted) return;
         const target = result.data?.[0];
         if (!response.ok || !target) throw new Error(result.message || "素材已不可查看");
-        openedLink.current = requestedItem;
         setSelectedItem(target);
       } catch (error) {
-        if (!controller.signal.aborted) showToast(toUserFacingErrorFromUnknown(error, "读取素材失败"), "error");
+        if (!controller.signal.aborted) {
+          clearLinkedItem(requestedItem);
+          showToast(toUserFacingErrorFromUnknown(error, "读取素材失败"), "error");
+        }
       }
     })();
     return () => controller.abort();
@@ -375,8 +384,10 @@ export default function MarketPage() {
   }, [user?.isAdmin]);
 
   const listingRequest = useRef(0);
+  const requestedPage = useRef(1);
   const serverKeyword = keyword.trim();
   const loadItems = useCallback(async (nextPage = 1) => {
+    requestedPage.current = nextPage;
     const request = ++listingRequest.current;
     setLoading(true);
     try {
@@ -426,14 +437,28 @@ export default function MarketPage() {
 
   const clearImageSearch = useCallback(() => {
     resetImageSearchState();
+    changeMarketTab('market');
   }, [resetImageSearchState]);
+
+  function returnToHomepage() {
+    // A tab, search or filter change triggers its own first-page read.
+    if ((page !== 1 || requestedPage.current !== 1) && activeTab === 'market' && marketPurchase === 'all' && mineStatus === 'all' &&
+      !serverKeyword && !imageSearchActive && !imageSearchLoading) void loadItems();
+    resetImageSearchState();
+    changeMarketTab('market');
+    setPurchaseFilter('all');
+    setMineStatus('all');
+    setKeyword('');
+    lastKeyword.current = '';
+    setSelectedItem(null);
+  }
 
   const listTimer = useRef<number | undefined>(undefined);
   const runKeywordSearch = useCallback(() => {
     window.clearTimeout(listTimer.current);
-    resetImageSearchState();
-    if (!imageSearchActive) void loadItems();
-  }, [imageSearchActive, loadItems, resetImageSearchState]);
+    if (imageSearchActive) clearImageSearch();
+    else void loadItems();
+  }, [clearImageSearch, imageSearchActive, loadItems]);
 
   const scrollToBrowseMarket = useCallback(() => {
     browseSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -446,9 +471,9 @@ export default function MarketPage() {
       return;
     }
 
-    resetImageSearchState();
+    if (imageSearchActive) clearImageSearch();
     setDirectListingDraft({ ...DEFAULT_DIRECT_LISTING_DRAFT });
-  }, [requireLogin, resetImageSearchState, user?.id]);
+  }, [clearImageSearch, imageSearchActive, requireLogin, user?.id]);
 
   const closeDirectListingDialog = useCallback(() => {
     setDirectListingDraft((current) => {
@@ -559,7 +584,7 @@ export default function MarketPage() {
 
       showToast("已提交审核，审核通过后会展示到图市", "success");
       closeDirectListingDialog();
-      setActiveTab("mine");
+      changeMarketTab("mine");
       setItems((current) => [
         data.data as MarketItem,
         ...current.filter((item) => item.id !== data.data?.id),
@@ -591,13 +616,14 @@ export default function MarketPage() {
         return;
       }
 
+      window.clearTimeout(listTimer.current);
       searchController.current?.abort();
       const controller = new AbortController();
       searchController.current = controller;
       searchId.current = "";
       listingRequest.current++;
       setScanCount(0);
-      setActiveTab("market");
+      if (source instanceof File) changeMarketTab('market');
       setImageSearchLoading(true);
       setLoading(true);
       setImageSearchActive(true);
@@ -641,12 +667,12 @@ export default function MarketPage() {
           data.data.length > 0 ? "success" : "info",
         );
         setTimeout(() => {
-          scrollToBrowseMarket();
+          if (!controller.signal.aborted) scrollToBrowseMarket();
         }, 120);
       } catch (error) {
         if (controller.signal.aborted) return;
         showToast(toUserFacingErrorFromUnknown(error, "以图搜图失败"), "error");
-        resetImageSearchState();
+        clearImageSearch();
       } finally {
         if (searchController.current !== controller || controller.signal.aborted) return;
         setImageSearchLoading(false);
@@ -656,7 +682,7 @@ export default function MarketPage() {
         }
       }
     },
-    [keyword, purchaseFilter, resetImageSearchState, scrollToBrowseMarket],
+    [keyword, purchaseFilter, clearImageSearch, scrollToBrowseMarket],
   );
 
   const loadImagePage = useCallback(async (nextPage: number, filter: string) => {
@@ -682,11 +708,15 @@ export default function MarketPage() {
 
   useEffect(() => () => searchController.current?.abort(), []);
   useEffect(() => {
-    const imageUrl = searchParams.get("searchImage");
-    if (isLoading || !imageUrl || imageSearchUrlRef.current === imageUrl) return;
-    imageSearchUrlRef.current = imageUrl;
-    void runImageSearch(imageUrl, "图库素材");
-  }, [isLoading, runImageSearch, searchParams]);
+    if (!linkedImage) {
+      if (imageSearchUrlRef.current && imageSearchUrlRef.current === imageSearchPreviewUrl) resetImageSearchState();
+      imageSearchUrlRef.current = '';
+      return;
+    }
+    if (isLoading || imageSearchUrlRef.current === linkedImage) return;
+    imageSearchUrlRef.current = linkedImage;
+    void runImageSearch(linkedImage, "图库素材");
+  }, [imageSearchPreviewUrl, isLoading, linkedImage, resetImageSearchState, runImageSearch]);
 
   const rememberMarketImageRatio = useCallback(
     (itemId: string, image: HTMLImageElement) => {
@@ -707,14 +737,15 @@ export default function MarketPage() {
   );
 
   const lastKeyword = useRef("");
+  // The query observer can resolve after login. Never start a default list for an image link.
+  const listReady = query !== null && !linkedImage && !imageSearchActive && !imageSearchLoading && !isLoading;
   useEffect(() => {
-    if (imageSearchActive || imageSearchLoading || isLoading) return;
+    if (!listReady) return;
     const typing = lastKeyword.current !== serverKeyword;
     lastKeyword.current = serverKeyword;
-    // Allow deep links to select their tab or image search before loading the default list.
     listTimer.current = window.setTimeout(() => { void loadItems(); }, typing ? 150 : 0);
     return () => window.clearTimeout(listTimer.current);
-  }, [imageSearchActive, imageSearchLoading, isLoading, loadItems, serverKeyword]);
+  }, [listReady, loadItems, serverKeyword]);
 
   useEffect(() => {
     return () => {
@@ -867,6 +898,7 @@ export default function MarketPage() {
         await loadItems();
         void loadMarketStats();
         window.dispatchEvent(new CustomEvent("marketPendingChanged"));
+        clearLinkedItem(item.id);
         setSelectedItem(null);
       } catch (error) {
         showToast(toUserFacingErrorFromUnknown(error, "审核失败"), "error");
@@ -892,6 +924,7 @@ export default function MarketPage() {
         const result = await parseJsonApiResponse<ApiResponse<MarketItem>>(response, failure);
         if (!response.ok || !result.success) throw new Error(toUserFacingErrorMessage(result.message, failure));
         if (deleting) {
+          clearLinkedItem(item.id);
           setItems(current => current.filter(entry => entry.id !== item.id));
           setSelectedItem(current => current?.id === item.id ? null : current);
         } else {
@@ -969,7 +1002,7 @@ export default function MarketPage() {
     <div className={styles.page}>
       <Suspense fallback={null}><MarketQueryObserver onChange={setQuery} /></Suspense>
       <div>
-        <Navbar alertHost={alertHost} />
+        <Navbar alertHost={alertHost} onHome={returnToHomepage} />
         <Sidebar activeTab="market" />
         <main className={styles.main}>
           <div ref={setAlertHost} />
@@ -1006,7 +1039,7 @@ export default function MarketPage() {
                   {tabs.map(tab => <Button key={tab.key} type="button" className={styles.tab} aria-pressed={tab.key === activeTab}
                     onClick={() => {
                       if (imageSearchActive || imageSearchLoading) resetImageSearchState();
-                      setActiveTab(tab.key);
+                      changeMarketTab(tab.key);
                     }}>
                     {tab.label}
                     {Boolean(tab.count) && <span className="rounded bg-amber-300/15 px-1.5 text-xs text-amber-200">{tab.count}</span>}
@@ -1540,14 +1573,14 @@ export default function MarketPage() {
         </MarketDialog>
       ) : null}
 
-      {selectedItem && <MarketDialog titleId="market-preview-title" className={styles.preview} onDismiss={() => setSelectedItem(null)}>
+      {selectedItem && <MarketDialog titleId="market-preview-title" className={styles.preview} onDismiss={closeDetails}>
         <header className={`${form.header} ${styles.previewHeader}`}>
           <span className={form.icon}><MarketIcon /></span>
           <div className="min-w-0 flex-1">
             <h2 id="market-preview-title">{selectedItem.title}</h2>
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1"><span>{selectedItem.category}</span><time>{formatDate(selectedItem.createdAt)}</time></p>
           </div>
-          <CloseButton type="button" onClick={() => setSelectedItem(null)} aria-label="关闭详情" />
+          <CloseButton type="button" onClick={closeDetails} aria-label="关闭详情" />
         </header>
         <div className={form.body}>
           {selectedItem.hasPsd
@@ -1559,7 +1592,7 @@ export default function MarketPage() {
           {!canPurchaseSelected &&
             <span className={styles.price}>标价 <MarketPrice cents={listPrice(selectedItem)} /></span>}
           {purchaseCompletedItemId === selectedItem.id && <Button variant="secondary" type="button"
-            onClick={() => { setSelectedItem(null); setActiveTab("purchased"); }}>查看已购</Button>}
+            onClick={() => { setSelectedItem(null); changeMarketTab("purchased"); }}>查看已购</Button>}
           {selectedItem.status === "pending" && user?.isAdmin ? <>
             <Button variant="secondary" type="button" disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "rejected")}>驳回</Button>
             <Button variant="primary" type="button" disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "approved")}>通过审核</Button>

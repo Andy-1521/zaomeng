@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { PageLink as Link } from "@/components/PageNavigation";
 
 export const metadata: Metadata = {
   title: "用户服务协议 - 造梦AI",
@@ -65,7 +65,7 @@ export default function TermsPage() {
         <header className="border-b border-white/10 pb-6">
           <div className="flex items-center justify-between gap-4">
             <Link
-              href="/login"
+              href="/market" aria-label="造梦AI，返回首页"
               className="inline-flex items-center gap-2 text-sm font-medium text-cyan-100/70 transition hover:text-cyan-50"
             >
               <img src="/assets/32.png" alt="" className="h-7 w-7 rounded-lg" />

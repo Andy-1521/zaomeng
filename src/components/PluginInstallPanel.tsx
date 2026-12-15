@@ -113,7 +113,6 @@ export default function PluginInstallPanel({ version, storeInstallOptions = [] }
   const startDownload = () => {
     setGuideOpen(true);
     setDownloadStarted(true);
-    showToast('插件包已开始下载，请下载后按步骤安装', 'info');
     window.location.href = '/api/plugin/download?browser=chromium';
   };
 
@@ -230,7 +229,7 @@ export default function PluginInstallPanel({ version, storeInstallOptions = [] }
               <p className="text-sm font-semibold text-cyan-50">
                 手动安装步骤 · 最新版 v{version}
               </p>
-              <p className="mt-1 text-xs leading-5 text-cyan-50/52">
+              <p role="status" className="mt-1 text-xs leading-5 text-cyan-50/52">
                 {downloadStarted
                   ? '插件包已开始下载，按下面步骤完成安装即可。'
                   : '如果已经下载过插件包，也可以直接按下面步骤安装。'}

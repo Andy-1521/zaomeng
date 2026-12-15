@@ -3,7 +3,7 @@
 import Button from "@/components/ui/Button";
 import { useState, useMemo, useEffect } from "react";
 import Image from "next/image";
-import Link from "next/link";
+import { PageLink as Link } from "@/components/PageNavigation";
 import { useRouter } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
@@ -462,7 +462,7 @@ export default function AuthPage() {
         <div className="bg-white/10 backdrop-blur-2xl rounded-2xl p-8 border border-white/20 shadow-2xl">
           {/* Logo和标题 */}
           <div className="text-center mb-8">
-            <div className="inline-block mb-4">
+            <Link href="/market" aria-label="造梦AI，返回首页" className="inline-block mb-4 rounded-xl">
               <div className="w-14 h-14 bg-gradient-to-br from-purple-600 via-purple-700 to-blue-600 rounded-xl flex items-center justify-center shadow-lg shadow-purple-500/30 overflow-hidden">
                 <Image
                   src="/images/avatar.png"
@@ -472,7 +472,7 @@ export default function AuthPage() {
                   className="w-full h-full object-cover"
                 />
               </div>
-            </div>
+            </Link>
             <h1 className="text-3xl font-bold text-white mb-2 bg-gradient-to-r from-purple-400 to-blue-400 bg-clip-text text-transparent">
               造梦AI
             </h1>

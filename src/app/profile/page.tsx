@@ -3,7 +3,7 @@
 import Button from "@/components/ui/Button";
 import { useState, useEffect, type ChangeEvent } from "react";
 
-import Link from "next/link";
+import { PageLink as Link } from "@/components/PageNavigation";
 import { usePathname, useRouter } from "next/navigation";
 import { AccountAvatar, AccountName } from "@/components/AccountIdentity";
 import Navbar from "@/components/Navbar";

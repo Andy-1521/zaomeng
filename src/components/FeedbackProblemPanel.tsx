@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { PageLink as Link } from "@/components/PageNavigation";
 import { usePathname } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import CloseButton from "./ui/CloseButton";
@@ -11,7 +11,7 @@ import SupportConversation from "./SupportConversation";
 import modal from "./FormDialog.module.css";
 import styles from "./FeedbackProblemPanel.module.css";
 
-type Props = { defaultOpen?: boolean; ticketId?: string | null; open?: boolean; onOpenChange?: (open: boolean) => void;
+type Props = { defaultOpen?: boolean; ticketId?: string | null; open?: boolean; onOpenChange?: (open: boolean, ticket: string | null) => void;
   showTrigger?: boolean; triggerClassName?: string; triggerLabel?: string; initialPage?: string };
 type Ticket = { id: string; title: string; status: string };
 const labels: Record<string,string> = { pending: "待客服回复", processing: "处理中", resolved: "已解决", closed: "已关闭" };
@@ -49,7 +49,7 @@ export default function FeedbackProblemPanel({ defaultOpen, ticketId, open, onOp
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [visible, user?.id, history, reload]);
-  function toggle(value: boolean) { setOpened(value); onOpenChange?.(value); }
+  function toggle(value: boolean) { setOpened(value); onOpenChange?.(value, ticket); }
   return <>
     {showTrigger && <Button onClick={() => toggle(true)} type="button" className={triggerClassName} aria-haspopup="dialog">{triggerLabel}</Button>}
     {visible && <dialog ref={dialog} aria-label="在线客服" className={modal.panel + " " + styles.dialog}

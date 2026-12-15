@@ -7,9 +7,9 @@ import { calculateRechargePoints, RECHARGE_PRESET_AMOUNTS } from "@/lib/recharge
 import type { CodeCounts, CodeGroup } from "@/storage/database/rechargeCodeManager";
 import DiamondAmount from "@/components/DiamondAmount";
 import { diamondPackages } from "@/lib/diamondWallet";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { Suspense, useState, useEffect, useCallback, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { usePageNavigation } from "@/components/PageNavigation";
 import { dispatchReviewsHref } from "@/lib/dispatchView";
 import AdminDispatchQueue from "@/components/AdminDispatchQueue";
@@ -669,27 +669,19 @@ const adminTabs: { key: TabType; label: string; icon: string }[] = [
 
 export default function AdminGenerationsPage() {
   const { user } = useUser();
-  return <AdminWorkspace key={`${user?.id}:${user?.isAdmin}`} />;
+  return <Suspense fallback={<main role="status">正在验证管理员身份…</main>}>
+    <AdminWorkspace key={`${user?.id}:${user?.isAdmin}`} />
+  </Suspense>;
 }
 
 function AdminWorkspace() {
   const router = useRouter();
   const navigate = usePageNavigation();
-  const [activeTab, setActiveTab] = useState<TabType>("generations");
+  const params = useSearchParams();
+  const activeTab = adminTabs.find(tab => tab.key === params.get("tab"))?.key ?? "generations";
   useEffect(() => {
-    function syncTab() {
-      const params = new URLSearchParams(window.location.search);
-      const key = params.get("tab");
-      if (key === "dispatch-reviews") {
-        router.replace(dispatchReviewsHref(params.get("job")));
-        return;
-      }
-      setActiveTab(adminTabs.find(tab => tab.key === key)?.key ?? "generations");
-    }
-    syncTab();
-    window.addEventListener("popstate", syncTab);
-    return () => window.removeEventListener("popstate", syncTab);
-  }, [router]);
+    if (params.get("tab") === "dispatch-reviews") router.replace(dispatchReviewsHref(params.get("job")));
+  }, [params, router]);
   const [records, setRecords] = useState<GenerationRecord[]>([]);
   const [rechargeCodes, setRechargeCodes] = useState<RechargeCodeRecord[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicketRecord[]>([]);
@@ -1604,7 +1596,6 @@ function AdminWorkspace() {
                     url.searchParams.set("tab", tab.key);
                     url.searchParams.delete("job");
                     window.history.pushState(null, "", url);
-                    setActiveTab(tab.key);
                     setPage(0);
                     window.scrollTo(0, 0);
                   }}>

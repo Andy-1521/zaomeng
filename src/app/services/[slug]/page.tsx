@@ -55,7 +55,7 @@ export default async function ServicePage({ params }: Props) {
     <main className="min-h-screen bg-[#0b0c10] px-5 pb-12 text-white">
       <article className="mx-auto max-w-3xl">
         <header className="flex items-center justify-between py-5">
-          <PageLink className="flex items-center gap-2 text-lg font-semibold" href="/market" prefetch={false}>
+          <PageLink className="flex items-center gap-2 text-lg font-semibold" href="/market" aria-label="造梦AI，返回首页" prefetch={false}>
             <Image src="/assets/32.png" width={26} height={26} alt="" />造梦AI
           </PageLink>
           <PageLink className="text-sm text-cyan-200" href="/market" prefetch={false}>浏览图市</PageLink>

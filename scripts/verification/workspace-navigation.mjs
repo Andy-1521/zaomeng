@@ -104,7 +104,7 @@ const entry = (page, name) => {
   const nav = page.getByRole('navigation',{name:'工作区'});
   return nav.getByRole('link',{name,exact:true}).or(nav.getByRole('button',{name,exact:true}));
 };
-const logo = page => page.getByAltText('Logo').first();
+const logo = page => page.getByRole('link',{name:'造梦AI，返回首页'});
 const activate = (locator, mobile) => mobile ? locator.tap() : locator.click();
 const options = width => ({viewport:{width,height:844}, isMobile:width < 600, hasTouch:width < 600, serviceWorkers:'block'});
 const privateReads = requests => requests.filter(r => r.type === 'api' &&
@@ -130,7 +130,8 @@ async function earlyNavigation(page, width, step) {
   const preHydration = step === 'before-hydration';
   const gate = await hold(page, preHydration ? /\/_next\/static\/chunks\/app\/market\/page[^/]*\.js/ : '**/api/user/profile');
   try {
-    await page.goto(new URL('/market',origin).href,{waitUntil:'commit'});
+    const source = preHydration || step === 'held-sidebar' ? '/market' : '/plugin';
+    await page.goto(new URL(source,origin).href,{waitUntil:'commit'});
     await expect.poll(gate.blocked).toBe(true);
     if (preHydration) {
       const dispatch = entry(page,'临摹图需');
@@ -147,13 +148,14 @@ async function earlyNavigation(page, width, step) {
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await page.mouse.down();
       gate.release();
-      await expect(page.locator('a:has(img[alt="Logo"])').first()).toHaveAttribute('href','/home');
+      await expect(page.getByRole('button',{name:/打开个人菜单/})).toBeVisible();
       assert.ok(await link.evaluate(el => el.isConnected), `${step} detached during initial profile check`);
       await page.mouse.up();
-      await page.waitForURL(url => url.pathname === (step === 'held-logo' ? '/home' : '/dispatch'),{timeout:5000});
+      await page.waitForURL(url => url.pathname === (step === 'held-logo' ? '/market' : '/dispatch'),{timeout:5000});
     } else {
       await activate(logo(page),mobile);
-      await expect(page.getByRole('progressbar',{name:'正在切换页面'})).toBeVisible();
+      await page.waitForURL(url => url.pathname === '/market',{timeout:5000});
+      await expect(page.locator('main header h1')).toBeVisible();
       if (step === 'change-destination') {
         await activate(entry(page,'临摹图需'),mobile);
         await page.waitForURL(url => url.pathname === '/dispatch',{timeout:5000});
@@ -161,27 +163,30 @@ async function earlyNavigation(page, width, step) {
       assert.deepEqual(privateReads(requests),[]);
     }
   } finally { gate.release(); }
-  const target = preHydration || step === 'change-destination' || step === 'held-sidebar' ? '/dispatch' : guest ? '/market' : '/home';
+  const target = preHydration || step === 'change-destination' || step === 'held-sidebar' ? '/dispatch' : '/market';
   await expect(page.locator(selectors[target][1]).first()).toBeInViewport({timeout:5000});
   await expect(page.getByRole('progressbar',{name:'正在切换页面'})).toBeHidden();
   assert.equal(new URL(page.url()).pathname,target);
   if (guest) {
     await expect(page.getByRole('link',{name:/登录/}).first()).toBeVisible();
     assert.deepEqual(privateReads(requests),[]);
-  } else assert.deepEqual(listRequests(requests).filter(path=>path!==lists['/market']),[lists[target]]);
+  }
+  assert.deepEqual(listRequests(requests).filter(path=>path===lists[target]),[lists[target]]);
+  assert.ok(!listRequests(requests).includes(lists['/home']));
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({width, step, target, ...summarize(requests)}));
 }
 
 async function slowNavigation(page, width, step) {
   const mobile = width < 600;
-  const target = step === 'slow-logo' ? '/home' : '/dispatch';
+  const target = step === 'slow-logo' ? '/market' : '/dispatch';
+  const source = step === 'slow-logo' ? '/home' : '/market';
   const {requests, errors} = await prepare(page);
   const gate = await hold(page,url=>url.pathname===target);
   await page.addInitScript(observeNavigation,selectors);
   try {
-    await page.goto(new URL('/market',origin).href);
-    await expect(page.locator('main article').first()).toBeVisible();
+    await page.goto(new URL(source,origin).href);
+    await expect(page.locator(selectors[source][1]).first()).toBeVisible();
     let control = step === 'slow-logo' ? logo(page) : entry(page,'临摹图需');
     if (step === 'slow-menu') {
       await activate(page.getByRole('button',{name:/打开个人菜单/}),mobile);
@@ -209,7 +214,7 @@ async function slowNavigation(page, width, step) {
   const timing = await page.evaluate(() => window.navigationTiming);
   await expect(page.getByRole('progressbar',{name:'正在切换页面'})).toBeHidden();
   assert.equal(new URL(page.url()).pathname,target);
-  assert.deepEqual(listRequests(requests),[lists['/market'],lists[target]]);
+  assert.deepEqual(listRequests(requests),[lists[source],lists[target]]);
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({width,step,...timing}));
 }
@@ -298,7 +303,8 @@ try {
       assert.equal(images.length, new Set(images).size, `Repeated thumbnail on ${step}`);
     }
     await navigate(entry(page,'临摹图需'), '/dispatch', 'gallery-dispatch');
-    await navigate(logo(page), '/home', 'dispatch-logo');
+    await navigate(logo(page), '/market', 'dispatch-logo');
+    await navigate(entry(page,'图库'), '/home', 'logo-gallery');
     await navigate(entry(page,'图市'), '/market', 'gallery-market');
     await navigate(entry(page,'图库'), '/home', 'market-gallery');
     await navigate(entry(page,'图市'), '/market', 'gallery-market-repeat');
@@ -320,6 +326,8 @@ try {
     // The active tab is a scroll-to-top shortcut. Do not lose a user's filter on a second tap.
     await click(entry(page,'图市'));
     await expect(page.getByLabel('搜索素材', {exact:true})).toHaveValue('图案');
+    await click(logo(page));
+    await expect(page.getByLabel('搜索素材', {exact:true})).toHaveValue('');
     const menu = page.getByRole('navigation', {name:'工作区'});
     const box = await menu.boundingBox();
     assert.ok(box && (mobile ? box.height <= 65 && box.y + box.height === 844 : box.x + box.width <= 100));

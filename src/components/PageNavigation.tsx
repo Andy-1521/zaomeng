@@ -2,48 +2,31 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useState, useTransition, type ComponentProps, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useState, useTransition, type ComponentProps, type ReactNode } from "react";
 import { useUser } from "@/contexts/UserContext";
 import { startWorkspaceList } from "@/lib/workspaceNavigation";
 
-export const workspaceLogo = Symbol("workspaceLogo");
-type Destination = string | typeof workspaceLogo;
-const Navigate = createContext<((href: Destination) => void) | null>(null);
-const PendingPath = createContext<Destination | null>(null);
+const Navigate = createContext<((href: string) => void) | null>(null);
+const PendingPath = createContext<string | null>(null);
 
 export function PageNavigation({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { isLoading, workspaceIdentity } = useUser();
+  const { workspaceIdentity } = useUser();
   const [pending, startTransition] = useTransition();
-  const [target, setTarget] = useState<Destination>();
-  const navigate = useCallback((href: Destination) => {
+  const [target, setTarget] = useState<string | null>(null);
+  const navigate = useCallback((href: string) => {
+    // Only plain workspace URLs use the default list. Deep links have their own queries.
+    const list = href === '/market' || href === '/home' || href === '/dispatch' ? href : null;
+    startWorkspaceList(list === pathname ? null : list, workspaceIdentity);
     setTarget(href);
-    if (href === workspaceLogo) return;
     startTransition(() => router.push(href));
-  }, [router]);
+  }, [router, pathname, workspaceIdentity]);
 
-  // Resolve the logo destination after session verification unless a newer navigation took over.
-  useEffect(() => {
-    if (target !== workspaceLogo || isLoading) return;
-    const href = workspaceIdentity ? "/home" : "/market";
-    const frame = requestAnimationFrame(() => {
-      if (pathname === href && !pending) {
-        setTarget(undefined);
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        return;
-      }
-      startWorkspaceList(pathname === href ? null : href, workspaceIdentity);
-      navigate(pathname === href ? window.location.href : href);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [target, isLoading, workspaceIdentity, navigate, pathname, pending]);
-
-  const busy = pending || target === workspaceLogo;
   return (
     <Navigate.Provider value={navigate}>
-      <PendingPath.Provider value={busy && target ? target : null}>
-        {busy && <div role="progressbar" aria-label="正在切换页面" className="zm-page-progress" />}
+      <PendingPath.Provider value={pending ? target : null}>
+        {pending && <div role="progressbar" aria-label="正在切换页面" className="zm-page-progress" />}
         {children}
       </PendingPath.Provider>
     </Navigate.Provider>

@@ -5,7 +5,7 @@ import PointsIconLabel from "@/components/PointsIconLabel";
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import NextLink from "next/link";
-import { PageLink as Link, usePageNavigation, usePendingPath, workspaceLogo } from "@/components/PageNavigation";
+import { PageLink as Link, usePageNavigation, usePendingPath } from "@/components/PageNavigation";
 import { useRouter, usePathname } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
@@ -14,11 +14,11 @@ import { AccountAvatar, AccountName } from "@/components/AccountIdentity";
 import DiamondAmount from "@/components/DiamondAmount";
 import NotificationBell from "@/components/NotificationBell";
 import FeedbackProblemPanel from "@/components/FeedbackProblemPanel";
-import { startWorkspaceList } from "@/lib/workspaceNavigation";
 
 interface NavbarProps {
   showUserMenu?: boolean;
   alertHost?: HTMLElement | null;
+  onHome?: () => void;
 }
 
 
@@ -43,10 +43,10 @@ function scheduleIdleTask(callback: () => void, timeout = 900) {
   };
 }
 
-export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) {
+export default function Navbar({ showUserMenu = true, alertHost, onHome }: NavbarProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, workspaceIdentity, isLoading, logout } = useUser();
+  const { user, logout } = useUser();
   const navigate = usePageNavigation();
   const pending = usePendingPath();
   const [pluginConnection, setPluginConnection] = useState<"checking" | "connected" | "disconnected">("checking");
@@ -57,6 +57,7 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
   );
   const [walletDetails, setWalletDetails] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -80,7 +81,7 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
     ? (pluginNeedsUpdate ? "已连接 · 可更新" : "已连接")
     : (pluginConnection === "checking" ? "检测中" : "未连接");
 
-  const logoPath = user?.id ? "/home" : "/market";
+  const logoPath = "/market";
 
   useEffect(() => {
     if (!user?.id || document.hidden) return;
@@ -90,17 +91,21 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
     return scheduleIdleTask(() => {
       if (document.hidden) return;
       const paths = ['/home', '/dispatch', '/market'];
-      for (const path of paths.includes(pathname) ? paths : ['/home']) {
+      for (const path of paths.includes(pathname) ? paths : [logoPath]) {
         if (path !== pathname) router.prefetch(path);
       }
     }, 180);
   }, [pathname, router, user?.id]);
 
   const handleLogout = async () => {
-    await logout();
-    showToast("已退出登录，当前为游客模式", "info");
-    router.replace("/market");
-    router.refresh();
+    setLoggingOut(true);
+    try {
+      await logout();
+      showToast("已退出登录，当前为游客模式", "info");
+    } catch {
+      setLoggingOut(false);
+      showToast("退出登录失败，请重试", "error");
+    }
   };
 
   useEffect(() => {
@@ -172,13 +177,20 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
           <NextLink
             href={logoPath}
             prefetch={false}
-            aria-busy={pending === workspaceLogo || pending === logoPath}
+            aria-label="造梦AI，返回首页"
+            aria-busy={pending === logoPath}
             onNavigate={event => {
               event.preventDefault();
-              if (pending !== logoPath) navigate(workspaceLogo);
+              if (pending === logoPath) return;
+              if (pathname === logoPath) {
+                onHome?.();
+                window.scrollTo({ top: 0, behavior: "smooth" });
+                if (!pending && !window.location.search && !window.location.hash) return;
+              }
+              navigate(logoPath);
             }}
             onPointerEnter={event => {
-              if (event.pointerType === 'mouse' && !isLoading && logoPath !== pathname) router.prefetch(logoPath);
+              if (event.pointerType === 'mouse' && logoPath !== pathname) router.prefetch(logoPath);
             }}
             className="group flex shrink-0 items-center gap-2 rounded-full px-1.5 py-0.5 transition-colors hover:bg-white/[0.04] sm:gap-2.5 sm:px-2"
           >
@@ -212,10 +224,10 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
 
           {/* 右侧用户菜单 */}
           {showUserMenu && !user && (
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1 sm:gap-2">
               <FeedbackProblemPanel
                 triggerLabel="在线客服"
-                triggerClassName="hidden whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold text-white/48 transition-colors hover:bg-white/[0.06] hover:text-white sm:inline-flex"
+                triggerClassName="inline-flex whitespace-nowrap rounded-full px-1 py-1.5 text-xs font-semibold text-white/65 transition-colors hover:bg-white/[0.06] hover:text-white sm:px-3"
               />
               <Link
                 href={`/login?next=${encodeURIComponent(pathname || "/market")}`}
@@ -223,7 +235,7 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
                 className="group inline-flex items-center gap-2 rounded-full border border-cyan-200/18 bg-white/[0.065] px-3.5 py-1.5 text-xs font-semibold text-white/82 shadow-[0_14px_34px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl transition hover:border-cyan-100/34 hover:bg-white/[0.11] hover:text-white sm:px-4 sm:py-2 sm:text-sm"
               >
                 <span>登录/注册</span>
-                <span className="grid h-5 w-5 place-items-center rounded-full bg-white text-black transition group-hover:bg-cyan-50">
+                <span className="hidden h-5 w-5 place-items-center rounded-full bg-white text-black transition group-hover:bg-cyan-50 min-[380px]:grid">
                   <svg
                     className="h-3 w-3"
                     fill="none"
@@ -322,10 +334,7 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
                                 onPointerEnter={event => { if (event.pointerType === 'mouse' && item.href !== pathname) router.prefetch(item.href); }}
                                 onFocus={event => { if (event.currentTarget.matches(':focus-visible') && item.href !== pathname) router.prefetch(item.href); }}
                                 role="menuitem"
-                                onNavigate={() => {
-                                  if (item.href === '/dispatch' && pathname !== item.href) startWorkspaceList('/dispatch', workspaceIdentity);
-                                  setAccountMenuOpen(false);
-                                }}
+                                onNavigate={() => setAccountMenuOpen(false)}
                                 className="flex h-8 min-w-0 items-center rounded-lg px-2.5 text-xs text-white/68 transition hover:bg-white/[0.07] hover:text-white"
                               >
                                 <span>{item.label}</span>
@@ -337,7 +346,7 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
                     </div>
                     <div className="grid grid-cols-2 gap-1.5 border-t border-white/[0.08] p-3">
                       <Button type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); setFeedbackOpen(true); }} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-white/[0.09] hover:text-white">在线客服</Button>
-                      <Button type="button" role="menuitem" onClick={handleLogout} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-rose-400/[0.1] hover:text-rose-100">退出登录</Button>
+                      <Button type="button" role="menuitem" disabled={loggingOut} onClick={handleLogout} className="w-full rounded-lg bg-white/[0.045] px-2.5 py-2 text-center text-xs text-white/58 transition hover:bg-rose-400/[0.1] hover:text-rose-100">{loggingOut ? '正在退出…' : '退出登录'}</Button>
                     </div>
                   </div>
                 </div>
