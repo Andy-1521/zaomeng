@@ -29,6 +29,46 @@
 .primary { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; padding: 8px 18px; border-radius: 9px; font-size: 13px; font-weight: 600; }
 .panel :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .panel :is(input[type=text], input:not([type]), select) { background-color: var(--dialog-field); border-color: var(--dialog-edge); }
+.publish :is(input:not([type]), textarea:global(.zaomeng-input)) {
+  background: var(--dialog-field);
+  border-color: var(--dialog-edge);
+  border-radius: 9px;
+}
+.publish :is(input:not([type]), textarea):focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--zm-focus); }
+.publish input[aria-invalid=true] { border-color: #ed9d9d; }
+.publish input[type=checkbox] {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  border: 1px solid #697182;
+  border-radius: 4px;
+  background: var(--dialog-field);
+  cursor: pointer;
+}
+.publish input[type=checkbox]:checked { border-color: var(--zm-action); background: var(--zm-action); }
+.publish input[type=checkbox]:checked::after {
+  content: '';
+  width: 9px;
+  height: 5px;
+  border: solid var(--zm-on-action);
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.publish input[type=checkbox]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.publish input[type=checkbox]:disabled { opacity: .5; cursor: default; }
+.publish .footer > button { min-height: 38px; font-size: 13px; }
+@media (forced-colors: active) {
+  .publish input[type=checkbox] { appearance: auto; }
+  .publish input[type=checkbox]::after { display: none; }
+}
+@media (max-width: 639px) {
+  .publish .footer { gap: 6px 10px; }
+  .publish .footer > div:first-of-type { flex-basis: 100%; }
+  .publish .footer .primary { padding-inline: 10px; }
+}
+@media (max-width: 359px) {
+  .publish .footer > button { display: none; }
+}
 @media (max-width: 520px) {
   .panel { --dialog-inset: 16px; max-height: calc(100dvh - 24px); border-radius: 15px; }
   .header { padding-block: 13px; }

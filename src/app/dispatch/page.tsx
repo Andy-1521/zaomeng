@@ -30,6 +30,7 @@ import { quoteDiamonds, dispatchPricing, formatDiamonds } from "@/lib/diamondWal
 import DispatchImageField, { DispatchThumbnails } from "@/components/DispatchImageField";
 import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_SOURCE_BYTES, MAX_DISPATCH_ATTACHMENT_BYTES, DISPATCH_SOURCE_FOLDER, DISPATCH_ATTACHMENT_FOLDER } from "@/lib/dispatchPublishImages";
 import DiamondPaymentButton from "@/components/DiamondPaymentButton";
+import { deliveryTiers, DeliveryTierField, ListingField, TemplateField } from "@/components/DispatchPublishControls";
 import OrderImageActions from "@/components/OrderImageActions";
 import DispatchReleaseOrder from "@/components/DispatchReleaseOrder";
 import DispatchCancelOrder from "@/components/DispatchCancelOrder";
@@ -60,45 +61,6 @@ const ArtworkReviews = dynamic(() => import("@/components/AdminArtworkReviews"),
   loading: () => <p role="status" className="py-8 text-sm text-white/55">正在加载审稿工作区…</p>,
 });
 
-function UsageScopeHint() {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLSpanElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    function dismissOutside(event: PointerEvent) {
-      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
-    }
-    function dismissOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setOpen(false);
-      }
-    }
-    document.addEventListener("pointerdown", dismissOutside);
-    document.addEventListener("keydown", dismissOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", dismissOutside);
-      document.removeEventListener("keydown", dismissOnEscape);
-    };
-  }, [open]);
-
-  return <span ref={root} className="inline-flex"
-    onPointerEnter={event => { if (event.pointerType === "mouse") setOpen(true); }}
-    onPointerLeave={event => { if (event.pointerType === "mouse") setOpen(false); }}>
-    <Button type="button" aria-label="查看成品使用范围" aria-describedby={open ? "dispatch-usage-scope" : undefined}
-      onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onClick={() => setOpen(true)}
-      className="grid size-7 place-items-center rounded-full text-white/60 hover:text-white focus-visible:text-white">
-      <span aria-hidden="true" className="grid size-4 place-items-center rounded-full border border-current text-[10px]">?</span>
-    </Button>
-    {open && <span id="dispatch-usage-scope" role="tooltip"
-      className="absolute bottom-[calc(50%+0.875rem)] left-0 z-10 w-60 max-w-[calc(100vw-5rem)] rounded-lg border border-white/15 bg-[#222735] px-3 py-2 text-xs leading-5 text-white/85 shadow-lg">
-      授权后，平台可从交付的素材和稿件（含 PSD，如有）中选稿，在图市展示、出售。
-    </span>}
-  </span>;
-}
-
-const templateOptions = [...orderFormats, '自定义'].map(value => ({value, label:value === '全屏图' ? '全屏图（菲林壳）' : value}));
 const initialOrder = { title: "", material: orderFormats[0] as string, customMaterial: '', hollow: false, note: "", deliveryHours: 24, allowMarketListing: true };
 const defaultTemplate = { id: standardMaterialTemplate(initialOrder.material)!.id };
 
@@ -175,12 +137,6 @@ function Icon({ name }: { name: "upload" | "image" | "plus" | "clock" }) {
   };
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">{paths[name]}</svg>;
 }
-
-const deliveryTiers = [
-  { hours: 24, name: "标准", color: "border-sky-300/30 bg-sky-400/12 text-sky-100", selected: "border-sky-300 bg-sky-400/30 ring-1 ring-sky-300" },
-  { hours: 9, name: "加急", color: "border-amber-300/40 bg-amber-400/16 text-amber-100", selected: "border-amber-300 bg-amber-400/30 ring-1 ring-amber-300" },
-  { hours: 3, name: "特急", color: "border-rose-300/40 bg-rose-400/18 text-rose-100", selected: "border-rose-300 bg-rose-400/30 ring-1 ring-rose-300" },
-];
 
 function DesignerBadge({order}: {order:DispatchOrder}) {
   const profile = order.assignmentArtist ?? order.designerAccount;
@@ -1163,7 +1119,7 @@ function DispatchPageContent() {
         {imagePreview && <ImagePreview image={imagePreview} close={() => setImagePreview(null)} />}
 
         {publishOpen && <FormDialog titleId="dispatch-publish-title" close={() => { if (!submitting && !uploading) closePublish(); }}
-          className={modal.panel + " flex w-[calc(100%-1.5rem)] max-w-2xl flex-col"}>
+          className={`${modal.panel} ${modal.publish} flex w-[calc(100%-1.5rem)] max-w-2xl flex-col`}>
             <FormDialogHeader title="发布彩绘需求" titleId="dispatch-publish-title" close={closePublish}
               closeLabel="关闭发布需求窗口" disabled={submitting || uploading} icon={<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="m14 5 5 5M4 20l4.5-1 12-12a2.1 2.1 0 0 0-4.5-4.5l-12 12z"/></svg>}/>
 
@@ -1188,29 +1144,16 @@ function DispatchPageContent() {
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <fieldset disabled={uploading || submitting} className="min-w-0">
-                    <legend className="mb-1.5 text-xs font-medium text-white/60">PSD 模板</legend>
-                    <div className="grid [&>span]:w-full">
-                      <WorkspaceSelect label="PSD 模板" options={templateOptions} value={form.material} disabled={uploading || submitting}
-                        onChange={material => {
-                          setMaterialTemplate(current => current && 'key' in current ? current : { id: standardMaterialTemplate(material)!.id });
-                          setForm(current => ({ ...current, material }));
-                        }} />
+                  <TemplateField allowCustom value={form.material} disabled={uploading || submitting}
+                    onChange={material => {
+                      setMaterialTemplate(current => current && 'key' in current ? current : { id: standardMaterialTemplate(material)!.id });
+                      setForm(current => ({ ...current, material }));
+                    }}>
                       {form.material === '自定义' && <input className="zaomeng-input mt-2 min-w-0 rounded-lg px-3 py-2 text-sm" aria-label="自定义模板名称" maxLength={60}
                         placeholder={materialTemplate && 'key' in materialTemplate ? '模板名称（选填）' : '填写名称或上传 PSD'} value={form.customMaterial}
                         onChange={event => setForm(current => ({...current,customMaterial:event.target.value}))}/>}
-                    </div>
-                  </fieldset>
-                  <fieldset><legend className="mb-1.5 text-xs font-medium text-white/60">期望交付</legend><div className="grid grid-cols-3 gap-1.5">
-                    {deliveryTiers.map(tier => {
-                      const active = form.deliveryHours === tier.hours;
-                      return <Button key={tier.hours} type="button" aria-pressed={active} aria-label={`${tier.hours}小时内交付`}
-                        onClick={() => setForm(current => ({ ...current, deliveryHours: tier.hours }))}
-                        className={`flex min-h-10 flex-col items-center justify-center rounded-lg border px-1 py-1.5 text-xs transition ${active ? tier.selected + " text-white" : "border-white/15 bg-white/[0.035] text-white/60 hover:bg-white/[0.08] hover:text-white/85"}`}>
-                        <span className="text-[10px]">{tier.name}</span><span className="font-semibold">{tier.hours} 小时</span>
-                      </Button>;
-                    })}
-                  </div></fieldset>
+                  </TemplateField>
+                  <DeliveryTierField hours={form.deliveryHours} onChange={deliveryHours => setForm(current => ({ ...current, deliveryHours }))} />
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1235,14 +1178,8 @@ function DispatchPageContent() {
             </div>
 
             <div className={modal.footer + " flex-wrap justify-end"}>
-              <div className="relative mr-auto flex items-center gap-1">
-              <label className="flex min-h-9 cursor-pointer items-center gap-2 text-xs text-white/80">
-                <input type="checkbox" className="size-4 shrink-0 accent-violet-400" checked={form.allowMarketListing} disabled={submitting}
-                  onChange={event => setForm(current => ({ ...current, allowMarketListing: event.target.checked }))}/>
-                允许平台使用成品（{form.allowMarketListing ? '已省' : '可省'} {formatDiamonds(listingSavings)} 钻）
-              </label>
-              <UsageScopeHint />
-              </div>
+              <ListingField checked={form.allowMarketListing} savings={listingSavings} disabled={submitting}
+                onChange={allowMarketListing => setForm(current => ({ ...current, allowMarketListing }))} />
               <Button variant="secondary" type="button" onClick={() => closePublish()} disabled={submitting || uploading} className="rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</Button>
               <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel} actionText="确认发布"
                 pendingLabel={submitting ? "提交中…" : undefined} disabled={uploading} onClick={() => void submitOrder()} />

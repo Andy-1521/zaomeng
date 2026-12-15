@@ -8,7 +8,8 @@ import Button from "@/components/ui/Button";
 import { canAccessDispatchView } from "@/lib/dispatchPermissions";
 import { maxBatchSize } from "@/lib/dispatchBatch";
 import DispatchBatchDialog from "@/components/DispatchBatchDialog";
-import { ChevronDown, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronDown, Layers, SlidersHorizontal } from 'lucide-react';
+import CloseButton from './ui/CloseButton';
 import WorkspaceSelect from "./WorkspaceSelect";
 import {
   useCallback,
@@ -4967,7 +4968,8 @@ export default function QuickCreatePage() {
           handleEditorAction(action.id);
         }}
         disabled={disabled}
-        className={getSelectionActionClassName({ disabled })}
+        variant={action.id === 'dispatch' ? 'primary' : 'secondary'}
+        className={action.id === 'dispatch' ? 'min-h-9! shrink-0 whitespace-nowrap px-3 text-[13px]' : getSelectionActionClassName({ disabled })}
         title={
           selectedImageList.length > 1
             ? selectionHint
@@ -4977,6 +4979,7 @@ export default function QuickCreatePage() {
         }
       >
         <span className="inline-flex items-center gap-1.5">
+          {multiple && <Layers size={16} aria-hidden="true" className="hidden min-[375px]:block" />}
           <span>{multiple ? '批量下单' : action.label}</span>
           {action.points ? (
             <span className="rounded-full border border-white/10 bg-white/10 px-1.5 py-0.5 text-[10px] text-white/70">
@@ -6255,11 +6258,11 @@ export default function QuickCreatePage() {
           !isTaskHistoryExpanded &&
           selectedImageList.length > 0 &&
           selectionStrip && (
-            <div data-role="selection-action-bar" className="fixed bottom-24 left-2 z-40 flex w-max max-w-[calc(100vw-88px)] items-center gap-1 rounded-2xl border border-white/15 bg-[#111116]/95 px-2 py-2 text-xs text-white shadow-xl backdrop-blur-md sm:left-1/2 sm:-translate-x-1/2 sm:gap-4 sm:px-3 md:bottom-5">
-              <span className="whitespace-nowrap">已选 {selectedImageList.length} 张</span>
+            <div data-role="selection-action-bar" className="fixed bottom-24 left-2 z-40 flex w-max max-w-[calc(100vw-80px)] items-center gap-1 rounded-2xl border border-white/15 bg-[#141a25]/95 p-1.5 text-xs text-white shadow-xl backdrop-blur-md min-[375px]:gap-2 sm:left-1/2 sm:-translate-x-1/2 sm:p-2 md:bottom-5">
+              <span className="whitespace-nowrap px-1 tabular-nums text-white/80 sm:px-2 sm:text-sm">已选 {selectedImageList.length} 张</span>
               {user && canAccessDispatchView(user,'mine') && renderSelectionAction(businessActions[0])}
-              <button className="flex shrink-0 items-center gap-1.5 p-2" aria-label="更多工具" onClick={()=>setToolsOpen(true)} title="编辑、生成和图市搜索"><SlidersHorizontal size={16}/><span className="hidden sm:inline">更多工具</span></button>
-              <button className="p-1" onClick={clearSelectionState} aria-label="取消选择" title="取消选择"><X size={17}/></button>
+              <Button type="button" variant="secondary" className="min-h-9! min-w-9 shrink-0 px-2! sm:px-3!" aria-label="更多工具" onClick={()=>setToolsOpen(true)} title="编辑、生成和图市搜索"><SlidersHorizontal size={16}/><span className="hidden sm:inline">更多工具</span></Button>
+              <CloseButton onClick={clearSelectionState} aria-label="取消选择" title="取消选择" />
             </div>
           )}
         {!imageEditor.open &&
@@ -6269,7 +6272,7 @@ export default function QuickCreatePage() {
           (actionBarPosition || isCompactActionBar) && (
             <div
               data-role="selection-action-bar"
-              className={`pointer-events-none transition-all duration-150 ${isCompactActionBar ? "fixed inset-x-3 bottom-24 z-40" : "fixed z-40"}`}
+              className={`pointer-events-none fixed z-[75] transition-all duration-150 ${isCompactActionBar ? "inset-x-3 bottom-24" : ""}`}
               style={
                 isCompactActionBar || !actionBarPosition
                   ? undefined
@@ -6281,14 +6284,14 @@ export default function QuickCreatePage() {
               }
             >
               {!isCompactActionBar && (
-                <div className="pointer-events-none absolute left-1/2 top-0 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[3px] border-l border-t border-white/12 bg-black/78 backdrop-blur-2xl" />
+                <div className="pointer-events-none absolute left-1/2 top-0 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[3px] border-l border-t border-white/12 bg-[#141a25]" />
               )}
               <div
-                className={`pointer-events-auto rounded-[1.7rem] border border-white/12 bg-black/82 backdrop-blur-2xl shadow-[0_18px_44px_rgba(0,0,0,0.42),0_6px_20px_rgba(88,28,135,0.2)] ring-1 ring-white/5 transition-all ${isCompactActionBar ? "max-h-[72vh] w-full overflow-y-auto px-3 py-3" : `max-h-[min(72vh,700px)] max-w-[calc(100vw-24px)] overflow-y-auto px-4 py-4 ${showAiPromptPanel ? "w-[min(760px,calc(100vw-24px))]" : "w-[min(560px,calc(100vw-24px))]"}`}`}
+                className={`pointer-events-auto rounded-2xl border border-white/15 bg-[#141a25]/95 shadow-xl backdrop-blur-md transition-all ${isCompactActionBar ? "max-h-[min(72dvh,calc(100dvh-112px))] w-full overflow-y-auto p-3" : `max-h-[min(72vh,700px)] max-w-[calc(100vw-24px)] overflow-y-auto p-4 ${showAiPromptPanel ? "w-[min(760px,calc(100vw-24px))]" : "w-[min(560px,calc(100vw-24px))]"}`}`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex shrink-0 -space-x-2">
+                    <div className="hidden shrink-0 -space-x-2 min-[375px]:flex">
                       {selectedPreviewImages.map((imageUrl, index) => (
                         <div
                           key={`${imageUrl}-${index}`}
@@ -6317,14 +6320,15 @@ export default function QuickCreatePage() {
                       正在提交 {processingActionLabel}
                     </span>
                   )}
-                  {libraryView==='gallery' && !showAiPromptPanel && !processingAction && <button type="button" aria-label="收起工具" title="收起工具" onClick={()=>setToolsOpen(false)}><ChevronDown size={18}/></button>}
+                  {libraryView==='gallery' && !showAiPromptPanel && !processingAction && <Button type="button" variant="secondary" className="ml-auto size-9 p-0!" aria-label="收起工具" title="收起工具" onClick={()=>setToolsOpen(false)}><ChevronDown size={18}/></Button>}
+                  {libraryView === 'gallery' ? <CloseButton onClick={clearSelectionState} aria-label="取消选择" title="取消选择" /> :
                   <Button
                     type="button"
                     onClick={clearSelectionState}
                     className="rounded-full border border-white/10 bg-white/[0.055] px-3 py-1.5 text-xs font-medium text-white/58 transition-colors hover:bg-white/[0.12] hover:text-white"
                   >
                     取消选择
-                  </Button>
+                  </Button>}
                 </div>
 
                 <div className="mt-4 grid gap-x-3 gap-y-2 md:grid-cols-[auto_minmax(0,1fr)] md:items-center">
@@ -6466,6 +6470,8 @@ export default function QuickCreatePage() {
                       return (
                         <Button
                           key={action.id}
+                          variant="secondary"
+                          aria-pressed={action.id === 'ai-generate' ? showAiPromptPanel : undefined}
                           onClick={() => {
                             if (action.id === "ai-generate") {
 

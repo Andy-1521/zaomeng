@@ -1,15 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from 'react';
-import { Layers, X, ZoomIn } from 'lucide-react';
+import { Layers, ZoomIn } from 'lucide-react';
 import { useUser } from '@/contexts/UserContext';
 import { quoteBatch, type BatchItem } from '@/lib/dispatchBatch';
-import { formatDiamonds } from '@/lib/diamondWallet';
+import { dispatchPricing, formatDiamonds } from '@/lib/diamondWallet';
 import { orderFormats } from '@/lib/dispatchTemplates';
+import { DeliveryTierField, ListingField, TemplateField } from './DispatchPublishControls';
+import FormDialog, { FormDialogHeader } from './FormDialog';
+import modal from './FormDialog.module.css';
+import Button from './ui/Button';
+import DiamondAmount from './DiamondAmount';
+import DiamondPaymentButton from './DiamondPaymentButton';
 
 type Photo = { id: string; imageUrl: string; thumbnailUrl?: string | null; pageTitle?: string | null };
 type Line = BatchItem & { included: boolean; warning: string };
-const field = 'min-w-0 rounded-lg border border-white/15 bg-black/25 px-2.5 py-2 text-sm text-white outline-none focus:border-violet-400';
+const field = 'zaomeng-input w-full min-w-0 rounded-lg px-3 py-2 text-sm';
 const endpoint = '/api/dispatch/orders/batch';
 const post = (body: string, signal: AbortSignal) => fetch(endpoint, {
   method: 'POST', headers: {'Content-Type': 'application/json'}, body, signal,
@@ -17,7 +23,6 @@ const post = (body: string, signal: AbortSignal) => fetch(endpoint, {
 
 export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[]; onClose: (done: boolean) => void}) {
   const {user, refreshUser} = useUser();
-  const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef('');
   const busy = useRef(false);
   const [rows, setRows] = useState<Line[]>([]);
@@ -29,18 +34,18 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
   const [zoom, setZoom] = useState<Photo>();
   const [stage, setStage] = useState<'editing'|'sending'|'unknown'|'done'>('editing');
   const selected = rows.filter(row => row.included);
-  const quote = quoteBatch(selected.length, hours, listing, {ordinaryCents: user?.ordinaryCents ?? 0, vipCents: user?.vipCents ?? 0});
+  const balance = {ordinaryCents: user?.ordinaryCents ?? 0, vipCents: user?.vipCents ?? 0};
+  const quote = quoteBatch(selected.length, hours, listing, balance);
+  const savings = Math.abs(quoteBatch(selected.length, hours, !listing, balance).total - quote.total);
+  const price = dispatchPricing(hours, listing);
+  const vipCount = quote.amounts.filter(amount => amount === price.vip).length;
+  const locked = stage !== 'editing';
   const invalid = selected.some(row => row.title.trim().length < 2);
   const close = () => {
     if (zoom) setZoom(undefined);
     else if (!busy.current) onClose(stage === 'done');
   };
 
-  useEffect(() => {
-    const node = dialog.current!;
-    node.showModal();
-    return () => node.close();
-  }, []);
   useEffect(() => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
@@ -97,67 +102,73 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
     } finally { busy.current = false; }
   }
 
-  return <dialog ref={dialog} aria-labelledby="batch-title" onCancel={event => {event.preventDefault(); close();}}
-    className="m-auto w-[min(760px,96vw)] max-w-none rounded-xl border border-white/15 bg-[#16161d] text-sm text-white shadow-2xl backdrop:bg-black/70 [color-scheme:dark]">
-    <div className="flex max-h-[92dvh] flex-col">
-      <header className="flex items-center gap-2 border-b border-white/10 px-4 py-3 sm:px-6">
-        <Layers size={19} className="text-violet-300"/><h2 id="batch-title" className="text-lg font-semibold">批量下单</h2>
-        <span className="text-xs text-white/60">每张图单独下单</span>
-        <button className="ml-auto p-2" aria-label="关闭批量下单" disabled={stage==='sending'} onClick={close}><X size={18}/></button>
-      </header>
+  const action = stage === 'unknown' ? '重试原批次' : `确认发布 ${selected.length} 单`;
+  const status = message || (invalid ? '图案名称至少需要两个字' : !quote.affordable ? '钻石余额不足' : '');
+  return <FormDialog titleId="batch-title" close={close} className={`${modal.panel} ${modal.publish} flex w-[calc(100%-1.5rem)] max-w-3xl flex-col text-sm`}>
+      <FormDialogHeader title="批量下单" titleId="batch-title" icon={<Layers size={20} />} close={close}
+        closeLabel="关闭批量下单" disabled={stage === 'sending'} />
       {stage === 'done' ? <section className="space-y-5 p-8 text-center">
-        <p className="text-base">已发布 {selected.length} 笔订单，实付 {formatDiamonds(JSON.parse(pending.current).total)} 钻</p>
-        <a href="/dispatch?view=mine" className="inline-block text-violet-300">查看我的订单</a>
+        <p className="text-base">已发布 {selected.length} 笔订单，实付 <DiamondAmount cents={JSON.parse(pending.current).total} /></p>
+        <a href="/dispatch?view=mine" className={`${modal.primary} zaomeng-primary-button`}>查看我的订单</a>
       </section> : <>
-        <div className="min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6">
-          <fieldset disabled={stage !== 'editing'} className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-3 border-b border-white/10 py-4 text-white/80">
-              <label>交期 <select className={field} value={hours} onChange={e=>setHours(Number(e.target.value))}>
-                {[24,9,3].map(h=><option key={h} value={h}>{h} 小时</option>)}</select></label>
-              <label>PSD 模板 <select className={field} value={material} onChange={e=>setMaterial(e.target.value)}>
-                {orderFormats.map(name=><option key={name}>{name}</option>)}</select></label>
-              <label className="flex items-center gap-2"><input type="checkbox" checked={listing} onChange={e=>setListing(e.target.checked)}/>允许平台使用成品（每单省 0.5 钻）</label>
+        <div className={`${modal.body} px-[var(--dialog-inset)]`}>
+          <fieldset disabled={locked} className="min-w-0">
+            <div className="grid gap-4 border-b border-white/10 py-4 sm:grid-cols-2">
+              <TemplateField value={material} onChange={setMaterial} disabled={locked} />
+              <DeliveryTierField hours={hours} onChange={setHours} />
             </div>
-            {!rows.length && <div className="py-8 text-center">{message ? <button onClick={()=>setCheck(n=>n+1)}>重新核对</button> : '正在核对图库素材…'}</div>}
+            {!rows.length ? <div className="py-8 text-center text-white/65">
+              {message ? <Button variant="secondary" onClick={() => setCheck(n => n + 1)}>重新核对</Button> : '正在核对图库素材…'}
+            </div> : <div className="flex items-center justify-between gap-2 pt-4 pb-1 text-xs text-white/60">
+              <h3 className="font-medium text-white/85">订单明细</h3>
+              <span>已选 {selected.length} / {photos.length} 张 · 一图一单</span>
+            </div>}
             {rows.map((row,i) => {
               const photo=photos[i];
-              return <div key={row.id} className="flex items-center gap-2 border-b border-white/10 py-3 last:border-0 sm:gap-4">
-                <input className="size-4 shrink-0 accent-violet-500" type="checkbox" aria-label={`下单第 ${i+1} 张`} checked={row.included} onChange={e=>edit(i,{included:e.target.checked})}/>
-                <button type="button" title="查看原图" onClick={()=>setZoom(photo)} className="relative size-16 shrink-0 overflow-hidden rounded-lg bg-black/30 sm:size-24">
+              return <div key={row.id} className="flex items-center gap-2 border-b border-white/10 py-3 last:border-0 sm:gap-3">
+                <label className="-mx-1 flex min-h-10 shrink-0 cursor-pointer items-center px-1">
+                  <input className="size-4 cursor-pointer accent-violet-400" type="checkbox" aria-label={`下单第 ${i+1} 张`} checked={row.included} onChange={e=>edit(i,{included:e.target.checked})}/>
+                </label>
+                <Button type="button" title="查看原图" aria-label={`查看原图 ${i+1}`} onClick={() => setZoom(photo)}
+                  className={`relative shrink-0 overflow-hidden rounded-lg border border-white/10 bg-black/25 hover:border-white/35 ${row.included ? 'h-20 w-14 sm:w-20' : 'h-11 w-14 sm:w-20'}`}>
                   <img src={photo.thumbnailUrl || photo.imageUrl} alt={`原图 ${i+1}`} className="size-full object-contain"/>
                   <ZoomIn size={20} className="absolute bottom-1 right-1 rounded bg-black/65 p-0.5"/>
-                </button>
+                </Button>
                 <div className="min-w-0 flex-1 space-y-2">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                     <span className="text-white/60">第 {i+1} 张</span>
-                    {row.warning && <span className="text-amber-300">{row.warning}{row.included ? '，再次下单' : '，已跳过'}</span>}
-                    <label className="ml-auto flex items-center gap-1"><input type="checkbox" disabled={!row.included} checked={row.hollow} onChange={e=>edit(i,{hollow:e.target.checked})}/>镂空</label>
-                    {row.included && <span className="text-violet-200">{formatDiamonds(quote.amounts[selected.indexOf(row)])} 钻</span>}
+                    {row.warning && <span className="text-amber-200/90">{row.warning}{row.included && '，再次下单'}</span>}
+                    {row.included ? <>
+                      <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-white/80">
+                        <input type="checkbox" className="size-4 cursor-pointer accent-violet-400" checked={row.hollow} onChange={e=>edit(i,{hollow:e.target.checked})}/>镂空
+                      </label>
+                      <DiamondAmount cents={quote.amounts[selected.indexOf(row)]} />
+                    </> : <span className="ml-auto text-white/50">已跳过</span>}
                   </div>
-                  <div className="grid gap-2 sm:grid-cols-[2fr_3fr]">
-                    <input className={field} disabled={!row.included} aria-label={`图案名称 ${i+1}`} maxLength={100} value={row.title} onChange={e=>edit(i,{title:e.target.value})}/>
-                    <textarea rows={1} className={field} disabled={!row.included} aria-label={`备注 ${i+1}`} placeholder="备注（选填）" maxLength={2000} value={row.note} onChange={e=>edit(i,{note:e.target.value})}/>
-                  </div>
+                  {row.included && <div className="grid gap-2 sm:grid-cols-[2fr_3fr]">
+                    <input className={field} aria-label={`图案名称 ${i+1}`} placeholder="图案名称（必填）" required minLength={2} aria-invalid={row.title.trim().length < 2} maxLength={100} value={row.title} onChange={e=>edit(i,{title:e.target.value})}/>
+                    <textarea rows={1} className={`${field} min-h-[38px] resize-y`} aria-label={`备注 ${i+1}`} placeholder="备注（选填）" maxLength={2000} value={row.note} onChange={e=>edit(i,{note:e.target.value})}/>
+                  </div>}
                 </div>
               </div>;
             })}
           </fieldset>
         </div>
-        <footer className="border-t border-white/10 px-4 py-4 sm:px-6">
-          <p role="status" className="text-sm text-amber-300">{message || (invalid ? '图案名称至少需要两个字' : !quote.affordable ? '钻石余额不足' : '')}</p>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>已选 {selected.length} / {photos.length} 张</span>
-            {stage === 'unknown' && <a href="/dispatch?view=mine" target="_blank" rel="noreferrer">我的订单</a>}
-            <button onClick={submit} disabled={stage==='sending' || !selected.length || invalid || (!quote.affordable && stage!=='unknown')}
-              className="rounded-lg bg-violet-600 px-4 py-2.5 font-medium text-white hover:bg-violet-500 disabled:opacity-45">
-              {stage==='sending' ? '提交中…' : stage==='unknown' ? '重试原批次' : `确认发布 ${selected.length} 单，实付 ${formatDiamonds(quote.total)} 钻`}
-            </button>
-          </div>
+        <footer className={`${modal.footer} flex-wrap justify-end`}>
+          {status && <p role="status" className="w-full text-xs text-amber-200">{status}
+            {stage === 'unknown' && <a href="/dispatch?view=mine" className="ml-2 underline" target="_blank" rel="noreferrer">我的订单</a>}
+          </p>}
+          <ListingField checked={listing} onChange={setListing} disabled={locked} savings={savings} />
+          <Button variant="secondary" type="button" onClick={close} disabled={stage === 'sending'} className="min-h-[38px] px-4">取消</Button>
+          <DiamondPaymentButton payable={quote.total} listPrice={price.list * selected.length} actionText={action}
+            partialVipCount={vipCount < selected.length ? vipCount : undefined} label={`${action}，实付 ${formatDiamonds(quote.total)} 钻`}
+            pendingLabel={stage === 'sending' ? '提交中…' : undefined} onClick={submit}
+            disabled={!selected.length || invalid || (!quote.affordable && stage !== 'unknown')} />
         </footer>
       </>}
-    </div>
-    {zoom && <button className="absolute inset-0 flex size-full items-center justify-center bg-black/95 p-3" onClick={()=>setZoom(undefined)} aria-label="关闭原图">
-      <img className="max-h-full max-w-full object-contain" alt="原图预览" src={zoom.imageUrl}/><X className="absolute right-3 top-3"/>
-    </button>}
-  </dialog>;
+      {zoom && <FormDialog titleId="batch-image-title" close={close} className={`${modal.panel} flex w-[min(95vw,900px)] flex-col`}>
+        <FormDialogHeader title="原图预览" titleId="batch-image-title" close={close} closeLabel="关闭原图" />
+        <img className="min-h-0 object-contain" alt="原图预览" src={zoom.imageUrl} />
+      </FormDialog>}
+  </FormDialog>;
 }
