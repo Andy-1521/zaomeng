@@ -503,6 +503,16 @@ class FlatWorkflow(unittest.TestCase):
         def plan(**changes):
             return artist.approved_placement(self.work,self.photo,brief | changes)
         self.assertEqual(plan()['action'],'render')
+        # A revision may mix original Pillow paste boxes with new (x, y) positions.
+        layers[1]['at'] = [0,32,48,64]
+        (assets/'placement.json').write_text(json.dumps(layout))
+        self.assertEqual(plan()['groups'][1]['layers'][1]['at'], [0,32])
+        for invalid in ([0,32,47,64], [0,32,48,65], [0,32,48.0,64], [0,32,48], [0,31,48,63]):
+            layers[1]['at'] = invalid
+            (assets/'placement.json').write_text(json.dumps(layout))
+            self.assertIsNone(plan(), invalid)
+        layers[1]['at'] = [0,32]
+        (assets/'placement.json').write_text(json.dumps(layout))
         for changes in (dict(hollow=True),dict(material='全屏图'),dict(customTemplate=True),dict(flatStage='preview')):
             self.assertIsNone(plan(**changes))
         (self.work/'template-layers.json').write_text('[]')

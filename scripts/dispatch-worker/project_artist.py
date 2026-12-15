@@ -88,7 +88,7 @@ def flat_instructions(stage):
                          '优先列影响最大的问题，同因合并，一项一句，不漏独立风险。推补和已证实内容分开记录。'
                          '当前只做平面预审，禁止制作或校验 PSD，禁止 render/proof_psd/finish。'
                          '返修先查 flat-assets/ 下上版分件和摆放清单，只重做受影响部分，保留其余分件并复制到本轮根目录，不能把旧画面压成一层。'
-                         '若平面稿已有分件，顺手将已有的合成清单保存为 placement.json，含 size 和 groups，每组含 name、templateGroupId、origin、layers，实底可用 base。每层含中文 name、file、at，按从下到上排列，at 为可见左上角。无需为此提前拆层。'
+                         '若平面稿已有分件，顺手将已有的合成清单保存为 placement.json，含 size 和 groups，每组含 name、templateGroupId、origin、layers，实底可用 base。每层含中文 name、file、at，按从下到上排列，at 只填可见左上角 [x,y]。无需为此提前拆层。'
                          '首稿先自检并保存候选稿。保存 flat.png 后从彩绘项目根目录运行 .local-tools/psd-inspect/bin/python -B "订单目录/flat_check.py" \'[[0,10,15,90,98,30,20,140,150]]\'。替换为实际路径和坐标，每项 [原照序号从0起,原照左,上,右,下,成稿左,上,右,下]，两边各用自己的像素坐标，框同一内容。'
                          '选最容易退稿的1至3处，例如字尾或眼睛和补绘接缝。用 view_image 打开生成的 flat-check.jpg，先看全图，再按顺序逐处对照，镂空另查换底。放大模糊处核对，发现有依据的错误先局部修，修完重跑再看。'
                          '首稿 action.json 加 observations 字符串数组，每框一句写具体部位、实拍特征及本稿核对结果，不能只写通过。用小图核稿，不要反复加载大图。返修沿用原位变化核验。'
@@ -719,11 +719,19 @@ def verified_placement(directory, assets, reference):
         for layer in art['layers']:
             if set(layer) != {'file','name','at'} or not isinstance(layer['name'],str) or not layer['name'].strip():
                 return None
-            x,y = pair(layer['at'],0,16000)
+            at = layer['at']
+            # Pillow can expand a mutable paste position into a four-coordinate box.
+            boxed = isinstance(at,list) and len(at)==4
+            x,y = pair(at[:2] if boxed else at,0,16000)
             image = piece(layer['file'])
             bounds = image.getchannel('A').getbbox()
             if not bounds or x+bounds[2]-bounds[0]>width or y+bounds[3]-bounds[1]>height:
                 return None
+            if boxed:
+                right,bottom = pair(at[2:],0,16000)
+                if (right-x,bottom-y) != image.size or bounds != (0,0,*image.size):
+                    return None
+                layer['at'] = [x,y]
             canvas.alpha_composite(image.crop(bounds),(x,y))
         verify_approved_flat(reference,canvas)
         return dict(action='render',size=plan['size'],groups=[base,art])
