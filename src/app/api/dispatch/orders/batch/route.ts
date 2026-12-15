@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { NextRequest, NextResponse } from 'next/server';
 import type { RowDataPacket } from 'mysql2/promise';
-import { galleryObjectTag, getAliyunOSSKeyFromUrl } from '@/lib/aliyunOSS';
+import { assertAliyunOSSObjectExists, galleryObjectTag, getAliyunOSSKeyFromUrl } from '@/lib/aliyunOSS';
 import { getDispatchActor } from '@/lib/dispatchActor';
 import { duplicateIndices, maxBatchSize } from '@/lib/dispatchBatch';
 import { canAccessDispatchView } from '@/lib/dispatchPermissions';
-import { orderFormats } from '@/lib/dispatchTemplates';
+import { normalizeMaterialTemplate, orderFormats } from '@/lib/dispatchTemplates';
 import { createPreviewBatch, listPreviewDispatchOrders } from '@/lib/localPreviewDispatchOrders';
 import { getMysqlPool } from '@/storage/database/client';
 import { dispatchOrderManager, normalizeDispatchOrderInput } from '@/storage/database/dispatchOrderManager';
@@ -88,14 +88,24 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ duplicates: duplicateIndices(tags), ...await checkHistory(prior, urls, tags, preview ? photos : undefined) });
     }
     if (body.action !== 'publish' || typeof body.requestId !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(body.requestId)
-      || !orderFormats.includes(body.material) || !Number.isSafeInteger(body.total)
+      || !(orderFormats.includes(body.material) || body.material === '自定义') || !Number.isSafeInteger(body.total)
       || items.some(item => typeof item.repeat !== 'boolean' || typeof item.hollow !== 'boolean' || !Number.isSafeInteger(item.expectedCents))
       || items.reduce((sum, item) => sum + item.expectedCents, 0) !== body.total) return fail('请核对本批次的订单和实付金额');
+    const custom = body.material === '自定义';
+    const template = custom ? normalizeMaterialTemplate(body.material,body.materialTemplate,actor.id) : null;
+    const uploaded = template && 'key' in template ? template : undefined;
+    if (custom && !uploaded) return fail('请为本批次上传自定义 PSD');
+    if (!custom && body.materialTemplate != null) return fail('请重新核对本批次的模板选择');
+    if (uploaded && !preview) {
+      try { await assertAliyunOSSObjectExists(uploaded.key); }
+      catch { return fail('请重新上传可读取的 PSD 模板'); }
+    }
     const inputs = items.map((item, i) => {
       const local = preview && /^\/[^/]/.test(urls[i]);
       const input = normalizeDispatchOrderInput({
         title: item.title, note: item.note, hollow: item.hollow, sourceImageUrl: local ? 'https://localhost'+urls[i] : urls[i],
-        material: body.material, deliveryHours: body.deliveryHours, allowMarketListing: body.allowMarketListing,
+        material: body.material, materialTemplate:uploaded, customMaterial:uploaded?.name.slice(0,60),
+        deliveryHours: body.deliveryHours, allowMarketListing: body.allowMarketListing,
       }, actor.id);
       return local ? {...input, sourceImageUrl:urls[i], sourceImageUrls:[urls[i]]} : input;
     });

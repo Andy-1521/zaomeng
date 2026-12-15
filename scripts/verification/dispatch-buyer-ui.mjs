@@ -13,6 +13,7 @@ try {
     const context = await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
     const page = await context.newPage();
     const errors = [], sent = [], orders = [];
+    let uploadCount = 0;
     page.on('pageerror',e => errors.push(e.message));
     const user = {id:'buyer',username:'测试买家',ordinaryCents:2000,vipCents:0};
     const now = new Date().toISOString();
@@ -33,7 +34,10 @@ try {
         orders.push(request.postDataJSON()); return reply({});
       }
       if (path === '/api/upload/file') return reply({url:photo});
-      if (path === '/api/dispatch/templates' && request.method()==='POST') return route.fulfill({json:{success:true,key:'dispatch-templates/users/buyer/test.psd',name:'图层参考.psd'}});
+      if (path === '/api/dispatch/templates' && request.method()==='POST') {
+        uploadCount++;
+        return route.fulfill({json:{success:true,key:`dispatch-templates/users/buyer/test-${uploadCount}.psd`,name:uploadCount===3?'四区定制.psd':'图层参考.psd'}});
+      }
       if (path === '/api/dispatch/orders/sample/revision') {
         if (request.method()==='POST') {
           const body = request.postDataJSON();
@@ -103,12 +107,23 @@ try {
     await page.getByLabel('选择彩绘主图文件').setInputFiles('public/assets/phone-case-demo.jpg');
     await button('确认发布，实付 4.9 钻').click();
     await expect(page.getByText('请填写自定义模板名称或上传 PSD').first()).toBeVisible();
+    const note='两行字分别命名为首行签名和次行签名，眼白与瞳仁分层。';
+    await page.locator('#dispatch-note').fill(note);
     await page.getByText('查看或上传 PSD 模板').click();
     await page.getByLabel('上传 PSD 模板',{exact:true}).setInputFiles({name:'custom.psd',mimeType:'image/vnd.adobe.photoshop',buffer:Buffer.from('test')});
     await expect(page.getByText('图层参考.psd',{exact:true})).toBeVisible();
+    await page.getByLabel('上传 PSD 模板',{exact:true}).setInputFiles({name:'wrong.txt',mimeType:'text/plain',buffer:Buffer.from('invalid')});
+    await expect(button('确认发布，实付 4.9 钻')).toBeDisabled();
+    await expect(page.getByText('上传失败，请重新上传或恢复默认模板')).toBeVisible();
+    await page.getByLabel('上传 PSD 模板',{exact:true}).setInputFiles({name:'second.psd',mimeType:'image/vnd.adobe.photoshop',buffer:Buffer.from('second')});
+    await expect(page.getByText('四区定制.psd',{exact:true})).toBeVisible();
+    await expect(page.locator('#dispatch-note')).toHaveValue(note);
+    await page.locator('#dispatch-note').scrollIntoViewIfNeeded();
+    await capture('替换与备注');
     await button('确认发布，实付 4.9 钻').click();
     await expect.poll(()=>orders.length).toBe(2);
-    assert.equal(orders[1].customMaterial,'图层参考.psd');assert.equal(orders[1].materialTemplate.key,'dispatch-templates/users/buyer/test.psd');
+    assert.equal(orders[1].note,note);
+    assert.equal(orders[1].customMaterial,'四区定制.psd');assert.equal(orders[1].materialTemplate.key,'dispatch-templates/users/buyer/test-3.psd');
     await button('查看交付效果图和原图对比').click();
     await expect(page.getByText('确认收货后可下载 PSD 源文件')).toBeVisible();
     const detail = page.getByRole('dialog',{name:order.title});

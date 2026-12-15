@@ -7,6 +7,7 @@ import { quoteBatch, type BatchItem } from '@/lib/dispatchBatch';
 import { dispatchPricing, formatDiamonds } from '@/lib/diamondWallet';
 import { orderFormats } from '@/lib/dispatchTemplates';
 import { DeliveryTierField, ListingField, TemplateField } from './DispatchPublishControls';
+import DispatchMaterialTemplate, { uploadDispatchTemplate } from './DispatchMaterialTemplate';
 import FormDialog, { FormDialogHeader } from './FormDialog';
 import modal from './FormDialog.module.css';
 import Button from './ui/Button';
@@ -29,6 +30,9 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
   const [hours, setHours] = useState(24);
   const [listing, setListing] = useState(false);
   const [material, setMaterial] = useState<string>(orderFormats[0]);
+  const [template, setTemplate] = useState<{key:string;name:string}>();
+  const [uploading, setUploading] = useState(false);
+  const custom = material === '自定义';
   const [message, setMessage] = useState('');
   const [check, setCheck] = useState(0);
   const [historyIncomplete, setHistoryIncomplete] = useState(false);
@@ -40,11 +44,11 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
   const savings = Math.abs(quoteBatch(selected.length, hours, !listing, balance).total - quote.total);
   const price = dispatchPricing(hours, listing);
   const vipCount = quote.amounts.filter(amount => amount === price.vip).length;
-  const locked = stage !== 'editing';
+  const locked = stage !== 'editing' || uploading;
   const invalid = selected.some(row => row.title.trim().length < 2);
   const close = () => {
     if (zoom) setZoom(undefined);
-    else if (!busy.current) onClose(stage === 'done');
+    else if (!busy.current && !uploading) onClose(stage === 'done');
   };
 
   useEffect(() => {
@@ -76,10 +80,22 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
     setMessage('');
   }
 
+  async function upload(file: File) {
+    if (locked) return;
+    setUploading(true);
+    setMessage('');
+    try { setTemplate(await uploadDispatchTemplate(file)); }
+    catch (error) {
+      setTemplate(undefined);
+      setMessage(error instanceof Error ? error.message : '请重新上传 PSD');
+    } finally { setUploading(false); }
+  }
+
   async function submit() {
-    if (busy.current || !selected.length || invalid || (!pending.current && !quote.affordable)) return;
+    if (busy.current || uploading || (custom && !template) || !selected.length || invalid || (!pending.current && !quote.affordable)) return;
     if (!pending.current) pending.current = JSON.stringify({
       requestId:crypto.randomUUID(), action:'publish', deliveryHours:hours, allowMarketListing:listing, material,
+      materialTemplate:custom ? template : undefined,
       total:quote.total, items:selected.map(({id,title,hollow,note,warning},i) => ({id,title,hollow,note,repeat:!!warning,expectedCents:quote.amounts[i]})),
     });
     busy.current = true;
@@ -108,7 +124,7 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
   const status = message || (invalid ? '图案名称至少需要两个字' : !quote.affordable ? '钻石余额不足' : '');
   return <FormDialog titleId="batch-title" close={close} className={`${modal.panel} ${modal.publish} flex w-[calc(100%-1.5rem)] max-w-3xl flex-col text-sm`}>
       <FormDialogHeader title="批量下单" titleId="batch-title" icon={<Layers size={20} />} close={close}
-        closeLabel="关闭批量下单" disabled={stage === 'sending'} />
+        closeLabel="关闭批量下单" disabled={stage === 'sending' || uploading} />
       {stage === 'done' ? <section className="space-y-5 p-8 text-center">
         <p className="text-base">已发布 {selected.length} 笔订单，实付 <DiamondAmount cents={JSON.parse(pending.current).total} /></p>
         <a href="/dispatch?view=mine" className={`${modal.primary} zaomeng-primary-button`}>查看我的订单</a>
@@ -116,8 +132,14 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
         <div className={`${modal.body} px-[var(--dialog-inset)]`}>
           <fieldset disabled={locked} className="min-w-0">
             <div className="grid gap-4 border-b border-white/10 py-4 sm:grid-cols-2">
-              <TemplateField value={material} onChange={setMaterial} disabled={locked} />
+              <TemplateField allowCustom value={material} onChange={value => {setMaterial(value);setMessage('');}} disabled={locked} />
               <DeliveryTierField hours={hours} onChange={setHours} />
+              {custom && <div className="min-w-0 space-y-2 sm:col-span-2">
+                <p className="text-xs text-white/65">本批次共用 PSD</p>
+                <DispatchMaterialTemplate images={photos.filter((_,i)=>rows[i]?.included).map(p=>p.imageUrl)}
+                  material={material} value={template ?? {none:true}} busy={locked} onUpload={upload}
+                  onPreview={(imageUrl,title)=>setZoom({imageUrl,id:'template',pageTitle:title})}/>
+              </div>}
             </div>
             {!rows.length ? <div className="py-8 text-center text-white/65">
               {message ? <Button variant="secondary" onClick={() => setCheck(n => n + 1)}>重新核对</Button> : '正在核对图库素材…'}
@@ -162,11 +184,11 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
             {stage === 'unknown' && <a href="/dispatch?view=mine" className="ml-2 underline" target="_blank" rel="noreferrer">我的订单</a>}
           </p>}
           <ListingField checked={listing} onChange={setListing} disabled={locked} savings={savings} />
-          <Button variant="secondary" type="button" onClick={close} disabled={stage === 'sending'} className="min-h-[38px] px-4">取消</Button>
+          <Button variant="secondary" type="button" onClick={close} disabled={stage === 'sending' || uploading} className="min-h-[38px] px-4">取消</Button>
           <DiamondPaymentButton payable={quote.total} listPrice={price.list * selected.length} actionText={action}
             partialVipCount={vipCount < selected.length ? vipCount : undefined} label={`${action}，实付 ${formatDiamonds(quote.total)} 钻`}
             pendingLabel={stage === 'sending' ? '提交中…' : undefined} onClick={submit}
-            disabled={!selected.length || invalid || (!quote.affordable && stage !== 'unknown')} />
+            disabled={uploading || (custom && !template) || !selected.length || invalid || (!quote.affordable && stage !== 'unknown')} />
         </footer>
       </>}
       {zoom && <FormDialog titleId="batch-image-title" close={close} className={`${modal.panel} flex w-[min(95vw,900px)] flex-col`}>

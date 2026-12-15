@@ -54,8 +54,8 @@ import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { getDispatchCardContentClassName, getDispatchCardDeliveryActionClassName, getDispatchOrderListClassName } from "@/lib/dispatchCardDeliveryActionClassName";
 type DispatchAttachment = { name: string; url: string; size: number };
 
-import DispatchMaterialTemplate from "@/components/DispatchMaterialTemplate";
-import { standardMaterialTemplate, orderFormats, maxTemplateBytes, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import DispatchMaterialTemplate, { uploadDispatchTemplate } from "@/components/DispatchMaterialTemplate";
+import { standardMaterialTemplate, orderFormats, type MaterialTemplate } from "@/lib/dispatchTemplates";
 
 const ArtworkReviews = dynamic(() => import("@/components/AdminArtworkReviews"), {
   loading: () => <p role="status" className="py-8 text-sm text-white/55">正在加载审稿工作区…</p>,
@@ -280,6 +280,7 @@ function DispatchPageContent() {
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [materialTemplate, setMaterialTemplate] = useState<MaterialTemplate | null>(defaultTemplate);
+  const [templateFailed, setTemplateFailed] = useState(false);
   const [noteAttachments, setNoteAttachments] = useState<DispatchAttachment[]>([]);
   const linkedOrder = searchParams.get("order");
   const linkedChat = searchParams.get("chat") === "1";
@@ -528,6 +529,7 @@ function DispatchPageContent() {
   };
 
   const submitOrder = async () => {
+    if (uploading || templateFailed) return;
     if (form.title.trim().length < 2) return showToast("请填写至少两个字的彩绘图案名称", "error");
     if (!mainImages.length) return showToast("请先上传彩绘主图", "error");
     const custom = form.customMaterial.trim() || (materialTemplate && 'key' in materialTemplate ? materialTemplate.name.slice(0,60) : '');
@@ -658,16 +660,13 @@ function DispatchPageContent() {
 
   async function uploadTemplate(file: File) {
     if (uploading || submitting) return;
-    if (!/\.psd$/i.test(file.name) || file.size > maxTemplateBytes) return showToast("请选择 120 MB 内的 PSD 文件", "error");
     setUploading(true);
     try {
-      const body = new FormData();
-      body.append("file", file);
-      const response = await fetch("/api/dispatch/templates", { method: "POST", body });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok || !result.key) throw new Error(result.message || "模板上传失败，请重试");
-      setMaterialTemplate({ key: result.key, name: result.name });
+      setMaterialTemplate(await uploadDispatchTemplate(file));
+      setTemplateFailed(false);
     } catch (error) {
+      setMaterialTemplate({none:true});
+      setTemplateFailed(true);
       showToast(error instanceof Error ? error.message : "模板上传失败，请重试", "error");
     } finally { setUploading(false); }
   }
@@ -1148,6 +1147,7 @@ function DispatchPageContent() {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <TemplateField allowCustom value={form.material} disabled={uploading || submitting}
                     onChange={material => {
+                      setTemplateFailed(false);
                       setMaterialTemplate(current => current && 'key' in current ? current : { id: standardMaterialTemplate(material)!.id });
                       setForm(current => ({ ...current, material }));
                     }}>
@@ -1161,9 +1161,9 @@ function DispatchPageContent() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="flex w-fit cursor-pointer items-center gap-2 text-sm text-white/75"><input type="checkbox" checked={form.hollow} onChange={(event) => setForm((value) => ({ ...value, hollow: event.target.checked }))} className="h-4 w-4 accent-violet-400" /><span>镂空</span></label>
                   <details className="min-w-0 max-w-full text-xs text-violet-200 open:w-full">
-                    <summary className="cursor-pointer break-all py-2 open:mb-2">{materialTemplate && 'key' in materialTemplate ? `优先使用 ${materialTemplate.name}` : '查看或上传 PSD 模板'}</summary>
+                    <summary className="cursor-pointer break-all py-2 open:mb-2">{templateFailed ? '上传失败，请重新上传或恢复默认模板' : materialTemplate && 'key' in materialTemplate ? `优先使用 ${materialTemplate.name}` : '查看或上传 PSD 模板'}</summary>
                     <DispatchMaterialTemplate images={mainImages.map(file => file.url)} material={form.material} value={materialTemplate} busy={uploading || submitting}
-                      onSelect={setMaterialTemplate} onUpload={uploadTemplate} onPreview={openImagePreview} />
+                      onSelect={value=>{setMaterialTemplate(value);setTemplateFailed(false);}} onUpload={uploadTemplate} onPreview={openImagePreview} />
                   </details>
                 </div>
 
@@ -1184,7 +1184,7 @@ function DispatchPageContent() {
                 onChange={allowMarketListing => setForm(current => ({ ...current, allowMarketListing }))} />
               <Button variant="secondary" type="button" onClick={() => closePublish()} disabled={submitting || uploading} className="rounded-lg px-4 py-2 text-sm disabled:opacity-40">取消</Button>
               <DiamondPaymentButton payable={quote.payable} listPrice={listPrice} label={paymentLabel} actionText="确认发布"
-                pendingLabel={submitting ? "提交中…" : undefined} disabled={uploading} onClick={() => void submitOrder()} />
+                pendingLabel={submitting ? "提交中…" : undefined} disabled={uploading || templateFailed} onClick={() => void submitOrder()} />
             </div>
           </FormDialog>}
         <div className="mt-5 text-center"><Link href="/profile" className="text-xs text-white/32 transition hover:text-white/62">返回个人中心</Link></div>

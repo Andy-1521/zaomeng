@@ -3,7 +3,19 @@ import DispatchPositionPreview, { type PositionGuide } from "./DispatchPositionP
 import FileAction from "@/components/ui/FileAction";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
-import { orderTemplatePreset, standardMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import { maxTemplateBytes, orderTemplatePreset, standardMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
+
+export async function uploadDispatchTemplate(file: File): Promise<{key:string; name:string}> {
+  if (!/^.{1,150}\.psd$/i.test(file.name) || file.size > maxTemplateBytes) throw new Error('请选择 120 MB 内的 PSD 文件');
+  const body = new FormData();
+  body.append('file', file);
+  const response = await fetch('/api/dispatch/templates', {method:'POST',body}).catch(() => {
+    throw new Error('模板上传中断，请重新上传后再下单');
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.key || !result.name) throw new Error(result.message || '模板上传失败，请重试');
+  return {key:result.key,name:result.name};
+}
 
 type Props = {
   images?: string[]; material: string; value?: MaterialTemplate | null; orderId?: string; allowDownload?: boolean; busy?: boolean;

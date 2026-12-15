@@ -42,6 +42,12 @@ test('gallery batch checks, concurrent replays, rollback, duplicate orders and i
     };
     const items = [1,2,4].map((i,k)=>({id:String(i),title:'素材'+i,note:'备注'+i,hollow:i!==2,expectedCents:k?540:491,repeat:false}));
     const body = {action:'publish',requestId:randomUUID(),material:'通用',deliveryHours:24,allowMarketListing:false,total:1571,items};
+    const materialTemplate = {key:`dispatch-templates/users/buyer/${randomUUID()}.psd`,name:'四区定制.psd'};
+    const custom = {...body,material:'自定义',materialTemplate};
+    for (const bad of [undefined,{none:true},{...materialTemplate,key:materialTemplate.key.replace('buyer','other')}]) {
+      assert.equal((await send({...custom,materialTemplate:bad})).status,400);
+    }
+    assert.equal((await send({...body,materialTemplate})).status,400);
     const check = {action:'check',items:[{id:'1'},{id:'2'},{id:'3'}]};
     assert.deepEqual(await (await send(check)).json(),{duplicates:[-1,-1,1],previous:[false,false,false]});
     assert.equal((await send(body,'')).status,401);
@@ -55,7 +61,7 @@ test('gallery batch checks, concurrent replays, rollback, duplicate orders and i
     }
     assert.deepEqual(await counts(),[1079,491,0,0]);
     await pool.query(`UPDATE users SET ordinary_cents=1080 WHERE id='buyer'`);
-    const responses = await Promise.all(Array.from({length:5},()=>send(body)));
+    const responses = await Promise.all(Array.from({length:5},()=>send(custom)));
     assert.deepEqual(responses.map(r=>r.status),[200,200,200,200,200]);
     assert.deepEqual(await counts(),[0,0,3,3]);
     assert.deepEqual((await (await send(check)).json()).previous,[true,true,true]);
@@ -63,6 +69,10 @@ test('gallery batch checks, concurrent replays, rollback, duplicate orders and i
     assert.deepEqual((await (await send(recaptured)).json()).previous,[true,false]);
     assert.equal((await send({...body,material:'全屏图'})).status,400);
     const [orders] = await pool.query<mysql.RowDataPacket[]>('SELECT * FROM dispatch_orders ORDER BY order_number');
+    for (const row of orders) {
+      assert.equal(row.custom_material,materialTemplate.name);
+      assert.deepEqual(typeof row.material_template==='string' ? JSON.parse(row.material_template) : row.material_template,materialTemplate);
+    }
     assert.deepEqual(orders.map(o=>[o.title,o.note,o.hollow,o.allow_market_listing,o.source_image_url.slice(-5)]),items.map(i=>[i.title,i.note,Number(i.hollow),0,i.id+'.jpg']));
     await dispatchOrderManager.cancel(orders[0].id,'buyer');
     assert.deepEqual((await (await send(check)).json()).previous,[false,true,true]);
