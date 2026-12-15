@@ -23,7 +23,7 @@ export function PageNavigation({ children }: { children: ReactNode }) {
     startTransition(() => router.push(href));
   }, [router]);
 
-  // Navbar remounts when the signed-in account becomes known. Keep only the latest intent here.
+  // Resolve the logo destination after session verification unless a newer navigation took over.
   useEffect(() => {
     if (target !== workspaceLogo || isLoading) return;
     const href = workspaceIdentity ? "/home" : "/market";

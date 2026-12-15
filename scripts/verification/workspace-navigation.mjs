@@ -125,6 +125,7 @@ async function hold(page, matches) {
 async function earlyNavigation(page, width, step) {
   const mobile = width < 600;
   const guest = step === 'guest-logo';
+  const heldClick = step === 'held-logo' || step === 'held-sidebar';
   const {requests, errors} = await prepare(page, guest);
   const preHydration = step === 'before-hydration';
   const gate = await hold(page, preHydration ? /\/_next\/static\/chunks\/app\/market\/page[^/]*\.js/ : '**/api/user/profile');
@@ -137,6 +138,19 @@ async function earlyNavigation(page, width, step) {
       await activate(dispatch,mobile);
       await page.waitForURL(url => url.pathname === '/dispatch',{waitUntil:'commit',timeout:2000});
       assert.deepEqual(requests.filter(r=>r.type === 'document').map(r=>r.path),['/market','/dispatch']);
+    } else if (heldClick) {
+      // A session response between pointerdown and pointerup must not replace the pressed link.
+      const control = step === 'held-logo' ? logo(page) : entry(page,'临摹图需');
+      await expect(control).toBeInViewport();
+      const box = await control.boundingBox();
+      const link = await control.evaluateHandle(el => el.closest('a'));
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      gate.release();
+      await expect(page.locator('a:has(img[alt="Logo"])').first()).toHaveAttribute('href','/home');
+      assert.ok(await link.evaluate(el => el.isConnected), `${step} detached during initial profile check`);
+      await page.mouse.up();
+      await page.waitForURL(url => url.pathname === (step === 'held-logo' ? '/home' : '/dispatch'),{timeout:5000});
     } else {
       await activate(logo(page),mobile);
       await expect(page.getByRole('progressbar',{name:'正在切换页面'})).toBeVisible();
@@ -147,7 +161,7 @@ async function earlyNavigation(page, width, step) {
       assert.deepEqual(privateReads(requests),[]);
     }
   } finally { gate.release(); }
-  const target = preHydration || step === 'change-destination' ? '/dispatch' : guest ? '/market' : '/home';
+  const target = preHydration || step === 'change-destination' || step === 'held-sidebar' ? '/dispatch' : guest ? '/market' : '/home';
   await expect(page.locator(selectors[target][1]).first()).toBeInViewport({timeout:5000});
   await expect(page.getByRole('progressbar',{name:'正在切换页面'})).toBeHidden();
   assert.equal(new URL(page.url()).pathname,target);
@@ -204,7 +218,7 @@ const browser = await chromium.launch();
 try {
   const failures = [];
   for (const width of [1280,390]) {
-    for (const step of ['before-hydration','member-logo','guest-logo','change-destination','slow-sidebar','slow-menu','slow-logo','cancel-navigation']) {
+    for (const step of ['held-logo','held-sidebar','before-hydration','member-logo','guest-logo','change-destination','slow-sidebar','slow-menu','slow-logo','cancel-navigation']) {
       const page = await browser.newPage(options(width));
       try {
         if (step.startsWith('slow-') || step === 'cancel-navigation') await slowNavigation(page,width,step);

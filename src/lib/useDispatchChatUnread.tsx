@@ -174,8 +174,14 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
 }
 
 export function DispatchChatUnreadProvider({ children }: { children: ReactNode }) {
-  const { user } = useUser();
-  return <NotificationProvider key={user?.id} userId={user?.id}>{children}</NotificationProvider>;
+  const { user, isLoading } = useUser();
+  // Keep pressed links mounted across the first session check. Later identity changes
+  // must reset the entire account subtree before it can render the previous user's data.
+  const [initialId, setInitialId] = useState<string | null>();
+  const id = user?.id ?? null;
+  if (initialId === undefined && !isLoading) setInitialId(id);
+  const scope = initialId === undefined || initialId === id ? 'initial' : id === null ? 'guest' : `member:${id}`;
+  return <NotificationProvider key={scope} userId={user?.id}>{children}</NotificationProvider>;
 }
 
 export function useNotificationInbox() { return useContext(FeedContext); }
