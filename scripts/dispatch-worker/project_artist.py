@@ -17,7 +17,7 @@ import tempfile
 from PIL import Image, ImageChops, ImageDraw
 from psd_tools import PSDImage
 
-from artwork import ArtworkQuestion, GenerationFailed, Manual, Models, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
+from artwork import ArtworkQuestion, GenerationFailed, Manual, Models, PhotoshopUnavailable, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
 
 def configuration():
     project = Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve(strict=True)
@@ -1186,6 +1186,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             try:
                 source_dir = directory/'flat-assets' if reused_placement and step == 1 else directory
                 ink,effect,checks=render(source_dir,attempt,action,template,bool(brief.get("hollow")),progress)
+            except PhotoshopUnavailable:
+                raise
             except Manual as error:
                 checks = None
                 if proof_record or render_repairs >= 2:

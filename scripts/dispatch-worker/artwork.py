@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -28,6 +29,10 @@ class Manual(Exception):
 
 class GenerationFailed(Manual):
     """The provider confirmed a terminal failure for the submitted image task."""
+
+
+class PhotoshopUnavailable(Manual):
+    """Host failure that cannot be fixed by changing the artwork."""
 
 
 class ArtworkQuestion(Manual):
@@ -421,6 +426,22 @@ def compare(work, original, effect, ink, hollow):
     return board
 
 
+def photoshop_failure(work):
+    # Only return controlled descriptions. Photoshop diagnostics may contain local paths.
+    try:
+        detail = (work / 'ps-error.txt').read_text(errors='replace').lower()
+        if re.search(r'暂存盘.{0,8}满|scratch disks? (?:is |are )?full', detail):
+            return PhotoshopUnavailable('Photoshop 暂存盘已满，请保存工作并释放暂存空间，再按原要求重试制版')
+        if '打开选项不正确' in detail or 'file-format module' in detail:
+            free = shutil.disk_usage(work).free / (1024 ** 3)
+            # The work volume need not be the configured scratch volume.
+            if free < 10:
+                return PhotoshopUnavailable(f'Photoshop 打开文件失败，制作盘仅余 {free:.1f} GiB，请检查暂存盘空间及文件格式后按原要求重试')
+    except OSError:
+        pass
+    return Manual('Photoshop 制版或重开失败，请检查自动化授权、文档模式及本地 ps-error.txt')
+
+
 def photoshop(work, spec, progress=lambda stage: None, *, project_review=False):
     # All executable text comes from this checkout. The generated specification is a JSON literal.
     jsx = work/"assemble.jsx"
@@ -438,7 +459,7 @@ def photoshop(work, spec, progress=lambda stage: None, *, project_review=False):
         progress("photoshop")
         result = subprocess.run(["/usr/bin/osascript","-e",script,str(jsx)],capture_output=True,timeout=620)
     if result.returncode or not (work/"ps-ok").exists():
-        raise Manual("Photoshop 制版或重开失败，请检查自动化授权、文档模式及本地 ps-error.txt")
+        raise photoshop_failure(work)
     p = PSDImage.open(work/"draft.psd")
     layers = [layer.name for layer in p.descendants()]
     if tuple(p.size)!=tuple(spec["size"]) or (not project_review and len([l for l in p.descendants() if not l.is_group()])<2):

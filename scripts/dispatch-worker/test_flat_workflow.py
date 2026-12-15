@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image, PngImagePlugin
 
+import artwork
 import project_artist as artist
 import worker
 
@@ -465,6 +466,23 @@ class FlatWorkflow(unittest.TestCase):
         self.work.mkdir()
         checks,renderer,_,_=self.produce([{'action':'render'},{'action':'finish','passed':True,'summary':'新稿'}],stage='approved',render=self.mock_render())
         self.assertNotIn('resumedRender',checks)
+
+    def test_photoshop_storage_errors_do_not_trigger_artwork_repairs(self):
+        for message in ('不能完成命令，因为暂存盘已满。', 'The scratch disks are full.',
+                        '无法打开文件，因为打开选项不正确 (line 11)'):
+            with self.subTest(message=message), patch('artwork.shutil.disk_usage',return_value=Mock(free=6*1024**3)):
+                (self.work/'ps-error.txt').write_text(message+' /private/test-path')
+                error=artwork.photoshop_failure(self.work)
+                self.assertIsInstance(error,artwork.PhotoshopUnavailable)
+                self.assertIn('暂存盘',str(error))
+                self.assertNotIn('/private',str(error))
+        with self.assertRaises(artwork.PhotoshopUnavailable):
+            self.produce([{'action':'render'}],stage='approved',render=error)
+
+    def test_open_error_alone_does_not_imply_full_disk(self):
+        (self.work/'ps-error.txt').write_text('无法打开文件，因为打开选项不正确 (line 11)')
+        with patch('artwork.shutil.disk_usage',return_value=Mock(free=80*1024**3)):
+            self.assertNotIsInstance(artwork.photoshop_failure(self.work),artwork.PhotoshopUnavailable)
 
     def test_approved_render_pixel_difference_cannot_finish(self):
         with self.assertRaisesRegex(artist.Manual,"已确认平面稿不一致.*颜色差异范围"):
