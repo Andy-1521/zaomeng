@@ -149,6 +149,12 @@ export function createAliyunOSSPostPolicy(options: {
   };
 }
 
+export async function galleryObjectTag(key: string) {
+  if (!ossClient) throw new Error('图库暂不可用');
+  const result = await (ossClient as OSS & { head: (name: string) => Promise<{res:{headers:Record<string,string>}}> }).head(key);
+  return result.res.headers.etag || key;
+}
+
 export async function assertAliyunOSSObjectExists(key: string) {
   if (!HAS_ALIYUN_OSS_CONFIG || !ossClient) {
     throw new Error('[阿里云OSS] 未配置或已禁用');

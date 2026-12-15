@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { join } from "path";
 import { randomUUID } from "crypto";
-import type { NormalizedDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
+import type { BatchOrder, NormalizedDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
 import { adjustmentDelta, dispatchPricing, quoteDiamonds, type DiamondAdjustment, type DiamondBalance } from "./diamondWallet";
 import { canCancelPendingOrder, checkCancellationChange, DispatchCancellationError, type CancellationChange, type CancellationEntry } from "./dispatchCancellation";
 import type { DispatchActor } from './dispatchActor';
@@ -115,7 +115,25 @@ export function isLocalDispatchPreviewRequest(url: { hostname: string }) {
 }
 
 export async function createPreviewDispatchOrder(userId: string, input: NormalizedDispatchOrderInput, expectedCents: number, requestId: string) {
+  return mutate(state => addPreviewOrder(state, userId, {input, expectedCents, requestId}));
+}
+
+export function createPreviewBatch(userId: string, prefix: string, orders: BatchOrder[]) {
   return mutate(state => {
+    const prior = state.orders.filter(row => row.userId === userId);
+    const submitted = prior.filter(row => row.orderNumber.startsWith('DP'+prefix));
+    if (submitted.length) {
+      if (submitted.length !== orders.length || orders.some(row => !submitted.some(old => old.orderNumber === 'DP'+row.requestId)))
+        throw new Error('请核对已发布的订单，本批次内容已变化');
+      return;
+    }
+    if (orders.some(row => !row.repeat && prior.some(old => old.status !== 'cancelled' && old.sourceImageUrl.split('?')[0] === row.input.sourceImageUrl.split('?')[0])))
+      throw new Error('请重新核对素材，已有同图订单');
+    for (const row of orders) addPreviewOrder(state, userId, row);
+  });
+}
+
+function addPreviewOrder(state: State, userId: string, {input, expectedCents, requestId}: BatchOrder) {
     const existingCharge = state.entries.find(e => e.reference_id === requestId && e.kind === "dispatch" && e.userId === userId);
     if (existingCharge) {
       const existing = state.orders.find(order => order.orderNumber === "DP" + requestId && order.userId === userId)!;
@@ -147,7 +165,6 @@ export async function createPreviewDispatchOrder(userId: string, input: Normaliz
     };
     state.orders.unshift(order);
     return order;
-  });
 }
 
 export async function listPreviewDispatchOrders(userId?: string, allow = LOCAL_PREVIEW_DEFAULT, designer?: { userId: string; username: string }) {

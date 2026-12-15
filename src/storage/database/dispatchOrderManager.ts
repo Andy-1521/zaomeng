@@ -7,7 +7,7 @@ import { dispatchPricing } from "@/lib/diamondWallet";
 import { canCancelPendingOrder, checkCancellationChange, DispatchCancellationError, type CancellationChange, type CancellationEntry } from "@/lib/dispatchCancellation";
 import type { DispatchActor } from "@/lib/dispatchActor";
 import { postDiamonds, payDiamonds, walletBalance } from "./diamondWallet";
-import type { RowDataPacket } from "mysql2/promise";
+import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { getDb, getMysqlPool } from "./client";
 import { dispatchDeliveryVersions, dispatchOrders } from "./shared/schema";
 import type { DispatchOrder } from "./shared/schema";
@@ -157,7 +157,48 @@ const orderFields = {
   createdAt: sql`UNIX_TIMESTAMP(${dispatchOrders.createdAt})`.mapWith(epoch => new Date(Number(epoch) * 1000).toISOString()),
 };
 
+async function insertPaidOrder(connection: PoolConnection, userId: string, id: string, orderNumber: string, input: NormalizedDispatchOrderInput, expectedCents: number) {
+  const price = dispatchPricing(input.deliveryHours, input.allowMarketListing);
+  await payDiamonds(connection, userId, orderNumber, 'dispatch', price.list, expectedCents, price.vip);
+  await connection.execute(
+    `INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,source_image_urls,material,custom_material,material_template,hollow,
+    hollow_details,hollow_attachments,note,note_attachments,delivery_hours,allow_market_listing,status)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_assignment')`,
+    [id,orderNumber,userId,input.title,input.sourceImageUrl,JSON.stringify(input.sourceImageUrls),input.material,input.customMaterial,JSON.stringify(input.materialTemplate ?? null),input.hollow,
+     input.hollowDetails,JSON.stringify(input.hollowAttachments),input.note,JSON.stringify(input.noteAttachments),input.deliveryHours,input.allowMarketListing]);
+}
+
+export type BatchOrder = { input: NormalizedDispatchOrderInput; expectedCents: number; requestId: string; repeat?: boolean };
+
 export class DispatchOrderManager {
+  async createBatch(userId: string, prefix: string, orders: BatchOrder[]) {
+    const connection = await (await getMysqlPool()).getConnection();
+    try {
+      await connection.beginTransaction();
+      await walletBalance(userId, connection);
+      const [existing] = await connection.query<RowDataPacket[]>(
+        'SELECT user_id,order_number FROM dispatch_orders WHERE order_number LIKE ? ORDER BY order_number', ['DP'+prefix+'%']);
+      if (existing.length) {
+        if (existing.length !== orders.length || existing.some((row,i) => row.user_id !== userId || row.order_number !== 'DP'+orders[i].requestId))
+          throw new Error('请核对已发布的订单，本批次内容已变化');
+      } else {
+        // Recheck after the wallet lock so two open tabs cannot silently order the same image.
+        const fresh = orders.filter(row => !row.repeat);
+        if (fresh.length) {
+          const [prior] = await connection.query<RowDataPacket[]>(
+            `SELECT id FROM dispatch_orders WHERE user_id=? AND status<>'cancelled' AND SUBSTRING_INDEX(source_image_url,'?',1) IN (?) LIMIT 1`,
+            [userId, fresh.map(row => row.input.sourceImageUrl.split('?')[0])]);
+          if (prior.length) throw new Error('请重新核对素材，已有同图订单');
+        }
+        for (const row of orders) await insertPaidOrder(connection, userId, randomUUID(), 'DP'+row.requestId, row.input, row.expectedCents);
+      }
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally { connection.release(); }
+  }
+
   async create(userId: string, input: NormalizedDispatchOrderInput, expectedCents: number, requestId: string) {
     const connection = await (await getMysqlPool()).getConnection();
     const orderNumber = "DP" + requestId;
@@ -173,14 +214,7 @@ export class DispatchOrderManager {
           throw new Error('请查看已提交的订单，上架选项已按首次提交保存');
         id = existing[0].id;
       } else {
-        const price = dispatchPricing(input.deliveryHours, input.allowMarketListing);
-        await payDiamonds(connection, userId, orderNumber, 'dispatch', price.list, expectedCents, price.vip);
-        await connection.execute(
-          `INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,source_image_urls,material,custom_material,material_template,hollow,
-          hollow_details,hollow_attachments,note,note_attachments,delivery_hours,allow_market_listing,status)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending_assignment')`,
-          [id,orderNumber,userId,input.title,input.sourceImageUrl,JSON.stringify(input.sourceImageUrls),input.material,input.customMaterial,JSON.stringify(input.materialTemplate ?? null),input.hollow,
-           input.hollowDetails,JSON.stringify(input.hollowAttachments),input.note,JSON.stringify(input.noteAttachments),input.deliveryHours,input.allowMarketListing]);
+        await insertPaidOrder(connection, userId, id, orderNumber, input, expectedCents);
       }
       await connection.commit();
     } catch (error) {

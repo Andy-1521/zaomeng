@@ -6,6 +6,9 @@ import FileAction from "@/components/ui/FileAction";
 import BackToTop from "@/components/ui/BackToTop";
 import Button from "@/components/ui/Button";
 import { canAccessDispatchView } from "@/lib/dispatchPermissions";
+import { maxBatchSize } from "@/lib/dispatchBatch";
+import DispatchBatchDialog from "@/components/DispatchBatchDialog";
+import { ChevronDown, SlidersHorizontal, X } from 'lucide-react';
 import WorkspaceSelect from "./WorkspaceSelect";
 import {
   useCallback,
@@ -1460,6 +1463,7 @@ export default function QuickCreatePage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const aiReferenceInputRef = useRef<HTMLInputElement>(null);
   const { user, setPoints } = useUser();
+  const [batch, setBatch] = useState<CapturedImageRecord[] | null>(null);
   const gallerySectionRef = useRef<HTMLDivElement>(null);
   const imageButtonRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const dragDepthRef = useRef(0);
@@ -1490,6 +1494,7 @@ export default function QuickCreatePage() {
   >([]);
   const [materialFolders, setMaterialFolders] = useState<MaterialFolder[]>([]);
   const [selectedImages, setSelectedImages] = useState<Set<string>>(new Set());
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [libraryView, setLibraryView] = useState<LibraryView>("gallery");
   const [orderResults, setOrderResults] = useState<OrderResultCard[]>([]);
   const [hasProcessingOrders, setHasProcessingOrders] = useState(false);
@@ -2423,6 +2428,7 @@ export default function QuickCreatePage() {
   }, [activeFolder, loadMaterialFolders, requestConfirm]);
 
   const clearSelectionState = useCallback(() => {
+    setToolsOpen(false);
     setSelectedImages(new Set());
     setShowAiPromptPanel(false);
     setAiPrompt("");
@@ -3672,6 +3678,7 @@ export default function QuickCreatePage() {
   };
 
   const toggleImageSelection = (url: string) => {
+    setToolsOpen(false);
     setSelectedImages((prev) => {
       const next = new Set(prev);
       if (next.has(url)) {
@@ -4915,12 +4922,14 @@ export default function QuickCreatePage() {
     showAiPromptPanel,
   ]);
 
+  const selectionStrip = libraryView === 'gallery' && !toolsOpen && !showAiPromptPanel && !processingAction;
   const renderSelectionAction = (action: SelectionAction) => {
-    const disabled = selectedImageList.length !== 1 || processingAction !== null;
+    const multiple = action.id === 'dispatch' && libraryView === 'gallery' && selectedImageList.length > 1;
+    const disabled = (!multiple && selectedImageList.length !== 1) || processingAction !== null;
     const isBusinessAction =
       action.id === "dispatch" || action.id === "market-search";
     const selectionHint = isBusinessAction
-      ? "派单和图市搜索一次只能使用一张素材，请取消多余选择"
+      ? multiple ? '每张素材单独生成一笔订单' : '此操作仅支持一张素材'
       : "单张编辑一次只能使用一张素材，请取消多余选择";
 
     return (
@@ -4931,6 +4940,13 @@ export default function QuickCreatePage() {
           if (!imageUrl) return;
 
           if (action.id === "dispatch") {
+            if (multiple) {
+              if (selectedImageList.length > maxBatchSize) return showToast(`每批最多选择 ${maxBatchSize} 张素材`, 'info');
+              const photos = selectedImageList.map(url => selectedCapturedImages.find(image => image.imageUrl === url));
+              if (photos.some(photo => !photo)) return showToast('素材已变化，请重新选择', 'error');
+              setBatch(photos as CapturedImageRecord[]);
+              return;
+            }
             const image = selectedCapturedImages.find(
               (item) => item.imageUrl === imageUrl,
             );
@@ -4961,7 +4977,7 @@ export default function QuickCreatePage() {
         }
       >
         <span className="inline-flex items-center gap-1.5">
-          <span>{action.label}</span>
+          <span>{multiple ? '批量下单' : action.label}</span>
           {action.points ? (
             <span className="rounded-full border border-white/10 bg-white/10 px-1.5 py-0.5 text-[10px] text-white/70">
               <PointsIconLabel points={action.points} iconClassName="h-3 w-3" />
@@ -4974,8 +4990,12 @@ export default function QuickCreatePage() {
 
   return (
     <div
-      className={`flex-1 px-6 py-8 overflow-y-auto ${isCompactActionBar && selectedImageList.length > 0 && !isTaskHistoryExpanded ? "pb-40" : ""}`}
+      className={`flex-1 px-6 py-8 overflow-y-auto ${selectedImageList.length > 0 && !isTaskHistoryExpanded ? (isCompactActionBar ? 'pb-48' : 'pb-28') : ''}`}
     >
+      {batch && user && <DispatchBatchDialog photos={batch} onClose={done => {
+        setBatch(null);
+        if (done) clearSelectionState();
+      }}/>}
       {imageEditor.open && imageEditor.mode === "crop" && (
         <CropEditorPanel
           imageUrl={imageEditor.imageUrl}
@@ -5760,11 +5780,11 @@ export default function QuickCreatePage() {
             ).map((group) => {
               const groupColumns = (() => {
                 const columns = Array.from({ length: columnCount }, () => ({
-                  items: [] as Array<CapturedImageRecord | OrderResultCard>,
+                  items: [] as Array<{image: CapturedImageRecord | OrderResultCard; cardIndex: number}>,
                   heightScore: 0,
                 }));
 
-                for (const image of group.items) {
+                for (const [cardIndex, image] of group.items.entries()) {
                   const ratio = imageAspectRatios[image.imageUrl] ?? 1;
                   let targetIndex = 0;
 
@@ -5776,7 +5796,7 @@ export default function QuickCreatePage() {
                     }
                   }
 
-                  columns[targetIndex].items.push(image);
+                  columns[targetIndex].items.push({ image, cardIndex });
                   columns[targetIndex].heightScore += ratio;
                 }
 
@@ -5809,7 +5829,7 @@ export default function QuickCreatePage() {
                           maxWidth: `${thumbnailSize}px`,
                         }}
                       >
-                        {column.map((image, index) => {
+                        {column.map(({ image, cardIndex }) => {
                           const displayThumbnailUrl = getDisplayImageUrl(
                             image.thumbnailUrl || image.imageUrl,
                           );
@@ -5817,7 +5837,6 @@ export default function QuickCreatePage() {
                           const imageFailed = failedImageUrls.has(
                             image.imageUrl,
                           );
-                          const cardIndex = columnIndex * 100 + index;
                           const isOrderCard = "orderNumber" in image;
                           const isSelectable =
                             !isOrderCard || image.isResultImage;
@@ -6235,6 +6254,18 @@ export default function QuickCreatePage() {
           !showLocalEdit &&
           !isTaskHistoryExpanded &&
           selectedImageList.length > 0 &&
+          selectionStrip && (
+            <div data-role="selection-action-bar" className="fixed bottom-24 left-2 z-40 flex w-max max-w-[calc(100vw-88px)] items-center gap-1 rounded-2xl border border-white/15 bg-[#111116]/95 px-2 py-2 text-xs text-white shadow-xl backdrop-blur-md sm:left-1/2 sm:-translate-x-1/2 sm:gap-4 sm:px-3 md:bottom-5">
+              <span className="whitespace-nowrap">已选 {selectedImageList.length} 张</span>
+              {user && canAccessDispatchView(user,'mine') && renderSelectionAction(businessActions[0])}
+              <button className="flex shrink-0 items-center gap-1.5 p-2" aria-label="更多工具" onClick={()=>setToolsOpen(true)} title="编辑、生成和图市搜索"><SlidersHorizontal size={16}/><span className="hidden sm:inline">更多工具</span></button>
+              <button className="p-1" onClick={clearSelectionState} aria-label="取消选择" title="取消选择"><X size={17}/></button>
+            </div>
+          )}
+        {!imageEditor.open &&
+          !showLocalEdit &&
+          !isTaskHistoryExpanded &&
+          selectedImageList.length > 0 && !selectionStrip &&
           (actionBarPosition || isCompactActionBar) && (
             <div
               data-role="selection-action-bar"
@@ -6286,6 +6317,7 @@ export default function QuickCreatePage() {
                       正在提交 {processingActionLabel}
                     </span>
                   )}
+                  {libraryView==='gallery' && !showAiPromptPanel && !processingAction && <button type="button" aria-label="收起工具" title="收起工具" onClick={()=>setToolsOpen(false)}><ChevronDown size={18}/></button>}
                   <Button
                     type="button"
                     onClick={clearSelectionState}
@@ -6477,14 +6509,6 @@ export default function QuickCreatePage() {
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {businessActions.filter(action => action.id !== "dispatch" || (user && canAccessDispatchView(user, "mine"))).map(renderSelectionAction)}
-                    {selectedImageList.length > 1 && (
-                      <p
-                        role="status"
-                        className="basis-full pt-1 text-xs text-white/48"
-                      >
-                        派单和图市搜索一次使用一张素材，请取消多余选择。
-                      </p>
-                    )}
                   </div>
                 </div>
 
