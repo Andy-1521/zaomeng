@@ -89,7 +89,7 @@ def flat_instructions(stage):
                          '当前只做平面预审，禁止制作或校验 PSD，禁止 render/proof_psd/finish。'
                          '返修先查 flat-assets/ 下上版分件和摆放清单，只重做受影响部分，保留其余分件并复制到本轮根目录，不能把旧画面压成一层。'
                          '若平面稿已有分件，顺手将已有的合成清单保存为 placement.json，含 size 和 groups，每组含 name、templateGroupId、origin、layers，实底可用 base。每层含中文 name、file、at，按从下到上排列，at 为可见左上角。无需为此提前拆层。'
-                         '首稿在本轮内完成审图。保存 flat.png 后从彩绘项目根目录运行 .local-tools/psd-inspect/bin/python -B "订单目录/flat_check.py" \'[[0,10,15,90,98,30,20,140,150]]\'。替换为实际路径和坐标，每项 [原照序号从0起,原照左,上,右,下,成稿左,上,右,下]，两边各用自己的像素坐标，框同一内容。'
+                         '首稿先自检并保存候选稿。保存 flat.png 后从彩绘项目根目录运行 .local-tools/psd-inspect/bin/python -B "订单目录/flat_check.py" \'[[0,10,15,90,98,30,20,140,150]]\'。替换为实际路径和坐标，每项 [原照序号从0起,原照左,上,右,下,成稿左,上,右,下]，两边各用自己的像素坐标，框同一内容。'
                          '选最容易退稿的1至3处，例如字尾或眼睛和补绘接缝。用 view_image 打开生成的 flat-check.jpg，先看全图，再按顺序逐处对照，镂空另查换底。放大模糊处核对，发现有依据的错误先局部修，修完重跑再看。'
                          '首稿 action.json 加 observations 字符串数组，每框一句写具体部位、实拍特征及本稿核对结果，不能只写通过。用小图核稿，不要反复加载大图。返修沿用原位变化核验。'
                          '提交 {"action":"flat","file":"flat.png","summary":"核对记录",'
@@ -165,6 +165,54 @@ class RevisionNeedsWork(Manual):
     pass
 
 
+class InspectDraft(RevisionNeedsWork):
+    pass
+
+
+def inspection_image(work, board, detail=None):
+    # Only attach a bounded image assembled by the worker, outside the writable design directory.
+    board.thumbnail((1440, 1050), Image.Resampling.LANCZOS)
+    if detail is not None:
+        detail = detail.copy()
+        detail.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+        sheet = Image.new('RGB', (max(board.width, detail.width), board.height+detail.height+8), '#303237')
+        sheet.paste(board, ((sheet.width-board.width)//2, 0))
+        sheet.paste(detail, ((sheet.width-detail.width)//2, board.height+8))
+        board = sheet
+    path = work/'inspection.jpg'
+    board.save(path, quality=90, subsampling=0)
+    return path
+
+
+def inspection_prompt(approved):
+    phase = ('本轮为 PSD 重开稿。检查分组、独立编辑、底材和白墨，能修的分层错误直接修正后重新 render 或 proof_psd。'
+             '已确认画面不能改动，若发现原画问题列入 reviewPoints。最后提交 finish。' if approved else
+             '当前只做平面预审。附图下方如有局部，首稿为实拍与候选稿，返修为上版、本版和变化。'
+             '能按原照确定的问题现在就局部修正，保留正确部分，更新分件和局部图，重新提交 flat，系统会附上新稿再审。'
+             '保留完整 flat 动作、首稿 observations 或返修 regions。本轮禁止生图和制版。')
+    return ('请切换到交稿前审图。先找反例，按这次附图左侧首张实拍与右侧当前导出逐项找出可能导致退稿的差异。多图时核对其余原照，优先采用目标款最清楚的角度。'
+            '以实物印花为准，勿照抄上轮结论。核对目标款、朝向、比例、数量、五官、接触关系、可读字形、纹理、透明和四边衔接。'
+            '结合本轮标注和其他角度，用原尺寸局部确认最可疑处。分清有依据的错误和推补，不为制造变化改动正确区域。'
+            +phase+' 在 action.json 加 inspection 对象，subject 写实拍主体特征和成稿对应情况，detail 写最可疑的具体位置、依据与结果。'
+            'result 为 pass、repair 或 uncertain。修完需再看新版，不能以旧图结论放行。缺少依据时 passed:false，reviewPoints 只列影响成稿的具体问题。')
+
+
+def inspection_result(action):
+    entry = action.get('inspection')
+    entry = entry if isinstance(entry,dict) else {}
+    subject, detail = (entry.get(k) for k in ('subject','detail'))
+    if entry.get('result') == 'repair':
+        return None, str(detail or '按原照更正已发现的可见差异')[:160]
+    points = action.get('reviewPoints')
+    if (action['passed'] and not points and entry.get('result') == 'pass'
+            and all(isinstance(v,str) and len(v.strip())>=8 for v in (subject,detail)) and subject.strip()!=detail.strip()):
+        return dict(action,summary=str(action['summary'])[:420]+f'。{subject[:110]}。{detail[:110]}'), None
+    if not isinstance(points,list) or not points:
+        reason = detail if entry.get('result')=='uncertain' and isinstance(detail,str) and detail.strip() else '交稿前目审未完成，请复核实拍及本轮成稿。'
+        points = [{'text':reason}]
+    return dict(action,passed=False,reviewPoints=points), None
+
+
 def revision_proof(old, flat, action):
     # Premultiply alpha: changing hidden RGB is not a change to the print.
     regions = action.get('regions')
@@ -238,7 +286,7 @@ def initial_review(directory, path, action, work, inputs):
         return None
 
 
-def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None, checked_digest=None, review_inputs=None):
+def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None, checked_digest=None, review_inputs=None, rejected=None):
     path = local_file(directory, action.get("file"), 120*1024*1024, ("png",))
     with Image.open(path) as image:
         if image.format != "PNG" or image.width*image.height > MAX_PIXELS:
@@ -250,15 +298,16 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
         raise Manual("平面预审缺少逐区核对记录")
     before = previous.get("flatReference") or previous.get("previousEffectUrl")
     proof = None
-    if not before and brief.get('flatStage')=='preview' and action['passed']:
+    review = None
+    warning = ''
+    outside = None
+    if not before and brief.get('flatStage')=='preview':
         review=initial_review(directory,path,action,work,review_inputs)
-        if review and not action.get('reviewPoints'):
+        if review:
             observations, proof = review
             action={**action,'summary':str(action['summary'])[:320]+'。局部对照：'+observations}
-        else:
-            points=action.get('reviewPoints')
-            note='首稿局部核对记录缺失或与成稿不符，请对照实拍复核主体、字形和补绘边界。'
-            action={**action,'passed':False,'reviewPoints':points if isinstance(points,list) and points else [{'text':note}]}
+        elif review_inputs:
+            warning = '首稿局部核对记录缺失或与成稿不符，请运行 flat_check.py 补齐同部位对照。'
     subtle = []
     exception = str(action.get('unchangedReason') or '').strip()[:96] if before else ''
     if exception:
@@ -268,17 +317,34 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
         old = raster(before)
         proof, subtle = revision_proof(old,flat,action)
         outside = changed_outside(old, flat, action['regions'])
-        signature = (hashlib.sha256(path.read_bytes()).digest(),json.dumps(action['regions']))
-        if inspected is not None and signature not in inspected:
-            proof.save(work/'revision-check.jpg', quality=95, subsampling=0)
-            publish_to_design(work/'revision-check.jpg',directory,'revision-check.jpg')
+        proof.save(work/'revision-check.jpg', quality=95, subsampling=0)
+        publish_to_design(work/'revision-check.jpg',directory,'revision-check.jpg')
+        if checked_digest is not None and hashlib.sha256((work/'revision-check.jpg').read_bytes()).hexdigest() != checked_digest:
+            raise Manual('返修原位对照与核验记录不一致，请重新核对')
+        warning = '已生成 revision-check.jpg。逐项核实反馈确已解决。'
+        if outside:
+            warning += f'标注以外也有变化，范围 {outside}。还原误改处，有依据的修改需补充对应标注。'
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    board = compare(work, raster(source), flat, flat, bool(brief.get("hollow")))
+    if inspected is not None and checked_digest is None and not exception:
+        # A new crop of the same first draft does not change the artwork. Revision boxes define the requested edits.
+        visible = (flat.size,hashlib.sha256(flat.convert('RGBa').tobytes()).digest())
+        signature = (visible,tuple(map(tuple,action['regions'])) if before else None)
+        if signature not in inspected:
+            inspection_image(work, board.copy(), proof)
             inspected.clear()
             inspected.add(signature)
-            if checked_digest is None:
-                warning = f'标注以外也有变化，范围 {outside}。还原误改处，有依据的修改需补充对应标注。' if outside else ''
-                raise RevisionNeedsWork(warning+'已生成 revision-check.jpg。左为上版，中为本版，右为变化位置。打开逐项核对原照、上版和最新反馈，确认同类问题也已解决。若无误，保留文件和 regions，写明每项核对结果后再次提交 flat。')
-            if hashlib.sha256((work/'revision-check.jpg').read_bytes()).hexdigest() != checked_digest:
-                raise Manual('返修原位对照与核验记录不一致，请重新核对')
+            raise InspectDraft(warning)
+        action, repair = inspection_result(action)
+        if repair:
+            if rejected is not None:
+                rejected[visible] = repair
+            raise InspectDraft('先局部修复并重新输出。'+repair)
+        if rejected and action['passed'] and visible in rejected:
+            raise InspectDraft('本稿仍未修改。'+rejected[visible]+'。若资料不足，明确标为待核。')
+    if review_inputs and not review and action['passed']:
+        action = dict(action,passed=False,reviewPoints=[{'text':warning}])
+    if before and not exception:
         if outside:
             entries = action.get('reviewPoints')
             message = f'返修标注外也有可见变化，范围 {outside}，请核实是否误改。'
@@ -288,7 +354,6 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
             message = '第 '+'、'.join(subtle)+' 处变化很小，请对照上版确认反馈是否落实。'
             action = {**action,'passed':False,'reviewPoints':[{'text':message},*(entries if isinstance(entries,list) else [])]}
     shutil.copyfile(path, work / "effect.png")
-    board = compare(work, raster(source), flat, flat, bool(brief.get("hollow")))
     if proof:
         combined = Image.new('RGB',(max(board.width,proof.width),board.height+proof.height),'white')
         combined.paste(proof,(0,0))
@@ -297,7 +362,8 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
     points = collect_review_points(action, directory, work)
     if action["passed"] is False and not points:
         raise Manual("待确认平面稿须附具体核对项和推测说明")
-    digest = hashlib.sha256((work/"effect.png").read_bytes()).hexdigest()
+    if hashlib.sha256((work/'effect.png').read_bytes()).hexdigest() != digest:
+        raise Manual('目审后成稿已变化，请重新核对')
     assets = {}
     for asset in directory.iterdir():
         if asset.name in ("action.json", "order.json", "flat-check.json") or asset.suffix not in (".png", ".json"):
@@ -416,7 +482,7 @@ def restore_artwork_inputs(work, directory, files):
         return
 
 
-def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, session_file):
+def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, session_file, image=None):
     # Keep the same step and directory. Host-side paid edits and Photoshop actions
     # run only after this invocation succeeds, outside the retry loop.
     delays = (10, 30, 60, 120, 300)
@@ -424,7 +490,7 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, 
     for attempt in itertools.count():
         label = str(step) if not attempt else f"{step}-retry-{attempt}"
         try:
-            return invoke_once(cli, project, directory, prompt, work, label, lease, progress, stage, session_file, deadline)
+            return invoke_once(cli, project, directory, prompt, work, label, lease, progress, stage, session_file, deadline, image)
         except TemporaryConnectionFailure as error:
             progress(error.stage)
             remaining = delays[min(attempt, len(delays) - 1)]
@@ -444,7 +510,7 @@ def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, 
                 prompt += "\n本步骤因服务暂时中断。先核对当前目录中已有的 action.json、分层和回图，保留已完成的输出，仅继续本步骤未完成的部分。"
 
 
-def invoke_once(cli, project, directory, prompt, work, step, lease, progress, stage, session_file, deadline):
+def invoke_once(cli, project, directory, prompt, work, step, lease, progress, stage, session_file, deadline, image=None):
     env = {key:os.environ[key] for key in ("HOME","USER","LOGNAME","LANG","TMPDIR") if key in os.environ}
     bypass = os.environ.get("DISPATCH_CODEX_NO_PROXY") or os.environ.get("NO_PROXY")
     if bypass:
@@ -464,6 +530,8 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
     args.extend(["--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="high"'])
     if thread_id:
         args.extend(["resume",thread_id])
+    if image is not None:
+        args.extend(['--image',str(image)])
     args.append("-")
     log_path = work / f"codex-{step}.log"
     last_error = None
@@ -1052,7 +1120,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     prior_design = None
     if brief.get('flatStage') == 'preview':
         prior_design = restore_artwork_inputs(work,directory,files)
-    instructions = (f"使用本机彩绘提取项目的 .agents/skills/phone-case-print-extraction/references/订单制作入口.md。"
+    instructions = ("按 .agents/skills/phone-case-print-extraction/references/订单制作入口.md 的网站订单段落执行。"
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。brief.artistChecks 是该画师过往审稿中标记的核对项。交稿前按本单原照、模板及要求核对适用项。"
                     "有 PSD 时先读 template-layers.json 查看图层名称、所属组和位置，超过清单范围可直接检查 PSD。按本单素材把独立底色和元素放进对应制作组，使用 templateGroupId；原稿分层参考、对位白底和位置线稿仅供查看，交付时隐藏。通用位置示意不能作为生产刀线。优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请在 blocked 的 reason 写一句具体的问题，nextStep 写审核员要补充或决定什么；需要看图时，images 提供本单问题局部图数组，每项含 name（说明看哪里）和 file（复制到本轮目录根部的 PNG 或 JPG 简单文件名）。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
     instructions += ("订单附带的 PSD 是分层依据，优先使用买家上传的模板，核对其画布、原有分组和参考层，示例图与定位线不印刷。"
@@ -1087,6 +1155,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     restarted = False
     phase_corrections = 0
     inspected = set()
+    rejected = {}
+    review_image = None
+    review_rounds = 0
     revision_attempts = 0
     reconstruction_prompted = False
     pending_plate = None
@@ -1101,6 +1172,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             prior_design = None
             proof_record = None
             inspected.clear()
+            rejected.clear()
+            review_image = None
+            review_rounds = 0
             revision_attempts = 0
             recovered = None
             placement = None
@@ -1132,7 +1206,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             candidate = interrupted_flat(directory,prior_design,template,brief)
             if candidate:
                 lease()
-                return submit_flat(work,directory,candidate,sources[0],previous,brief,generations,inspected)
+                return submit_flat(work,directory,candidate,sources[0],previous,brief,generations)
         if pending_plate is not None:
             action, source_dir = pending_plate
         elif proof_record and step == 1:
@@ -1151,14 +1225,18 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             used_checkpoint = True
         else:
             prompt = instructions if first_turn else f"继续本单，当前制作目录 {directory}。沿用本轮流程，写出下一步 action.json。"
+            prompt += ('\n这是网站派单。以本单 order.json 为准，无需重复查迁移交接、历史模板或选型。'
+                       '从项目根目录用 .local-tools/psd-inspect/bin/python -B 运行绘图脚本。')
+            if review_image:
+                prompt += '\n' + inspection_prompt(stage=='verify')
             try:
-                invoke(cli,project,directory,prompt+"\n本轮进展："+state,work,step,lease,progress,stage,session_file)
+                invoke(cli,project,directory,prompt+"\n本轮进展："+state,work,step,lease,progress,stage,session_file,review_image)
             except StepInterrupted:
                 lease()
                 candidate = interrupted_flat(directory,directory,template,brief) if first_draft else None
                 if not candidate:
                     raise
-                return submit_flat(work,directory,candidate,sources[0],previous,brief,generations,inspected)
+                return submit_flat(work,directory,candidate,sources[0],previous,brief,generations)
             except ContextTooLarge:
                 if restarted or not session_file.exists():
                     raise
@@ -1173,17 +1251,32 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             action=json.loads(local_file(directory,"action.json",65536).read_text())
         kind=action["action"]
         phase = brief.get('flatStage')
-        invalid_phase = (phase == 'preview' and (kind in ('render','proof_psd','finish') or kind == 'generate' and action.get('mode') == 'layers')) or (phase == 'approved' and kind in ('generate','flat'))
+        invalid_phase = (phase == 'preview' and (kind in ('render','proof_psd','finish') or kind == 'generate' and (review_rounds or action.get('mode') == 'layers'))) or (phase == 'approved' and kind in ('generate','flat'))
         if invalid_phase:
             phase_corrections += 1
             if phase_corrections > 2:
                 raise Manual('制作阶段不匹配，请按当前审核阶段继续')
-            state = flat_instructions(phase)
+            state = '审图中仅按已有素材修正，不能额外生图。' if review_image else flat_instructions(phase)
             continue
         if phase == 'preview' and kind == 'flat':
             try:
-                return submit_flat(work,directory,action,sources[0],previous,brief,generations,inspected,review_inputs=review_inputs)
+                return submit_flat(work,directory,action,sources[0],previous,brief,generations,inspected,review_inputs=review_inputs,rejected=rejected)
+            except InspectDraft as error:
+                if review_rounds >= 3:
+                    detail = action['inspection'].get('detail') if isinstance(action.get('inspection'),dict) else None
+                    note = '三轮复看后仍待核对。'+(str(error) or str(detail or '最后修改的画面尚未复看。'))
+                    points = action.get('reviewPoints')
+                    pending = dict(action,passed=False,summary=note[:160],reviewPoints=[{'text':note},*(points if isinstance(points,list) else [])])
+                    return submit_flat(work,directory,pending,sources[0],previous,brief,generations,review_inputs=review_inputs)
+                review_rounds += 1
+                stage = 'codex'
+                review_image = work/'inspection.jpg'
+                state = str(error)+' 使用原单要求和当前分件。无误则保留文件与坐标原样，补写本次 inspection 再提交 flat。'
+                state += ' 本轮文件和返修坐标：'+json.dumps({k:action[k] for k in ('file','regions') if k in action},ensure_ascii=False)[:640]
+                continue
             except RevisionNeedsWork as error:
+                inspected.clear()
+                review_image = None
                 revision_attempts += 1
                 if revision_attempts > 4:
                     raise Manual('返修对照未通过：'+str(error)) from error
@@ -1191,7 +1284,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 continue
         if kind=="blocked":
             question = str(action.get('reason','')) + str(action.get('nextStep',''))
-            if phase == 'preview' and not reconstruction_prompted and re.search('遮挡|遮住|挡住|缺失|残缺|裁掉|补图|补拍|看不清|模糊|反光|清晰.*照',question):
+            if phase == 'preview' and not review_rounds and not reconstruction_prompted and re.search('遮挡|遮住|挡住|缺失|残缺|裁掉|补图|补拍|看不清|模糊|反光|清晰.*照',question):
                 reconstruction_prompted = True
                 state = '不要仅因遮挡或模糊停止。本单允许先推测补绘，复用同图元素或局部临摹生成，提交标明推测位置的平面候选稿。关键文字无法判断则单独标出。确实尝试后仍无法出可审稿，再具体说明原因。' + flat_instructions('preview')
                 continue
@@ -1250,7 +1343,26 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             stage="layers"
             source = "复用本单相同请求的回图" if reused else "已生成"
             state=f"{', '.join(names)} {source}。请求 {size}，实际尺寸 {dimensions}。逐张核对并按项目流程继续。"
-        elif kind in ("render", "proof_psd"):
+            continue
+        if phase == 'approved' and stage == 'verify' and checks and not proof_record:
+            repair = None
+            if kind == 'finish' and type(action.get('passed')) is bool and str(action.get('summary') or '').strip():
+                reviewed, repair = inspection_result(action)
+                if not repair:
+                    action = reviewed
+            if repair or kind in ('render','proof_psd'):
+                if render_repairs >= 2:
+                    note = '分层复看仍有疑点，请核对最后一次重开稿。'+(repair or '')
+                    kind = 'finish'
+                    action = dict(action=kind,passed=False,summary=note,reviewPoints=[{'text':note}])
+                else:
+                    render_repairs += 1
+                    stage, checks, review_image = 'layers', None, None
+                    if repair:
+                        state = '按目审发现的问题修复分层并重新制版，保留已确认画面。'+repair
+                        continue
+        if kind in ("render", "proof_psd"):
+            review_image = None
             # Each attempt has a fresh directory so old success markers cannot hide a failed render.
             attempt=work/f"photoshop-{step}"
             if pending_plate is None:
@@ -1287,7 +1399,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 state = (f"本单制版校验失败：{diagnostic}。请沿用现有回图和分层，修正 action.json 或图层后再核验。"
                          "若 Photoshop 打不开外部写出的 PSD，请用现有图层素材提交 render，由 Photoshop 原生组装。")
                 continue
-            compare(attempt,raster(sources[0]),effect,ink,bool(brief.get("hollow")))
+            board = compare(attempt,raster(sources[0]),effect,ink,bool(brief.get("hollow")))
             for source,dest in (("effect.png","proof.png"),("ink.png","ink-proof.png"),("draft.psd","proof.psd")):
                 publish_to_design(attempt/source,directory,dest)
             stage="verify"
@@ -1306,6 +1418,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     stage = 'layers'
                     state = f'{error}。核对本轮 proof.png、ink-proof.png 和 proof.psd，只修正偏差，保留独立图层。重新提交 render 或 proof_psd。'
                     continue
+                review_image = inspection_image(work,board)
                 state = ('Photoshop 已重开，系统已逐像素核实批准稿的可见颜色和透明度一致，无需重复计算。'
                          '打开 proof.png、ink-proof.png 目审并检查 proof.psd 的可编辑分层、模板归属、底材和适用的白墨通道。'
                          '核实后用 finish 记录实际结果和未决项，未通过时在 reviewPoints 逐项写明部位、待确认事项和局部图。')

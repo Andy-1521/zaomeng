@@ -269,7 +269,7 @@ class ProjectOrders(unittest.TestCase):
             self.assertEqual(brief["note"], "本单内容")
             self.assertEqual(brief["revision"], "")
 
-    def run_codex_steps(self, work, statuses, lease=None, write_action=False, emit_thread=True, progress=None):
+    def run_codex_steps(self, work, statuses, lease=None, write_action=False, emit_thread=True, progress=None, image=None):
         directory = work / "design"
         directory.mkdir()
         session = work / "thread-id"
@@ -278,7 +278,7 @@ class ProjectOrders(unittest.TestCase):
         def launch(args, stdin, stdout, **kwargs):
             calls.append(list(args))
             if len(calls) > 1:
-                self.assertEqual(args[-3:], ["resume", thread_id, "-"])
+                self.assertEqual(args[args.index('resume'):], ["resume", thread_id] + (['--image',str(image)] if image else []) + ['-'])
                 self.assertEqual((directory / "existing.png").read_bytes(), b"existing")
                 if write_action:
                     self.assertEqual(json.loads((directory / "action.json").read_text()), {"action": "blocked", "reason": "复核中"})
@@ -300,8 +300,17 @@ class ProjectOrders(unittest.TestCase):
             return Mock(returncode=int(bool(status)), poll=Mock(return_value=int(bool(status))))
         def run():
             with patch.object(artist.subprocess, "Popen", side_effect=launch), patch.object(artist.time, "sleep"):
-                artist.invoke("codex", work, directory, "核对本轮", work, 2, lease or Mock(), progress or Mock(), "verify", session)
+                artist.invoke("codex", work, directory, "核对本轮", work, 2, lease or Mock(), progress or Mock(), "verify", session, image)
         return run, calls
+
+    def test_visual_review_includes_the_same_attachment_after_reconnect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image=Path(tmp)/'inspection.jpg'
+            run,calls=self.run_codex_steps(Path(tmp),[502,None],image=image)
+            run()
+            self.assertEqual(len(calls),2)
+            for command in calls:
+                self.assertEqual(command[-3:],['--image',str(image),'-'])
 
     def test_capacity_wait_resumes_same_thread_and_restores_stage(self):
         reason = 'Concurrency limit exceeded for user, please retry later'

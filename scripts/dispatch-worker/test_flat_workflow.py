@@ -31,11 +31,18 @@ class FlatWorkflow(unittest.TestCase):
     def flat_action(self):
         return {"action":"flat", "file":"flat.png", "passed":True, "summary":"逐区核对完成"}
 
+    def inspected(self, action):
+        return dict(action, inspection={'result':'pass','subject':'左上红色主体的朝向与实拍一致',
+                    'detail':'右侧红色边线连续，底部没有白缝'})
+
     def produce(self, actions, stage="preview", updates=lambda: None, render=None, base=None, paint=None, template=None, **options):
         prompts = []
+        self.images = []
         pending = iter(actions)
         def invoke(cli, project, directory, prompt, *unused):
             prompts.append(prompt)
+            image = unused[-1]
+            self.images.append(image.read_bytes() if isinstance(image,Path) and image.suffix=='.jpg' else None)
             Image.open(self.photo).save(directory / "flat.png")
             if paint:
                 paint(directory)
@@ -70,15 +77,18 @@ class FlatWorkflow(unittest.TestCase):
         new.putpixel((19,30),(0,0,0,255))
         self.assertEqual(artist.changed_outside(old,new,action['regions']),(19,30,20,31))
 
-    def test_first_draft_checks_selected_photo_and_detail_in_same_turn(self):
+    def test_first_draft_requires_visual_turn_with_current_artwork(self):
         def inspect(directory):
             self.assertTrue((directory/'flat_check.py').is_file())
             flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
         action=self.flat_action() | {'observations':['左上红色边界形状与原照一致']}
-        checks,renderer,generate,prompts=self.produce([action],paint=inspect)
+        checks,renderer,generate,prompts=self.produce([action,self.inspected(action)],paint=inspect)
         self.assertTrue(checks['visualPassed'])
         self.assertIn('左上红色边界',checks['visualReview'])
-        self.assertEqual(len(prompts),1)
+        self.assertEqual(len(prompts),2)
+        self.assertIsNone(self.images[0])
+        self.assertTrue(self.images[1])
+        self.assertIn('先找反例',prompts[1])
         self.assertTrue((self.work/'flat-check.jpg').exists())
         generate.assert_not_called()
         renderer.assert_not_called()
@@ -98,11 +108,76 @@ class FlatWorkflow(unittest.TestCase):
             flat_check.prepare(d,[[0,0,0,20,25,2,2,49,27]])
 
     def test_first_draft_without_evidence_needs_attention_without_extra_generation(self):
-        checks,_,generate,prompts=self.produce([self.flat_action()])
+        checks,_,generate,prompts=self.produce([self.flat_action(),self.inspected(self.flat_action())])
         self.assertFalse(checks['visualPassed'])
         self.assertIn('首稿局部',checks['reviewPoints'][0]['text'])
-        self.assertEqual(len(prompts),1)
+        self.assertEqual(len(prompts),2)
+        self.assertTrue(self.images[1])
         generate.assert_not_called()
+
+    def test_changed_candidate_gets_fresh_image_even_if_it_claims_pass(self):
+        def paint(directory):
+            if len(self.images)>1:
+                Image.new('RGBA',(48,64),'blue').save(directory/'flat.png')
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        action=self.inspected(dict(self.flat_action(),observations=['左上红色边界形状与原照一致']))
+        checks,_,generate,prompts=self.produce([action,action,action],paint=paint)
+        self.assertEqual(len(prompts),3)
+        self.assertNotEqual(self.images[1],self.images[2])
+        self.assertTrue(checks['visualPassed'])
+        generate.assert_not_called()
+
+    def test_repair_stays_internal_and_cannot_spend_on_another_generation(self):
+        action=self.flat_action()
+        fix=dict(action,inspection={'result':'repair','detail':'左上方红色弧线中间有一条白缝'})
+        uncertain=dict(action,passed=False,reviewPoints=[{'text':'右侧字尾遮挡缺少依据'}])
+        checks,_,generate,prompts=self.produce([action,fix,{'action':'generate'},uncertain])
+        self.assertIn('红色弧线',prompts[2])
+        self.assertFalse(checks['visualPassed'])
+        self.assertEqual(checks['reviewPoints'],uncertain['reviewPoints'])
+        generate.assert_not_called()
+
+    def test_rejected_pixels_cannot_be_cleared_by_repeating_pass(self):
+        def paint(directory):
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        action=self.inspected(dict(self.flat_action(),observations=['左上红色边界形状与原照一致']))
+        fix=dict(action,inspection={'result':'repair','detail':'左上方红色弧线中间有一条白缝'})
+        checks,_,generate,prompts=self.produce([action,fix,action,action],paint=paint)
+        self.assertFalse(checks['visualPassed'])
+        self.assertIn('白缝',checks['reviewPoints'][0]['text'])
+        self.assertEqual(len(prompts),4)
+        generate.assert_not_called()
+
+    def test_new_local_crops_alone_do_not_restart_visual_review(self):
+        def paint(directory):
+            x=len(self.images)
+            flat_check.prepare(directory,[[0,x,0,20,25,x,2,22,27]])
+        action=self.inspected(dict(self.flat_action(),observations=['左上红色边界形状与原照一致']))
+        checks,_,_,prompts=self.produce([action,action],paint=paint)
+        self.assertEqual(len(prompts),2)
+        self.assertTrue(checks['visualPassed'])
+
+    def test_feedback_invalidates_the_attached_draft(self):
+        def paint(directory):
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        action=self.inspected(dict(self.flat_action(),observations=['左上红色边界形状与原照一致']))
+        checks,_,_,prompts=self.produce([action]*3,paint=paint,updates=Mock(side_effect=[None,('补字',[]),None]))
+        self.assertEqual([bool(i) for i in self.images],[False,False,True])
+        self.assertIn('补充要求',prompts[1])
+        self.assertTrue(checks['visualPassed'])
+
+    def test_psd_repeat_renders_are_bounded_and_leave_the_last_proof_pending(self):
+        checks,renderer,_,_=self.produce([{'action':'render'}]*4,stage='approved',render=self.mock_render())
+        self.assertEqual(renderer.call_count,3)
+        self.assertFalse(checks['visualPassed'])
+        self.assertIn('分层',checks['reviewPoints'][0]['text'])
+
+    def test_psd_proof_attached_and_unresolved_point_overrides_pass(self):
+        final=self.inspected(dict(action='finish',passed=True,summary='核对完成',reviewPoints=[{'text':'白墨边缘有疑点'}]))
+        checks,_,_,_=self.produce([{'action':'render'},final],stage='approved',render=self.mock_render())
+        self.assertTrue(self.images[1])
+        self.assertFalse(checks['visualPassed'])
+        self.assertEqual(checks['reviewPoints'],final['reviewPoints'])
 
     def test_unchanged_revision_never_returns_as_passed(self):
         action = self.flat_action() | {'regions':[[0,0,10,10]]}
@@ -125,6 +200,7 @@ class FlatWorkflow(unittest.TestCase):
         self.assertIn('立即结束本轮',prompts[0])
         self.assertNotIn('revision-check.jpg',prompts[0])
         self.assertIn('已生成 revision-check.jpg',prompts[2])
+        self.assertTrue(self.images[2])
         self.assertIn('标注以外',prompts[2])
         self.assertFalse(checks['visualPassed'])
         self.assertIn('标注外',checks['reviewPoints'][0]['text'])
@@ -138,7 +214,7 @@ class FlatWorkflow(unittest.TestCase):
                 if (self.work / "design").exists():
                     self.work = self.root / ("0123456789abcdef-" + action)
                     self.work.mkdir()
-                checks, renderer, generate, _ = self.produce([{"action":action}, self.flat_action()])
+                checks, renderer, generate, _ = self.produce([{"action":action}, self.flat_action(), self.flat_action()])
                 self.assertTrue(checks["flatPreview"])
                 renderer.assert_not_called()
                 generate.assert_not_called()
@@ -147,18 +223,18 @@ class FlatWorkflow(unittest.TestCase):
     def test_occlusion_question_first_receives_reconstruction_instruction(self):
         checks, renderer, generate, prompts = self.produce([
             {"action":"blocked","reason":"手指遮挡图案","nextStep":"让买家补拍清晰照片"},
-            self.flat_action(),
+            self.flat_action(), self.flat_action(),
         ])
         self.assertTrue(checks['flatPreview'])
-        self.assertIn('不要仅因遮挡或模糊停止',prompts[-1])
+        self.assertIn('不要仅因遮挡或模糊停止',prompts[1])
         renderer.assert_not_called()
 
     def test_clipped_edges_do_not_immediately_block_preview(self):
         checks, renderer, _, prompts = self.produce([
-            {"action":"blocked","reason":"上沿裁掉一截花纹"}, self.flat_action(),
+            {"action":"blocked","reason":"上沿裁掉一截花纹"}, self.flat_action(), self.flat_action(),
         ])
         self.assertTrue(checks['flatPreview'])
-        self.assertIn('常规补绘', prompts[-1])
+        self.assertIn('常规补绘', prompts[1])
         self.assertIn('优先使用买家上传的模板', prompts[0])
         renderer.assert_not_called()
 
@@ -167,7 +243,7 @@ class FlatWorkflow(unittest.TestCase):
         actions = [{"action":"generate", "mode":"layers", "references":["photo-0.png"],
                     "size":[48,64], "prompt":"拆层"},
                    {"action":"generate", "mode":"single", "references":["photo-0.png"],
-                    "size":[48,64], "prompt":"局部补全"}, self.flat_action()]
+                    "size":[48,64], "prompt":"局部补全"}, self.flat_action(), self.flat_action()]
         checks, renderer, generate, _ = self.produce(actions)
         self.assertTrue(checks["flatPreview"])
         self.assertEqual(generate.call_count, 1)
@@ -241,7 +317,7 @@ class FlatWorkflow(unittest.TestCase):
         (directory/'placement.json').write_text('{"size":[48,64],"groups":[{"layers":[]}]}')
         (directory/'layout.json').symlink_to(directory/'action.json')
         (directory/'elements.json').write_text('{"action":"finish"}')
-        checks,renderer,generate,prompts = self.produce([self.flat_action()])
+        checks,renderer,generate,prompts = self.produce([self.flat_action(),self.flat_action()])
         self.assertIn('中断前',prompts[0])
         recovered = self.work/'design/recovered'
         self.assertTrue((recovered/'flat.png').exists())
@@ -403,7 +479,7 @@ class FlatWorkflow(unittest.TestCase):
     def test_approved_reuses_flat_without_generation_before_psd_completion(self):
         checks, renderer, generate, _ = self.produce([
             {"action":"generate", "mode":"single"}, {"action":"render"},
-            {"action":"finish", "passed":True, "summary":"已批准图逐像素一致"}],
+            self.inspected({"action":"finish", "passed":True, "summary":"已批准图逐像素一致"})],
             stage="approved", render=self.mock_render())
         self.assertTrue(checks["visualPassed"])
         renderer.assert_called_once()
@@ -581,7 +657,7 @@ class FlatWorkflow(unittest.TestCase):
         attempts = iter([self.mock_render(True),self.mock_render()])
         checks,renderer,generate,prompts = self.produce([
             {'action':'render'}, {'action':'proof_psd'},
-            {'action':'finish','passed':True,'summary':'已复查独立分层'}],
+            self.inspected({'action':'finish','passed':True,'summary':'已复查独立分层'})],
             stage='approved',render=lambda *args:next(attempts)(*args))
         self.assertIn('可见颜色差异范围 (0, 0, 48, 64)',prompts[1])
         self.assertIn('目审',prompts[2])
