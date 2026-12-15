@@ -30,7 +30,7 @@ class ProjectOrders(unittest.TestCase):
 
             with patch("artwork.httpx.Client", return_value=client), \
                  patch("artwork.keychain", return_value="fixture-key"):
-                with self.assertRaises(artist.Manual) as raised:
+                with self.assertRaises(artist.GenerationFailed) as raised:
                     artist.Models().nano_banana_3(
                         [Image.new("RGB", (90, 160), "white")],
                         "保留图案",
@@ -45,6 +45,17 @@ class ProjectOrders(unittest.TestCase):
             self.assertNotIn("账户余额不足", str(raised.exception))
 
             self.assertFalse((root / "task.txt").exists())
+
+    def test_error_with_task_id_preserves_resume_instead_of_authorizing_another_call(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('artwork.httpx.Client') as http, patch('artwork.keychain',return_value='fixture-key'):
+            task=Path(tmp)/'task.txt'
+            client=http.return_value.__enter__.return_value
+            client.post.return_value.json.return_value={'taskId':'started','errorCode':'605'}
+            with self.assertRaises(artist.Manual) as error:
+                artist.Models().nano_banana_3([], '复原帽檐', '80x60', Path(tmp), task)
+            self.assertNotIsInstance(error.exception,artist.GenerationFailed)
+            self.assertEqual(task.read_text(),'started')
+            client.post.assert_called_once()
 
     def test_nano_banana_3_uses_verified_runninghub_request_and_resumes_saved_task(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -96,6 +107,29 @@ class ProjectOrders(unittest.TestCase):
             self.assertEqual(len(result), 1)
             self.assertEqual(client.post.call_args.args[0], "https://www.runninghub.ai/openapi/v2/query")
             self.assertEqual(client.post.call_args.kwargs["json"], {"taskId": "nb3-task"})
+
+    def test_saved_nb3_task_accepts_jpeg_only_for_ordinary_flat_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            task=root/'task.txt'
+            task.write_text('existing')
+            output=__import__('io').BytesIO()
+            Image.new('RGB',(80,60),'green').save(output,'JPEG')
+            with patch('artwork.httpx.Client') as http, patch('artwork.keychain',return_value='fixture-key'):
+                client=http.return_value.__enter__.return_value
+                response=client.post.return_value
+                client.stream.return_value.__enter__.return_value.iter_bytes.return_value=[output.getvalue()]
+                for mode,bg in [('single','auto'),('single','opaque'),('single','transparent'),('layers','auto')]:
+                    response.json.return_value={'status':'SUCCESS','results':[{'url':'https://fixture/result.png'}]*(3 if mode=='layers' else 1)}
+                    args=([], '恢复原图','80x60',root,task,mode,bg)
+                    if mode=='layers' or bg=='transparent':
+                        with self.assertRaises(artist.GenerationFailed):
+                            artist.Models().nano_banana_3(*args)
+                    else:
+                        image=artist.Models().nano_banana_3(*args)[0]
+                        self.assertEqual((image.size,image.mode),((80,60),'RGBA'))
+                    self.assertTrue(client.post.call_args.args[0].endswith('/query'))
+                self.assertEqual(client.post.call_count,4)
 
     def test_nano_banana_3_layer_adapter_requests_auto_png_and_high_thinking(self):
         with tempfile.TemporaryDirectory() as tmp:

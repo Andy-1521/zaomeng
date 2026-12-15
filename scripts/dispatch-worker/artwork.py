@@ -29,7 +29,7 @@ class Manual(Exception):
     """Actionable operator message; no exception from a remote client is exposed."""
 
 class GenerationFailed(Manual):
-    """The provider confirmed a terminal failure for the submitted image task."""
+    """The attempt definitively ended without a usable image. Local editing can continue."""
 
 
 class PhotoshopUnavailable(Manual):
@@ -193,6 +193,9 @@ class Models:
                 submission = response.json()
                 error_code = str(submission.get("errorCode") or "")
                 if error_code:
+                    if submission.get('taskId'):
+                        task_file.write_text(str(submission['taskId']))
+                        raise Manual('Nano Banana 3 返回错误码及任务号，已保留任务号，重试时先查询原任务')
                     error_message = str(submission.get("errorMessage") or "")[:180]
                     print(
                         f"[RunningHub] Nano Banana 3 task rejected before task creation: "
@@ -200,7 +203,7 @@ class Models:
                         flush=True,
                     )
                     details = f"（{error_message}）" if error_message else ""
-                    raise Manual(
+                    raise GenerationFailed(
                         f"RunningHub 拒绝创建 Nano Banana 3 任务，错误码 {error_code}{details}。"
                         "未创建任务号，因此任务记录中不会出现本次请求。请按返回错误信息核对模型额度或联系 RunningHub 支持。"
                     )
@@ -233,11 +236,16 @@ class Models:
                                 result.write(chunk)
                         result.seek(0)
                         try:
-                            with Image.open(result) as image:
-                                image.load()
-                                if image.format != "PNG" or image.width * image.height > MAX_PIXELS:
-                                    raise Manual("Nano Banana 3 回图必须是尺寸受限的 PNG")
-                                images.append(image.convert("RGBA"))
+                            with Image.open(result, formats=('PNG','JPEG')) as image:
+                                if image.width * image.height > MAX_PIXELS:
+                                    raise Manual("Nano Banana 3 回图超过画布限制")
+                                # The provider sometimes sends JPEG despite outputFormat=png.
+                                if image.format == 'JPEG' and (mode=='layers' or background=='transparent'):
+                                    raise GenerationFailed('本次只收到 JPEG，无法保留透明或分层信息，请用已有素材处理或调整方案')
+                                rgba = ImageOps.exif_transpose(image).convert('RGBA')
+                                if mode=='single' and background=='transparent' and rgba.getchannel('A').getextrema()[0]==255:
+                                    raise GenerationFailed('本次透明临摹回图完全不透明，请单独提取印花或调整方案')
+                                images.append(rgba)
                         except (UnidentifiedImageError, OSError) as exc:
                             raise Manual("Nano Banana 3 回图无法读取，请检查任务结果") from exc
                     if mode == "layers":

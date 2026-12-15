@@ -127,15 +127,60 @@ class FlatWorkflow(unittest.TestCase):
         self.assertTrue(checks['visualPassed'])
         generate.assert_not_called()
 
-    def test_repair_stays_internal_and_cannot_spend_on_another_generation(self):
+    def test_review_can_generate_for_a_repair_and_rechecks_the_result(self):
+        def paint(directory):
+            if (directory/'generated-3.png').exists():
+                Image.new('RGBA',(48,64),'blue').save(directory/'flat.png')
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        action=self.inspected(dict(self.flat_action(),observations=['左上红色边界形状与原照一致']))
+        request=dict(action='generate',references=['photo-0.png'],size=[48,64],prompt='按原照修复缺失的花纹')
+        checks,renderer,generate,prompts=self.produce([action,request,request,action,action],paint=paint)
+        self.assertEqual(generate.call_count,2)
+        self.assertIn('按需付费',prompts[1])
+        self.assertIn('generated-3.png',prompts[3])
+        self.assertIsNone(self.images[2])
+        self.assertNotEqual(self.images[1],self.images[4])
+        self.assertTrue(self.images[4])
+        self.assertTrue(checks['visualPassed'])
+        self.assertEqual(len(checks['generation']),2)
+        renderer.assert_not_called()
+
+    def test_repair_stays_internal_and_cannot_generate_layers_in_preview(self):
         action=self.flat_action()
         fix=dict(action,inspection={'result':'repair','detail':'左上方红色弧线中间有一条白缝'})
         uncertain=dict(action,passed=False,reviewPoints=[{'text':'右侧字尾遮挡缺少依据'}])
-        checks,_,generate,prompts=self.produce([action,fix,{'action':'generate'},uncertain])
+        checks,_,generate,prompts=self.produce([action,fix,{'action':'generate','mode':'layers'},uncertain])
         self.assertIn('红色弧线',prompts[2])
         self.assertFalse(checks['visualPassed'])
         self.assertEqual(checks['reviewPoints'],uncertain['reviewPoints'])
         generate.assert_not_called()
+
+    def test_generation_during_review_reattaches_even_an_unmodified_candidate(self):
+        def paint(directory):
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        action=self.inspected(dict(self.flat_action(),observations=['左上红色边界形状与原照一致']))
+        request=dict(action='generate',references=['photo-0.png'],size=[48,64],prompt='补缺角')
+        checks,_,generate,prompts=self.produce([action,request,action,action],paint=paint)
+        self.assertTrue(self.images[3])
+        self.assertEqual(len(prompts),4)
+        generate.assert_called_once()
+        self.assertTrue(checks['visualPassed'])
+
+    def test_review_can_fall_back_to_local_work_after_provider_rejection(self):
+        action=self.flat_action()
+        request=dict(action='generate',references=['photo-0.png'],size=[48,64],prompt='修复遮挡笔画')
+        pending=dict(action,passed=False,reviewPoints=[{'text':'字尾遮挡，按相邻笔画推补待核'}])
+        with patch.object(artist, 'Models') as model, patch.object(artist, 'configuration',return_value=(self.root,'codex')):
+            model.return_value.nano_banana_3.side_effect=artist.GenerationFailed('服务拒绝创建任务')
+            actions=iter([action,request,pending])
+            def invoke(cli,project,directory,prompt,*args):
+                Image.open(self.photo).save(directory/'flat.png')
+                (directory/'action.json').write_text(json.dumps(next(actions)))
+            with patch.object(artist,'invoke',side_effect=invoke):
+                checks=artist.produce(self.work,[self.photo],[],None,{},{'flatStage':'preview'},lambda:None)
+            self.assertFalse(checks['visualPassed'])
+            self.assertEqual(checks['reviewPoints'],pending['reviewPoints'])
+            model.return_value.nano_banana_3.assert_called_once()
 
     def test_inspection_notes_keep_complete_sentences_in_the_review_limit(self):
         note='已修正字尾。'

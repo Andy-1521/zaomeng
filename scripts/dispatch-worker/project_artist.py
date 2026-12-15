@@ -189,7 +189,8 @@ def inspection_prompt(approved):
              '已确认画面不能改动，若发现原画问题列入 reviewPoints。最后提交 finish。' if approved else
              '当前只做平面预审。附图下方如有局部，首稿为实拍与候选稿，返修为上版、本版和变化。'
              '能按原照确定的问题现在就局部修正，保留正确部分，更新分件和局部图，重新提交 flat，系统会附上新稿再审。'
-             '保留完整 flat 动作、首稿 observations 或返修 regions。本轮禁止生图和制版。')
+             '缺笔、模糊、遮挡或局部失真需要临摹时可按需付费生图，写 generate 并结束本步。用原照和必要局部作参考，明确需改处和保留处。'
+             '回图对照原照筛选，保留可信细节，不能直接当作通过依据。提交完整 flat 动作、首稿 observations 或返修 regions。本轮不制版。')
     return ('请切换到交稿前审图。先找反例，按这次附图左侧首张实拍与右侧当前导出逐项找出可能导致退稿的差异。多图时核对其余原照，优先采用目标款最清楚的角度。'
             '以实物印花为准，勿照抄上轮结论。核对目标款、朝向、比例、数量、五官、接触关系、可读字形、纹理、透明和四边衔接。'
             '结合本轮标注和其他角度，用原尺寸局部确认最可疑处。分清有依据的错误和推补，不为制造变化改动正确区域。'
@@ -1260,12 +1261,12 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             action=json.loads(local_file(directory,"action.json",65536).read_text())
         kind=action["action"]
         phase = brief.get('flatStage')
-        invalid_phase = (phase == 'preview' and (kind in ('render','proof_psd','finish') or kind == 'generate' and (review_rounds or action.get('mode') == 'layers'))) or (phase == 'approved' and kind in ('generate','flat'))
+        invalid_phase = (phase == 'preview' and (kind in ('render','proof_psd','finish') or kind == 'generate' and action.get('mode') == 'layers')) or (phase == 'approved' and kind in ('generate','flat'))
         if invalid_phase:
             phase_corrections += 1
             if phase_corrections > 2:
                 raise Manual('制作阶段不匹配，请按当前审核阶段继续')
-            state = '审图中仅按已有素材修正，不能额外生图。' if review_image else flat_instructions(phase)
+            state = flat_instructions(phase)
             continue
         if phase == 'preview' and kind == 'flat':
             try:
@@ -1352,6 +1353,13 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             stage="layers"
             source = "复用本单相同请求的回图" if reused else "已生成"
             state=f"{', '.join(names)} {source}。请求 {size}，实际尺寸 {dimensions}。逐张核对并按项目流程继续。"
+            if phase == 'preview' and review_rounds:
+                # The image attached to the previous turn predates this generation.
+                inspected.clear()
+                review_image = None
+                stage = 'codex'
+                state += (' 继续交稿前修图。打开回图与实拍、现稿对照，只采用更准确的部分，保留正确区域。'
+                          '有必要可继续按需付费局部临摹。更新分件与核对图，提交完整 flat，系统将附最终候选稿复看。')
             continue
         if phase == 'approved' and stage == 'verify' and checks and not proof_record:
             repair = None
