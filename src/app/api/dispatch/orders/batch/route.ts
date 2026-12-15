@@ -17,7 +17,7 @@ const fail = (message: string, status = 400) => NextResponse.json({ message }, {
 async function photosFor(userId: string, ids: string[], preview: boolean): Promise<Photo[]> {
   if (preview) {
     const { rows } = JSON.parse(await readFile('.cache/material-preview.json', 'utf8'));
-    return rows.filter((row: Photo & { userId: string }) => row.userId === userId && ids.includes(row.id));
+    return rows.filter((row: Photo & { userId: string }) => row.userId === userId);
   }
   const [rows] = await (await getMysqlPool()).query<(RowDataPacket & Photo)[]>(
     'SELECT id, image_url imageUrl, original_url originalUrl FROM captured_images WHERE user_id=? AND id IN (?)', [userId, ids]);
@@ -27,8 +27,44 @@ async function photosFor(userId: string, ids: string[], preview: boolean): Promi
 async function previousSources(userId: string, preview: boolean) {
   if (preview) return new Set((await listPreviewDispatchOrders(userId) ?? []).filter(o => o.status !== 'cancelled').map(o => o.sourceImageUrl.split('?')[0]));
   const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(
-    `SELECT SUBSTRING_INDEX(source_image_url,'?',1) url FROM dispatch_orders WHERE user_id=? AND status<>'cancelled'`, [userId]);
+    `SELECT SUBSTRING_INDEX(source_image_url,'?',1) url FROM dispatch_orders WHERE user_id=? AND status<>'cancelled' ORDER BY created_at DESC`, [userId]);
   return new Set<string>(rows.map(row => row.url));
+}
+
+// Only compare this buyer's active orders. Bound cold OSS lookups on large histories.
+const recentTags = new Map<string, {tag: string; until: number}>();
+async function checkHistory(prior: Set<string>, urls: string[], tags: string[], previewPhotos?: Photo[]) {
+  const byUrl = new Map(urls.map((url,i) => [url.split('?')[0], tags[i]]));
+  for (const photo of previewPhotos ?? []) byUrl.set(photo.imageUrl.split('?')[0], photo.originalUrl || photo.imageUrl);
+  const matches = new Set<string>();
+  const pending: string[] = [];
+  let partial = false;
+  for (const url of prior) {
+    const direct = byUrl.get(url);
+    if (direct) { matches.add(direct); continue; }
+    if (previewPhotos) continue;
+    const key = getAliyunOSSKeyFromUrl(url);
+    if (!key) { partial = true; continue; }
+    const cached = recentTags.get(key);
+    if (cached && cached.until > Date.now()) matches.add(cached.tag);
+    else pending.push(key);
+  }
+  const deadline = Date.now() + 4000;
+  let next = 0;
+  async function compare() {
+    while (next < Math.min(pending.length, 100) && Date.now() < deadline && !tags.every(tag => matches.has(tag))) {
+      const key = pending[next++];
+      try {
+        const tag = await galleryObjectTag(key, 1500);
+        matches.add(tag);
+        if (recentTags.size >= 2048) recentTags.delete(recentTags.keys().next().value!);
+        recentTags.set(key, {tag, until: Date.now()+300000});
+      } catch { partial = true; }
+    }
+  }
+  await Promise.all(Array.from({length:6}, compare));
+  const previous = tags.map(tag => matches.has(tag));
+  return {previous, ...((partial || next < pending.length) && previous.includes(false) ? {historyIncomplete:true} : {})};
 }
 
 export async function POST(request: NextRequest) {
@@ -49,7 +85,7 @@ export async function POST(request: NextRequest) {
     if (body.action === 'check') {
       const prior = await previousSources(actor.id, preview);
       const tags = await Promise.all(urls.map((url,i) => preview ? ordered[i]?.originalUrl || url : galleryObjectTag(getAliyunOSSKeyFromUrl(url)!)));
-      return NextResponse.json({ duplicates: duplicateIndices(tags), previous: urls.map(url => prior.has(url.split('?')[0])) });
+      return NextResponse.json({ duplicates: duplicateIndices(tags), ...await checkHistory(prior, urls, tags, preview ? photos : undefined) });
     }
     if (body.action !== 'publish' || typeof body.requestId !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(body.requestId)
       || !orderFormats.includes(body.material) || !Number.isSafeInteger(body.total)

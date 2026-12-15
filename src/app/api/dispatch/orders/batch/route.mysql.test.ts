@@ -22,7 +22,10 @@ test('gallery batch checks, concurrent replays, rollback, duplicate orders and i
     AUTH_COOKIE_SECRET:randomUUID(), ALIYUN_OSS_ACCESS_KEY_ID:'fixture', ALIYUN_OSS_ACCESS_KEY_SECRET:'fixture',
     ALIYUN_OSS_REGION:'oss-cn-hangzhou', ALIYUN_OSS_BUCKET:'dispatch-fixture',
   });
-  t.mock.method(OSS.prototype as unknown as {head:(name:string)=>Promise<unknown>}, 'head', async (key:string) => ({res:{headers:{etag:key==='3.jpg'?'2.jpg':key}}}));
+  t.mock.method(OSS.prototype as unknown as {head:(name:string)=>Promise<unknown>}, 'head', async (key:string) => {
+    if (key === 'missing.jpg') throw new Error('NoSuchKey');
+    return {res:{headers:{etag:key==='3.jpg'?'2.jpg':key}}};
+  });
   const {getMysqlPool} = await import('@/storage/database/client');
   try {
     await (await import('@/storage/database/init-db')).initializeDatabase();
@@ -55,11 +58,14 @@ test('gallery batch checks, concurrent replays, rollback, duplicate orders and i
     const responses = await Promise.all(Array.from({length:5},()=>send(body)));
     assert.deepEqual(responses.map(r=>r.status),[200,200,200,200,200]);
     assert.deepEqual(await counts(),[0,0,3,3]);
-    assert.deepEqual((await (await send(check)).json()).previous,[true,true,false]);
+    assert.deepEqual((await (await send(check)).json()).previous,[true,true,true]);
+    const recaptured = {action:'check',items:[{id:'3'},{id:'5'}]};
+    assert.deepEqual((await (await send(recaptured)).json()).previous,[true,false]);
     assert.equal((await send({...body,material:'全屏图'})).status,400);
     const [orders] = await pool.query<mysql.RowDataPacket[]>('SELECT * FROM dispatch_orders ORDER BY order_number');
     assert.deepEqual(orders.map(o=>[o.title,o.note,o.hollow,o.allow_market_listing,o.source_image_url.slice(-5)]),items.map(i=>[i.title,i.note,Number(i.hollow),0,i.id+'.jpg']));
     await dispatchOrderManager.cancel(orders[0].id,'buyer');
+    assert.deepEqual((await (await send(check)).json()).previous,[false,true,true]);
     assert.deepEqual(await counts(),[0,491,3,4]);
     await pool.query(`UPDATE users SET ordinary_cents=5000 WHERE id='buyer'`);
     assert.equal((await send({...body,requestId:randomUUID()})).status,400);
@@ -67,6 +73,9 @@ test('gallery batch checks, concurrent replays, rollback, duplicate orders and i
     const fresh = {...body,items:[{...items[0],id:'5'}],total:491};
     const tabs = await Promise.all([1,2].map(()=>send({...fresh,requestId:randomUUID()})));
     assert.deepEqual(tabs.map(r=>r.status).sort(),[200,400]);
+    assert.deepEqual(await counts(),[5000,0,4,5]);
+    await pool.query(`UPDATE dispatch_orders SET source_image_url='https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/missing.jpg' WHERE id=?`, [orders[2].id]);
+    assert.deepEqual(await (await send(check)).json(),{duplicates:[-1,-1,1],previous:[false,true,true],historyIncomplete:true});
     assert.deepEqual(await counts(),[5000,0,4,5]);
   } finally {
     await (await getMysqlPool()).end();

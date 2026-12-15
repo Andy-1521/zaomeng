@@ -31,6 +31,7 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
   const [material, setMaterial] = useState<string>(orderFormats[0]);
   const [message, setMessage] = useState('');
   const [check, setCheck] = useState(0);
+  const [historyIncomplete, setHistoryIncomplete] = useState(false);
   const [zoom, setZoom] = useState<Photo>();
   const [stage, setStage] = useState<'editing'|'sending'|'unknown'|'done'>('editing');
   const selected = rows.filter(row => row.included);
@@ -57,9 +58,10 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
         const result = await response.json();
         if (!active) return;
         if (!response.ok) return setMessage(result.message || '素材核对失败');
+        setHistoryIncomplete(!!result.historyIncomplete);
         setRows(photos.map(({id, pageTitle}, i) => {
           const first = result.duplicates[i];
-          const warning = first >= 0 ? `与第 ${first+1} 张重复` : result.previous[i] ? '已下过单' : '';
+          const warning = [first >= 0 && `与第 ${first+1} 张重复`, result.previous[i] && '已下过单'].filter(Boolean).join('，');
           const name = pageTitle?.trim().replace(/_淘宝搜索$/, '') || '彩绘图案';
           return {id, title:`${name.slice(0,94)} ${i+1}`, hollow:false, note:'', included:!warning, warning};
         }));
@@ -123,6 +125,7 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
               <h3 className="font-medium text-white/85">订单明细</h3>
               <span>已选 {selected.length} / {photos.length} 张 · 一图一单</span>
             </div>}
+            {historyIncomplete && <p role="status" className="pt-2 text-xs text-amber-200">部分历史图片未能比对，请核对是否重复下单。</p>}
             {rows.map((row,i) => {
               const photo=photos[i];
               return <div key={row.id} className="flex items-center gap-2 border-b border-white/10 py-3 last:border-0 sm:gap-3">

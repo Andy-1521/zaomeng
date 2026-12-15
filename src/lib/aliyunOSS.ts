@@ -149,10 +149,12 @@ export function createAliyunOSSPostPolicy(options: {
   };
 }
 
-export async function galleryObjectTag(key: string) {
+export async function galleryObjectTag(key: string, timeout = 8000) {
   if (!ossClient) throw new Error('图库暂不可用');
-  const result = await (ossClient as OSS & { head: (name: string) => Promise<{res:{headers:Record<string,string>}}> }).head(key);
-  return result.res.headers.etag || key;
+  const result = await (ossClient as OSS & { head: (name: string, options: {timeout:number}) => Promise<{res:{headers:Record<string,string>}}> }).head(key, {timeout});
+  const tag = result.res.headers.etag;
+  if (!tag) throw new Error('无法核对图库文件');
+  return tag;
 }
 
 export async function assertAliyunOSSObjectExists(key: string) {
