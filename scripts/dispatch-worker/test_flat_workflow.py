@@ -550,8 +550,10 @@ class FlatWorkflow(unittest.TestCase):
             self.assertIsNone(plan(), invalid)
         layers[1]['at'] = [0,32]
         (assets/'placement.json').write_text(json.dumps(layout))
-        for changes in (dict(hollow=True),dict(material='全屏图'),dict(customTemplate=True),dict(flatStage='preview')):
+        for changes in (dict(hollow=True),dict(material='全屏图'),dict(customTemplate=True),dict(flatStage='preview'),
+                        dict(note='眼白单独分层'),dict(revision='改为四组'),dict(hollowDetails='保留白墨')):
             self.assertIsNone(plan(**changes))
+        self.assertIsNone(artist.approved_placement(self.work,self.photo,brief,attachments=[self.photo]))
         (self.work/'template-layers.json').write_text('[]')
         self.assertIsNone(plan())
         (self.work/'template-layers.json').write_text(tree)
@@ -837,6 +839,27 @@ class FlatWorkflow(unittest.TestCase):
         generate.assert_not_called()
         self.assertFalse((self.work / "draft.psd").exists())
         self.assertIn("当前只做平面预审",prompts[-1])
+
+    def test_renew_survives_short_disconnect_but_stops_on_revocation(self):
+        renew = Mock(side_effect=[worker.httpx.ReadTimeout('timeout')]*4+[None])
+        with patch.object(worker.time,'sleep') as sleep:
+            worker.retry_renewal(renew)
+        self.assertEqual(renew.call_count,5)
+        self.assertEqual(sleep.call_count,4)
+        for status in (403,409,410):
+            response=worker.httpx.Response(status,request=worker.httpx.Request('POST','https://example.test'))
+            renew = Mock(side_effect=response.raise_for_status)
+            with self.assertRaises(worker.httpx.HTTPStatusError):
+                worker.retry_renewal(renew)
+            renew.assert_called_once()
+
+    def test_renew_transient_gateway_errors_are_bounded(self):
+        response=worker.httpx.Response(503,request=worker.httpx.Request('POST','https://example.test'))
+        renew=Mock(side_effect=response.raise_for_status)
+        with patch.object(worker.time,'sleep') as sleep, self.assertRaises(worker.httpx.HTTPStatusError):
+            worker.retry_renewal(renew)
+        self.assertGreater(renew.call_count,3)
+        self.assertLess(sum(c.args[0] for c in sleep.call_args_list)+8*renew.call_count,180)
 
     def transport(self, stage, change_brief=False, previous_url=None, corrupt=False, custom=False):
         site = Mock()

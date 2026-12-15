@@ -133,6 +133,21 @@ def failure_reason(exc, stage):
     return "制作步骤异常（" + type(exc).__name__ + "），请检查本机工作目录或重新排队"
 
 
+def retry_renewal(renew):
+    # Stay well inside the ten-minute lease. Never replay a claim, upload or paid step.
+    for delay in (1, 2, 4, 8, 12, 15, 20, 20, None):
+        try:
+            renew()
+            return
+        except httpx.HTTPStatusError as exc:
+            if delay is None or exc.response.status_code not in (502, 503, 504):
+                raise
+        except httpx.TransportError:
+            if delay is None:
+                raise
+        time.sleep(delay)
+
+
 def run_job(site, job, root):
     ownership = {"jobId": job["jobId"], "lease": job["lease"]}
     label = hashlib.sha256(str(job["jobId"]).encode()).hexdigest()[:16]
@@ -148,6 +163,9 @@ def run_job(site, job, root):
         stage = pending = value
         try:
             renew()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in (502, 503, 504):
+                raise
         except httpx.TransportError:
             pass
 
@@ -170,14 +188,7 @@ def run_job(site, job, root):
         pending = None
 
     def check_lease():
-        for attempt in range(3):
-            try:
-                renew()
-                return
-            except httpx.TransportError:
-                if attempt == 2:
-                    raise
-                time.sleep(2 ** attempt)
+        retry_renewal(renew)
 
     threading.Thread(target=heartbeat, daemon=True).start()
     try:

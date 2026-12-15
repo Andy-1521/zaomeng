@@ -681,10 +681,11 @@ def write_template_layers(template, directory):
     (directory / "template-layers.json").write_text(json.dumps(entries, ensure_ascii=False))
 
 
-def approved_placement(directory, reference, brief):
+def approved_placement(directory, reference, brief, attachments=()):
     """Reuse a verified, complete two-group layout only for standard solid artwork."""
     if (brief.get('flatStage') != 'approved' or brief.get('material') != '通用'
-            or brief.get('customTemplate') or brief.get('hollow')):
+            or brief.get('customTemplate') or brief.get('hollow') or attachments
+            or brief.get('note') or brief.get('revision') or brief.get('hollowDetails')):
         return None
     return verified_placement(directory, directory/'flat-assets', reference)
 
@@ -1242,7 +1243,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         (work/"workflow-version.txt").write_text(workflow)
     recovered = None if brief.get('flatStage') else recover_render(work, directory, files, brief, workflow, modified)
     proof_record = checked_proof(work,directory,files,brief)
-    placement = approved_placement(directory,previous.get('flatReference'),brief) if template and not proof_record else None
+    placement = approved_placement(directory,previous.get('flatReference'),brief,attachments or revision_images) if template and not proof_record else None
     reused_placement = False
     first_turn = True
     render_repairs = 0
