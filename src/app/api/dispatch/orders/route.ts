@@ -1,5 +1,6 @@
 import { dispatchOrderFields, mayReviewOrder, reviewOwnership } from "@/lib/dispatchReviewer";
 import { dispatchFailure } from '@/lib/dispatchFailure';
+import { buyerProgress } from '@/lib/dispatchCardState';
 import { assignmentStates } from "@/storage/database/dispatchAssignment";
 import { deliveryPreviewFields, deliveryImageUrl } from "@/lib/dispatchDeliveryPreview";
 import { assertAliyunOSSObjectExists, getAliyunOSSThumbnailUrlFromUrl } from "@/lib/aliyunOSS";
@@ -48,11 +49,13 @@ async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
 
 async function activeRevisions(orders: {id:string;status:string}[]) {
   const delivered = orders.filter(order => ["delivered","completed","in_progress"].includes(order.status));
-  if (!delivered.length) return new Map<string, { manual: boolean; status: string }>();
+  if (!delivered.length) return new Map<string, { manual: boolean; status: string; flatStage: string | null; round: number }>();
   const [jobs] = await (await getMysqlPool()).query<RowDataPacket[]>(
-    "SELECT order_id, production_mode, status FROM dispatch_automation_jobs WHERE status NOT IN ('approved','closed') AND order_id IN (?)",
+    `SELECT order_id, production_mode, status, revision_round, JSON_UNQUOTE(JSON_EXTRACT(checks_json, '$.flatStage')) AS flat_stage
+     FROM dispatch_automation_jobs WHERE status NOT IN ('approved','closed') AND order_id IN (?)`,
     [delivered.map(order => order.id)]);
-  return new Map(jobs.map(job => [String(job.order_id), { manual: job.production_mode === "manual", status: String(job.status) }]));
+  return new Map(jobs.map(job => [String(job.order_id), { manual: job.production_mode === "manual", status: String(job.status),
+    flatStage: job.flat_stage as string | null, round: Number(job.revision_round ?? 0) }]));
 }
 
 function isDatabaseUnavailable(error: unknown) {
@@ -123,6 +126,7 @@ export async function GET(request: NextRequest) {
         getAliyunOSSThumbnailUrlFromUrl(url, 960, 1800 - Math.floor(Date.now() / 1000) % 900))) }),
       sourceThumbnailUrl: await getAliyunOSSThumbnailUrlFromUrl(order.sourceImageUrl, 256, 1800 - Math.floor(Date.now() / 1000) % 900),
       ...dispatchOrderFields(order), ...assignments?.get(order.id),
+      ...(dispatchView === "mine" && order.userId === actor.id && {productionProgress: buyerProgress(order.status, revisions.get(order.id))}),
       ...((order.userId === actor.id || staff) && {cancellationHistory:order.cancellationHistory?.map(({actorId,...entry})=>entry)}),
       ...(staff && {reviewOwnership:reviewOwnership(order,actor,names.get(order.reviewerId || "")),canAssign:!!assignments?.get(order.id)?.canAssign && mayReviewOrder(order,actor)}), artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
       manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...deliveryPreviewFields(order, histories.get(order.id)),

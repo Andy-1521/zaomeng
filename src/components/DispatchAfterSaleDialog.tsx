@@ -29,7 +29,7 @@ export type ContactPoint = {text:string; preview?:string; image?:string};
 type Props = {
   initialText?:string;
   contactPoints?:ContactPoint[];
-  order: { reviewOwnership?:ReviewOwnership; id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean };
+  order: { reviewOwnership?:ReviewOwnership; id: string; title: string; orderNumber: string; status: string; material: string; customMaterial: string | null; deliveryHours: number; sourceImageUrl: string; hasAfterSale?: boolean; revisionInProgress?: boolean; revisionAwaitingReview?: boolean; productionProgress?: string };
   messageId?: string | null;
   onReview?: (id: string) => void;
   onMessagesRendered?: (orderId: string, renderedMessageIds: string[]) => void;
@@ -311,7 +311,7 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
           <h2 id={titleId} className="text-base font-semibold">{preDelivery ? "订单沟通" : readOnly ? "买家工单记录" : inChat ? "售后工单" : "申请售后工单"}</h2>
           <p className="mt-0.5 truncate text-sm text-white/85">{order.title}</p>
           <details className="mt-1 text-xs text-white/55">
-            <summary className="cursor-pointer">{headerStatus} · {order.material === "自定义" ? order.customMaterial : order.material} · {order.deliveryHours} 小时内交付</summary>
+            <summary className="cursor-pointer">{order.productionProgress ?? headerStatus} · {order.material === "自定义" ? order.customMaterial : order.material} · {order.deliveryHours} 小时内交付</summary>
             <p className="mt-1.5 select-all break-all">订单号 {order.orderNumber}</p>
           </details>
         </div>
