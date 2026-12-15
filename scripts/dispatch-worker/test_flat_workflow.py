@@ -420,7 +420,9 @@ class FlatWorkflow(unittest.TestCase):
         doc.save(source)
         plan = dict(action='proof_psd',file=source.name)
         with patch.object(artist,'photoshop') as ps:
-            artist.render(self.work,self.work,plan,source,False)
+            with self.assertRaisesRegex(artist.Manual,'原模板'):
+                artist.render(self.work,self.work,plan,source,False)
+            artist.render(self.work,self.work,plan,None,False)
             self.assertEqual(ps.call_args.args[1]['size'],[48,64])
             with self.assertRaisesRegex(artist.Manual,'画布或分层'):
                 artist.render(self.work,self.work,plan | {'size':[64,48]},source,False)
@@ -428,6 +430,41 @@ class FlatWorkflow(unittest.TestCase):
                 with self.assertRaisesRegex(artist.Manual,'与订单模板'):
                     artist.render(self.work,self.work,plan,source,False)
             ps.assert_called_once()
+
+    def test_buyer_instructions_need_specific_evidence(self):
+        action = self.inspected(self.flat_action())
+        brief = {'note':'分两行签名，眼白要单独一层'}
+        for order,attachments in ((brief,[]),({'title':'附件'},[self.photo]),({'hollowDetails':'边缘留空'},[])):
+            result,_ = artist.inspection_result(action,order,attachments)
+            self.assertFalse(result['passed'])
+        action['inspection']['buyer'] = ['文字组分别放首行签名、次行签名','五官组眼白与瞳仁分开']
+        result,_ = artist.inspection_result(action,brief)
+        self.assertTrue(result['passed'])
+        self.assertIn('首行签名',result['summary'])
+
+    def test_grouped_template_rejects_unmapped_and_duplicate_ids(self):
+        doc = artist.PSDImage.new('RGB',(48,64))
+        group = doc.create_group(name='文字')
+        with patch.object(type(group),'layer_id',new=7):
+            for targets in [[None],[8],[7,7]]:
+                with self.assertRaisesRegex(artist.Manual,'templateGroupId'):
+                    artist.template_targets(doc,[{'templateGroupId':i} for i in targets])
+            self.assertEqual(artist.template_targets(doc,[{'templateGroupId':7}])[7][0],'文字')
+        with self.assertRaisesRegex(artist.Manual,'禁止带入'):
+            artist.render(self.work,self.work,{'templateVisible':[7]},None,False)
+
+    def test_hidden_reference_cannot_pass_reopened_layer_check(self):
+        doc = artist.PSDImage.new('RGB',(48,64))
+        part = doc.create_pixel_layer(Image.open(self.photo),name='Signature')
+        doc.create_group([part],name='Text')
+        path = self.work/'proof.psd'
+        spec = dict(groups=[dict(name='Text',bg=None,layers=[dict(name='Signature')])])
+        doc.save(path)
+        artist.check_replacement(path,spec,{})
+        doc.create_pixel_layer(Image.open(self.photo),name='Old sample').visible=False
+        doc.save(path)
+        with self.assertRaisesRegex(artist.Manual,'旧图'):
+            artist.check_replacement(path,spec,{})
 
     def write_tree(self, template, directory):
         tree = [dict(id=i,kind='group',name=n,parent=1) for i,n in enumerate(('本单制作','底色','图案元素'),1)]
@@ -801,7 +838,7 @@ class FlatWorkflow(unittest.TestCase):
         self.assertFalse((self.work / "draft.psd").exists())
         self.assertIn("当前只做平面预审",prompts[-1])
 
-    def transport(self, stage, change_brief=False, previous_url=None, corrupt=False):
+    def transport(self, stage, change_brief=False, previous_url=None, corrupt=False, custom=False):
         site = Mock()
         site.origin = urlsplit("https://example.test")
         events = []
@@ -819,12 +856,18 @@ class FlatWorkflow(unittest.TestCase):
         job = {"jobId":"job", "lease":"lease", "version":1, "flatStage":stage,
                "order":{"id":"order", "deliveryHours":24, "sourceImageUrl":"source",
                         "title":"测试", "material":"透明", "createdAt":"2026-12-14"}}
+        if custom:
+            job['templateUrl']='buyer-psd'
+            job['order'].update(customTemplate=True,templateName='四区定制.psd',note='眼白单独一层',
+                                hollowAttachments=[dict(url='mask')],noteAttachments=[dict(url='note')])
         if stage == "approved":
             job.update(flatReferenceUrl="flat", previousEffectUrl=previous_url, flatReferenceKey="original-effect",
                        flatComparisonKey="original-comparison",
                        flatSha256=hashlib.sha256(self.photo.read_bytes()).hexdigest())
         seen = {}
         def produce(work, sources, attachments, template, previous, brief, lease, **options):
+            if custom:
+                seen.update(brief=brief,template=template.name,attachments=[p.name for p in attachments])
             if previous_url:
                 seen['distinct'] = not previous['flatReference'].samefile(previous['previousEffectUrl'])
             if change_brief:
@@ -838,6 +881,15 @@ class FlatWorkflow(unittest.TestCase):
             worker.run_job(site,job,self.root)
         self.assertEqual(any(name == "fail" for name, _ in events), corrupt, events)
         return site, events, seen
+
+    def test_buyer_note_template_and_attachments_reach_both_stages(self):
+        for stage in ('preview','approved'):
+            site,_,seen = self.transport(stage,custom=True)
+            self.assertIn('buyer-psd',[call.args[0] for call in site.fetch.call_args_list])
+            self.assertEqual(seen['brief']['note'],'眼白单独一层')
+            self.assertTrue(seen['brief']['customTemplate'])
+            self.assertEqual(seen['brief']['templateName'],'四区定制.psd')
+            self.assertEqual(seen['attachments'],['hollowAttachments-0','noteAttachments-0'])
 
     def test_identical_signed_effect_downloads_once_and_keeps_both_files(self):
         for url, urls in [('flat',['source','flat']), ('old',['source','old','flat'])]:

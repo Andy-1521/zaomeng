@@ -50,6 +50,21 @@
         if (layer.parent.typename == "LayerSet") reveal(layer.parent);
         layer.visible = true;
     }
+    function unlock(layer) {
+        if (layer.typename == "ArtLayer" && layer.isBackgroundLayer) layer.isBackgroundLayer = false;
+        if (layer.allLocked) layer.allLocked = false;
+    }
+    // Work only on the private copy. Retain the target groups and their masked ancestors.
+    function prune(container, keep) {
+        for (var i = container.layers.length - 1; i >= 0; i--) {
+            var item = container.layers[i];
+            if (!originals[item.id]) continue;
+            var retain = keep[item.id];
+            unlock(item);
+            if (!retain) item.remove();
+            else if (item.typename == "LayerSet") prune(item, keep);
+        }
+    }
     try {
         var doc, initial = null, originals = {}, hideForInk = [];
         if (spec.existing) {
@@ -73,6 +88,7 @@
             log("ps-ok", String(doc.resolution));
             return;
         }
+        var keep = {};
         if (spec.template) {
             // This path is a task-local input copy. Save the artwork to a separate PSD.
             doc = opened(spec.template);
@@ -80,7 +96,23 @@
             if (doc.mode != DocumentMode.RGB && doc.mode != DocumentMode.CMYK) throw Error("Unsupported template color mode");
             doc.activeChannels = doc.componentChannels;
             indexLayers(doc, originals);
-            doc.activeLayer = doc.layers[0];
+            for (var t = 0; t < spec.groups.length; t++) {
+                var gid = spec.groups[t].templateGroupId;
+                if (!gid) continue;
+                var target = originals[gid];
+                if (!target || target.typename != "LayerSet") throw Error("Template layer group missing");
+                while (target.typename == "LayerSet") {
+                    keep[target.id] = true;
+                    target = target.parent;
+                }
+            }
+            // A temporary root layer keeps even a single locked background removable.
+            initial = doc.artLayers.add();
+            initial.name = "__dispatch_empty_canvas__";
+            if (initial.parent.typename != "Document") initial.move(doc.layers[0], ElementPlacement.PLACEBEFORE);
+            prune(doc, keep);
+            for (var id in keep) if (keep.hasOwnProperty(id)) reveal(originals[id]);
+            doc.activeLayer = initial;
         } else {
             doc = app.documents.add(spec.size[0], spec.size[1], 300, "Dispatch artwork", NewDocumentMode.RGB, DocumentFill.TRANSPARENT, 1, BitsPerChannelType.EIGHT, "sRGB IEC61966-2.1");
             owned.push(doc);
@@ -100,8 +132,11 @@
         for (var i = 0; i < spec.groups.length; i++) {
             var s = spec.groups[i], parent = s.templateGroupId ? originals[s.templateGroupId] : doc;
             if (!parent || (parent != doc && parent.typename != "LayerSet")) throw Error("Template layer group missing");
-            var group = parent.layerSets.add();
-            group.name = s.name;
+            var group = parent;
+            if (!s.templateGroupId) {
+                group = doc.layerSets.add();
+                group.name = s.name;
+            }
             if (s.bg) hideForInk.push(place(doc, s.bg, "底色", group, s.left, s.top).id);
             for (var n = 0; n < s.layers.length; n++) {
                 var layer = s.layers[n];
@@ -124,15 +159,6 @@
             executeAction(charIDToTypeID("past"), undefined, DialogModes.NO);
             doc.selection.deselect();
             doc.activeChannels = doc.componentChannels;
-        }
-        if (spec.template) {
-            // Photoshop can reveal the active template layer during a paste. Set final visibility after assembly.
-            for (var id in originals) if (originals.hasOwnProperty(id)) originals[id].visible = false;
-            var keep = spec.templateVisible || [];
-            for (var r = 0; r < keep.length; r++) reveal(originals[keep[r]]);
-            for (var g = 0; g < spec.groups.length; g++) {
-                if (spec.groups[g].templateGroupId) reveal(originals[spec.groups[g].templateGroupId]);
-            }
         }
         var path = spec.work + "/draft.psd";
         var options = new PhotoshopSaveOptions();

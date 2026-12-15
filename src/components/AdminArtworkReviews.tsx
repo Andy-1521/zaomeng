@@ -542,7 +542,13 @@ export default function AdminArtworkReviews({jobId, upload, archive = false}: {j
       await load();
       if (action !== 'replace') setHistoryOpen(true);
       return true;
-    } catch (err) {setError(err instanceof Error ? err.message : '审稿操作失败，请刷新后重试。'); return false;}
+    } catch (err) {
+      if (err instanceof TypeError && multipart) {
+        setLocked(true);
+        setError('上传连接中断，未收到保存确认。请重新加载核对版本，若版本未更新再重试。');
+      } else setError(err instanceof Error ? err.message : '审稿操作失败，请刷新后重试。');
+      return false;
+    }
     finally {mutating.current = false; setBusy(false);}
   }
   return <section aria-label="彩绘审稿" className={styles.root}>

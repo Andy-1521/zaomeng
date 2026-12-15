@@ -103,7 +103,7 @@ def flat_instructions(stage):
         return ("flatReference.png 是本轮审核通过的准确平面稿，flat-assets/ 是其校验过的已有素材。"
                          "优先读取已有摆放清单和分件，按模板组装。已确认的补绘、文字和位置沿用，无需重复临摹或重做初稿分析。"
                          "只按这张图拆层制版，复用这些素材；不得重新生图或修改画面。系统会逐像素比较导出图与批准稿。"
-                         "render 的 groups 只列要写入的组，未使用的模板组保留原结构，无需空组占位。"
+                         "render 的 groups 只列要写入的组。按模板分区和职责替换示例内容，删去占位和旧样图，不再嵌套同名组。"
                          "镂空单省略空底色组，底材预览 substrate 与白墨 white 单独提交，每组 layers 填 1–100 个实际印刷图层。"
                          "确需印刷的浅色底纹放入 layers，不用 base，也不要填透明占位层。非镂空单的独立底色组可只填 base 和空 layers。"
                          "如确实需要改画面，用 blocked 说明具体部位并请审核员退回画面预审，不得自行修改。")
@@ -195,6 +195,7 @@ def inspection_prompt(approved):
             '以实物印花为准，勿照抄上轮结论。核对目标款、朝向、比例、数量、五官、接触关系、可读字形、纹理、透明和四边衔接。'
             '结合本轮标注和其他角度，用原尺寸局部确认最可疑处。分清有依据的错误和推补，不为制造变化改动正确区域。'
             +phase+' 在 action.json 加 inspection 对象，subject 写实拍主体特征和成稿对应情况，detail 写最可疑的具体位置、依据与结果。'
+            '对照 order.json 中的 brief.note、hollowDetails 和 inputs.attachment 逐项复核。若有要求，inspection.buyer 写数组，每项写明具体要求及其画面位置或图层路径和落实结果，分层要求平面阶段注明待制版。'
             'result 为 pass、repair 或 uncertain。修完需再看新版，不能以旧图结论放行。缺少依据时 passed:false，reviewPoints 只列影响成稿的具体问题。')
 
 
@@ -207,13 +208,19 @@ def review_text(*parts):
     return text+'。'
 
 
-def inspection_result(action):
+def inspection_result(action, brief=None, attachments=()):
     entry = action.get('inspection')
     entry = entry if isinstance(entry,dict) else {}
     subject, detail = (entry.get(k) for k in ('subject','detail'))
     if entry.get('result') == 'repair':
         return None, str(detail or '按原照更正已发现的可见差异')[:160]
     points = action.get('reviewPoints')
+    if brief and (brief.get('note') or brief.get('hollowDetails') or attachments):
+        evidence = entry.get('buyer')
+        if isinstance(evidence,list) and evidence and all(isinstance(s,str) and len(s.strip()) >= 8 for s in evidence):
+            action = dict(action,summary=review_text('买家要求：'+'；'.join(evidence)[:300],str(action['summary'])))
+        elif action['passed']:
+            return dict(action,passed=False,reviewPoints=[{'text':'未逐项记录买家备注或附件的核对结果，请复核。'}]), None
     if (action['passed'] and not points and entry.get('result') == 'pass'
             and all(isinstance(v,str) and len(v.strip())>=8 for v in (subject,detail)) and subject.strip()!=detail.strip()):
         return dict(action,summary=review_text(str(action['summary']),subject,detail)), None
@@ -345,7 +352,7 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
             inspected.clear()
             inspected.add(signature)
             raise InspectDraft(warning)
-        action, repair = inspection_result(action)
+        action, repair = inspection_result(action,brief,list(directory.glob('attachment-*.png')))
         if repair:
             if rejected is not None:
                 rejected[visible] = repair
@@ -668,8 +675,6 @@ def write_template_layers(template, directory):
     document = PSDImage.open(template)
     entries = []
     for layer in document.descendants():
-        if len(entries) >= 500:
-            break
         entries.append({"id": layer.layer_id, "parent": getattr(layer.parent, "layer_id", None),
                         "name": layer.name, "kind": layer.kind, "visible": layer.visible,
                         "bounds": list(layer.bbox)})
@@ -775,7 +780,68 @@ def interrupted_flat(directory, assets, template, brief):
                 reviewPoints=[{'text':notice},*record.get('reviewPoints',[])])
 
 
+def template_targets(document, groups):
+    originals = [g for g in document.descendants() if g.is_group()]
+    targets = {g.layer_id:g for g in originals}
+    if len(targets) != len(originals) or any(type(i) is not int or i <= 0 for i in targets):
+        raise Manual('模板组缺少唯一 ID，请核对原组路径并用原生 PSD 分层制版')
+    retained = {}
+    mapped = set()
+    for group in groups:
+        key = group.get('templateGroupId')
+        if not targets and key is None:
+            continue
+        if key not in targets or key in mapped:
+            raise Manual('请按模板中实际用途逐组指定唯一的 templateGroupId，同一目标组内的分件合并列出')
+        mapped.add(key)
+        node = targets[key]
+        while node is not document:
+            retained[node.layer_id] = (node.name,getattr(node.parent,'layer_id',None),node.has_mask(),node.has_vector_mask())
+            node = node.parent
+    return retained
+
+
+def check_replacement(path, spec, retained):
+    document = PSDImage.open(path)
+    groups = [g for g in document.descendants() if g.is_group()]
+    by_id = {g.layer_id:g for g in groups}
+    if retained:
+        actual = {g.layer_id:(g.name,getattr(g.parent,'layer_id',None),g.has_mask(),g.has_vector_mask()) for g in groups}
+        if actual != retained or len(groups) != len(retained):
+            raise Manual('PSD 分组路径或组蒙版与目标不一致，请移除旧组、重复组并核对模板')
+    elif len(groups) != len(spec['groups']):
+        raise Manual('PSD 存在多余分组，请核对模板')
+    expected = int(bool(spec.get('preview')))
+    for index, group in enumerate(spec['groups']):
+        node = by_id.get(group['templateGroupId']) if retained else groups[index]
+        names = (['底色'] if group['bg'] else []) + [l['name'] for l in group['layers']]
+        if node is None or (not retained and node.name != group['name']) or [l.name for l in node if not l.is_group()] != names:
+            raise Manual('PSD 分件归属或从下到上顺序错误，请核对分组：'+group['name'])
+        expected += len(names)
+    leaves = [l for l in document.descendants() if not l.is_group()]
+    if len(leaves) != expected or any(not l.is_visible() or not l.has_pixels() for l in leaves):
+        raise Manual('PSD 仍有模板旧图、隐藏层、空占位或遗漏分件，请重新制版')
+
+
+def check_native_template(document, template):
+    original = PSDImage.open(template)
+    old = {l.layer_id:l for l in original.descendants() if not l.is_group() and l.layer_id > 0}
+    for layer in document.descendants():
+        if layer.is_group():
+            continue
+        previous = old.get(layer.layer_id)
+        if previous is not None and previous.bbox == layer.bbox:
+            a,b = previous.topil(apply_icc=False),layer.topil(apply_icc=False)
+            if a is None or b is None or a.tobytes()==b.tobytes():
+                raise Manual('原生稿仍有旧模板层，请用 render 替换旧内容：'+layer.name)
+    paths = {(g.layer_id,g.name) for g in original.descendants() if g.is_group()}
+    if paths and not any(g.is_group() and (g.layer_id,g.name) in paths for g in document.descendants()):
+        raise Manual('原生稿缺少模板分组，请按模板目标组重新制版')
+
+
 def render(directory, work, plan, template, hollow, progress=lambda stage: None):
+    if plan.get('templateVisible'):
+        raise Manual('禁止带入原模板图层，请将需要的印刷内容制作成本单独立分件')
     if hollow and plan.get("action") == "render":
         for key, label in (("substrate", "底材预览"), ("white", "白墨")):
             if not plan.get(key):
@@ -788,8 +854,14 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
         width,height = pair(plan.get('size',list(psd.size)),1,16000)
         if psd.size != (width, height) or width*height > MAX_PIXELS or not len(psd):
             raise Manual("原生稿画布或分层无效")
-        if template and template_format(template)[1] != (width, height):
-            raise Manual("原生稿与订单模板的画布不符")
+        if template:
+            extension, canvas = template_format(template)
+            if canvas != (width,height):
+                raise Manual("原生稿与订单模板的画布不符")
+            if extension == '.psd':
+                if filecmp.cmp(draft,template,shallow=False):
+                    raise Manual('不能将原模板作为本单成稿')
+                check_native_template(psd,template)
         hide = plan.get("hideForInk", [])
         if not isinstance(hide, list) or any(type(i) is not int or i <= 0 for i in hide):
             raise Manual("关底导出的图层 ID 无效")
@@ -843,10 +915,8 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
         raise Manual("缺少可编辑印刷图案，请核对图层")
     if not 1 <= len(groups) <= 20:
         raise Manual("请核对印刷分区数量")
-    visible = plan.get("templateVisible", [])
-    if not isinstance(visible,list) or any(type(i) is not int or i <= 0 for i in visible):
-        raise Manual("模板保留图层列表无效")
-    spec=dict(work=str(work),size=[width,height],template=str(template) if template else None,templateVisible=visible,groups=groups,hollow=hollow,
+    retained = template_targets(PSDImage.open(template),groups) if template and extension == '.psd' else {}
+    spec=dict(work=str(work),size=[width,height],template=str(template) if template else None,groups=groups,hollow=hollow,
               preview=png(plan["substrate"]) if hollow else None,white=png(plan["white"]) if hollow else None)
     # A transparent substrate is a valid hollow preview. Photoshop cannot copy
     # an empty selection; omit the optional substrate layer.
@@ -864,7 +934,10 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None)
             else:
                 shutil.copyfile(spec['white'], work/'white.png')
         spec['white'] = str(work/'white.png')
-    return photoshop(work,spec,progress,project_review=True)
+    result = photoshop(work,spec,progress,project_review=True)
+    if template:
+        check_replacement(work/'draft.psd',spec,retained)
+    return result
 
 
 def pair(value,low,high):
@@ -1110,6 +1183,10 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     for label, paths in (("photo",sources),("attachment",attachments),("annotation",revision_images)):
         files[label] = [material(f"{label}-{i}", p, ".psd" if label == "annotation" and p.suffix == ".psd" else ".png")
                         for i, p in enumerate(paths)]
+    for kind in ('noteAttachments','hollowAttachments'):
+        related = [name for path,name in zip(attachments,files['attachment']) if path.name.startswith(kind+'-')]
+        if related:
+            files[kind] = related
     if template:
         extension, _ = template_format(template)
         files["template"] = material("template", template, extension)
@@ -1140,7 +1217,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         prior_design = restore_artwork_inputs(work,directory,files)
     instructions = ("按 .agents/skills/phone-case-print-extraction/references/订单制作入口.md 的网站订单段落执行。"
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。brief.artistChecks 是该画师过往审稿中标记的核对项。交稿前按本单原照、模板及要求核对适用项。"
-                    "有 PSD 时先读 template-layers.json 查看图层名称、所属组和位置，超过清单范围可直接检查 PSD。按本单素材把独立底色和元素放进对应制作组，使用 templateGroupId；原稿分层参考、对位白底和位置线稿仅供查看，交付时隐藏。通用位置示意不能作为生产刀线。优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请在 blocked 的 reason 写一句具体的问题，nextStep 写审核员要补充或决定什么；需要看图时，images 提供本单问题局部图数组，每项含 name（说明看哪里）和 file（复制到本轮目录根部的 PNG 或 JPG 简单文件名）。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
+                    "先读 brief.note、hollowDetails、revision 和附件（noteAttachments 为备注，hollowAttachments 为镂空），在 intake.md 逐项记录要求及处理依据。"
+                    "先读 template-layers.json 并打开模板检查各层实际内容、蒙版、分区与叠放顺序。按用途在 intake.md 写出原组到本单分件的对应关系。有组时逐组指定 templateGroupId，无组时按原图层用途分组。直接替换旧图，程序仅保留目标组及祖先，禁止 templateVisible。需要的刀线、白墨等工艺内容单独重建，无法判断时标明待核。通用位置示意不能作为生产刀线。优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请在 blocked 的 reason 写一句具体的问题，nextStep 写审核员要补充或决定什么；需要看图时，images 提供本单问题局部图数组，每项含 name（说明看哪里）和 file（复制到本轮目录根部的 PNG 或 JPG 简单文件名）。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
     instructions += ("订单附带的 PSD 是分层依据，优先使用买家上传的模板，核对其画布、原有分组和参考层，示例图与定位线不印刷。"
                      "通用模板按本款实际印刷区域分组，不能把示例机型当成印刷边界。全屏图对应菲林壳，背面按线稿定位，图案连续延展至四边及转角。")
     instructions += flat_instructions(brief.get('flatStage'))
@@ -1372,7 +1450,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         if phase == 'approved' and stage == 'verify' and checks and not proof_record:
             repair = None
             if kind == 'finish' and type(action.get('passed')) is bool and str(action.get('summary') or '').strip():
-                reviewed, repair = inspection_result(action)
+                reviewed, repair = inspection_result(action,brief,attachments)
                 if not repair:
                     action = reviewed
             if repair or kind in ('render','proof_psd'):
