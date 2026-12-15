@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { Layers, ZoomIn } from 'lucide-react';
 import { useUser } from '@/contexts/UserContext';
 import { quoteBatch, type BatchItem } from '@/lib/dispatchBatch';
@@ -127,7 +128,7 @@ export default function DispatchBatchDialog({photos, onClose}: {photos: Photo[];
         closeLabel="关闭批量下单" disabled={stage === 'sending' || uploading} />
       {stage === 'done' ? <section className="space-y-5 p-8 text-center">
         <p className="text-base">已发布 {selected.length} 笔订单，实付 <DiamondAmount cents={JSON.parse(pending.current).total} /></p>
-        <a href="/dispatch?view=mine" className={`${modal.primary} zaomeng-primary-button`}>查看我的订单</a>
+        <Link href="/dispatch?view=mine" className={`${modal.primary} zaomeng-primary-button`}>查看我的订单</Link>
       </section> : <>
         <div className={`${modal.body} px-[var(--dialog-inset)]`}>
           <fieldset disabled={locked} className="min-w-0">

@@ -4,21 +4,24 @@ import Button from "@/components/ui/Button";
 import { useRouter } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import MarketIcon from "@/components/MarketIcon";
-import { PenTool } from "lucide-react";
+import { LoaderCircle, PenTool } from "lucide-react";
+import { useState, useTransition } from "react";
+import { startWorkspaceList, type WorkspacePath } from "@/lib/workspaceNavigation";
 
 type SidebarTabType = "market" | "material-library" | "dispatch";
 
 interface SidebarProps {
   activeTab: SidebarTabType;
-  onTabChange: (tab: SidebarTabType) => void;
 }
 
-export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
+export default function Sidebar({ activeTab }: SidebarProps) {
   const router = useRouter();
-  const { user, isLoading } = useUser();
+  const { workspaceIdentity, isLoading } = useUser();
+  const [pending, startTransition] = useTransition();
+  const [target, setTarget] = useState<SidebarTabType>();
   const tabs: Array<{
     id: SidebarTabType;
-    href: string;
+    href: WorkspacePath;
     name: string;
     icon: React.ReactNode;
   }> = [
@@ -57,33 +60,39 @@ export default function Sidebar({ activeTab, onTabChange }: SidebarProps) {
   ];
 
   return (
-    <div className="fixed bottom-4 left-1/2 z-[70] flex -translate-x-1/2 items-center gap-2 rounded-[1.35rem] border border-white/10 bg-black/62 px-2 py-2 shadow-[0_18px_52px_rgba(0,0,0,0.38)] backdrop-blur-2xl sm:left-6 sm:top-1/2 sm:bottom-auto sm:-translate-x-0 sm:-translate-y-1/2 sm:flex-col sm:gap-4 sm:border-0 sm:bg-transparent sm:px-2 sm:py-6 sm:shadow-none sm:backdrop-blur-none">
+    <nav aria-label="工作区" className="fixed inset-x-0 bottom-0 z-[70] flex items-center justify-center gap-2 border-t border-white/10 bg-[#080b10] px-2 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] sm:left-6 sm:right-auto sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2 sm:flex-col sm:gap-4 sm:border-0 sm:bg-transparent sm:py-6">
       {tabs.map((tab) => (
         <Button
           key={tab.id}
           aria-current={activeTab === tab.id ? "page" : undefined}
+          aria-busy={pending && target === tab.id}
+          onPointerEnter={() => { if (tab.id !== activeTab) router.prefetch(tab.href); }}
+          onFocus={() => { if (tab.id !== activeTab) router.prefetch(tab.href); }}
           onClick={() => {
-            if (tab.id !== "market" && isLoading) return;
-            if (tab.id !== "market" && !user?.id) {
-              router.push(`/login?next=${tab.href}`);
+            if (pending && target === tab.id) return;
+            if (!pending && tab.id === activeTab) {
+              window.scrollTo({ top: 0, behavior: "smooth" });
               return;
             }
-            onTabChange(tab.id);
-            router.push(tab.href);
+            const login = tab.id !== "market" && !isLoading && !workspaceIdentity;
+            startWorkspaceList(tab.id === activeTab ? null : tab.href, workspaceIdentity);
+            setTarget(tab.id);
+            const destination = tab.id === activeTab ? window.location.href : tab.href;
+            startTransition(() => router.push(login ? `/login?next=${tab.href}` : destination));
           }}
           className={`
-            relative flex w-[4.25rem] flex-col items-center gap-1.5 whitespace-nowrap rounded-2xl py-2.5 transition-all sm:w-14 sm:gap-2 sm:py-3
+            relative flex h-12 max-w-32 flex-1 flex-col items-center justify-center gap-1 whitespace-nowrap rounded-lg transition-colors aria-busy:bg-white/15 aria-busy:text-white sm:h-auto sm:w-14 sm:flex-none sm:gap-2 sm:rounded-2xl sm:py-3
             ${
               activeTab === tab.id
-                ? "bg-white/20 text-white backdrop-blur-xl"
+                ? "bg-white/10 text-white sm:bg-white/20 sm:backdrop-blur-xl"
                 : "text-white/60 hover:bg-white/10 hover:text-white hover:backdrop-blur-md"
             }
           `}
         >
-          {tab.icon}
+          {pending && target === tab.id ? <LoaderCircle aria-hidden className="size-5 animate-spin motion-reduce:animate-none" /> : tab.icon}
           <span className="text-xs font-medium">{tab.name}</span>
         </Button>
       ))}
-    </div>
+    </nav>
   );
 }

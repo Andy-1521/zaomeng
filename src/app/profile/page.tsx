@@ -9,7 +9,7 @@ import { AccountAvatar, AccountName } from "@/components/AccountIdentity";
 import Navbar from "@/components/Navbar";
 import AccountLedger from "@/components/AccountLedger";
 import RechargePanel from "@/components/RechargePanel";
-import { useUser } from "@/contexts/UserContext";
+import { useUserOnPageEntry } from "@/contexts/UserContext";
 import { toUserFacingErrorMessage } from "@/lib/userFacingError";
 import { getProfileSectionFromLegacyTab, getProfileSectionHref } from "@/lib/profileSectionHref";
 
@@ -18,8 +18,7 @@ type ProfileTab = "info" | "security" | "transactions" | "recharge";
 export default function ProfilePage() {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, setUser, isLoading, refreshUser } = useUser();
-  const [loading, setLoading] = useState(true);
+  const { user, setUser, isLoading, refreshUser } = useUserOnPageEntry();
   const activeTab: ProfileTab = pathname.endsWith("/security")
     ? "security"
     : pathname.endsWith("/transactions")
@@ -29,13 +28,10 @@ export default function ProfilePage() {
         : "info";
   const [showCopySuccess, setShowCopySuccess] = useState(false);
   // 表单状态
-  const [editUsername, setEditUsername] = useState("");
-  const [showEditUsername, setShowEditUsername] = useState(false);
+  const [editUsername, setEditUsername] = useState<string | null>(null);
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const userId = user?.id;
-  const username = user?.username || "";
 
   // 错误和成功消息
   const [message, setMessage] = useState<{
@@ -44,41 +40,18 @@ export default function ProfilePage() {
   } | null>(null);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (pathname !== "/profile") return;
-    const legacySection = getProfileSectionFromLegacyTab(params.get("tab"));
-    if (legacySection) router.replace(getProfileSectionHref(legacySection));
-  }, [pathname, router]);
+    const legacySection = pathname === "/profile"
+      ? getProfileSectionFromLegacyTab(new URLSearchParams(window.location.search).get("tab")) : null;
+    const target = legacySection ? getProfileSectionHref(legacySection) : pathname;
+    if (!isLoading && !user?.id) router.replace("/login?next=" + encodeURIComponent(target));
+    else if (legacySection) router.replace(target);
+  }, [isLoading, pathname, router, user?.id]);
 
   useEffect(() => {
     if (user?.isAdmin) {
       router.prefetch("/admin/generations");
     }
   }, [router, user?.isAdmin]);
-
-  // 获取用户信息
-  useEffect(() => {
-    if (isLoading) return;
-    if (!userId) {
-      router.push("/login?next=" + encodeURIComponent(pathname || "/profile"));
-      return;
-    }
-
-    const fetchData = async () => {
-      try {
-        // 刷新用户信息
-        await refreshUser();
-
-        setEditUsername(username);
-      } catch (error) {
-        console.error("获取用户信息失败:", error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    void fetchData();
-  }, [isLoading, refreshUser, router, userId]);
 
   const showMessage = (type: "success" | "error", text: string) => {
     setMessage({ type, text });
@@ -87,18 +60,15 @@ export default function ProfilePage() {
 
   // 格式化时间
   const formatTime = (time: number | string) => {
-    try {
-      const date = new Date(typeof time === "number" ? time : time);
-      return date.toLocaleString("zh-CN", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      });
-    } catch {
-      return String(time);
-    }
+    const date = new Date(time);
+    if (!Number.isFinite(date.getTime())) return "-";
+    return date.toLocaleString("zh-CN", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
   };
 
   const formatUserId = (id?: string | null) => {
@@ -122,7 +92,7 @@ export default function ProfilePage() {
 
   // 处理用户名修改
   const handleUpdateUsername = async () => {
-    if (!user || !editUsername.trim()) {
+    if (!user || !editUsername?.trim()) {
       showMessage("error", "用户名不能为空");
       return;
     }
@@ -143,7 +113,7 @@ export default function ProfilePage() {
       if (result.success) {
         setUser({ ...user!, username: result.data.username });
         showMessage("success", "用户名修改成功");
-        setShowEditUsername(false);
+        setEditUsername(null);
       } else {
         showMessage(
           "error",
@@ -247,7 +217,7 @@ export default function ProfilePage() {
     }
   };
 
-  if (loading) {
+  if (isLoading || !user?.id) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-black">
         <div className="rounded-full border border-violet-300/18 bg-violet-500/[0.08] px-5 py-3 text-sm text-violet-100 shadow-2xl shadow-violet-950/30 backdrop-blur-xl">
@@ -255,10 +225,6 @@ export default function ProfilePage() {
         </div>
       </div>
     );
-  }
-
-  if (!user) {
-    return null;
   }
 
   return (
@@ -316,7 +282,7 @@ export default function ProfilePage() {
 
                 <div className="px-4 py-3.5">
                   <p className="text-xs text-white/34">用户名</p>
-                  {showEditUsername ? (
+                  {editUsername !== null ? (
                     <div className="mt-2 flex flex-col gap-2 sm:flex-row">
                       <input
                         type="text"
@@ -333,10 +299,7 @@ export default function ProfilePage() {
                       </Button>
                       <Button variant="secondary"
                         type="button"
-                        onClick={() => {
-                          setEditUsername(user.username);
-                          setShowEditUsername(false);
-                        }}
+                        onClick={() => setEditUsername(null)}
                         className="rounded-xl px-4 py-2 text-sm"
                       >
                         取消
@@ -349,7 +312,7 @@ export default function ProfilePage() {
                       </p>
                       <Button
                         type="button"
-                        onClick={() => setShowEditUsername(true)}
+                        onClick={() => setEditUsername(user.username)}
                         className="text-sm text-cyan-100/72 transition hover:text-cyan-50"
                       >
                         修改

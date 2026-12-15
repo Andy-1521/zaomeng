@@ -16,7 +16,7 @@ import { UnreadBadge } from '@/components/ui/UnreadBadge';
 const sourceLabel: Record<InboxItem['kind'], string> = { wallet: '钱包', market: '图市', support: '反馈', dispatch: '派单', 'admin-market': '图市管理', 'admin-support': '客服管理', 'admin-artwork': '彩绘审稿' };
 const channels = ['全部','订单','售后','客服','账户','图市'] as const;
 function channel(item: InboxItem) {
-  if (item.chat || item.href.includes('aftersale')) return '售后';
+  if (item.chat || item.id.startsWith('after-sale-reply-') || item.href.includes('aftersale')) return '售后';
   if (item.kind === 'support' || item.kind === 'admin-support') return '客服';
   if (item.kind === 'wallet') return '账户';
   if (item.kind === 'market' || item.kind === 'admin-market') return '图市';
@@ -25,7 +25,7 @@ function channel(item: InboxItem) {
 const sections: { key: NotificationSection; label: string }[] = [
   { key: 'action', label: '需要你处理' },
   { key: 'chat', label: '未读售后消息' },
-  { key: 'updates', label: '最近动态' },
+  { key: 'updates', label: '未读动态' },
 ];
 
 function EventTime({ item }: { item: InboxItem }) {
@@ -96,26 +96,33 @@ export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => 
   }
 
   const unread = items.filter(n => !n.read);
-  const groups = groupNotifications(items, now);
-  const tasks = groups.filter(group => group.section === 'action');
+  const taskKeys = new Set<string>();
+  const urgentKeys = new Set<string>();
+  for (const item of items) {
+    if (!item.actionable) continue;
+    const key = item.orderId ?? item.key;
+    taskKeys.add(key);
+    if (deadlineStage(item, now)) urgentKeys.add(key);
+  }
+  const tasks = taskKeys.size;
+  const urgent = urgentKeys.size;
   const chatCount = unread.filter(item => item.chat).length;
-  const urgent = tasks.filter(group => !!deadlineStage(group.primary, now)).length;
-  const counts = [urgent && urgent + ' 条临期或超时', tasks.length && tasks.length + ' 需我处理', chatCount && chatCount + ' 工单未读'].filter(Boolean);
-  const label = urgent ? urgent + ' 紧急' : tasks.length ? tasks.length + ' 待办' : chatCount ? '工单消息' : '';
-  const alerts = items.flatMap(item => {
+  const counts = [urgent && urgent + ' 条临期或超时', tasks && tasks + ' 需我处理', chatCount && chatCount + ' 工单未读'].filter(Boolean);
+  const label = urgent ? urgent + ' 紧急' : tasks ? tasks + ' 待办' : chatCount ? '工单消息' : '';
+  let alert: ReturnType<typeof notificationAlert> = null;
+  for (const item of items) {
+    if (open) break;
     const candidate = notificationAlert(item, now);
-    return candidate && !dismissed.has(candidate.key) ? [candidate] : [];
-  }).sort((a,b) => compareNotificationPriority(a.item,b.item,now));
-  const alert = alerts[0];
-  const scoped = source === '全部' ? items : items.filter(item => channel(item) === source);
-  const visible = source === '全部' ? groups : groupNotifications(scoped, now);
+    if (candidate && !dismissed.has(candidate.key) && (!alert || compareNotificationPriority(item, alert.item, now) < 0)) alert = candidate;
+  }
+  const visible = open ? groupNotifications(source === '全部' ? items : items.filter(item => channel(item) === source), now) : [];
   function openEvent(item: InboxItem) {
     const candidate = notificationAlert(item, now);
     if (candidate) dismiss(candidate.key);
     setOpen(false);
     if (!item.read && !item.chat) void markRead([item]);
   }
-  const alertCard = !open && alert && <aside aria-label="订单提醒" className={alertHost ? 'mb-4 rounded-lg border border-white/15 bg-[#101923] text-white' : getNotificationPanelClassName()}>
+  const alertCard = !open && alert && <aside aria-label="订单提醒" className={alertHost ? 'mb-4 rounded-lg border border-white/15 bg-[#101923] text-white [overflow-wrap:anywhere]' : getNotificationPanelClassName()}>
       <div className="flex items-start justify-between gap-2 p-3.5">
         <Link className={'min-w-0 flex-1 rounded-md focus-visible:outline-cyan-300 ' + (alertHost ? 'flex flex-wrap items-center gap-x-4 gap-y-1 [&>span]:mt-0 [&>span:last-child]:ml-auto' : '')} href={alert.item.href}
           prefetch={false} onClick={() => openEvent(alert.item)}>
@@ -142,12 +149,15 @@ export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => 
       {label && <span className="whitespace-nowrap text-xs font-semibold">{label}</span>}
       <UnreadBadge count={unread.length} className="absolute -right-1 -top-1 ring-2 ring-[#101722]" />
     </Button>
-    {alertHost ? createPortal(alertCard, alertHost) : alertCard}
+    {alertHost ? createPortal(alertCard, alertHost) : alertHost === undefined && alertCard}
     {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
       <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><Button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</Button></header>
-      <div role="group" aria-label="通知来源" className="mt-2 flex flex-wrap gap-1 border-b border-white/10 px-3 py-2">{channels.map(c => {
+      <div role="group" aria-label="通知来源" className="mt-2 grid grid-cols-6 gap-1 border-b border-white/10 px-3 py-2">{channels.map(c => {
         const count = c === '全部' ? items.length : items.filter(item => channel(item) === c).length;
-        return <Button key={c} type="button" aria-label={`${c} ${count}`} aria-pressed={source===c} onClick={()=>setSource(c)} className={'inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs '+(source===c?'bg-white/10 text-white':'text-white/55')}>{c}<span className="tabular-nums">{count}</span></Button>;
+        return <Button key={c} type="button" aria-label={`${c} ${count}`} aria-pressed={source===c} onClick={()=>setSource(c)}
+          className={'flex h-11 min-w-0 flex-col items-center justify-center rounded-md text-xs '+(source===c?'bg-white/10 text-white':'text-white/60 hover:bg-white/5')}>
+          {c}<span className="font-medium tabular-nums">{count}</span>
+        </Button>;
       })}</div>
       {warning && <div role="status" className="flex justify-between px-4 py-2 text-xs text-amber-200">{warning}<Button onClick={() => void refresh()}>重试</Button></div>}
       <div className="max-h-[min(62dvh,470px)] overflow-y-auto overscroll-contain px-3 pb-2">
@@ -169,12 +179,12 @@ export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => 
               return <article key={group.key} className="flow-root min-w-0 border-b border-white/[.07] py-1 last:border-b-0">
                 <Link href={item.href} prefetch={false} onClick={() => openEvent(item)} className="block rounded-lg px-2 py-2 hover:bg-white/[.06] focus-visible:outline-cyan-300">
                   <span className="flex items-start justify-between gap-3 text-[11px] text-white/55">
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span>{item.pendingClaim ? '派单 · 待指派' : sourceLabel[item.kind]}</span><EventTime item={group.items[0]} />{group.section === 'action' && item.deadline && <span className={deadlineStage(item, now) ? 'text-rose-200' : 'text-white/60'}>{deadlineLabel(item, now)}</span>}{item.handled && <span className="text-white/50">已处理</span>}</span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><span>{item.pendingClaim ? '派单 · 待指派' : sourceLabel[item.kind]}</span><EventTime item={group.items[0]} />{group.section === 'action' && item.deadline && <span className={deadlineStage(item, now) ? 'text-rose-200' : 'text-white/60'}>{deadlineLabel(item, now)}</span>}</span>
                     <UnreadBadge count={group.unreadCount} variant="text" />
                   </span>
                   <span className="mt-1 block break-words text-sm font-semibold text-white/90">{title}</span>
                   {item.artist && <span className="mt-1 block text-xs text-white/65"><AccountIdentity account={item.artist}/></span>}
-                  {orderTitle || item.actionLabel ? <span className={'mt-0.5 block text-xs leading-5 ' + (item.actionable && !item.handled ? 'text-amber-200' : 'text-white/65')}>{label} ›</span> : null}
+                  {orderTitle || item.actionLabel ? <span className={'mt-0.5 block text-xs leading-5 ' + (item.actionable ? 'text-amber-200' : 'text-white/65')}>{label} ›</span> : null}
                   {(!orderTitle || item.chat || item.pendingClaim || item.kind === 'admin-artwork') && <span className="mt-0.5 line-clamp-2 break-words text-xs leading-5 text-white/55">{item.description}</span>}
                 </Link>
                 <Button type="button" disabled={saving} aria-label={'忽略当前通知：' + title}

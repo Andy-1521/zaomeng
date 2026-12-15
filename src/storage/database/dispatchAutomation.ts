@@ -362,6 +362,22 @@ class DispatchAutomation {
     return row ?? null;
   }
 
+  // Older workers exported an opaque effect. Only the selected, delivered draft's sheet has the ink backings.
+  async approvedBackings(orderId: string, deliveryVersion: number) {
+    const db = await getDb();
+    const [row] = await db.select({ jobId: drafts.jobId, key: drafts.comparisonKey,
+      width: sql<number>`JSON_EXTRACT(${drafts.checks}, '$.width')`,
+      height: sql<number>`JSON_EXTRACT(${drafts.checks}, '$.height')` })
+      .from(approvals).innerJoin(orders, eq(orders.id, approvals.orderId))
+      .innerJoin(jobs, eq(jobs.orderId, approvals.orderId))
+      .innerJoin(drafts, and(eq(drafts.jobId, jobs.id), eq(drafts.effectKey, approvals.effectKey),
+        eq(drafts.version, sql`COALESCE(${approvals.selectedVersion}, ${approvals.version})`)))
+      .where(and(eq(orders.id, orderId), eq(approvals.deliveryVersion, deliveryVersion), eq(orders.hollow, true),
+        inArray(orders.status, ["delivered", "completed"]), eq(drafts.source, 'worker'),
+        sql`JSON_EXTRACT(${drafts.checks}, '$.flatStage') IS NULL`));
+    return row ?? null;
+  }
+
   async decide(jobId: string, version: number, action: "plate" | "approve" | "revise" | "retry" | "replace" | "supplement", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string, screenshots: ReviewScreenshot[] = [], selectedVersion = version, artistCheck?: ArtistCheckId) {
     const db = await getDb();
     return db.transaction(async tx => {

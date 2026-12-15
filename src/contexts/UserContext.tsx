@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from 'react';
 
 export interface User {
   id: string;
@@ -19,13 +19,16 @@ export interface User {
   createdAt?: string;
 }
 
+export type WorkspaceIdentity = Pick<User, 'id' | 'isAdmin' | 'isDesigner' | 'isReviewer'>;
+
 interface UserContextType {
   user: User | null;
+  workspaceIdentity: WorkspaceIdentity | null;
   isLoading: boolean;
   setUser: (user: User | null) => void;
   updatePoints: (delta: number) => void;
   setPoints: (absolutePoints: number) => void;
-  refreshUser: () => Promise<void>;
+  refreshUser: (options?: { onEntry?: boolean }) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -80,19 +83,28 @@ async function fetchCurrentUser() {
 export function UserProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  // Keep in-flight navigation scoped to this provider and role, independent of balance updates.
+  const { id, isAdmin, isDesigner, isReviewer } = user ?? {};
+  const workspaceIdentity = useMemo(() => id ? { id, isAdmin, isDesigner, isReviewer } : null,
+    [id, isAdmin, isDesigner, isReviewer]);
+  const lastProfileRead = useRef(0);
+  // Login, logout and newer reads supersede any outstanding profile response.
+  const profileRequest = useRef<{ pending: boolean } | null>(null);
 
   // 初始化必须以服务端签名 Cookie 为准；localStorage 只做展示缓存，不能作为登录凭据。
   useEffect(() => {
-    let cancelled = false;
+    const request = { pending: true };
+    profileRequest.current = request;
 
     const validateStoredSession = async () => {
       readCachedUser();
 
       try {
         const { user: verifiedUser } = await fetchCurrentUser();
-        if (cancelled) return;
+        if (request !== profileRequest.current) return;
 
         if (verifiedUser?.id) {
+          lastProfileRead.current = Date.now();
           setUserState(verifiedUser);
           writeCachedUser(verifiedUser);
         } else {
@@ -100,20 +112,20 @@ export function UserProvider({ children }: { children: ReactNode }) {
           clearCachedUser();
         }
       } catch (error) {
+        if (request !== profileRequest.current) return;
         console.error('[UserContext] 校验登录态失败:', error);
-        if (!cancelled) {
-          setUserState(null);
-          clearCachedUser();
-        }
+        setUserState(null);
+        clearCachedUser();
       } finally {
-        if (!cancelled) setIsLoading(false);
+        request.pending = false;
+        if (request === profileRequest.current) setIsLoading(false);
       }
     };
 
     void validateStoredSession();
 
     return () => {
-      cancelled = true;
+      profileRequest.current = null;
     };
   }, []);
 
@@ -135,7 +147,10 @@ export function UserProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setUser = useCallback((newUser: User | null) => {
+    profileRequest.current = null;
+    lastProfileRead.current = 0;
     setUserState(newUser);
+    setIsLoading(false);
     if (newUser) {
       writeCachedUser(newUser);
     } else {
@@ -161,20 +176,29 @@ export function UserProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const refreshUser = useCallback(async () => {
+  const refreshUser = useCallback(async (options?: { onEntry?: boolean }) => {
+    // A route can mount just after the provider verifies the session. Explicit refreshes always run.
+    if (options?.onEntry && (profileRequest.current?.pending || Date.now() - lastProfileRead.current < 1000)) return;
+    const request = { pending: true };
+    profileRequest.current = request;
     readCachedUser();
 
     try {
       const { response, user: refreshedUser } = await fetchCurrentUser();
+      if (request !== profileRequest.current) return;
       if (refreshedUser?.id) {
+        lastProfileRead.current = Date.now();
         setUserState(prev => {
-          const updated = prev ? { ...prev, ...refreshedUser } : refreshedUser;
+          if (request !== profileRequest.current) return prev;
+          const updated = prev?.id === refreshedUser.id ? { ...prev, ...refreshedUser } : refreshedUser;
           const hasChanged = !prev ||
             updated.id !== prev.id ||
             updated.username !== prev.username ||
             updated.email !== prev.email ||
             updated.phone !== prev.phone ||
             updated.avatar !== prev.avatar ||
+            updated.inviteCode !== prev.inviteCode ||
+            updated.createTime !== prev.createTime || updated.createdAt !== prev.createdAt ||
             updated.points !== prev.points ||
             updated.ordinaryCents !== prev.ordinaryCents || updated.vipCents !== prev.vipCents ||
             updated.isAdmin !== prev.isAdmin ||
@@ -190,11 +214,15 @@ export function UserProvider({ children }: { children: ReactNode }) {
       }
 
       if (response.status === 401 || response.status === 403 || response.status === 404) {
+        lastProfileRead.current = 0;
         setUserState(null);
         clearCachedUser();
       }
     } catch (error) {
-      console.error('[UserContext] 刷新用户信息失败:', error);
+      if (request === profileRequest.current) console.error('[UserContext] 刷新用户信息失败:', error);
+    } finally {
+      request.pending = false;
+      if (request === profileRequest.current) setIsLoading(false);
     }
   }, []);
 
@@ -206,8 +234,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
   }, [user?.id, refreshUser]);
 
   const logout = useCallback(async () => {
-    setUserState(null);
-    clearCachedUser();
+    setUser(null);
 
     try {
       await fetch('/api/auth/logout', {
@@ -217,10 +244,10 @@ export function UserProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       console.error('[UserContext] 退出登录失败:', error);
     }
-  }, []);
+  }, [setUser]);
 
   return (
-    <UserContext.Provider value={{ user, isLoading, setUser, updatePoints, setPoints, refreshUser, logout }}>
+    <UserContext.Provider value={{ user, workspaceIdentity, isLoading, setUser, updatePoints, setPoints, refreshUser, logout }}>
       {children}
     </UserContext.Provider>
   );
@@ -231,5 +258,18 @@ export function useUser() {
   if (context === undefined) {
     throw new Error('useUser must be used within a UserProvider');
   }
+  return context;
+}
+
+// Revalidate once per client navigation while preserving the provider's first login check.
+export function useUserOnPageEntry() {
+  const context = useUser();
+  const { refreshUser } = context;
+  const needsRefresh = useRef(Boolean(context.user?.id));
+  useEffect(() => {
+    if (!needsRefresh.current) return;
+    needsRefresh.current = false;
+    void refreshUser({ onEntry: true });
+  }, [refreshUser]);
   return context;
 }

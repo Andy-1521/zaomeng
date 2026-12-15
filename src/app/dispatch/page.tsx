@@ -11,6 +11,7 @@ import DispatchReviewerControl from "@/components/DispatchReviewerControl";
 import type { ReviewOwnership } from "@/lib/dispatchReviewer";
 import DispatchArtistPicker from "@/components/DispatchArtistPicker";
 import { deliveryThumbnail } from "@/components/DispatchEffectThumbnail";
+import DispatchDeliveryComparison from "@/components/DispatchDeliveryComparison";
 import DispatchThumbnail from "@/components/DispatchThumbnail";
 import NearViewport from "@/components/ui/NearViewport";
 import DispatchAutoClaimSwitch from "@/components/DispatchAutoClaimSwitch";
@@ -39,12 +40,14 @@ import type {CancellationEntry} from '@/lib/dispatchCancellation';
 import OrderNumber from "@/components/OrderNumber";
 import DispatchAfterSaleDialog from "@/components/DispatchAfterSaleDialog";
 import Navbar from "@/components/Navbar";
+import Sidebar from "@/components/Sidebar";
+import { fetchWorkspaceList } from "@/lib/workspaceNavigation";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { UnreadBadge } from "@/components/ui/UnreadBadge";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
 import { toUserFacingErrorMessage } from "@/lib/userFacingError";
-import { dispatchGroupLabels, getDispatchGroup, parseDispatchGroup, type DispatchCounts, type DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
+import { dispatchGroupLabels, dispatchPages, dispatchPageSize, getDispatchGroup, parseDispatchGroup, type DispatchCounts, type DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
 import { useDispatchChatUnread } from "@/lib/useDispatchChatUnread";
 import { DISPATCH_HALL_HINT, getDispatchView, type DispatchView } from "@/lib/dispatchView";
 import { canAccessDispatchView, dispatchLandingView, canReviewDispatchOrders, dispatchDeliveryAccess, getHallStatus, hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
@@ -246,7 +249,8 @@ function ArtworkReviewDialog({ jobId, close, upload }: { jobId: string; close: (
 }
 
 function DispatchStatusBadge({ status, afterSale = false, revisionAwaitingReview, progress }: { status: string; afterSale?: boolean; revisionAwaitingReview?: boolean; progress?: string }) {
-  if (progress) return <span className={`whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium ${progress === '待平台跟进' ? 'border-amber-300/20 bg-amber-400/10 text-amber-200' : status === 'in_progress' ? 'border-blue-300/20 bg-blue-500/20 text-blue-200' : 'border-violet-300/30 bg-violet-400/10 text-violet-200'}`}>{progress}</span>;
+  if (progress === '待平台跟进') return <span className="whitespace-nowrap rounded-full border border-amber-300/20 bg-amber-400/10 px-2.5 py-1 text-[11px] font-medium text-amber-200">待平台跟进</span>;
+  if (progress) return <StatusBadge status="处理中" className="whitespace-nowrap border border-blue-300/20 px-2.5 py-1 text-[11px]" />;
   if (status === "delivered" && revisionAwaitingReview) return <span className="rounded-full border border-cyan-200/25 bg-cyan-300/10 px-2.5 py-1 text-[11px] font-medium text-cyan-100">修改稿待验收</span>;
   if (getDispatchGroup(status, afterSale) === "aftersale") return <span className="rounded-full border border-violet-300/30 bg-violet-400/10 px-2.5 py-1 text-[11px] font-medium text-violet-200">售后中</span>;
   if (status === "in_progress") return <StatusBadge status="处理中" className="border border-blue-300/20 px-2.5 py-1 text-[11px]" />;
@@ -256,23 +260,28 @@ function DispatchStatusBadge({ status, afterSale = false, revisionAwaitingReview
 function DispatchPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, isLoading, refreshUser } = useUser();
+  const { user, workspaceIdentity, isLoading, refreshUser } = useUser();
   const [alertHost,setAlertHost] = useState<HTMLDivElement | null>(null);
   const publishOpen = user && canAccessDispatchView(user, "mine") && (searchParams.get("compose") === "1" || !!searchParams.get("image"));
-  const [orders, setOrders] = useState<DispatchOrder[]>([]);
+  const [orderRows, setOrders] = useState<DispatchOrder[]>([]);
   const view = searchParams.has("view") ? getDispatchView(searchParams.get("view")) : dispatchLandingView(user ?? {});
   const isAdmin = Number(user?.isAdmin) === 1;
   const isReviewer = Number(user?.isReviewer) === 1;
+  const isDesigner = Number(user?.isDesigner) === 1;
   const reviewStaff = canReviewDispatchOrders({isAdmin, isReviewer});
   const reviewJob = reviewStaff && searchParams.get("panel") === "reviews" ? searchParams.get("job") : null;
   const hallStatus = getHallStatus(reviewStaff, searchParams.get("status"));
   const group = parseDispatchGroup(searchParams.get("group"));
-  const page = Math.max(1, Number(searchParams.get("page")) || 1);
+  const requestedPage = Number(searchParams.get("page"));
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && requestedPage <= 1_000_000 ? requestedPage : 1;
   const [hasMore, setHasMore] = useState(false);
   const [detailOnlyId, setDetailOnlyId] = useState<string>();
-  const countsScope = [user?.id, view, reviewStaff].join("/");
+  const countsScope = [user?.id, view, isAdmin, isReviewer, isDesigner].join("/");
   const [countsResult, setCountsResult] = useState<{ scope: string; counts: DispatchCounts }>();
   const counts = countsResult?.scope === countsScope ? countsResult.counts : undefined;
+  const orders = countsResult?.scope === countsScope ? orderRows : [];
+  const filter = view === "hall" ? hallStatus : group;
+  const pages = dispatchPages(counts?.[filter], dispatchPageSize);
   const { unreadByOrder, markRendered } = useDispatchChatUnread(user?.id);
   const unreadOrderIds = Object.keys(unreadByOrder).filter(id => unreadByOrder[id] > 0).sort().join(",");
   const [loadingOrders, setLoadingOrders] = useState(true);
@@ -291,7 +300,6 @@ function DispatchPageContent() {
   const selectedOrderId = !linkedChat || searchParams.get("detail") === "1" ? linkedOrder : null;
   const deliveryOrderId = searchParams.get("delivery");
   const [comparisonSelection, setComparisonSelection] = useState<{orderId: string; version: number} | null>(null);
-  const [effectSelection, setEffectSelection] = useState<{orderId:string; version:number} | null>(null);
   const [imagePreview, setImagePreview] = useState<{ url: string; title: string } | null>(null);
   const [sourceSelection, setSourceSelection] = useState<{ orderId: string; url: string } | null>(null);
   const openImagePreview = (url: string, title: string) => setImagePreview({ url, title });
@@ -329,8 +337,8 @@ function DispatchPageContent() {
   const sourceLabel = sourceImages.length > 1 ? `需求原图 ${sourceIndex + 1}` : "需求原图";
   const previousTitle = previousVersionIndex === 0 ? "首版交付" : `第 ${previousVersionIndex} 次修改`;
   const inheritedImage = Boolean(selectedOrder?.comparisonImageUrl && earlierVersions.at(-1)?.comparisonImageUrl === selectedOrder.comparisonImageUrl);
-  const chosenEffect = selectedOrder && effectSelection?.orderId === selectedOrder.id ? selectedOrder.deliveryVersions?.find(row => row.version === effectSelection.version && row.comparisonImageUrl) : undefined;
-  const effectUrl = chosenEffect?.comparisonImageUrl || selectedOrder?.comparisonImageUrl;
+  const effectUrl = selectedOrder?.comparisonImageUrl;
+  const deliveryVersion = selectedOrder?.revisionCount ?? selectedOrder?.deliveryVersions?.at(-1)?.version ?? 0;
   const selectedOrderIsMine = selectedOrder?.userId === user?.id;
   const selectedOrderIsClaimedByMe = selectedOrder?.designerUserId
     ? selectedOrder.designerUserId === user?.id
@@ -396,14 +404,15 @@ function DispatchPageContent() {
     }
   };
 
-  const loadedScope = useRef("");
+  const lastList = useRef<{ scope: string; revision: number; unread: string; target: string | null; time: number } | null>(null);
   const [listRevision, setListRevision] = useState(0);
   const refreshOrders = () => setListRevision(revision => revision + 1);
-  const isDesigner = Number(user?.isDesigner) === 1;
+  const activeOrder = linkedOrder || deliveryOrderId;
 
   useEffect(() => {
     if (isLoading) return;
     if (!user?.id) {
+      lastList.current = null;
       router.replace("/login?next=" + encodeURIComponent(window.location.pathname + window.location.search));
       return;
     }
@@ -413,7 +422,7 @@ function DispatchPageContent() {
       return;
     }
     const controller = new AbortController();
-    const listScope = [countsScope, group, hallStatus, page].join("/");
+    const listScope = [countsScope, filter, page].join("/");
     let fetching = false;
     async function fetchOrders(quiet = false) {
       if (fetching) return;
@@ -424,21 +433,27 @@ function DispatchPageContent() {
       }
       const requestStartedAt = Date.now();
       try {
-        const activeOrder = linkedOrder || deliveryOrderId;
         const orderQuery = activeOrder ? "&order=" + encodeURIComponent(activeOrder) : "";
-        const filterQuery = view === "hall" ? `&status=${hallStatus}&page=${page}` : `&group=${group}&page=${page}`;
-        const response = await fetch(`/api/dispatch/orders?view=${view}${filterQuery}&pageSize=20${orderQuery}`, { credentials: "include", signal: controller.signal });
+        const filterQuery = `&${view === "hall" ? "status" : "group"}=${filter}&page=${page}`;
+        const response = await fetchWorkspaceList(`/api/dispatch/orders?view=${view}${filterQuery}&pageSize=${dispatchPageSize}${orderQuery}`, workspaceIdentity, controller.signal);
         const result = await response.json().catch(() => ({})) as { success?: boolean; message?: string; data?: DispatchOrder[]; counts: DispatchCounts; detailOnlyId?: string; hasMore?: boolean; serverTime?: string };
         if (controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403) {
-          loadedScope.current = "";
+          lastList.current = null;
           setOrders([]); setCountsResult(undefined); setDetailOnlyId(undefined);
           await refreshUser();
         }
         if (!response.ok || !result.success) throw new Error(result.message || "加载派单失败");
+        const lastPage = dispatchPages(result.counts?.[filter], dispatchPageSize);
+        if (lastPage && page > lastPage) {
+          const url = new URL(window.location.href);
+          if (lastPage === 1) url.searchParams.delete("page"); else url.searchParams.set("page", String(lastPage));
+          window.history.replaceState({dispatchOverlay: window.history.state?.dispatchOverlay}, "", url);
+          return;
+        }
         const responseReceivedAt = Date.now();
         serverClockOffsetRef.current = estimateServerClockOffset(result.serverTime || "", requestStartedAt, responseReceivedAt);
-        loadedScope.current = listScope;
+        lastList.current = { scope: listScope, revision: listRevision, unread: unreadOrderIds, target: activeOrder, time: responseReceivedAt };
         setLoadingOrders(false);
         setClockNow(responseReceivedAt + serverClockOffsetRef.current);
         setOrdersError(null);
@@ -447,30 +462,42 @@ function DispatchPageContent() {
         setCountsResult({ scope: countsScope, counts: result.counts });
         setOrders(Array.isArray(result.data) ? result.data : []);
       } catch (error) {
-        if (controller.signal.aborted || (quiet && loadedScope.current === listScope)) return;
+        if (controller.signal.aborted || (quiet && lastList.current?.scope === listScope)) return;
         setOrdersError(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单列表加载失败，请稍后重试"));
         showToast(toUserFacingErrorMessage(error instanceof Error ? error.message : "", "派单列表加载失败，请稍后重试"), "error");
       } finally {
         fetching = false;
-        if (!controller.signal.aborted && !quiet) setLoadingOrders(false);
+        if (!controller.signal.aborted) setLoadingOrders(false);
       }
     }
-    void fetchOrders(loadedScope.current === listScope);
+    // A detail response already includes this page. Reuse it on close and quick re-open.
+    const previous = lastList.current;
+    const sameList = previous?.scope === listScope;
+    if (sameList) {
+      // A cancelled tab change may have left the loading or error state from a different list.
+      setLoadingOrders(false);
+      setOrdersError(null);
+    }
+    if (!sameList || previous.revision !== listRevision || previous.unread !== unreadOrderIds ||
+        (activeOrder && previous.target !== activeOrder) || Date.now() - previous.time >= 10_000) {
+      void fetchOrders(sameList);
+    }
     const refreshVisibleOrders = () => {
       if (document.visibilityState === "visible") void fetchOrders(true);
     };
     const timer = window.setInterval(refreshVisibleOrders, 30000);
-    window.addEventListener("dispatchOrdersChanged", refreshVisibleOrders);
-    window.addEventListener("dispatchDeliveriesChanged", refreshVisibleOrders);
+    const invalidate = () => setListRevision(revision => revision + 1);
+    window.addEventListener("dispatchOrdersChanged", invalidate);
+    window.addEventListener("dispatchDeliveriesChanged", invalidate);
     document.addEventListener("visibilitychange", refreshVisibleOrders);
     return () => {
       controller.abort();
       window.clearInterval(timer);
-      window.removeEventListener("dispatchOrdersChanged", refreshVisibleOrders);
-      window.removeEventListener("dispatchDeliveriesChanged", refreshVisibleOrders);
+      window.removeEventListener("dispatchOrdersChanged", invalidate);
+      window.removeEventListener("dispatchDeliveriesChanged", invalidate);
       document.removeEventListener("visibilitychange", refreshVisibleOrders);
     };
-  }, [isLoading, router, user?.id, isAdmin, isDesigner, isReviewer, view, linkedOrder, deliveryOrderId, listRevision, group, hallStatus, page, unreadOrderIds, countsScope, refreshUser]);
+  }, [isLoading, router, user?.id, workspaceIdentity, isAdmin, isDesigner, isReviewer, view, activeOrder, listRevision, filter, page, unreadOrderIds, countsScope, refreshUser]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockNow(Date.now() + serverClockOffsetRef.current), 30_000);
@@ -563,7 +590,6 @@ function DispatchPageContent() {
       setMainImages([]);
       setForm(initialOrder);
       setNoteAttachments([]);
-      refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
       closePublish();
       showToast("需求已提交", "success");
@@ -592,7 +618,6 @@ function DispatchPageContent() {
       setReceiptOrder(null);
       window.dispatchEvent(new Event("marketPendingChanged"));
       setOrders(current => current.map(order => order.id === orderId ? { ...order, status: "completed" } : order));
-      refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
       const url = new URL(window.location.href);
       url.searchParams.set("order", orderId);
@@ -631,7 +656,6 @@ function DispatchPageContent() {
   const openOrder = (id: string) => openOverlay("order", { order: id });
   const closeOrderDetail = () => {
     setComparisonSelection(null);
-    setEffectSelection(null);
     closeOverlay("order", ["order", "files"]);
   };
   const closeTicket = () => closeOverlay("ticket", selectedOrderId ? ["chat", "message", "detail"] : ["order", "chat", "message"]);
@@ -739,7 +763,6 @@ function DispatchPageContent() {
         delete next[order.id];
         return next;
       });
-      refreshOrders();
       window.dispatchEvent(new Event("dispatchOrdersChanged"));
       showToast(order.status === "delivered" ? "修改稿已提交，等待买家验收" : "交付已提交，等待买家确认", "success");
     } catch (error) {
@@ -836,7 +859,8 @@ function DispatchPageContent() {
   return (
     <>
       <Navbar alertHost={alertHost} />
-      <main onKeyDown={cycleDialogFocus} className="mx-auto max-w-5xl px-4 pb-16 pt-6 sm:px-6 sm:pt-9">
+      <Sidebar activeTab="dispatch" />
+      <main onKeyDown={cycleDialogFocus} className="mx-auto max-w-5xl px-4 pb-32 pt-6 sm:pb-16 sm:pl-24 sm:pr-6 sm:pt-9 xl:pl-6">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="mt-1 text-2xl font-semibold text-white">{view === "hall" ? "接单大厅" : view === "accepted" ? "我接的单" : "手机壳彩绘派单"}</h1>
@@ -874,7 +898,7 @@ function DispatchPageContent() {
               {group !== "all" ? <Button onClick={() => changeGroup("all")} className="mt-3 text-xs text-cyan-200">查看全部订单</Button> : <p className="mt-1 text-xs text-white/38">{view === "accepted" ? "接单后可在这里跟进交付。" : "发布需求后，可在这里查看进度。"}</p>}
             </div>
           ) : <div className="space-y-2">
-            {personalOrders.map((order) => <article
+            {personalOrders.map((order, index) => <article
               key={order.id}
               role="button"
               tabIndex={0}
@@ -886,7 +910,7 @@ function DispatchPageContent() {
             >
               <div className={getDispatchCardContentClassName()}>
                 <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-black/20 sm:h-24 sm:w-24">
-                  <NearViewport><DispatchThumbnail preview={order.sourceThumbnailUrl} original={order.sourceImageUrl} alt={`${order.title}主图`} loading="lazy" className="absolute inset-0 h-full w-full object-cover" /></NearViewport>
+                  <NearViewport eager={index < 2}><DispatchThumbnail preview={order.sourceThumbnailUrl} original={order.sourceImageUrl} alt={`${order.title}主图`} loading={index < 2 ? "eager" : "lazy"} className="absolute inset-0 h-full w-full object-cover" /></NearViewport>
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
@@ -928,7 +952,7 @@ function DispatchPageContent() {
               {reviewStaff && hallStatus !== "all" ? <Button onClick={() => changeGroup("all")} className="mt-3 text-xs text-cyan-200">查看全部订单</Button> : null}
             </div>
           ) : <div className="space-y-3">
-            {listedOrders.map((order) => <article
+            {listedOrders.map((order, index) => <article
               key={order.id}
               role="button"
               tabIndex={0}
@@ -940,7 +964,7 @@ function DispatchPageContent() {
             >
               <div className={dispatchStyle.hallCard}>
                 <div className="relative h-[72px] w-[72px] shrink-0 overflow-hidden rounded-xl border border-white/10 bg-black/20 sm:h-24 sm:w-24">
-                  <NearViewport><DispatchThumbnail preview={order.sourceThumbnailUrl} original={order.sourceImageUrl} alt={`${order.title}主图`} loading="lazy" className="absolute inset-0 h-full w-full object-cover" /></NearViewport>
+                  <NearViewport eager={index < 2}><DispatchThumbnail preview={order.sourceThumbnailUrl} original={order.sourceImageUrl} alt={`${order.title}主图`} loading={index < 2 ? "eager" : "lazy"} className="absolute inset-0 h-full w-full object-cover" /></NearViewport>
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="break-words text-sm font-semibold leading-snug text-white sm:text-base">{order.title}</h2>
@@ -963,7 +987,7 @@ function DispatchPageContent() {
             </article>)}
           </div>}
         </section>}
-        {!loadingOrders && !ordersError && (page > 1 || hasMore) && <Pagination label="订单分页" page={page} hasNext={hasMore} onPage={next => changeGroup(view === "hall" ? hallStatus : group, next)}/>}
+        {!loadingOrders && !ordersError && (listedOrders.length > 0 || page > 1 || hasMore) && <Pagination label="订单分页" page={page} pages={pages} hasNext={pages ? page < pages : hasMore} onPage={next => changeGroup(filter, next)}/>}
 
         {selectedOrder && <FormDialog id={`dispatch-order-details-${selectedOrder.id}`} titleId="dispatch-order-detail-title" close={closeOrderDetail}
           className="zaomeng-glass-panel max-h-[min(92dvh,820px)] w-[calc(100%-1.5rem)] max-w-4xl overflow-y-auto overscroll-contain rounded-2xl p-4 sm:p-6">
@@ -996,9 +1020,13 @@ function DispatchPageContent() {
                   </Button>)}
                 </div>}
               </div>
-              {compareImages && effectUrl && <OrderImage effect url={effectUrl}
-                label={chosenEffect ? `交付 V${chosenEffect.version + 1} 效果图` : inheritedImage ? "沿用上一版效果图" : selectedOrder.revisionCount ? `第 ${selectedOrder.revisionCount} 次修改效果图` : "交付效果图"}
-                onView={openImagePreview} onDownload={fileAccess !== "original" ? undefined : () => downloadOrderImage(effectUrl, `dispatch-${selectedOrder.orderNumber}-delivery${chosenEffect ? '-v'+(chosenEffect.version+1) : ''}`)} />}
+              {compareImages && effectUrl && <div className="min-w-0">
+                <OrderImage effect url={effectUrl}
+                  label={inheritedImage ? "沿用上一版效果图" : deliveryVersion ? `第 ${deliveryVersion} 次修改效果图` : "交付效果图"}
+                  onView={openImagePreview} onDownload={fileAccess !== "original" ? undefined : () => downloadOrderImage(effectUrl, `dispatch-${selectedOrder.orderNumber}-delivery`)} />
+                {selectedOrder.hollow && <DispatchDeliveryComparison key={deliveryVersion} hollow source={sourceImages[sourceIndex]}
+                  sourcePreview={selectedOrder.sourcePreviewUrls?.[sourceIndex]} effect={effectUrl} version={deliveryVersion} />}
+              </div>}
 
               <details open={reviewDelivery ? undefined : true} className={compareImages ? "col-span-2 min-w-0" : "min-w-0"}>
                 <summary className="cursor-pointer py-2 text-xs font-medium text-white/65">需求与订单信息</summary>
@@ -1029,14 +1057,13 @@ function DispatchPageContent() {
               }} />}
             {(selectedOrderIsMine || selectedOrder.reviewOwnership?.canWrite || isAdmin) && <DispatchCancellationReview key={selectedOrder.id + '-review'} id={selectedOrder.id}
               history={selectedOrder.cancellationHistory} active={selectedOrder.status === 'in_progress' && !selectedOrder.deliveredAt && !selectedOrder.confirmedAt}
-              buyer={!!selectedOrderIsMine} staff={isAdmin || !!selectedOrder.reviewOwnership?.canWrite} onChanged={()=>{refreshOrders();void refreshUser();window.dispatchEvent(new Event('dispatchOrdersChanged'));}} />}
+              buyer={!!selectedOrderIsMine} staff={isAdmin || !!selectedOrder.reviewOwnership?.canWrite} onChanged={()=>{void refreshUser();window.dispatchEvent(new Event('dispatchOrdersChanged'));}} />}
             {selectedOrder.status === "pending_assignment" && selectedOrderIsMine && !selectedOrder.designerName && !selectedOrder.designerUserId &&
               <DispatchCancelOrder key={selectedOrder.id} id={selectedOrder.id} onChanged={cancelled => {
                 if (cancelled) {
                   setOrders(current => current.map(order => order.id === selectedOrder.id ? {...order, status:"cancelled"} : order));
                   void refreshUser();
                 }
-                refreshOrders();
                 window.dispatchEvent(new Event("dispatchOrdersChanged"));
               }} />}
             {!selectedOrder.managedProduction && selectedOrder.status === "in_progress" && selectedOrderIsClaimedByMe ? <section className="mt-4 border-t border-white/[0.08] pt-4"><div className="flex items-center justify-between gap-3"><div><h3 className="text-sm font-semibold text-white/82">交付文件</h3></div></div>{deliveryControls(selectedOrder)}</section> : null}
@@ -1076,10 +1103,8 @@ function DispatchPageContent() {
                 const query = "?version=" + row.version;
                 return <li key={row.version} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-xs">
                   <div className="mr-auto"><strong>{title}</strong>{row.deliveredAt && <time className="ml-2 text-white/55">{formatDate(row.deliveredAt)}</time>}</div>
-                  {row.comparisonImageUrl && <Button type="button" variant="secondary" onClick={() => {
-                    setEffectSelection({orderId:selectedOrder.id,version:row.version}); setComparisonSelection(null);
-                    document.getElementById('dispatch-order-detail-title')?.scrollIntoView({block:'start'});
-                  }}>对照原图</Button>}
+                  {row.comparisonImageUrl && <DispatchDeliveryComparison hollow={selectedOrder.hollow} source={sourceImages[sourceIndex]}
+                    sourcePreview={selectedOrder.sourcePreviewUrls?.[sourceIndex]} effect={row.comparisonImageUrl} version={row.version} />}
                   {row.comparisonImageUrl && <FileAction action="view" onClick={() => openImagePreview(row.comparisonImageUrl!, title+"效果图")} />}
                   {row.comparisonImageUrl && fileAccess === "original" && <FileAction action="effect" onClick={() => void downloadOrderImage(row.comparisonImageUrl!, selectedOrder.orderNumber+"-"+title)} />}
                   {row.hasSourceFile && fileAccess === "original" && <FileAction action="psd" href={base+"/source"+query} />}

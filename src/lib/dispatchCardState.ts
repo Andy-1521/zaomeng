@@ -15,14 +15,12 @@ export function getDispatchStatusLabel(status: string) {
   return dispatchStatusLabels[status] || "处理中";
 }
 
-export function buyerProgress(status: string, job?: {status: string; flatStage: string | null; round: number}) {
+export function buyerProgress(status: string, job?: {status: string}) {
   if (!job || !["in_progress", "delivered", "completed"].includes(status)) return;
-  const revision = status !== "in_progress" || job.round > 0;
-  const plate = job.flatStage === "approved";
   switch (job.status) {
-    case "queued": return plate ? "等待分层" : revision ? "等待修稿" : "等待制作";
-    case "processing": return plate ? "PSD 分层中" : revision ? "画师修稿中" : "画师制作中";
-    case "review": return plate ? "PSD 复核中" : revision ? "修改稿审核中" : job.flatStage === "preview" ? "效果图审核中" : "稿件审核中";
+    case "queued":
+    case "processing":
+    case "review": return "处理中";
     case "failed": return "待平台跟进";
   }
 }

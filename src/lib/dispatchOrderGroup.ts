@@ -9,6 +9,13 @@ export const dispatchGroupLabels = {
 
 export type DispatchOrderGroup = keyof typeof dispatchGroupLabels;
 
+export const dispatchPageSize = 20;
+export const adminDispatchPageSize = 25;
+
+export function dispatchPages(total: number | undefined, pageSize: number) {
+  return total == null ? undefined : Math.max(1, Math.ceil(total / pageSize));
+}
+
 export function parseDispatchGroup(value: string | null): DispatchOrderGroup {
   return value && Object.hasOwn(dispatchGroupLabels, value) ? value as DispatchOrderGroup : "all";
 }

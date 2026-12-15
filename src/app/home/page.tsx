@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { useUser } from "@/contexts/UserContext";
+import { useUserOnPageEntry } from "@/contexts/UserContext";
 import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import TaskHistory from "@/components/TaskHistory";
@@ -11,7 +11,8 @@ import QuickCreatePage from "@/components/QuickCreatePage";
 export default function HomePage() {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, isLoading, refreshUser } = useUser();
+  const { user, isLoading } = useUserOnPageEntry();
+  const [alertHost, setAlertHost] = useState<HTMLDivElement | null>(null);
 
   // 监听路由变化
   useEffect(() => {
@@ -31,8 +32,6 @@ export default function HomePage() {
   useEffect(() => {
     if (isLoading || !user?.id) return;
 
-    void refreshUser();
-
     void fetch("/api/auth/refresh", {
       method: "POST",
       credentials: "include",
@@ -41,7 +40,7 @@ export default function HomePage() {
     }).catch((err) => {
       console.error("刷新会话失败:", err);
     });
-  }, [isLoading, refreshUser, user?.id]);
+  }, [isLoading, user?.id]);
 
   if (isLoading || !user) {
     return (
@@ -56,20 +55,8 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen bg-black relative overflow-hidden">
-      {/* 动态背景 */}
       <div className="absolute inset-0">
-        <div className="absolute inset-0 bg-gradient-to-b from-black via-neutral-900 to-black" />
-        <div className="absolute top-1/4 left-1/4 h-[800px] w-[800px] animate-pulse rounded-full bg-purple-600/12 blur-[120px]" />
-        <div
-          className="absolute bottom-1/4 right-1/4 h-[700px] w-[700px] animate-pulse rounded-full bg-blue-600/12 blur-[120px]"
-          style={{ animationDelay: "1.5s" }}
-        />
-        <div
-          className="absolute left-1/2 top-1/2 h-[900px] w-[900px] -translate-x-1/2 -translate-y-1/2 animate-pulse rounded-full bg-indigo-600/8 blur-[120px]"
-          style={{ animationDelay: "2.5s" }}
-        />
-        <div className="absolute right-20 top-20 h-96 w-96 rounded-full bg-gradient-to-br from-purple-500/10 via-pink-500/10 to-blue-500/10 blur-[100px]" />
-        <div className="absolute bottom-20 left-20 h-96 w-96 rounded-full bg-gradient-to-br from-blue-500/10 via-cyan-500/10 to-purple-500/10 blur-[100px]" />
+        <div className="absolute inset-0 bg-gradient-to-b from-black via-[#17171f] to-black" />
         <div
           className="absolute inset-0 opacity-20"
           style={{
@@ -85,16 +72,17 @@ export default function HomePage() {
       {/* 主内容 */}
       <div className="relative z-10">
         {/* 导航栏 */}
-        <Navbar />
+        <Navbar alertHost={alertHost} />
 
         {/* 左侧导航栏 */}
-        <Sidebar activeTab="material-library" onTabChange={() => undefined} />
+        <Sidebar activeTab="material-library" />
 
         {/* 右侧任务历史 */}
         <TaskHistory key={user?.id} activeTab="color-extraction" userId={user?.id} />
 
         {/* 主要内容区 */}
         <div className="px-3 pb-28 sm:pl-20 sm:pr-28 sm:pb-0">
+          <div ref={setAlertHost} className="mx-auto max-w-[1828px] px-2 sm:px-6 [&:not(:empty)]:pt-4 [&>aside]:mb-0" />
           <QuickCreatePage key={user?.id} />
         </div>
       </div>

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { NextRequest } from "next/server";
 import sharp from "sharp";
@@ -31,7 +32,8 @@ test("delivery history, reviewer original access, receipt and general downloads 
   t.mock.method(dispatchOrderManager, "getById", async () => order);
   t.mock.method(dispatchOrderManager, "deliveryImages", async () => versions);
   t.mock.method(dispatchAutomation, "approvedEffect", async () => ({ ...order, effectKey: "dispatch-review/job/effect.png" }));
-  const pixels = await sharp({ create: { width: 1500, height: 1000, channels: 3, background: "#777777" } }).png().toBuffer();
+  const pixels = await sharp({ create: { width: 1500, height: 900, channels: 4, background: "#777777" } })
+    .extend({ top: 50, bottom: 50, background: "#00000000" }).png().toBuffer();
   const reads: string[] = [];
   t.mock.method(globalThis, "fetch", async (input: string) => {
     reads.push(new URL(input).pathname);
@@ -59,8 +61,12 @@ test("delivery history, reviewer original access, receipt and general downloads 
     const bytes = Buffer.from(await res.arrayBuffer());
     const meta = await sharp(bytes).metadata();
     assert.deepEqual([meta.format, meta.width, meta.height], ["webp", 960, 640]);
-    const stats = await sharp(bytes).stats();
-    assert.ok(stats.channels[0].max - stats.channels[0].min > 50);
+    const { data, info } = await sharp(bytes).raw().toBuffer({ resolveWithObject: true });
+    assert.equal(info.channels, 4, "the protected buyer preview must preserve the hollow backing");
+    assert.ok(data.some((value, index) => index % 4 === 3 && value === 0));
+    const ink = await sharp(bytes).extract({ left: 0, top: 100, width: 960, height: 440 }).png().toBuffer();
+    const stats = await sharp(ink).stats();
+    assert.ok(stats.channels[0].max - stats.channels[0].min > 50, "the artwork remains watermarked");
     for (const id of ["staff", "reviewer", "artist"]) {
       const preview = await route(request(id, "?version=0&preview=1"), ctx);
       assert.equal(preview.status, 307);
@@ -70,6 +76,51 @@ test("delivery history, reviewer original access, receipt and general downloads 
     assert.equal((await route(request("other-artist", "?version=0&download=1"), ctx)).status, 404);
   }
   assert.deepEqual(reads, ["/dispatch-comparisons/artist/old.png", "/dispatch-review/job/effect.png"]);
+  await t.test("legacy comparison exposes only the three matching backing previews", async child => {
+    const jobId = randomUUID();
+    const key = () => `dispatch-review/${jobId}/comparison-${randomUUID()}.jpg`;
+    const panels = ["#ed007d", "#00be88", "#2443df"];
+    const sheet = {jobId, key:key(), width:900, height:1800};
+    const lookup = child.mock.method(dispatchAutomation, "approvedBackings", async (id:string, version:number) =>
+      id === "order" && version === 1 ? sheet : null);
+    const get = (user:string, query = "") => approved(request(user, "?version=1&backings=1" + query), ctx);
+    assert.equal((await get("other")).status, 404);
+    assert.equal((await get("buyer", "&download=1")).status, 403);
+    assert.equal(lookup.mock.callCount(), 0);
+    assert.equal((await approved(request("buyer", "?version=0&backings=1"), ctx)).status, 204);
+    const board = (colors:string[], gutter = "#ffffff", height = 1200) => sharp({create:{width:2848, height, channels:3, background:gutter}})
+      .composite(["#121212", ...colors].map((background,i) => ({
+        input:{create:{width:i === 0 ? 1000 : 600, height, channels:3 as const, background}},
+        left:i === 0 ? 0 : 1016 + (i - 1) * 616, top:0,
+      }))).jpeg({quality:93,chromaSubsampling:"4:4:4"}).toBuffer();
+    let input = await board(panels);
+    const fetchSheet = child.mock.method(globalThis, "fetch", async () => new Response(new Uint8Array(input)));
+    for (const user of ["buyer", "reviewer", "buyer"]) {
+      const response = await get(user);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "private, no-store");
+      const form = await response.formData();
+      assert.deepEqual([...form.keys()], ["pink", "green", "blue"]);
+      for (const [i, file] of [...form.values()].entries()) {
+        assert.ok(file instanceof Blob && file.type === "image/webp");
+        const image = sharp(Buffer.from(await file.arrayBuffer()));
+        const meta = await image.metadata();
+        assert.deepEqual([meta.format, meta.width, meta.height], ["webp",480,960]);
+        const {channels} = await image.stats();
+        const expected = Buffer.from(panels[i].slice(1), "hex");
+        assert.ok(expected.every((value, c) => Math.abs(channels[c].mean - value) < 12));
+        assert.equal(channels.some(channel => channel.max - channel.min > 40), user === "buyer");
+      }
+    }
+    assert.equal(fetchSheet.mock.callCount(), 2, "cache hits do not fetch again or mix watermarked and original previews");
+    for (input of [await board(panels, "#999999"), await board([...panels].reverse()), await board(panels, "#fff", 1350)]) {
+      sheet.key = key();
+      assert.equal((await get("buyer")).status, 204);
+    }
+    sheet.key = `dispatch-review/${randomUUID()}/comparison-${randomUUID()}.jpg`;
+    assert.equal((await get("buyer")).status, 204);
+    assert.equal(fetchSheet.mock.callCount(), 5);
+  });
   assert.equal((await manual(request("buyer", "?version=99"), ctx)).status, 404);
   assert.equal((await source(request("buyer", ""), ctx)).status, 403);
   for (const key of ["dispatch-comparisons/artist/old.png", "dispatch-review/job/effect.png", "dispatch-source/artist/a.psd"]) {

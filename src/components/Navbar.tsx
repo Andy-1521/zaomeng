@@ -13,6 +13,7 @@ import { AccountAvatar, AccountName } from "@/components/AccountIdentity";
 import DiamondAmount from "@/components/DiamondAmount";
 import NotificationBell from "@/components/NotificationBell";
 import FeedbackProblemPanel from "@/components/FeedbackProblemPanel";
+import { startWorkspaceList } from "@/lib/workspaceNavigation";
 
 interface NavbarProps {
   showUserMenu?: boolean;
@@ -44,7 +45,7 @@ function scheduleIdleTask(callback: () => void, timeout = 900) {
 export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, logout } = useUser();
+  const { user, workspaceIdentity, logout } = useUser();
   const [pluginConnection, setPluginConnection] = useState<"checking" | "connected" | "disconnected">("checking");
   const pluginReady = pluginConnection === "connected";
   const [pluginVersion, setPluginVersion] = useState<string | null>(null);
@@ -83,8 +84,23 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
       return;
     }
 
+    startWorkspaceList(targetPath, workspaceIdentity);
     router.push(targetPath);
   };
+
+  useEffect(() => {
+    if (!user?.id || document.hidden) return;
+    const network = (navigator as Navigator & {connection?: {saveData?: boolean; effectiveType?: string}}).connection;
+    if (network?.saveData || network?.effectiveType?.includes('2g')) return;
+    // Warm route assets only. Personal lists are requested on click.
+    return scheduleIdleTask(() => {
+      if (document.hidden) return;
+      const paths = ['/home', '/dispatch', '/market'];
+      for (const path of paths.includes(pathname) ? paths : ['/home']) {
+        if (path !== pathname) router.prefetch(path);
+      }
+    }, 180);
+  }, [pathname, router, user?.id]);
 
   const handleLogout = async () => {
     await logout();
@@ -161,6 +177,10 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
           <div className="flex min-w-0 items-center gap-2">
           <Button
             onClick={handleLogoClick}
+            onPointerEnter={() => {
+              const path = user?.id ? '/home' : '/market';
+              if (path !== pathname) router.prefetch(path);
+            }}
             className="group flex shrink-0 items-center gap-2 rounded-full px-1.5 py-0.5 transition-colors hover:bg-white/[0.04] sm:gap-2.5 sm:px-2"
           >
             <Image
@@ -176,7 +196,8 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
           </Button>
 
             <div className="group/plugin relative">
-            <Link href="/plugin" aria-label={`浏览器插件，${pluginStatus}`} aria-describedby="navbar-plugin-tip"
+            <Link href="/plugin" prefetch={false} onPointerEnter={() => router.prefetch('/plugin')} onFocus={() => router.prefetch('/plugin')}
+              aria-label={`浏览器插件，${pluginStatus}`} aria-describedby="navbar-plugin-tip"
               className="relative grid h-8 w-8 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white">
               <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h5a2.5 2.5 0 1 1 5 0h5v5a2.5 2.5 0 1 1 0 5v4h-5a2.5 2.5 0 1 0-5 0H4v-5a2.5 2.5 0 1 0 0-5z"/></svg>
               <span aria-hidden="true" className={`absolute right-0.5 top-0.5 h-2 w-2 rounded-full ring-2 ring-[#070d16] ${pluginReady ? "bg-emerald-400" : pluginConnection === "checking" ? "bg-slate-400" : "bg-rose-400"}`} />
@@ -298,9 +319,14 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
                               <Link
                                 key={item.href}
                                 href={item.href}
-                                prefetch
+                                prefetch={accountMenuOpen && item.href !== pathname}
+                                onPointerEnter={() => { if (item.href !== pathname) router.prefetch(item.href); }}
+                                onFocus={() => { if (item.href !== pathname) router.prefetch(item.href); }}
                                 role="menuitem"
-                                onClick={() => setAccountMenuOpen(false)}
+                                onNavigate={() => {
+                                  if (item.href === '/dispatch' && pathname !== item.href) startWorkspaceList('/dispatch', workspaceIdentity);
+                                  setAccountMenuOpen(false);
+                                }}
                                 className="flex h-8 min-w-0 items-center rounded-lg px-2.5 text-xs text-white/68 transition hover:bg-white/[0.07] hover:text-white"
                               >
                                 <span>{item.label}</span>

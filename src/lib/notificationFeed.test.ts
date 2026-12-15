@@ -1,11 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { artworkReviewNotification, deadlineLabel, deadlineStage, groupNotifications, type InboxItem } from "./notificationFeed";
+import { artworkReviewNotification, deadlineLabel, deadlineStage, groupNotifications, isActiveNotification, type InboxItem } from "./notificationFeed";
 
 const row = (id: string, extra: Partial<InboxItem> = {}): InboxItem => ({
   id, key: id, kind: "dispatch", title: id, description: id, tone: "info",
   href: "/dispatch?view=mine&order=A", createdAt: "2026-10-01", read: false,
   orderId: "A", ...extra,
+});
+
+test("active inbox hides acknowledged updates and finished tasks while keeping pending actions", () => {
+  const events = [
+    row('new'), row('seen', {read:true}), row('done', {handled:true}),
+    row('stale', {handled:true, actionable:true}), row('pending', {read:true, actionable:true}),
+    row('chat', {read:true, chat:{orderId:'A',messageId:'m'}}),
+  ];
+  const active = events.filter(isActiveNotification);
+  assert.deepEqual(active.map(item => item.id), ['new', 'pending']);
+  const [group] = groupNotifications(active);
+  assert.equal(group.primary.id, 'pending');
+  assert.equal(group.unreadCount, 1);
+  assert.equal(group.items.length, 2);
 });
 
 test("one order keeps every receipt and link, with an active action ahead of a newer message", () => {

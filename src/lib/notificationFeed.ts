@@ -29,6 +29,11 @@ export type NotificationItem = {
 };
 export type InboxItem = NotificationItem & { key: string; read: boolean };
 
+// Reading a task acknowledges the reminder. The workflow determines when it is handled.
+export function isActiveNotification(item: InboxItem) {
+  return !item.handled && (!item.read || item.actionable === true);
+}
+
 export function artworkReviewNotification(job: {
   failureReason?:string|null; failureStage?:string|null; flatStage?:string|null;
   jobId: string; orderId?: string; deadline?: string; isRevision?: boolean; awaitingReply?:boolean; round?: number | null; fileVersion?: number | null; orderNumber: string; title: string; status: string; version: number; updatedAt: string;

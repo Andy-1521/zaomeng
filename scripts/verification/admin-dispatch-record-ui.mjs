@@ -38,7 +38,8 @@ try {
     const errors = [];
     let currentOrder = order;
     let failEffect = false;
-    await context.addInitScript(profile => localStorage.setItem('user',JSON.stringify(profile)),admin);
+    // A newly opened tab can have a valid server session and no cached profile.
+    if (width < 600) await context.addInitScript(profile => localStorage.setItem('user',JSON.stringify(profile)),admin);
     await context.route('**/api/**', async route => {
       const url = new URL(route.request().url());
       const path = url.pathname;

@@ -5,6 +5,8 @@ import styles from "./FileAction.module.css";
 const actions = {
   view: "查看大图",
   comparison: "内部对比图",
+  hollowComparison: "镂空对比图",
+  effectComparison: "效果对比图",
   effect: "下载效果图",
   original: "下载原图",
   results: "下载结果",
@@ -20,7 +22,7 @@ type ActionProps = { iconOnly?: boolean } & (
 
 export default function FileAction({ action, iconOnly, ...props }: ActionProps) {
   const label = actions[action];
-  const view = action === "view" || action === "comparison";
+  const view = action === "view" || action === "comparison" || action === "hollowComparison" || action === "effectComparison";
   const className = iconOnly ? styles.action + " " + styles.iconOnly : styles.action;
   const content = <>
     {!iconOnly && label}

@@ -7,7 +7,7 @@ import { artworkReviewNotification, type NotificationItem } from '@/lib/notifica
 // Project only inbox fields. The artwork manifest, audit checks, PSD keys and marked screenshots stay in the review API.
 type Staff = {id:string; isAdmin:boolean};
 
-export async function listArtworkNotifications(staff:Staff) {
+export async function listArtworkNotifications(staff:Staff, activeOnly = false) {
   const db = await getMysqlPool();
   const [active, decisions] = await Promise.all([
     db.query<RowDataPacket[]>(`SELECT j.id AS jobId, d.id AS orderId, d.order_number AS orderNumber, d.title, j.revision_round AS currentRound, snapshot.file_version AS fileVersion,
@@ -22,7 +22,7 @@ export async function listArtworkNotifications(staff:Staff) {
       LEFT JOIN dispatch_automation_drafts snapshot ON snapshot.job_id=j.id AND snapshot.review_version=j.version
       WHERE (? OR d.reviewer_id IS NULL OR d.reviewer_id=?) AND d.status IN ('in_progress','delivered','completed') AND (j.status IN ('review','failed')
         OR (j.status='processing' AND j.lease_round>=3 AND j.lease_expires_at<=UTC_TIMESTAMP(3)))`,[staff.isAdmin,staff.id]),
-    db.query<RowDataPacket[]>(`SELECT j.id AS jobId,d.id AS orderId,d.title,m.review_version AS version, snapshot.revision_round AS draftRound, snapshot.file_version AS fileVersion,
+    activeOnly ? null : db.query<RowDataPacket[]>(`SELECT j.id AS jobId,d.id AS orderId,d.title,m.review_version AS version, snapshot.revision_round AS draftRound, snapshot.file_version AS fileVersion,
         m.created_at AS occurredAt, IF(snapshot.job_id IS NULL,'replied','returned') AS decision
       FROM dispatch_automation_review_messages m JOIN dispatch_automation_jobs j ON j.id=m.job_id
       JOIN dispatch_orders d ON d.id=j.order_id
@@ -42,6 +42,7 @@ export async function listArtworkNotifications(staff:Staff) {
       version: row.version, round: row.currentRound, fileVersion: row.fileVersion, status: row.status, awaitingReply:Boolean(row.awaitingReply), updatedAt: row.updatedAt.toISOString(), deadline: new Date(Number(row.deadlineEpoch) * 1000).toISOString(), isRevision: !!row.isRevision });
     return item ? [item] : [];
   });
+  if (!decisions) return notices;
   const history = decisions[0].map((row): NotificationItem => {
     const approved = row.decision === 'approved';
     const replied = row.decision === 'replied';

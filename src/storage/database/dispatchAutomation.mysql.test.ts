@@ -83,10 +83,12 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
       ["制作端连续三次失联，请检查连接后重试","retry",interrupted.version],["测试错误","retry",failed.version],
     ]);
     const retried = (await jobs.claim())!;
-    const draft = { effectKey: `dispatch-review/${jobId}/effect-${randomUUID()}.png`, psdKey: `dispatch-review/${jobId}/psd-${randomUUID()}.psd`, comparisonKey: `dispatch-review/${jobId}/comparison-${randomUUID()}.png` };
+    await pool.query("UPDATE dispatch_orders SET hollow=1 WHERE id='order'");
+    const draft = { effectKey: `dispatch-review/${jobId}/effect-${randomUUID()}.png`, psdKey: `dispatch-review/${jobId}/psd-${randomUUID()}.psd`, comparisonKey: `dispatch-review/${jobId}/comparison-${randomUUID()}.jpg`, checks: {width:900, height:1890} };
     await jobs.submit(jobId, retried.lease, draft);
     assert.equal((await orders.getById("order"))!.comparisonImageUrl, null);
     assert.equal(await jobs.approvedEffect("order", 0), null);
+    assert.equal(await jobs.approvedBackings("order", 0), null);
     await assert.rejects(orders.deliver("order", "artist", "测试画师", { comparisonImageUrl: "bypass", sourceFileKey: null }));
     const first = (await jobs.get(jobId))!;
     await jobs.decide(jobId, first.version, "revise", "保留镂空", undefined, "admin");
@@ -109,6 +111,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(audits[0].reviewer_id, "admin");
     assert.ok(audits[0].approved_at);
     assert.deepEqual(await jobs.approvedEffect("order", 0), { userId: "buyer", status: "delivered", designerUserId: "artist", designerName: "测试画师", effectKey });
+    assert.equal(await jobs.approvedBackings("order", 0), null, "a replacement cannot inherit a previous comparison");
     assert.equal((await orders.getById("order"))!.comparisonImageUrl, "/api/dispatch/orders/order/approved-effect?version=0");
     const buyer = { id:"buyer", username:"买家", isDesigner:false, isAdmin:false };
     const support = {id:"admin",username:"审核员",isAdmin:false,isReviewer:true,isDesigner:false};
@@ -146,17 +149,24 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     assert.equal(final.round,2);
     assert.deepEqual((await jobs.draftHistory([jobId])).map(({draft})=>[draft.round,draft.fileVersion]),[[0,1],[1,1],[1,2],[2,1]]);
     await jobs.decide(jobId, final.version, "approve", undefined, undefined, "admin");
+    const expectedSheet = {jobId, key:draft.comparisonKey, width:900, height:1890};
+    assert.deepEqual(await jobs.approvedBackings("order", 1), expectedSheet);
+    assert.equal(await jobs.approvedBackings("order", 2), null);
+    assert.equal(await jobs.approvedBackings("human", 1), null);
     const nextMessage = {description:"位置再往上",attachments:[],clientId:"second-message"};
     await databaseRevisionConversation("order",buyer,nextMessage);
     assert.equal((await jobs.get(jobId))!.status,"approved");
     await submitWork(1,"support-two","内部：位置上移");
     const task = (await jobs.claim())!;
-    await jobs.submit(jobId,task.lease,draft);
+    const newComparison = `dispatch-review/${jobId}/comparison-${randomUUID()}.jpg`;
+    await jobs.submit(jobId,task.lease,{...draft,comparisonKey:newComparison});
     assert.equal((await thread()).timeline.filter(event => event.kind === "delivery").length,2);
     const nextReview = (await jobs.get(jobId))!;
     await jobs.decide(jobId,nextReview.version,"approve",undefined,undefined,"admin");
     await jobs.decide(jobId,nextReview.version,"approve",undefined,undefined,"admin");
     assert.equal((await orders.confirm("order", "buyer", 2))!.status, "completed");
+    assert.deepEqual(await jobs.approvedBackings("order", 1), expectedSheet);
+    assert.deepEqual(await jobs.approvedBackings("order", 2), {...expectedSheet, key:newComparison});
     const completed = await thread();
     assert.equal(completed.canSend,true);
     assert.deepEqual(completed.timeline.map(event=>event.kind),["delivery","message","message","message","delivery","message","delivery","receipt"]);

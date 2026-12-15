@@ -3,10 +3,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useUser } from '@/contexts/UserContext';
 import { usePathname } from 'next/navigation';
-import { countUnreadChats, type InboxItem } from './notificationFeed';
+import { countUnreadChats, isActiveNotification, type InboxItem } from './notificationFeed';
 
-const endpoint = '/api/notifications';
-const chatEndpoint = endpoint + '?scope=dispatch-chat';
+const endpoint = '/api/notifications?scope=active';
+const chatEndpoint = '/api/notifications?scope=dispatch-chat';
 const emptyItems: InboxItem[] = [];
 const changeEvents = ['marketPendingChanged', 'supportTicketsChanged', 'dispatchOrdersChanged'];
 type Feed = {
@@ -30,6 +30,12 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
   const notifier = useRef<BroadcastChannel | null>(null);
   const { refreshUser } = useUser();
   const quietPage = /^\/(home|market|profile|plugin)\/?$/.test(usePathname());
+  const quiet = useRef(quietPage);
+  const reschedule = useRef<() => void>(() => {});
+  useEffect(() => {
+    quiet.current = quietPage;
+    reschedule.current();
+  }, [quietPage]);
   useEffect(() => {
     if (!userId) return;
     let disposed = false, polling = false, dirty = false;
@@ -38,9 +44,18 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
     let lastRead = 0;
     let tag: string | null = null;
     let idle = false;
+    let hasDeadline = false;
     let deliveryKeys: string | undefined;
     const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('zaomeng-inbox-' + userId);
     notifier.current = channel;
+
+    // Keep in-flight requests and the ETag across navigation, changing only the next poll time.
+    function schedule() {
+      if (disposed || document.hidden || polling) return;
+      window.clearTimeout(timer);
+      const interval = idle && quiet.current ? 30000 : 10000;
+      timer = window.setTimeout(poll, dirty ? 25 : Math.max(0, lastRead + interval - Date.now()));
+    }
 
     async function poll() {
       if (disposed || document.hidden || polling) return;
@@ -62,8 +77,11 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
         if (data.userId !== userId) { setItems(emptyItems); void refreshUser(); return; }
         if (!Array.isArray(data.items)) throw new Error();
         if (!data.partial) tag = response.headers.get('ETag');
-        const incoming = (data.items as InboxItem[]).filter(item => !ignored.current.has(item.key)).map(item => receipts.current.has(item.key) ? { ...item, read:true } : item);
-        idle = !data.partial && incoming.every(item => item.read && !item.actionable);
+        const incoming = (data.items as InboxItem[]).filter(item => !ignored.current.has(item.key))
+          .map(item => receipts.current.has(item.key) ? { ...item, read:true } : item)
+          .filter(isActiveNotification);
+        idle = !data.partial && !incoming.length;
+        hasDeadline = incoming.some(item => item.actionable && item.deadline);
         setItems(incoming);
         setWarning(data.partial ? '部分通知暂时无法加载' : '');
         if (!data.partial) {
@@ -77,15 +95,17 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
       } finally {
         polling = false;
         if (!disposed) {
-          lastRead = Date.now(); setNow(lastRead); setLoaded(true);
-          if (!document.hidden) timer = window.setTimeout(poll, dirty ? 0 : idle && quietPage ? 30000 : 10000);
+          lastRead = Date.now();
+          if (hasDeadline) setNow(lastRead);
+          setLoaded(true);
+          schedule();
         }
       }
     }
     const request = () => {
       if (document.hidden) return;
-      if (polling) dirty = true;
-      else { window.clearTimeout(timer); timer = window.setTimeout(poll, 25); }
+      dirty = true;
+      schedule();
     };
     const resume = () => { if (!document.hidden && !polling && Date.now() - lastRead > 750) request(); };
     const visibility = () => { if (document.hidden) window.clearTimeout(timer); else if (!polling) request(); };
@@ -97,6 +117,7 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
       if (cachedId !== userId) { tag = null; setItems(emptyItems); void refreshUser(); }
     };
     refreshRef.current = request;
+    reschedule.current = schedule;
     if (channel) channel.onmessage = request;
     void poll();
     window.addEventListener('focus', resume);
@@ -105,13 +126,14 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
     for (const name of changeEvents) window.addEventListener(name, changed);
     return () => {
       disposed = true; controller?.abort(); window.clearTimeout(timer);
+      reschedule.current = () => {};
       refreshRef.current = () => {}; channel?.close(); notifier.current = null;
       window.removeEventListener('focus', resume);
       window.removeEventListener('storage', storageChanged);
       document.removeEventListener('visibilitychange', visibility);
       for (const name of changeEvents) window.removeEventListener(name, changed);
     };
-  }, [userId, refreshUser, quietPage]);
+  }, [userId, refreshUser]);
 
   const markRead = useCallback(async (ids: string[], orderId?: string) => {
     if (!userId) return;
@@ -126,7 +148,8 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
       if (!Array.isArray(result.keys)) throw new Error('已读状态保存失败');
       const saved = receipts.current;
       for (const key of result.keys) saved.add(key);
-      setItems(current => current.map(item => saved.has(item.key) && !item.read ? { ...item, read:true } : item));
+      setItems(current => current.map(item => saved.has(item.key) && !item.read ? { ...item, read:true } : item)
+        .filter(isActiveNotification));
       while (saved.size > 2048) saved.delete(saved.values().next().value!);
       notifier.current?.postMessage('changed');
     }
@@ -158,19 +181,20 @@ export function DispatchChatUnreadProvider({ children }: { children: ReactNode }
 export function useNotificationInbox() { return useContext(FeedContext); }
 
 export function useDispatchChatUnread(userId?: string) {
-  const state = useNotificationInbox();
-  const loaded = !!userId && state.loaded;
-  const items = useMemo(() => loaded ? state.items.filter(item => item.chat && !item.read) : emptyItems, [state.items, loaded]);
+  const {items: inbox, loaded: ready, markRead} = useNotificationInbox();
+  const loaded = !!userId && ready;
+  const items = useMemo(() => loaded ? inbox.filter(item => item.chat && !item.read) : emptyItems, [inbox, loaded]);
   const unreadByOrder = useMemo(() => countUnreadChats(items), [items]);
-  const observed = useMemo(() => new Map<string, Set<string>>(), [userId]);
+  const observed = useRef({userId, byOrder: new Map<string, Set<string>>()});
   const markRendered = useCallback((orderId: string, messageIds: string[]) => {
     if (!userId || document.hidden) return;
-    const seen = observed.get(orderId) ?? new Set<string>();
-    observed.set(orderId, seen);
+    if (observed.current.userId !== userId) observed.current = {userId, byOrder: new Map()};
+    const seen = observed.current.byOrder.get(orderId) ?? new Set<string>();
+    observed.current.byOrder.set(orderId, seen);
     const fresh = messageIds.filter(id => !seen.has(id));
     if (!fresh.length) return;
     fresh.forEach(id => seen.add(id));
-    void state.markRead(fresh, orderId).catch(() => fresh.forEach(id => seen.delete(id)));
-  }, [userId, observed, state.markRead]);
-  return { items, loaded, unreadByOrder, markRendered, markRead: state.markRead };
+    void markRead(fresh, orderId).catch(() => fresh.forEach(id => seen.delete(id)));
+  }, [userId, markRead]);
+  return { items, loaded, unreadByOrder, markRendered, markRead };
 }

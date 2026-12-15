@@ -17,7 +17,7 @@ import type { SupportTicket } from '@/storage/database/shared/schema';
 
 import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
 import { formatDiamonds } from "@/lib/diamondWallet";
-import { renderedChatKeys, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
+import { isActiveNotification, renderedChatKeys, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -360,15 +360,18 @@ async function listSales(request: NextRequest, userId: string): Promise<Notifica
 }
 
 async function collectFeed(request: NextRequest, userId: string, orderId?: string, actor = getCurrentUser(request)) {
-  const chatOnly = request.nextUrl.searchParams.get('scope') === 'dispatch-chat';
+  const scope = request.nextUrl.searchParams.get('scope');
+  const chatOnly = scope === 'dispatch-chat';
+  const activeOnly = scope === 'active';
+  const unreadOnly = chatOnly || activeOnly;
   async function chatItems() {
     const user = await actor;
     if (!user) return [];
     try {
-      return await listDispatchChatNotifications(user, false, { unreadOnly: chatOnly, orderId });
+      return await listDispatchChatNotifications(user, false, { unreadOnly, orderId });
     } catch (error) {
       if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
-      return listDispatchChatNotifications(user, true, { unreadOnly: chatOnly, orderId });
+      return listDispatchChatNotifications(user, true, { unreadOnly, orderId });
     }
   }
   if (chatOnly) return { partial: false, items: (await chatItems()).map(withReceiptKey) };
@@ -403,7 +406,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
     (async () => {
       const user = await actor;
       if (!(user?.isAdmin || user?.isReviewer)) return [];
-      return (await Promise.all([listArtworkNotifications(user), listAfterSaleIntake(user)])).flat();
+      return (await Promise.all([listArtworkNotifications(user, activeOnly), listAfterSaleIntake(user)])).flat();
     })(),
   ]);
   for (const [index, source] of sources.entries()) {
@@ -507,10 +510,11 @@ export async function GET(request: NextRequest) {
         ? actor.then(user => user ? deliverySignal(request, user) : undefined).catch(() => undefined) : undefined,
     ]);
     const { items, partial } = feed;
-    const read = await receipts(request, userId, items.flatMap(n => [n.key, n.versionKey, ignoredKey(n.key)]), false);
-    const chatOnly = request.nextUrl.searchParams.get('scope') === 'dispatch-chat';
+    const read = await receipts(request, userId, items.flatMap(n => n.key === n.versionKey
+      ? [n.key, ignoredKey(n.key)] : [n.key, n.versionKey, ignoredKey(n.key)]), false);
+    const scope = request.nextUrl.searchParams.get('scope');
     const messages = items.filter(item => !read.has(ignoredKey(item.key))).map(({ versionKey, ...item }) => ({ ...item, read: !!item.handled || read.has(item.key) || read.has(versionKey) }))
-      .filter(item => !chatOnly || !item.read);
+      .filter(item => scope === 'active' ? isActiveNotification(item) : scope !== 'dispatch-chat' || !item.read);
     const payload = JSON.stringify({ success: true, data: { userId, deliverySignal: signal, items: messages, partial, totalCount: messages.length,
       actionableCount: messages.filter(n => n.actionable).length, unreadCount: messages.filter(n => !n.read).length } });
     const headers = new Headers({ 'Cache-Control': 'private, no-store', 'Content-Type': 'application/json' });

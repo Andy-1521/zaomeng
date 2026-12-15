@@ -5,6 +5,11 @@ import { getCookieUserId } from '@/lib/serverAuth';
 import { capturedImageManager } from '@/storage/database'
 import { getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS'
 
+function galleryThumbnail(imageUrl: string) {
+  // Keep the signed URL stable across short visits, never extending the 24-hour lifetime.
+  const ttl = 86400 - Math.floor(Date.now() / 1000) % 900
+  return getAliyunOSSThumbnailUrlFromUrl(imageUrl, 512, ttl).catch(() => null)
+}
 
 function isLocalPreviewRequest(request: NextRequest) {
   const hostname = request.nextUrl.hostname
@@ -98,7 +103,7 @@ async function loadLocalMaterialPreview(
 
     const pageRows = normalizedRows.slice(offset, offset + limit)
     const data = await Promise.all(pageRows.map(async (image) => {
-      const thumbnailUrl = await getAliyunOSSThumbnailUrlFromUrl(image.imageUrl, 512).catch(() => null)
+      const thumbnailUrl = await galleryThumbnail(image.imageUrl)
       return {
         ...image,
         ...(thumbnailUrl ? { thumbnailUrl } : {}),
@@ -169,7 +174,7 @@ export async function GET(request: NextRequest) {
 
     const displayableImages = images.filter((image) => isLikelyDisplayableImage(image.imageUrl))
     const data = await Promise.all(displayableImages.map(async (image) => {
-      const thumbnailUrl = await getAliyunOSSThumbnailUrlFromUrl(image.imageUrl, 512).catch(() => null)
+      const thumbnailUrl = await galleryThumbnail(image.imageUrl)
       return {
         ...image,
         ...(thumbnailUrl ? { thumbnailUrl } : {}),

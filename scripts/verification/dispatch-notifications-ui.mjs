@@ -10,11 +10,11 @@ await mkdir(out, { recursive:true });
 
 const launch = await chromium.launch();
 try {
-  for (const width of [1360,390]) {
+  for (const width of [1360,390,320]) {
     const context = await launch.newContext({ viewport:{width,height:820}, serviceWorkers:'block' });
     const page = await context.newPage();
     const user = { id:'owner', username:'验收管理员', isAdmin:true, isDesigner:false };
-    let full = 0, chatPolls = 0, active = [];
+    let full = 0, chatPolls = 0, historyPolls = 0, active = [];
     function event(key, alertType, title, extra = {}) {
       return {
         key, id:key, alertType, title, orderTitle:title, orderId:key, description:'验收订单',
@@ -27,7 +27,10 @@ try {
     const initial = event('first','review-ready','第一张稿件');
     const second = event('claim','new-claim','第二张派单',{pendingClaim:true, href:'/dispatch?view=hall&order=claim'});
     const done = event('done','review-ready','已经交付的记录',{read:true,handled:true,actionable:false});
-    active = [initial,second,done];
+    const seen = event('seen','update','已经读过的动态',{read:true,actionable:false});
+    const update = event('update','update','素材已上架',{kind:'market',actionable:false});
+    active = width === 320 ? Array.from({length:135}, (_, i) => event(`order-${i}`,'update',`订单动态 ${i}`,{actionable:false}))
+      : [initial,second,done,seen,update];
     await context.route('**/api/**', async route => {
       const {pathname,searchParams} = new URL(route.request().url());
       if (pathname === '/api/notifications') {
@@ -37,7 +40,10 @@ try {
           for(const item of active) if(keys.includes(item.key)) item.read = true;
           return route.fulfill({json:{success:true,keys}});
         }
-        if (searchParams.get('scope')) chatPolls++; else full++;
+        const scope = searchParams.get('scope');
+        if (scope === 'dispatch-chat') chatPolls++;
+        else if (scope === 'active') full++;
+        else historyPolls++;
         return route.fulfill({json:{success:true,data:{userId:user.id,items:active,partial:false}}});
       }
       if (pathname === '/api/user/profile' || pathname === '/api/auth/refresh') return route.fulfill({json:{success:true,data:user}});
@@ -52,6 +58,16 @@ try {
     const center = page.getByRole('region',{name:'通知中心'});
     const close = () => alert.getByRole('button',{name:'收起这条提醒'}).click();
     await go('/dispatch?view=hall');
+    if (width === 320) {
+      await bell.click();
+      await expect(center.getByRole('button',{name:'全部 135'})).toBeVisible();
+      await expect(center.getByRole('button',{name:'订单 135'})).toBeVisible();
+      const smallFilters = center.getByRole('group',{name:'通知来源'}).getByRole('button');
+      assert.ok(await smallFilters.evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)));
+      await page.screenshot({path:out+'/center-320.png'});
+      await context.close();
+      continue;
+    }
     await expect(alert).toBeVisible();
     const firstText = await alert.getByRole('link').textContent();
     await close();
@@ -63,17 +79,33 @@ try {
     await expect(alert).toHaveCount(0);
     await bell.click();
     await expect(center.getByRole('button',{name:'全部 3'})).toHaveAttribute('aria-pressed','true');
+    const filters = center.getByRole('group',{name:'通知来源'}).getByRole('button');
+    await expect(filters).toHaveCount(6);
+    assert.equal(await filters.evaluateAll(nodes => new Set(nodes.map(node => node.offsetTop)).size), 1);
+    assert.ok(await filters.evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)));
+    await expect(center.getByText(done.title)).toHaveCount(0);
+    await expect(center.getByText(seen.title)).toHaveCount(0);
+    await expect(center.getByRole('region',{name:'未读动态'}).getByText(update.title)).toBeVisible();
+    await expect(bell).toHaveAccessibleName(/2 需我处理，3 条未读/);
     await center.getByRole('button',{name:'客服 0'}).click();
     await expect(center.getByText('暂无客服通知')).toBeVisible();
-    await center.getByRole('button',{name:'订单 3'}).click();
+    await center.getByRole('button',{name:'订单 2'}).click();
     await center.getByRole('button',{name:'全部已读'}).click();
     await expect(center.getByRole('button',{name:'全部已读'})).toBeDisabled();
-    await expect(center.getByRole('button',{name:'订单 3'})).toBeVisible();
-    await center.getByRole('button',{name:/^全部 3$/}).click();
-    await expect(center.getByRole('region',{name:'最近动态'}).getByText(done.title)).toBeVisible();
-    await center.getByRole('button',{name:'忽略当前通知：' + done.title}).click();
-    await expect(center.getByRole('button',{name:'全部 2',exact:true})).toBeVisible();
-    await expect(center.getByText(done.title)).toHaveCount(0);
+    await expect(center.getByRole('button',{name:'订单 2'})).toBeVisible();
+    await center.getByRole('button',{name:'全部 2',exact:true}).click();
+    await expect(center.getByRole('button',{name:'图市 0'})).toBeVisible();
+    await expect(center.getByRole('region',{name:'未读动态'})).toHaveCount(0);
+    await expect(bell).toHaveAccessibleName('通知，2 需我处理');
+    await expect(center.getByRole('region',{name:'需要你处理'}).getByText(initial.title)).toBeVisible();
+    await page.screenshot({path:out+'/read-pending-'+width+'.png'});
+    await center.getByRole('button',{name:'忽略当前通知：' + initial.title}).click();
+    await expect(center.getByRole('button',{name:'全部 1',exact:true})).toBeVisible();
+    second.handled = true;
+    await signal();
+    await expect(center.getByText('暂无通知')).toBeVisible();
+    await expect(center.getByRole('button',{name:'全部 0',exact:true})).toBeVisible();
+    await expect(bell).toHaveAccessibleName('通知');
     await page.keyboard.press('Escape');
     const due = event('due','design-due','即将超时的制作单',{ read:true, deadline:new Date(Date.now()+10*60000).toISOString() });
     active = [due,...active];
@@ -124,13 +156,21 @@ try {
 
     // Simulate a background tab and advance both foreground and background timers.
     await page.clock.install();
+    const beforeRouteChange = full;
+    const previousPath = new URL(page.url()).pathname;
+    for (const path of ['/home', previousPath]) {
+      await page.evaluate(path => history.pushState(null, '', path), path);
+      await page.clock.fastForward(100);
+    }
+    assert.equal(full, beforeRouteChange, 'switching pages must not restart inbox polling');
     await page.evaluate(() => { Object.defineProperty(document,'hidden',{configurable:true,value:true}); document.dispatchEvent(new Event('visibilitychange')); });
     const before = full; await page.clock.fastForward(35000); assert.equal(full,before);
     await page.evaluate(() => { Object.defineProperty(document,'hidden',{configurable:true,value:false}); document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); });
     await page.clock.fastForward(50); await expect.poll(() => full).toBe(before+1);
     await page.clock.fastForward(10050); await expect.poll(() => full).toBe(before+2);
     assert.equal(chatPolls,0);
+    assert.equal(historyPolls,0);
     await context.close();
   }
-  console.log('PASS desktop/mobile actionable notifications, one-at-a-time dismissal, deadline re-alert, navigation, account isolation and shared foreground polling (mock APIs)');
+  console.log('PASS desktop/mobile active-only notifications, read/handled counts, dismissal, deadline re-alert, navigation, account isolation and shared foreground polling (mock APIs)');
 } finally { await launch.close(); }

@@ -29,7 +29,8 @@ import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import { defaultMarketPriceCents, quoteDiamonds, marketDiamondPrice, formatDiamonds } from "@/lib/diamondWallet";
 import NearViewport from "@/components/ui/NearViewport";
-import { useUser } from "@/contexts/UserContext";
+import { useUserOnPageEntry } from "@/contexts/UserContext";
+import { fetchWorkspaceList, marketPageSize as MARKET_PAGE_SIZE } from "@/lib/workspaceNavigation";
 import { showToast } from "@/lib/toast";
 import {
   toUserFacingErrorFromUnknown,
@@ -88,7 +89,6 @@ type DirectMarketListingDraft = {
   priceDiamonds: number;
 };
 
-const MARKET_PAGE_SIZE = 36;
 const DIRECT_LISTING_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const DIRECT_LISTING_MAX_PSD_BYTES = 120 * 1024 * 1024;
 const MARKET_ITEM_STATUS_LABEL: Record<MarketItem["status"], string> = {
@@ -231,7 +231,8 @@ export default function MarketPage() {
   const browseSectionRef = useRef<HTMLDivElement | null>(null);
   const imageSearchInputRef = useRef<HTMLInputElement | null>(null);
   const imageSearchUrlRef = useRef("");
-  const { user, isLoading, refreshUser } = useUser();
+  const { user, workspaceIdentity, isLoading, refreshUser } = useUserOnPageEntry();
+  const [alertHost, setAlertHost] = useState<HTMLDivElement | null>(null);
   const [activeTab, setActiveTab] = useState<MarketTab>("market");
   const [purchaseFilter, setPurchaseFilter] = useState<"all" | "bought" | "unbought">("all");
   const [mineStatus, setMineStatus] = useState<"all" | MarketItem["status"]>("all");
@@ -304,11 +305,6 @@ export default function MarketPage() {
     });
     return columns;
   }, [visibleItems, marketColumnCount]);
-
-  useEffect(() => {
-    if (isLoading || !user?.id) return;
-    void refreshUser();
-  }, [isLoading, refreshUser, user?.id]);
 
   const requireLogin = useCallback(
     (next = "/market") => {
@@ -387,10 +383,7 @@ export default function MarketPage() {
       if (activeTab === "mine" && mineStatus !== "all") params.set("status", mineStatus);
       if (marketPurchase !== "all") params.set("purchase", marketPurchase);
       if (serverKeyword) params.set("keyword", serverKeyword);
-      const response = await fetch(
-        `/api/market/listings?${params.toString()}`,
-        { credentials: "include" },
-      );
+      const response = await fetchWorkspaceList(`/api/market/listings?${params.toString()}`, workspaceIdentity);
       const data = await parseJsonApiResponse<ApiResponse<MarketItem[]>>(
         response,
         "加载图市失败",
@@ -411,7 +404,7 @@ export default function MarketPage() {
     } finally {
       if (request === listingRequest.current) setLoading(false);
     }
-  }, [activeTab, serverKeyword, marketPurchase, mineStatus, user?.id]);
+  }, [activeTab, serverKeyword, marketPurchase, mineStatus, workspaceIdentity]);
 
   const resetImageSearchState = useCallback(() => {
     searchController.current?.abort();
@@ -433,7 +426,9 @@ export default function MarketPage() {
     resetImageSearchState();
   }, [resetImageSearchState]);
 
+  const listTimer = useRef<number | undefined>(undefined);
   const runKeywordSearch = useCallback(() => {
+    window.clearTimeout(listTimer.current);
     resetImageSearchState();
     if (!imageSearchActive) void loadItems();
   }, [imageSearchActive, loadItems, resetImageSearchState]);
@@ -709,11 +704,15 @@ export default function MarketPage() {
     [],
   );
 
+  const lastKeyword = useRef("");
   useEffect(() => {
     if (imageSearchActive || imageSearchLoading || isLoading) return;
-    const timer = setTimeout(() => { void loadItems(); }, 150);
-    return () => clearTimeout(timer);
-  }, [imageSearchActive, imageSearchLoading, isLoading, loadItems]);
+    const typing = lastKeyword.current !== serverKeyword;
+    lastKeyword.current = serverKeyword;
+    // Allow deep links to select their tab or image search before loading the default list.
+    listTimer.current = window.setTimeout(() => { void loadItems(); }, typing ? 150 : 0);
+    return () => window.clearTimeout(listTimer.current);
+  }, [imageSearchActive, imageSearchLoading, isLoading, loadItems, serverKeyword]);
 
   useEffect(() => {
     return () => {
@@ -968,9 +967,10 @@ export default function MarketPage() {
     <div className={styles.page}>
       <Suspense fallback={null}><MarketQueryObserver onChange={setQuery} /></Suspense>
       <div>
-        <Navbar />
-        <Sidebar activeTab="market" onTabChange={() => undefined} />
+        <Navbar alertHost={alertHost} />
+        <Sidebar activeTab="market" />
         <main className={styles.main}>
+          <div ref={setAlertHost} />
           <section ref={marketSectionRef}>
             {activeTab === "market" && <header className={styles.hero}
               onDragOver={event => { event.preventDefault(); setIsImageSearchDragging(true); }}
@@ -1135,7 +1135,7 @@ export default function MarketPage() {
                       key={`market-column-${columnIndex}`}
                       className="min-w-0 space-y-5"
                     >
-                      {column.map((item) => {
+                      {column.map((item, rowIndex) => {
                         const imageUrl =
                           item.thumbnailUrl || item.previewImageUrl;
                         const imageRatio =
@@ -1161,7 +1161,7 @@ export default function MarketPage() {
                             <Button type="button" onClick={openItemDetail} className={styles.cardOpen}
                               aria-label={`查看${item.title}，${cardPrice < original ? "VIP 九折，" : ""}${formatDiamonds(cardPrice)} 钻石${showListingStatus ? `，已售 ${item.purchaseCount ?? 0} 次` : ""}`}>
                               <div className={styles.cardImage} style={{ aspectRatio: `${1 / imageRatio}` }}>
-                                {imageUrl && <NearViewport><img src={imageUrl} alt="" loading="lazy" decoding="async"
+                                {imageUrl && <NearViewport eager={rowIndex === 0}><img src={imageUrl} alt="" loading={rowIndex === 0 ? "eager" : "lazy"} decoding="async"
                                   onLoad={event => rememberMarketImageRatio(item.id, event.currentTarget)} /></NearViewport>}
                                 {item.hasPsd && <span className={`${styles.imageBadge} left-2 top-2`}>
                                   PSD{item.psdLayerCount ? ` · ${item.psdLayerCount} 层` : ""}

@@ -49,13 +49,12 @@ async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
 
 async function activeRevisions(orders: {id:string;status:string}[]) {
   const delivered = orders.filter(order => ["delivered","completed","in_progress"].includes(order.status));
-  if (!delivered.length) return new Map<string, { manual: boolean; status: string; flatStage: string | null; round: number }>();
+  if (!delivered.length) return new Map<string, { manual: boolean; status: string }>();
   const [jobs] = await (await getMysqlPool()).query<RowDataPacket[]>(
-    `SELECT order_id, production_mode, status, revision_round, JSON_UNQUOTE(JSON_EXTRACT(checks_json, '$.flatStage')) AS flat_stage
+    `SELECT order_id, production_mode, status
      FROM dispatch_automation_jobs WHERE status NOT IN ('approved','closed') AND order_id IN (?)`,
     [delivered.map(order => order.id)]);
-  return new Map(jobs.map(job => [String(job.order_id), { manual: job.production_mode === "manual", status: String(job.status),
-    flatStage: job.flat_stage as string | null, round: Number(job.revision_round ?? 0) }]));
+  return new Map(jobs.map(job => [String(job.order_id), { manual: job.production_mode === "manual", status: String(job.status) }]));
 }
 
 function isDatabaseUnavailable(error: unknown) {

@@ -1,6 +1,7 @@
 "use client";
 
 import { defaultMarketPriceCents } from "@/lib/diamondWallet";
+import { fetchWorkspaceList, galleryFirstPageSize as MATERIAL_INITIAL_PAGE_SIZE } from "@/lib/workspaceNavigation";
 import NearViewport from "@/components/ui/NearViewport";
 import FileAction from "@/components/ui/FileAction";
 import BackToTop from "@/components/ui/BackToTop";
@@ -20,6 +21,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
+import { useRouter } from "next/navigation";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import {
   addTaskRecord,
@@ -329,7 +331,6 @@ type DuplicateReviewState = {
   selectedIds: Set<string>;
 };
 
-const MATERIAL_INITIAL_PAGE_SIZE = 20;
 const MATERIAL_PAGE_SIZE = 60;
 const EMPTY_CAPTURED_IMAGES_PAGINATION: CapturedImagesPagination = {
   limit: MATERIAL_INITIAL_PAGE_SIZE,
@@ -1461,9 +1462,10 @@ function buildOrderResultCardsFromRecord(
 }
 
 export default function QuickCreatePage() {
+  const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const aiReferenceInputRef = useRef<HTMLInputElement>(null);
-  const { user, setPoints } = useUser();
+  const { user, workspaceIdentity, setPoints } = useUser();
   const [batch, setBatch] = useState<CapturedImageRecord[] | null>(null);
   const gallerySectionRef = useRef<HTMLDivElement>(null);
   const imageButtonRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -1499,7 +1501,7 @@ export default function QuickCreatePage() {
   const [libraryView, setLibraryView] = useState<LibraryView>("gallery");
   const [orderResults, setOrderResults] = useState<OrderResultCard[]>([]);
   const [hasProcessingOrders, setHasProcessingOrders] = useState(false);
-  const [isLoadingMaterials, setIsLoadingMaterials] = useState(false);
+  const [isLoadingMaterials, setIsLoadingMaterials] = useState(true);
   const [isLoadingMoreMaterials, setIsLoadingMoreMaterials] = useState(false);
   const [materialsUnavailableMessage, setMaterialsUnavailableMessage] =
     useState("");
@@ -1992,10 +1994,7 @@ export default function QuickCreatePage() {
           date: materialFilter,
           timezoneOffset: String(new Date().getTimezoneOffset()),
         });
-        const response = await fetch(
-          `/api/plugin/captured-images?${params.toString()}`,
-          { credentials: "include" },
-        );
+        const response = await fetchWorkspaceList(`/api/plugin/captured-images?${params.toString()}`, workspaceIdentity);
         const data = await parseJsonApiResponse<CapturedImagesResponse>(
           response,
           "素材库加载失败",
@@ -2087,7 +2086,7 @@ export default function QuickCreatePage() {
         }
       }
     },
-    [materialFilter, materialScope, user?.id],
+    [materialFilter, materialScope, user?.id, workspaceIdentity],
   );
 
   const loadMoreCapturedImages = useCallback(async () => {
@@ -2430,6 +2429,7 @@ export default function QuickCreatePage() {
 
   const clearSelectionState = useCallback(() => {
     setToolsOpen(false);
+    setActionBarPosition(null);
     setSelectedImages(new Set());
     setShowAiPromptPanel(false);
     setAiPrompt("");
@@ -3680,6 +3680,7 @@ export default function QuickCreatePage() {
 
   const toggleImageSelection = (url: string) => {
     setToolsOpen(false);
+    setActionBarPosition(null);
     setSelectedImages((prev) => {
       const next = new Set(prev);
       if (next.has(url)) {
@@ -4842,19 +4843,12 @@ export default function QuickCreatePage() {
       );
   }, []);
 
+  const selectionStrip = libraryView === 'gallery' && !toolsOpen && !showAiPromptPanel && !processingAction;
   useEffect(() => {
+    if (selectionStrip || isTaskHistoryExpanded || isCompactActionBar || !selectedImageList.length) return;
+    let frame = 0;
     const updateActionBarPosition = () => {
-      const container = gallerySectionRef.current;
-      if (
-        isTaskHistoryExpanded ||
-        isCompactActionBar ||
-        !container ||
-        selectedImageList.length === 0
-      ) {
-        setActionBarPosition(null);
-        return;
-      }
-
+      frame = 0;
       const selectedRects = selectedImageList
         .map(
           (url) =>
@@ -4904,26 +4898,29 @@ export default function QuickCreatePage() {
         window.innerHeight - expectedPanelHeight - 12,
       );
       const top = Math.min(Math.max(preferredTop, 12), maxTop);
-      const centerX = clampedCenterX;
-      setActionBarPosition({ left: centerX, top });
+      setActionBarPosition(current => current?.left === clampedCenterX && current.top === top
+        ? current : { left: clampedCenterX, top });
     };
 
-    const frame = window.requestAnimationFrame(updateActionBarPosition);
-    window.addEventListener("resize", updateActionBarPosition);
-    window.addEventListener("scroll", updateActionBarPosition, true);
+    const scheduleUpdate = () => {
+      if (!frame) frame = window.requestAnimationFrame(updateActionBarPosition);
+    };
+    scheduleUpdate();
+    window.addEventListener("resize", scheduleUpdate);
+    window.addEventListener("scroll", scheduleUpdate, true);
     return () => {
       window.cancelAnimationFrame(frame);
-      window.removeEventListener("resize", updateActionBarPosition);
-      window.removeEventListener("scroll", updateActionBarPosition, true);
+      window.removeEventListener("resize", scheduleUpdate);
+      window.removeEventListener("scroll", scheduleUpdate, true);
     };
   }, [
     isCompactActionBar,
     isTaskHistoryExpanded,
     selectedImageList,
+    selectionStrip,
     showAiPromptPanel,
   ]);
 
-  const selectionStrip = libraryView === 'gallery' && !toolsOpen && !showAiPromptPanel && !processingAction;
   const renderSelectionAction = (action: SelectionAction) => {
     const multiple = action.id === 'dispatch' && libraryView === 'gallery' && selectedImageList.length > 1;
     const disabled = (!multiple && selectedImageList.length !== 1) || processingAction !== null;
@@ -4955,13 +4952,13 @@ export default function QuickCreatePage() {
               image: imageUrl,
               name: image?.pageTitle || "图库素材",
             });
-            window.location.assign(`/dispatch?${params.toString()}`);
+            router.push(`/dispatch?${params.toString()}`);
             return;
           }
 
           if (action.id === "market-search") {
             const params = new URLSearchParams({ searchImage: imageUrl });
-            window.location.assign(`/market?${params.toString()}`);
+            router.push(`/market?${params.toString()}`);
             return;
           }
 
@@ -5312,7 +5309,7 @@ export default function QuickCreatePage() {
         <div className="relative z-10 mb-4 rounded-[1.55rem] border border-white/[0.08] bg-black/24 p-2.5 shadow-[0_12px_44px_rgba(0,0,0,0.18)] backdrop-blur-2xl ring-1 ring-white/[0.03] sm:mb-5 sm:rounded-[1.8rem] sm:p-3">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div
-              className={`scrollbar-auto-hide flex min-w-0 flex-1 items-center gap-2 pb-0.5 ${libraryView === "gallery" ? "overflow-x-auto" : "overflow-visible"}`}
+              className={`scrollbar-auto-hide flex min-w-0 items-center gap-2 pb-0.5 ${libraryView === "gallery" ? "flex-[1_1_14rem] overflow-x-auto" : "flex-1 overflow-visible"}`}
             >
               {libraryView === "gallery" ? (
                 <>
@@ -5367,9 +5364,8 @@ export default function QuickCreatePage() {
               )}
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
-              {libraryView === "gallery" &&
-                selectedCapturedImages.length > 0 && (
+            {libraryView === "gallery" && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+              {selectedCapturedImages.length > 0 && (
                   <WorkspaceSelect
                     value=""
                     label="移动到文件夹"
@@ -5377,31 +5373,31 @@ export default function QuickCreatePage() {
                     onChange={value => void moveSelectedMaterials(value)}
                   />
                 )}
-              {libraryView === "gallery" && showNewFolderInput && (
-                <div className="flex items-center gap-1 rounded-full border border-white/[0.07] bg-white/[0.045] p-1">
-                  <input
-                    value={newFolderName}
-                    autoFocus
-                    onChange={(event) => setNewFolderName(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") void createMaterialFolder();
-                      if (event.key === "Escape") {
-                        setShowNewFolderInput(false);
-                        setNewFolderName("");
-                      }
-                    }}
-                    placeholder="文件夹名称"
-                    className="w-28 rounded-full border border-transparent bg-transparent px-3 py-1.5 text-xs text-white outline-none placeholder:text-white/28 focus:border-white/10 focus:bg-black/18"
-                  />
-                  <Button
-                    onClick={() => void createMaterialFolder()}
-                    className="rounded-full bg-white/10 px-2.5 py-1.5 text-xs text-white/68 transition-colors hover:bg-white/16 hover:text-white"
-                  >
-                    确定
-                  </Button>
-                </div>
-              )}
-              {libraryView === "gallery" && (
+              <div className="flex items-center gap-2">
+                {showNewFolderInput && (
+                  <div className="flex items-center gap-1 rounded-full border border-white/[0.07] bg-white/[0.045] p-1">
+                    <input
+                      value={newFolderName}
+                      autoFocus
+                      onChange={(event) => setNewFolderName(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") void createMaterialFolder();
+                        if (event.key === "Escape") {
+                          setShowNewFolderInput(false);
+                          setNewFolderName("");
+                        }
+                      }}
+                      placeholder="文件夹名称"
+                      className="w-28 rounded-full border border-transparent bg-transparent px-3 py-1.5 text-xs text-white outline-none placeholder:text-white/28 focus:border-white/10 focus:bg-black/18"
+                    />
+                    <Button
+                      onClick={() => void createMaterialFolder()}
+                      className="rounded-full bg-white/10 px-2.5 py-1.5 text-xs text-white/68 transition-colors hover:bg-white/16 hover:text-white"
+                    >
+                      确定
+                    </Button>
+                  </div>
+                )}
                 <Button
                   onClick={() => {
                     setShowNewFolderInput((current) => !current);
@@ -5424,8 +5420,8 @@ export default function QuickCreatePage() {
                     />
                   </svg>
                 </Button>
-              )}
-            </div>
+              </div>
+            </div>}
           </div>
 
           {libraryView === "gallery" && activeFolder && (
@@ -5780,31 +5776,14 @@ export default function QuickCreatePage() {
             {(libraryView === "gallery"
               ? groupedMaterials
               : groupedOrderResults
-            ).map((group) => {
-              const groupColumns = (() => {
-                const columns = Array.from({ length: columnCount }, () => ({
-                  items: [] as Array<{image: CapturedImageRecord | OrderResultCard; cardIndex: number}>,
-                  heightScore: 0,
-                }));
-
-                for (const [cardIndex, image] of group.items.entries()) {
-                  const ratio = imageAspectRatios[image.imageUrl] ?? 1;
-                  let targetIndex = 0;
-
-                  for (let i = 1; i < columns.length; i += 1) {
-                    if (
-                      columns[i].heightScore < columns[targetIndex].heightScore
-                    ) {
-                      targetIndex = i;
-                    }
-                  }
-
-                  columns[targetIndex].items.push({ image, cardIndex });
-                  columns[targetIndex].heightScore += ratio;
-                }
-
-                return columns.map((column) => column.items);
-              })();
+            ).map((group, groupIndex) => {
+              // Keep each card mounted in the same column as thumbnail dimensions arrive.
+              const groupColumns = Array.from({ length: columnCount }, () =>
+                [] as Array<{image: CapturedImageRecord | OrderResultCard; cardIndex: number}>,
+              );
+              group.items.forEach((image, cardIndex) => {
+                groupColumns[cardIndex % columnCount].push({ image, cardIndex });
+              });
 
               return (
                 <section key={group.key}>
@@ -5833,6 +5812,7 @@ export default function QuickCreatePage() {
                         }}
                       >
                         {column.map(({ image, cardIndex }) => {
+                          const firstRow = groupIndex === 0 && cardIndex < columnCount;
                           const displayThumbnailUrl = getDisplayImageUrl(
                             image.thumbnailUrl || image.imageUrl,
                           );
@@ -5928,13 +5908,13 @@ export default function QuickCreatePage() {
                                     className="relative w-full overflow-hidden"
                                     style={{ aspectRatio: `${1 / imageRatio}` }}
                                   >
-                                    <NearViewport><SafeImage
+                                    <NearViewport eager={firstRow}><img
                                       key={`${image.imageUrl}-${imageRetryTokens[image.imageUrl] || 0}`}
                                       src={displayThumbnailUrl}
                                       alt={`素材图片 ${cardIndex + 1}`}
-                                      fill
-                                      sizes={`(max-width: 768px) 50vw, ${thumbnailSize}px`}
-                                      className="object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                                      loading={firstRow ? "eager" : "lazy"}
+                                      decoding="async"
+                                      className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                                       onLoad={(event) => {
                                         clearImageRetryState(image.imageUrl);
                                         recordImageMetrics(

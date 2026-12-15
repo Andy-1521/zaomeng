@@ -4,6 +4,7 @@ import FileAction from "@/components/ui/FileAction";
 import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
+import Link from "next/link";
 import DispatchAfterSaleWork from "./DispatchAfterSaleWork";
 import DispatchEffectThumbnail from "./DispatchEffectThumbnail";
 import ChatTextarea from "./ChatTextarea";
@@ -315,8 +316,8 @@ export default function DispatchAfterSaleDialog({ order, close, onSent, onMessag
             <p className="mt-1.5 select-all break-all">订单号 {order.orderNumber}</p>
           </details>
         </div>
-        {readOnly && thread?.canHandle && ["delivered", "completed"].includes(order.status) && <a href={"/dispatch?view=hall&chat=1&order="+encodeURIComponent(order.id)}
-          className="shrink-0 rounded-lg border border-indigo-300/30 px-3 py-1.5 text-xs text-indigo-200">处理工单</a>}
+        {readOnly && thread?.canHandle && ["delivered", "completed"].includes(order.status) && <Link href={"/dispatch?view=hall&chat=1&order="+encodeURIComponent(order.id)}
+          className="shrink-0 rounded-lg border border-indigo-300/30 px-3 py-1.5 text-xs text-indigo-200">处理工单</Link>}
         {!readOnly && thread?.canHandle && !tickets.length && <Button type="button" onClick={() => openWork(undefined,"artist")} variant="secondary" className="shrink-0">发起修稿</Button>}
         <CloseButton type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={close} title="关闭" />
       </header>}

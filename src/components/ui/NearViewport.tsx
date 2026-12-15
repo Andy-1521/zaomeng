@@ -6,9 +6,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 const waitingThumbnails = new WeakMap<Element, () => void>();
 let thumbnailObserver: IntersectionObserver | undefined;
 
-export default function NearViewport({ children }: { children: ReactNode }) {
+export default function NearViewport({ children, eager = false }: { children: ReactNode; eager?: boolean }) {
   const placeholder = useRef<HTMLSpanElement>(null);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(eager);
   useEffect(() => {
     const node = placeholder.current;
     if (!node) return;

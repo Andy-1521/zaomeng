@@ -2,15 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buyerProgress, estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel, toggleDispatchCard } from "./dispatchCardState";
 
-test("buyer progress separates artwork, plating and final checks", () => {
+test("buyers see one processing label for active production and revisions, with failures still distinct", () => {
   const job = {status: "review", flatStage: "preview", round: 0};
-  assert.equal(buyerProgress("in_progress", job), "效果图审核中");
-  assert.equal(buyerProgress("in_progress", {...job, round: 1, status:"processing"}), "画师修稿中");
-  assert.equal(buyerProgress("in_progress", {...job, flatStage:"approved", status:"queued"}), "等待分层");
-  assert.equal(buyerProgress("in_progress", {...job, flatStage:"approved", status:"processing"}), "PSD 分层中");
-  assert.equal(buyerProgress("in_progress", {...job, flatStage:"approved"}), "PSD 复核中");
-  assert.equal(buyerProgress("delivered", job), "修改稿审核中");
-  assert.equal(buyerProgress("completed", {...job, status:"queued"}), "等待修稿");
+  for (const order of ["in_progress", "delivered", "completed"]) {
+    for (const status of ["queued", "processing", "review"]) {
+      assert.equal(buyerProgress(order, {status}), "处理中");
+    }
+  }
   assert.equal(buyerProgress("delivered", {...job, status:"failed"}), "待平台跟进");
   assert.equal(buyerProgress("cancelled", job), undefined);
   assert.equal(buyerProgress("in_progress"), undefined);

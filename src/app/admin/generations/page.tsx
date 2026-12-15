@@ -21,6 +21,7 @@ import styles from "./AdminWorkspace.module.css";
 import MarketPurchaseTrend from "./MarketPurchaseTrend";
 import type { MarketAdminStats } from "@/storage/database/marketManager";
 import Navbar from "@/components/Navbar";
+import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
 import {
   toUserFacingErrorFromUnknown,
@@ -666,6 +667,11 @@ const adminTabs: { key: TabType; label: string; icon: string }[] = [
 ];
 
 export default function AdminGenerationsPage() {
+  const { user } = useUser();
+  return <AdminWorkspace key={`${user?.id}:${user?.isAdmin}`} />;
+}
+
+function AdminWorkspace() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<TabType>("generations");
   useEffect(() => {
@@ -1317,30 +1323,30 @@ export default function AdminGenerationsPage() {
     }
   };
 
-  const refreshSession = useCallback(async () => {
+  const { user: viewer, isLoading: checkingViewer } = useUser();
+  const refreshSession = useCallback(async (signal?: AbortSignal) => {
+    if (checkingViewer) return;
     if (new URLSearchParams(window.location.search).get("tab") === "dispatch-reviews") return;
     try {
-      const userStr = localStorage.getItem("user");
-      if (!userStr) {
+      if (!viewer?.id) {
         showToast("登录状态已失效，请重新登录", "error");
-        router.push("/login?next=/admin/generations");
+        router.replace("/login?next=" + encodeURIComponent(window.location.pathname + window.location.search));
         return;
       }
 
-      const user = JSON.parse(userStr);
-
       const response = await fetch("/api/auth/refresh", {
         method: "POST",
+        signal,
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: user.id }),
+        body: JSON.stringify({ userId: viewer.id }),
       });
 
       const data = await response.json();
+      if (signal?.aborted) return;
 
       if (data.success) {
-        localStorage.setItem("user", JSON.stringify(data.data));
-        if (!data.data.isAdmin) {
+        if (!data.data.isAdmin || data.data.id !== viewer.id) {
           showToast("当前账号暂无管理员权限", "error");
           router.replace("/home");
           return;
@@ -1353,16 +1359,15 @@ export default function AdminGenerationsPage() {
         setError("管理员身份校验失败，请刷新重试");
       }
     } catch {
+      if (signal?.aborted) return;
       setError("管理员身份暂时无法校验，请刷新重试");
     }
-  }, [router]);
+  }, [router, checkingViewer, viewer?.id]);
 
   useEffect(() => {
-    const timeoutId = window.setTimeout(() => {
-      void refreshSession();
-    }, 0);
-
-    return () => window.clearTimeout(timeoutId);
+    const controller = new AbortController();
+    void refreshSession(controller.signal);
+    return () => controller.abort();
   }, [refreshSession]);
 
   useEffect(() => {

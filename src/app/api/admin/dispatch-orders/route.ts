@@ -6,7 +6,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { readDevPreviewUsers } from "@/lib/devPreviewUser";
 import { isLocalDispatchPreviewRequest, listPreviewDispatchOrders, previewDeliverySummaries, previewWallet } from "@/lib/localPreviewDispatchOrders";
 import { z } from "zod";
-import { getDispatchCounts, getDispatchGroup } from "@/lib/dispatchOrderGroup";
+import { adminDispatchPageSize as pageSize, getDispatchCounts, getDispatchGroup } from "@/lib/dispatchOrderGroup";
 import { dispatchDeliveryAccess, hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
@@ -22,7 +22,6 @@ function isDatabaseUnavailable(error: unknown) {
   return /ECONNREFUSED|ETIMEDOUT|connect |缺少 MYSQL_URL/i.test(message);
 }
 
-const pageSize = 25;
 
 function validStatus(value: string): value is HallStatus {
   return hallStatuses.some(status => status === value);

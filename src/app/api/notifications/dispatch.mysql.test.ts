@@ -13,21 +13,23 @@ import { POST as sendRevision } from "@/app/api/dispatch/orders/[id]/revision/ro
 import { dispatchOrderManager } from "@/storage/database/dispatchOrderManager";
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
-test("dispatch inbox preserves active tasks, review decisions and unread chat for their recipients", {skip: !socketPath}, async () => {
+test("dispatch inbox preserves active tasks, review decisions and unread chat for their recipients", {skip: !socketPath}, async t => {
   const root = await mysql.createConnection({socketPath, user:"root"});
   const database = "dispatch_inbox_" + randomUUID().replaceAll("-","");
   const original = process.env.MYSQL_URL;
-  function request(actor: string, keys?: string[]) {
-    const req = new NextRequest("http://localhost/api/notifications", {method:keys ? "PATCH" : "GET",
+  function request(actor: string, keys?: string[], active = false) {
+    const req = new NextRequest("http://localhost/api/notifications" + (active ? "?scope=active" : ""), {method:keys ? "PATCH" : "GET",
       body:keys ? JSON.stringify({keys}) : undefined});
     req.cookies.set("user", createAuthCookieValue({id:actor}));
     return req;
   }
-  async function inbox(actor: string): Promise<InboxItem[]> {
-    const response = await GET(request(actor));
+  async function inbox(actor: string, active = false): Promise<InboxItem[]> {
+    const response = await GET(request(actor, undefined, active));
     assert.equal(response.status,200);
     const {data} = await response.json();
     assert.equal(data.partial,false);
+    assert.equal(data.totalCount, data.items.length);
+    if (active) assert.ok(data.items.every((item: InboxItem) => !item.handled && (!item.read || item.actionable)));
     assert.equal(data.unreadCount, data.items.filter((item: InboxItem) => !item.read).length);
     assert.equal(data.actionableCount, data.items.filter((item: InboxItem) => item.actionable && !item.handled).length);
     return data.items;
@@ -84,8 +86,9 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     const first = (await inbox('admin')).find(item=>item.kind==='admin-artwork')!;
     assert.equal(first.actionable,true); assert.equal(first.alertType,'review-ready');
     assert.equal(first.deadline,'2026-11-01T13:00:00.000Z');
-    assert.equal((await PATCH(request('admin',[first.key]))).status,200);
+    assert.equal((await PATCH(request('admin',[first.key],true))).status,200);
     assert.equal((await inbox('admin')).find(item=>item.id===first.id)?.read,true);
+    assert.equal((await inbox('admin',true)).find(item=>item.id===first.id)?.read,true);
     await pool.query("UPDATE dispatch_automation_jobs SET version=3,lease=NULL WHERE id='job'");
     const replaced = (await inbox('admin')).find(item=>item.kind==='admin-artwork')!;
     assert.equal(replaced.alertType,'revision-ready'); assert.notEqual(replaced.key,first.key); assert.equal(replaced.read,false);
@@ -93,6 +96,7 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     await pool.query("UPDATE dispatch_automation_jobs SET status='queued',version=4 WHERE id='job'");
     const returned = (await inbox('admin')).filter(item=>item.kind==='admin-artwork');
     assert.equal(returned.length,1); assert.equal(returned[0].read,true); assert.equal(returned[0].actionable,false); assert.equal(returned[0].handled,true);
+    assert.ok(!(await inbox('admin',true)).some(item => item.kind === 'admin-artwork'));
     await pool.query("UPDATE dispatch_automation_jobs SET status='review',version=6,lease='lease2' WHERE id='job'");
     const revision = (await inbox('admin')).filter(item=>item.kind==='admin-artwork');
     assert.equal(revision.length,2); assert.equal(revision.filter(item=>item.alertType==='revision-ready' && item.actionable && !item.read).length,1);
@@ -124,6 +128,7 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     await pool.query("UPDATE dispatch_orders SET status='delivered',delivered_at=UTC_TIMESTAMP(),updated_at=UTC_TIMESTAMP() WHERE id='work'");
     const approved = (await inbox('admin')).filter(item=>item.kind==='admin-artwork');
     assert.equal(approved.length,2); assert.ok(approved.every(item=>item.handled && item.read && !item.actionable));
+    assert.ok(!(await inbox('admin',true)).some(item => item.kind === 'admin-artwork'));
     const colleague = await inbox('second-admin');
     const history = colleague.filter(item => item.kind === 'admin-artwork');
     assert.equal(history.length, 2);
@@ -189,6 +194,8 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.equal(question.title,"订单沟通新消息");
     assert.equal((await PATCH(request("buyer",[question.key]))).status,200);
     assert.equal((await notices("buyer"))[0].read,true);
+    assert.ok(!(await inbox('buyer',true)).some(item => item.key === question.key));
+    assert.ok((await inbox('staff',true)).some(item => item.chat?.messageId === reply.messages[1].id));
     assert.equal((await notices("staff"))[0].chat?.messageId,reply.messages[1].id);
     assert.equal((await notices("admin")).length,1);
     assert.equal((await notices("colleague")).length,0);
@@ -211,6 +218,20 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     const ticket = (await (await requestMessage("buyer","revision",{newTicket:true})).json()).data;
     assert.equal(ticket.messages.at(-1).ticketNo,1);
     assert.equal((await listOrder()).hasAfterSale,true);
+
+    const decisions = Array.from({length:100}, (_, i) => ['job', 100 + i, 'admin', '退改', '[]', '2026-11-01 05:00:00']);
+    await pool.query('INSERT INTO dispatch_automation_review_messages(job_id,review_version,reviewer_id,note,attachments,created_at) VALUES ?', [decisions]);
+    const historyBody = await (await GET(request('admin'))).text();
+    const activeResponse = await GET(request('admin', undefined, true));
+    const activeBody = await activeResponse.text();
+    const allItems: InboxItem[] = JSON.parse(historyBody).data.items;
+    const activeItems: InboxItem[] = JSON.parse(activeBody).data.items;
+    assert.equal(allItems.filter(item => item.handled).length, 100);
+    assert.deepEqual(activeItems, allItems.filter(item => !item.handled && (!item.read || item.actionable)));
+    const conditionalActive = request('admin', undefined, true);
+    conditionalActive.headers.set('if-none-match', activeResponse.headers.get('etag')!);
+    assert.equal((await GET(conditionalActive)).status, 304);
+    t.diagnostic(`Admin history vs active inbox: ${allItems.length} vs ${activeItems.length} events, ${Buffer.byteLength(historyBody)} vs ${Buffer.byteLength(activeBody)} uncompressed bytes`);
 
   } finally {
     await (await getMysqlPool()).end();
