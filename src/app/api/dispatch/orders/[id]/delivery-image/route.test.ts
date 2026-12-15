@@ -120,6 +120,37 @@ test("delivery history, reviewer original access, receipt and general downloads 
     sheet.key = `dispatch-review/${randomUUID()}/comparison-${randomUUID()}.jpg`;
     assert.equal((await get("buyer")).status, 204);
     assert.equal(fetchSheet.mock.callCount(), 5);
+
+    // Pillow fits each image separately, then centers the three equal panels on the tallest row.
+    const edge = Buffer.from(Array.from({length: 1000 * 8 * 3}, (_, i) => i * 173 % 256));
+    const wideBoard = (first: number, height: number, top: number) => sharp({create:{width:first + 3048, height, channels:3, background:"#fff"}})
+      .composite([... ["#121212", ...panels].map((background,i) => ({
+        input:{create:{width:i === 0 ? first : 1000, height:i === 0 ? height : 562, channels:3 as const, background}},
+        left:i === 0 ? 0 : first + 16 + (i - 1) * 1016, top:i === 0 ? 0 : top,
+      })), {input:edge, raw:{width:1000,height:8,channels:3}, left:first+16, top}]).jpeg({quality:93,chromaSubsampling:"4:4:4"}).toBuffer();
+    // 562.5 rounds to 562 in Pillow. Test both a portrait source and a shorter landscape board.
+    Object.assign(sheet, {width:1600,height:900});
+    for (const [first, height, top] of [[600,1200,319],[1000,751,94],[1000,562,0]]) {
+      sheet.key = key();
+      input = await wideBoard(first,height,top);
+      const result = await get("reviewer");
+      assert.equal(result.status,200);
+      const form = await result.formData();
+      for (const [i,name] of ["pink","green","blue"].entries()) {
+        const file = form.get(name);
+        assert.ok(file instanceof Blob);
+        const image = sharp(Buffer.from(await file.arrayBuffer()));
+        const meta = await image.metadata();
+        assert.deepEqual([meta.width,meta.height],[960,540]);
+        const {channels} = await image.stats();
+        assert.ok(Buffer.from(panels[i].slice(1),"hex").every((v,c) => Math.abs(channels[c].mean-v) < 5));
+      }
+    }
+    for (const [first, height, top] of [[600,800,119],[1000,1201,319],[600,1200,0],[1000,751,132],[1000,751,95]]) {
+      sheet.key = key();
+      input = await wideBoard(first,height,top);
+      assert.equal((await get("buyer")).status,204);
+    }
   });
   assert.equal((await manual(request("buyer", "?version=99"), ctx)).status, 404);
   assert.equal((await source(request("buyer", ""), ctx)).status, 403);

@@ -33,6 +33,7 @@ import { defaultMarketPriceCents, quoteDiamonds, marketDiamondPrice, formatDiamo
 import NearViewport from "@/components/ui/NearViewport";
 import { useUserOnPageEntry } from "@/contexts/UserContext";
 import { fetchWorkspaceList, marketPageSize as MARKET_PAGE_SIZE } from "@/lib/workspaceNavigation";
+import { useThumbnailSize } from "@/lib/useThumbnailSize";
 import { showToast } from "@/lib/toast";
 import {
   toUserFacingErrorFromUnknown,
@@ -246,7 +247,6 @@ export default function MarketPage() {
   const navigate = usePageNavigation();
   const [query, setQuery] = useState<string | null>(null);
   const searchParams = useMemo(() => new URLSearchParams(query ?? ''), [query]);
-  const linkedImage = searchParams.get('searchImage');
   const marketSectionRef = useRef<HTMLElement | null>(null);
   const browseSectionRef = useRef<HTMLDivElement | null>(null);
   const imageSearchInputRef = useRef<HTMLInputElement | null>(null);
@@ -271,7 +271,7 @@ export default function MarketPage() {
   const [busyItemId, setBusyItemId] = useState("");
   const [pendingCount, setPendingCount] = useState(0);
   const [purchaseCompletedItemId, setPurchaseCompletedItemId] = useState("");
-  const [marketThumbnailSize, setMarketThumbnailSize] = useState(180);
+  const [marketThumbnailSize, setMarketThumbnailSize] = useThumbnailSize("market:thumbnail-size:v2", 180, minThumbnailSize, maxThumbnailSize);
   const [marketColumnCount, setMarketColumnCount] = useState(4);
   const [imageSearchActive, setImageSearchActive] = useState(false);
   const [imageSearchLoading, setImageSearchLoading] = useState(false);
@@ -309,6 +309,7 @@ export default function MarketPage() {
   }, [pendingCount, user?.id, user?.isAdmin]);
 
   const activeTab = tabs.find(tab => tab.key === searchParams.get('tab'))?.key ?? 'market';
+  const linkedImage = activeTab === 'market' ? searchParams.get('searchImage') : null;
   const publicMarketLocked = !user?.id && activeTab === "market";
   const marketPurchase = activeTab === "market" && user?.id ? purchaseFilter : "all";
   const visibleItems = items;
@@ -335,6 +336,7 @@ export default function MarketPage() {
   );
 
   const requestedItem = searchParams.get("item");
+  const linkedDetail = useRef<AbortController | null>(null);
   function closeDetails() {
     if (selectedItem) clearLinkedItem(selectedItem.id);
     setSelectedItem(null);
@@ -343,6 +345,7 @@ export default function MarketPage() {
     if (!requestedItem || !user?.id) return;
     const mode = searchParams.get("tab") || "approved";
     const controller = new AbortController();
+    linkedDetail.current = controller;
     const params = new URLSearchParams({ id: requestedItem, mode });
     void (async () => {
       try {
@@ -359,7 +362,13 @@ export default function MarketPage() {
         }
       }
     })();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (linkedDetail.current !== controller) return;
+      linkedDetail.current = null;
+      setSelectedItem(current => current?.id === requestedItem ? null : current);
+      setRemovalItem(current => current?.id === requestedItem ? null : current);
+    };
   }, [requestedItem, searchParams, user?.id]);
   const loadMarketStats = useCallback(async () => {
     if (!user?.isAdmin) {
@@ -707,6 +716,10 @@ export default function MarketPage() {
   }, []);
 
   useEffect(() => () => searchController.current?.abort(), []);
+  // Notification and history navigation bypass the tab buttons, including during a local file search.
+  useEffect(() => {
+    if (activeTab !== 'market' && searchController.current && !searchController.current.signal.aborted) resetImageSearchState();
+  }, [activeTab, resetImageSearchState]);
   useEffect(() => {
     if (!linkedImage) {
       if (imageSearchUrlRef.current && imageSearchUrlRef.current === imageSearchPreviewUrl) resetImageSearchState();
@@ -766,24 +779,6 @@ export default function MarketPage() {
   useEffect(() => {
     void loadMarketStats();
   }, [loadMarketStats]);
-
-  useEffect(() => {
-    const stored = localStorage.getItem("market:thumbnail-size:v2");
-    if (!stored) return;
-    const parsed = Number(stored);
-    if (Number.isFinite(parsed)) {
-      queueMicrotask(() => {
-        setMarketThumbnailSize(clampNumber(parsed, minThumbnailSize, maxThumbnailSize));
-      });
-    }
-  }, []);
-
-  useEffect(() => {
-    localStorage.setItem(
-      "market:thumbnail-size:v2",
-      String(marketThumbnailSize),
-    );
-  }, [marketThumbnailSize]);
 
   useEffect(() => {
     const updateColumnCount = () => {
@@ -1187,6 +1182,11 @@ export default function MarketPage() {
                           if (!user?.id) {
                             requireLogin(`/market?item=${item.id}`);
                             return;
+                          }
+                          if (requestedItem) {
+                            linkedDetail.current?.abort();
+                            linkedDetail.current = null;
+                            clearLinkedItem(requestedItem);
                           }
                           setSelectedItem(item);
                         };

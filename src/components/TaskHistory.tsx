@@ -276,12 +276,9 @@ function getStoredUserId(): string | null {
     return null;
   }
 
-  const userFromLocalStorage = localStorage.getItem("user");
-  if (!userFromLocalStorage) {
-    return null;
-  }
-
   try {
+    const userFromLocalStorage = localStorage.getItem("user");
+    if (!userFromLocalStorage) return null;
     const userData = JSON.parse(userFromLocalStorage) as { id?: string };
     return typeof userData.id === "string" && userData.id ? userData.id : null;
   } catch (error) {
@@ -352,12 +349,7 @@ function updateTaskCache(
   return nextRecords;
 }
 
-// 导出添加任务记录函数，供外部调用
-// 注意：历史记录现在完全由后端 API 管理，此函数仅用于触发前端刷新
-// 导出获取缓存记录的函数
-export const getCachedTasks = () => {
-  return getTaskCache();
-};
+export const getCachedTasks = (userId: string) => getTaskCache(userId);
 
 // 清理缓存中已经没有意义的临时记录。
 // 这里只移除没有订单号、且超过24小时的临时前端占位记录，

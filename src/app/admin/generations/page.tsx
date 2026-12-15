@@ -679,6 +679,7 @@ function AdminWorkspace() {
   const navigate = usePageNavigation();
   const params = useSearchParams();
   const activeTab = adminTabs.find(tab => tab.key === params.get("tab"))?.key ?? "generations";
+  const pendingSupportLink = activeTab === "support-tickets" && params.get("queue") === "pending";
   useEffect(() => {
     if (params.get("tab") === "dispatch-reviews") router.replace(dispatchReviewsHref(params.get("job")));
   }, [params, router]);
@@ -1389,12 +1390,30 @@ function AdminWorkspace() {
     }
   }, [activeTab, sessionRefreshed, currentAdminId, loadRecords, loadRechargeCodes]);
 
+  const resetSupportTicketFilters = useCallback((status: SupportTicketStatusFilter) => {
+    setSupportTicketStatusFilter(status);
+    setSupportTicketPriorityFilter("all");
+    setSupportTicketTypeFilter("all");
+    setSupportTicketKeyword("");
+    setSupportSearch("");
+    setSupportPage(1);
+  }, []);
+
   useEffect(() => {
     if (activeTab !== "support-tickets" || !sessionRefreshed || !currentAdminId) return;
+    if (pendingSupportLink) {
+      // Consume the notification once so it can reopen the queue after a manual filter change.
+      resetSupportTicketFilters("pending");
+      setSupportTickets([]);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("queue");
+      window.history.replaceState(null, "", url);
+      return;
+    }
     void loadSupportTickets();
     const timer = window.setInterval(() => { if (!document.hidden) void loadSupportTickets(); }, 12000);
     return () => { window.clearInterval(timer); supportRequest.current++; };
-  }, [activeTab, sessionRefreshed, currentAdminId, loadSupportTickets, supportRevision]);
+  }, [activeTab, sessionRefreshed, currentAdminId, pendingSupportLink, resetSupportTicketFilters, loadSupportTickets, supportRevision]);
 
   const handleLoadMore = () => {
     const nextPage = page + 1;
@@ -1476,15 +1495,6 @@ function AdminWorkspace() {
         endDate: filterEndDate,
       });
     }, 300);
-  };
-
-  const resetSupportTicketFilters = () => {
-    setSupportTicketStatusFilter("all");
-    setSupportTicketPriorityFilter("all");
-    setSupportTicketTypeFilter("all");
-    setSupportTicketKeyword("");
-    setSupportSearch("");
-    setSupportPage(1);
   };
 
   // 获取状态标签
@@ -1595,6 +1605,7 @@ function AdminWorkspace() {
                     const url = new URL(window.location.href);
                     url.searchParams.set("tab", tab.key);
                     url.searchParams.delete("job");
+                    url.searchParams.delete("queue");
                     window.history.pushState(null, "", url);
                     setPage(0);
                     window.scrollTo(0, 0);
@@ -1826,7 +1837,7 @@ function AdminWorkspace() {
             )}
 
             {/* ===== Support Tickets Tab ===== */}
-            {activeTab === "support-tickets" && (
+            {activeTab === "support-tickets" && !pendingSupportLink && (
               <AdminSupportDesk
                 tickets={supportTickets}
                 counts={supportTicketCounts}
@@ -1840,7 +1851,7 @@ function AdminWorkspace() {
                 onStatus={(value) => { setSupportPage(1); setSupportTicketStatusFilter(value); }}
                 onPriority={(value) => { setSupportPage(1); setSupportTicketPriorityFilter(value); }}
                 onType={(value) => { setSupportPage(1); setSupportTicketTypeFilter(value); }}
-                onReset={resetSupportTicketFilters}
+                onReset={() => resetSupportTicketFilters("all")}
                 onRefresh={loadSupportTickets}
                 onPage={setSupportPage}
                 updatingId={updatingSupportTicketId}

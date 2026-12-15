@@ -2,6 +2,7 @@
 
 import { defaultMarketPriceCents } from "@/lib/diamondWallet";
 import { fetchWorkspaceList, galleryFirstPageSize as MATERIAL_INITIAL_PAGE_SIZE } from "@/lib/workspaceNavigation";
+import { useThumbnailSize } from "@/lib/useThumbnailSize";
 import NearViewport from "@/components/ui/NearViewport";
 import FileAction from "@/components/ui/FileAction";
 import BackToTop from "@/components/ui/BackToTop";
@@ -1512,7 +1513,7 @@ export default function QuickCreatePage() {
   const [canHoverCardControls, setCanHoverCardControls] = useState(true);
   const [isCompactActionBar, setIsCompactActionBar] = useState(false);
   const [columnCount, setColumnCount] = useState(4);
-  const [thumbnailSize, setThumbnailSize] = useState(290);
+  const [thumbnailSize, setThumbnailSize] = useThumbnailSize("material-library:thumbnail-size", 290, 170, 360);
   const [imageAspectRatios, setImageAspectRatios] = useState<
     Record<string, number>
   >({});
@@ -4706,7 +4707,7 @@ export default function QuickCreatePage() {
   useEffect(() => {
     if (!user?.id) return;
 
-    const cachedProcessingTasks = getCachedTasks()
+    const cachedProcessingTasks = getCachedTasks(user.id)
       .filter((task) => task.status === "处理中" && task.orderId)
       .slice(0, 20);
     if (cachedProcessingTasks.length === 0) return;
@@ -4804,24 +4805,6 @@ export default function QuickCreatePage() {
     window.addEventListener("resize", updateColumnCount);
     return () => window.removeEventListener("resize", updateColumnCount);
   }, [thumbnailGap, thumbnailSize]);
-
-  useEffect(() => {
-    const stored = localStorage.getItem("material-library:thumbnail-size");
-    if (!stored) return;
-    const parsed = Number(stored);
-    if (Number.isFinite(parsed)) {
-      queueMicrotask(() => {
-        setThumbnailSize(Math.max(170, Math.min(360, parsed)));
-      });
-    }
-  }, []);
-
-  useEffect(() => {
-    localStorage.setItem(
-      "material-library:thumbnail-size",
-      String(thumbnailSize),
-    );
-  }, [thumbnailSize]);
 
   useEffect(() => {
     const handleTaskHistoryPanelState = (event: Event) => {

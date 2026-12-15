@@ -353,6 +353,24 @@ try {
     assert.deepEqual(errors, []);
     await page.close();
   }
+  // Blocked browser storage must not prevent session verification or a workspace switch.
+  {
+    const page = await browser.newPage({serviceWorkers:'block'});
+    const {errors} = await prepare(page);
+    await page.addInitScript(() => Object.defineProperty(window, 'localStorage', {
+      get() { throw new DOMException('Storage unavailable', 'SecurityError'); },
+    }));
+    await page.goto(new URL('/profile',origin).href);
+    await expect(page.getByRole('heading',{name:'个人资料',exact:true})).toBeVisible();
+    await logo(page).click();
+    await expect(page.locator('main article').first()).toBeVisible();
+    await entry(page,'图库').click();
+    await expect(page.locator('[data-selection-card] img').first()).toBeInViewport();
+    await entry(page,'临摹图需').click();
+    await expect(page.locator('main article').first()).toContainText(orders[0].title);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
   for (const [name, target] of [['图库','/home'],['临摹图需','/dispatch']]) {
     const page = await browser.newPage({serviceWorkers:'block'});
     const {requests, errors} = await prepare(page, true);

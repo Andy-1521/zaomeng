@@ -21,6 +21,7 @@ async function run(browser,width) {
   page.setDefaultTimeout(8000);
   const errors = [];
   let guest = false, documents = 0, landings = 0, searches = 0, lists = 0;
+  let notices = [], delayedDetail;
   page.on('pageerror', error=>errors.push(error.message));
   await page.route('**/*', async route => {
     const request = route.request();
@@ -37,13 +38,25 @@ async function run(browser,width) {
       return reply([{...item,title:'图搜结果'}],{total:1});
     }
     if (pathname === '/api/market/listings') {
+      const id = searchParams.get('id');
+      if (id) {
+        if (id === item.id) await delayedDetail;
+        return reply([{...item,id,title:'通知素材 '+id}]);
+      }
       lists++;
       const filtered = searchParams.get('mode') !== 'approved' || searchParams.has('purchase') || searchParams.has('keyword');
       const title = filtered ? '筛选结果' : searchParams.get('page') === '2' ? '第二页素材' : item.title;
       return reply([{...item,title}],{total:50});
     }
     if (pathname === '/api/market/purchase') return reply({paidCents:490});
-    if (pathname === '/api/notifications') return reply({userId:admin.id,items:[]});
+    if (pathname === '/api/notifications') {
+      if (request.method() === 'PATCH') {
+        const {keys} = request.postDataJSON();
+        notices = notices.filter(n=>!keys.includes(n.key));
+        return reply(null,{keys});
+      }
+      return reply({userId:admin.id,items:notices});
+    }
     if (pathname === '/api/admin/generations') return reply({records:[], total:0});
     return reply([],{total:0,hasMore:false});
   });
@@ -56,6 +69,12 @@ async function run(browser,width) {
   const pagination = page.getByRole('navigation',{name:'素材分页'});
   const visit = path => page.goto(origin+path);
   const shot = name => page.screenshot({path:`${out}/${name}-${width}.png`,animations:'disabled'});
+  async function openNotice(id) {
+    const {href} = notices.find(n=>n.id===id);
+    await click(page.getByRole('button',{name:/^通知，/}));
+    await click(page.getByRole('region',{name:'通知中心'}).locator(`a[href="${href}"]`));
+    await expect(page).toHaveURL(origin+href);
+  }
   async function home(source) {
     const count = documents;
     await expect(logo).toHaveAttribute('href','/market');
@@ -134,6 +153,41 @@ async function run(browser,width) {
     try { await home('图搜中'); } finally { release(); }
     await expect.poll(()=>searches).toBe(2);
     await expect(card(item.title)).toBeVisible();
+    notices = ['first','print','second','pending'].map(id=>({id,key:id,read:false,createdAt:item.createdAt,
+      title:'素材通知 '+id,description:'测试',kind:id==='pending'?'admin-market':'market',
+      href:id==='pending'?'/market?tab=pending':'/market?tab=mine&item='+id}));
+    await visit('/market');
+    const details = page.getByRole('dialog');
+    await openNotice('first');
+    await expect(details).toHaveAccessibleName('通知素材 first');
+    await page.goBack();
+    await expect(page).toHaveURL(origin+'/market');
+    await expect(details).toHaveCount(0);
+    await page.goForward();
+    await expect(details).toHaveAccessibleName('通知素材 first');
+    await click(details.getByRole('button',{name:'关闭详情'}));
+    await expect(page).toHaveURL(origin+'/market?tab=mine');
+    // A delayed link must not supersede a subsequent link, or a manual choice of the same card.
+    delayedDetail = new Promise(resolve=>{ release = resolve; });
+    const waitForPrint = () => page.waitForRequest(r=>r.url().includes('/market/listings?id=print&'));
+    try {
+      await Promise.all([waitForPrint(),openNotice('print')]);
+      await openNotice('second');
+      await expect(details).toHaveAccessibleName('通知素材 second');
+      await Promise.all([waitForPrint(),page.goBack()]);
+      await expect(details).toHaveCount(0);
+      await click(card('筛选结果'));
+      await expect(page).toHaveURL(origin+'/market?tab=mine');
+    } finally { release(); }
+    await expect(details).toHaveAccessibleName('筛选结果');
+    await click(details.getByRole('button',{name:'关闭详情'}));
+    await page.locator('[data-market-toolbar] input[type=file]').setInputFiles('public'+image);
+    await expect(card('图搜结果')).toBeVisible();
+    await openNotice('pending');
+    await expect(tab('待审核')).toHaveAttribute('aria-pressed','true');
+    await expect(page.getByAltText('以图搜图参考图')).toHaveCount(0);
+    await expect(card('筛选结果')).toBeVisible();
+    notices = [];
     guest = true;
     for (const path of [...publicPages,'/plugin','/market']) {
       await visit(path);

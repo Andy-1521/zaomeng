@@ -334,7 +334,7 @@ async function getAdminSupportPendingNotification(request: NextRequest): Promise
     kind: 'admin-support',
     title: '客服会话待回复',
     description: `${tickets.length >= 50 ? '50+' : tickets.length} 条反馈等待处理`,
-    href: '/admin/generations?tab=support-tickets',
+    href: '/admin/generations?tab=support-tickets&queue=pending',
     status: '待处理',
     tone: 'warning', actionLabel: '处理反馈',
     createdAt: null,

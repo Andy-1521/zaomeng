@@ -46,25 +46,13 @@ async function parseJsonApiResponse<T>(response: Response): Promise<T | null> {
   }
 }
 
-function readCachedUser() {
-  const userData = localStorage.getItem('user');
-  if (!userData) return null;
-
+function writeCachedUser(nextUser: User | null) {
   try {
-    const parsed = JSON.parse(userData) as Partial<User>;
-    return typeof parsed.id === 'string' && parsed.id.trim() ? parsed : null;
+    if (nextUser) localStorage.setItem('user', JSON.stringify(nextUser));
+    else localStorage.removeItem('user');
   } catch {
-    localStorage.removeItem('user');
-    return null;
+    // A disabled or full display cache must not invalidate a verified session.
   }
-}
-
-function clearCachedUser() {
-  localStorage.removeItem('user');
-}
-
-function writeCachedUser(nextUser: User) {
-  localStorage.setItem('user', JSON.stringify(nextUser));
 }
 
 async function fetchCurrentUser() {
@@ -99,8 +87,6 @@ export function UserProvider({ children }: { children: ReactNode }) {
     profileRequest.current = request;
 
     const validateStoredSession = async () => {
-      readCachedUser();
-
       try {
         const { user: verifiedUser } = await fetchCurrentUser();
         if (request !== profileRequest.current) return;
@@ -111,13 +97,13 @@ export function UserProvider({ children }: { children: ReactNode }) {
           writeCachedUser(verifiedUser);
         } else {
           setUserState(null);
-          clearCachedUser();
+          writeCachedUser(null);
         }
       } catch (error) {
         if (request !== profileRequest.current) return;
         console.error('[UserContext] 校验登录态失败:', error);
         setUserState(null);
-        clearCachedUser();
+        writeCachedUser(null);
       } finally {
         request.pending = false;
         if (request === profileRequest.current) setIsLoading(false);
@@ -153,11 +139,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
     lastProfileRead.current = 0;
     setUserState(newUser);
     setIsLoading(false);
-    if (newUser) {
-      writeCachedUser(newUser);
-    } else {
-      clearCachedUser();
-    }
+    writeCachedUser(newUser);
   }, []);
 
   const updatePoints = useCallback((delta: number) => {
@@ -183,7 +165,6 @@ export function UserProvider({ children }: { children: ReactNode }) {
     if (options?.onEntry && (profileRequest.current?.pending || Date.now() - lastProfileRead.current < 1000)) return;
     const request = { pending: true };
     profileRequest.current = request;
-    readCachedUser();
 
     try {
       const { response, user: refreshedUser } = await fetchCurrentUser();
@@ -218,7 +199,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
       if (response.status === 401 || response.status === 403 || response.status === 404) {
         lastProfileRead.current = 0;
         setUserState(null);
-        clearCachedUser();
+        writeCachedUser(null);
       }
     } catch (error) {
       if (request === profileRequest.current) console.error('[UserContext] 刷新用户信息失败:', error);

@@ -43,7 +43,7 @@ const channels = [
   ['售后',message], ['售后',intake], ['售后',{...message,key:'before-delivery',title:'订单沟通新消息',href:detail('hall')+'&chat=1&message=reply'}],
   ['订单',event('revision','dispatch','修改稿已交付',message.href,{orderId:order.id,deliveryVersion:1})],
   ['客服',event('support','support','客服回复了你的咨询','/support?ticket=question',{id:'support-question-staff-reply'})],
-  ['客服',event('admin-support','admin-support','客服会话待回复','/admin/generations?tab=support-tickets',{actionable:true})],
+  ['客服',event('admin-support','admin-support','客服会话待回复','/admin/generations?tab=support-tickets&queue=pending',{actionable:true})],
   ['账户',event('wallet','wallet','图市收益到账','/profile/transactions')],
   ['图市',event('market','market','素材已上架','/market?tab=mine&item=print')],
   ['图市',event('admin-market','admin-market','图市待审核','/market?tab=pending',{actionable:true})],
@@ -99,7 +99,15 @@ try {
         return route.fulfill({path:'public'+photo,contentType:'image/jpeg'});
       }
       if (path === '/api/market/stats') return send({pendingCount:1});
-      if (path === '/api/admin/support-tickets') return send([inquiry],{counts:{all:1,pending:1},total:1,page:1,pageSize:20});
+      if (path === '/api/admin/support-tickets') {
+        const page = Number(q.get('page'));
+        const pending = q.get('status')==='pending';
+        const clear = page===1 && q.get('priority')==='all' && q.get('type')==='all' && !q.get('keyword');
+        const archived = {...inquiry,id:'resolved-'+page,status:'resolved',priority:'urgent',type:'payment',
+          title:`已解决的旧支付咨询 ${page} ${q.get('keyword') || ''}`};
+        return send(pending ? (clear?[inquiry]:[]) : [archived],
+          {counts:{all:22,pending:1,resolved:21},total:pending?1:21,page,pageSize:20});
+      }
       if (path === '/api/support/tickets') return send([{id:'other',title:'另一项咨询',status:'processing'}]);
       if (path === '/api/support/chat' && !items.length) return send([],{cursor:1,messages:[{id:'previous',role:'staff',
         body:`会话 ${q.get('ticket')} 的旧消息`,createdAt:now,attachments:[]}]});
@@ -124,7 +132,9 @@ try {
       const before = documents;
       await expect(link).toHaveAttribute('href',item.href);
       await click(link);
-      await expect(page).toHaveURL(new URL(item.href,origin).href);
+      const target = new URL(item.href,origin);
+      if (item.kind==='admin-support') target.searchParams.delete('queue');
+      await expect(page).toHaveURL(target.href);
       await expect(center).toBeHidden();
       if (item.href === reviewHref) await expect(reviewPanel.getByRole('heading',{name:review.title})).toBeVisible();
       else if (item.href.includes('chat=1')) {
@@ -135,7 +145,10 @@ try {
       else if (item.kind==='wallet') await expect(page.getByRole('heading',{name:'账户明细'})).toBeVisible();
       else if (item.kind==='support') await expect(page.getByText('会话 question 的回复')).toBeVisible();
       else if (item.kind==='admin-support') {
-        await expect(page.getByRole('group',{name:'反馈状态'})).toBeVisible();
+        await expect(page.getByRole('group',{name:'反馈状态'}).getByRole('button',{name:/待客服回复/})).toHaveAttribute('aria-pressed','true');
+        await expect(page.getByRole('searchbox',{name:'搜索反馈'})).toHaveValue('');
+        await expect(page.getByRole('combobox',{name:'反馈优先级'})).toHaveValue('all');
+        await expect(page.getByRole('combobox',{name:'反馈类型'})).toHaveValue('all');
         await expect(page.getByRole('region',{name:'会话列表'}).getByText(inquiry.title)).toBeVisible();
       } else if (item.kind==='admin-market') {
         await expect(page.getByRole('button',{name:/^待审核/})).toHaveAttribute('aria-pressed','true');
@@ -202,6 +215,19 @@ try {
         await click(bell);
         await follow(center.getByRole('link'),item,'reopen '+item.kind);
         await page.screenshot({path:`${out}/${item.kind}-${width}.png`});
+        if (item.kind==='admin-support') {
+          await click(page.getByRole('group',{name:'反馈状态'}).getByRole('button',{name:/已解决/}));
+          await page.getByRole('combobox',{name:'反馈优先级'}).selectOption('urgent');
+          await page.getByRole('combobox',{name:'反馈类型'}).selectOption('payment');
+          await page.getByRole('searchbox',{name:'搜索反馈'}).fill('支付');
+          const list = page.getByRole('region',{name:'会话列表'});
+          await expect(list.getByText('已解决的旧支付咨询 1 支付')).toBeVisible();
+          await click(list.getByRole('button',{name:'下一页'}));
+          await click(list.getByRole('button',{name:/已解决的旧支付咨询 2 支付/}));
+          await expect(page.getByText('会话 resolved-2 的回复')).toBeVisible();
+          await click(bell);
+          await follow(center.getByRole('link'),item,'reset filtered support queue');
+        }
       }
       const support = channels.find(([,item])=>item.kind==='support')[1];
       await start([support],support.href+'&from=inbox#support',true);
