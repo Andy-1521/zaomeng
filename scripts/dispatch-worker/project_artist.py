@@ -18,6 +18,9 @@ from PIL import Image, ImageChops, ImageDraw
 from psd_tools import PSDImage
 
 from artwork import ArtworkQuestion, GenerationFailed, Manual, Models, PhotoshopUnavailable, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
+from artwork import PlateSpaceLow, check_plate_space
+
+PLATE_WAIT_SECONDS = 30 * 60
 
 def configuration():
     project = Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve(strict=True)
@@ -950,7 +953,7 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
     return (results if mode == "layers" else results[0]), False
 
 
-def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None):
+def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None, wait=time.sleep):
     project, cli = configuration()
     session_file = session_file or work / "thread-id"
     directory = work / "design"
@@ -1027,11 +1030,15 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     inspected = set()
     revision_attempts = 0
     reconstruction_prompted = False
+    pending_plate = None
+    space_deadline = None
     for step in itertools.count(1):
         lease()
         (directory/"action.json").unlink(missing_ok=True)
         update = updates()
         if update:
+            pending_plate = None
+            space_deadline = None
             prior_design = None
             proof_record = None
             inspected.clear()
@@ -1057,14 +1064,17 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             refreshed.write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
             publish_to_design(refreshed,directory,"order.json")
             state += " 审核员有补充要求，请重新读取 order.json 及新增标注并落实修改，再核对返稿。"
-        progress(stage)
+        if pending_plate is None:
+            progress(stage)
         first_draft = step == 1 and not previous and not files['annotation'] and not update
         if first_draft and prior_design:
             candidate = interrupted_flat(directory,prior_design,template,brief)
             if candidate:
                 lease()
                 return submit_flat(work,directory,candidate,sources[0],previous,brief,generations,inspected)
-        if proof_record and step == 1:
+        if pending_plate is not None:
+            action, source_dir = pending_plate
+        elif proof_record and step == 1:
             action = dict(action='proof_psd',file='verified.psd',hideForInk=proof_record['hideForInk'])
             used_checkpoint = True
         elif proof_record and checks and stage == 'verify':
@@ -1182,10 +1192,27 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         elif kind in ("render", "proof_psd"):
             # Each attempt has a fresh directory so old success markers cannot hide a failed render.
             attempt=work/f"photoshop-{step}"
-            attempt.mkdir()
-            try:
+            if pending_plate is None:
                 source_dir = directory/'flat-assets' if reused_placement and step == 1 else directory
+            pending_plate = None
+            try:
+                check_plate_space(work)
+                attempt.mkdir()
                 ink,effect,checks=render(source_dir,attempt,action,template,bool(brief.get("hollow")),progress)
+                space_deadline = None
+            except PlateSpaceLow as error:
+                # Return to the lease and feedback checks without holding the Photoshop lock.
+                if space_deadline is None:
+                    space_deadline = time.monotonic() + PLATE_WAIT_SECONDS
+                    progress('photoshop_wait')
+                    print(f'{work.name} {error}，暂停制版，等待空间恢复',flush=True)
+                remaining = space_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise PhotoshopUnavailable(f'{error}。等待超时，释放空间后按原要求重试制版') from error
+                if wait(min(30,remaining)):
+                    raise PhotoshopUnavailable(f'{error}。制作端停止，释放空间后按原要求重试制版') from error
+                pending_plate = action, source_dir
+                continue
             except PhotoshopUnavailable:
                 raise
             except Manual as error:

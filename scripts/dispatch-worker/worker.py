@@ -260,7 +260,7 @@ def run_job(site, job, root):
             sessions.mkdir(mode=0o700, exist_ok=True)
             scope = [site.origin.geturl(), os.path.realpath(os.environ["DISPATCH_CODEX_PROJECT"]), str(job["jobId"])]
             session_key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
-            options.update(progress=progress, updates=updates, session_file=sessions / session_key)
+            options.update(progress=progress, updates=updates, session_file=sessions / session_key, wait=STOP.wait)
         checks = make_art(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images, **options)
         progress("upload")
         keys = {}

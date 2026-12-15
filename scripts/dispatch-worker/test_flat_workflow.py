@@ -23,11 +23,14 @@ class FlatWorkflow(unittest.TestCase):
         Image.new("RGBA", (48, 64), "red").save(self.photo)
         self.work = self.root / "0123456789abcdef-current"
         self.work.mkdir()
+        space = patch.object(artist, 'check_plate_space')
+        self.space = space.start()
+        self.addCleanup(space.stop)
 
     def flat_action(self):
         return {"action":"flat", "file":"flat.png", "passed":True, "summary":"逐区核对完成"}
 
-    def produce(self, actions, stage="preview", updates=lambda: None, render=None, base=None, paint=None, template=None):
+    def produce(self, actions, stage="preview", updates=lambda: None, render=None, base=None, paint=None, template=None, **options):
         prompts = []
         pending = iter(actions)
         def invoke(cli, project, directory, prompt, *unused):
@@ -45,7 +48,7 @@ class FlatWorkflow(unittest.TestCase):
             if base:
                 previous['previousEffectUrl'] = base
             result = artist.produce(self.work, [self.photo], [], template, previous,
-                                    {"flatStage":stage}, lambda: None, updates=updates)
+                                    {"flatStage":stage}, lambda: None, updates=updates, **options)
         return result, renderer, generate, prompts
 
     def test_revision_checks_each_region_and_ignores_hidden_pixels(self):
@@ -466,6 +469,49 @@ class FlatWorkflow(unittest.TestCase):
         self.work.mkdir()
         checks,renderer,_,_=self.produce([{'action':'render'},{'action':'finish','passed':True,'summary':'新稿'}],stage='approved',render=self.mock_render())
         self.assertNotIn('resumedRender',checks)
+
+    def test_low_space_waits_without_regeneration_and_keeps_placement(self):
+        self.space.side_effect = [artwork.PlateSpaceLow('空间不足'),None]
+        wait = Mock(return_value=False)
+        progress = []
+        with patch.object(artist,'template_format',return_value=('.psd',(48,64))), \
+             patch.object(artist,'write_template_layers'), \
+             patch.object(artist,'approved_placement',return_value={'action':'render'}):
+            checks,renderer,generate,prompts = self.produce([{'action':'finish','passed':True,'summary':'完成'}],
+                stage='approved',render=self.mock_render(),template=self.photo,wait=wait,progress=progress.append)
+        wait.assert_called_once_with(30)
+        self.assertIn('photoshop_wait',progress)
+        self.assertEqual(renderer.call_args.args[0],self.work/'design/flat-assets')
+        self.assertTrue(checks['reusedPlacement'])
+        self.assertEqual(len(prompts),1)
+        renderer.assert_called_once()
+        generate.assert_not_called()
+
+    def test_new_feedback_cancels_waiting_plate(self):
+        self.space.side_effect = artwork.PlateSpaceLow('空间不足')
+        updates = Mock(side_effect=[None,('新要求',[])])
+        with self.assertRaisesRegex(artist.Manual,'新稿待核对'):
+            self.produce([{'action':'render'},{'action':'blocked','reason':'新稿待核对'}],stage='approved',
+                         updates=updates,wait=lambda _:False,render=AssertionError())
+        brief = json.loads((self.work/'design/order.json').read_text())['brief']
+        self.assertEqual((brief['flatStage'],brief['revision']),('preview','新要求'))
+        self.assertFalse((self.work/'draft.psd').exists())
+
+    def test_low_space_wait_is_bounded_and_interruptible(self):
+        self.space.side_effect = artwork.PlateSpaceLow('空间不足')
+        with patch.object(artist,'PLATE_WAIT_SECONDS',0), self.assertRaisesRegex(artwork.PhotoshopUnavailable,'等待超时'):
+            self.produce([{'action':'render'}],stage='approved',wait=Mock(side_effect=AssertionError))
+        self.work = self.root/'0123456789abcdef-stop'
+        self.work.mkdir()
+        with self.assertRaisesRegex(artwork.PhotoshopUnavailable,'制作端停止'):
+            self.produce([{'action':'render'}],stage='approved',wait=lambda _:True)
+
+    def test_check_again_under_lock_before_starting_photoshop(self):
+        with patch('artwork.Path.home',return_value=self.root), patch('artwork.subprocess.run') as ps, \
+             patch('artwork.shutil.disk_usage',return_value=Mock(free=6*1024**3)):
+            with self.assertRaisesRegex(artwork.PlateSpaceLow,'6.0 GiB'):
+                artwork.photoshop(self.work,{},project_review=True)
+            ps.assert_not_called()
 
     def test_photoshop_storage_errors_do_not_trigger_artwork_repairs(self):
         for message in ('不能完成命令，因为暂存盘已满。', 'The scratch disks are full.',

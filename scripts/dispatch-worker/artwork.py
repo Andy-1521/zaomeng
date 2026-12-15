@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 IMAGE_MODEL = "gpt-image-2.5"
 VISION_MODEL = "openai/gpt-5.4-mini"
 MAX_PIXELS = 30_000_000
+MIN_PLATE_GIB = 10
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 
@@ -33,6 +34,16 @@ class GenerationFailed(Manual):
 
 class PhotoshopUnavailable(Manual):
     """Host failure that cannot be fixed by changing the artwork."""
+
+
+class PlateSpaceLow(PhotoshopUnavailable):
+    """The work volume has too little headroom for a Photoshop attempt."""
+
+
+def check_plate_space(work):
+    free = shutil.disk_usage(work).free / (1024 ** 3)
+    if free < MIN_PLATE_GIB:
+        raise PlateSpaceLow(f'制作盘仅余 {free:.1f} GiB，低于 {MIN_PLATE_GIB} GiB 保护线，请释放空间并检查 Photoshop 暂存盘')
 
 
 class ArtworkQuestion(Manual):
@@ -435,7 +446,7 @@ def photoshop_failure(work):
         if '打开选项不正确' in detail or 'file-format module' in detail:
             free = shutil.disk_usage(work).free / (1024 ** 3)
             # The work volume need not be the configured scratch volume.
-            if free < 10:
+            if free < MIN_PLATE_GIB:
                 return PhotoshopUnavailable(f'Photoshop 打开文件失败，制作盘仅余 {free:.1f} GiB，请检查暂存盘空间及文件格式后按原要求重试')
     except OSError:
         pass
@@ -456,6 +467,9 @@ def photoshop(work, spec, progress=lambda stage: None, *, project_review=False):
         except BlockingIOError:
             progress("photoshop_wait")
             fcntl.flock(lock, fcntl.LOCK_EX)
+        # A different order may have consumed the remaining space while we queued.
+        if project_review:
+            check_plate_space(work)
         progress("photoshop")
         result = subprocess.run(["/usr/bin/osascript","-e",script,str(jsx)],capture_output=True,timeout=620)
     if result.returncode or not (work/"ps-ok").exists():
