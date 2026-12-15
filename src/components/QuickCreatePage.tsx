@@ -21,7 +21,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { useRouter } from "next/navigation";
+import { usePageNavigation } from "@/components/PageNavigation";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import {
   addTaskRecord,
@@ -1462,7 +1462,7 @@ function buildOrderResultCardsFromRecord(
 }
 
 export default function QuickCreatePage() {
-  const router = useRouter();
+  const navigate = usePageNavigation();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const aiReferenceInputRef = useRef<HTMLInputElement>(null);
   const { user, workspaceIdentity, setPoints } = useUser();
@@ -4952,13 +4952,13 @@ export default function QuickCreatePage() {
               image: imageUrl,
               name: image?.pageTitle || "图库素材",
             });
-            router.push(`/dispatch?${params.toString()}`);
+            navigate(`/dispatch?${params.toString()}`);
             return;
           }
 
           if (action.id === "market-search") {
             const params = new URLSearchParams({ searchImage: imageUrl });
-            router.push(`/market?${params.toString()}`);
+            navigate(`/market?${params.toString()}`);
             return;
           }
 

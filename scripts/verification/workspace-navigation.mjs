@@ -1,11 +1,14 @@
 // Run against a local production build. All API data is synthetic. Playwright routing disables HTTP caching.
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, expect } from '@playwright/test';
 
 const origin = new URL(process.env.PREVIEW_ORIGIN || 'http://127.0.0.1:5001');
 assert.ok(['localhost', '127.0.0.1'].includes(origin.hostname));
 const latency = Number(process.env.NAV_LATENCY_MS ?? 120);
+const screenshots = process.env.SCREENSHOT_DIR;
+if (screenshots) await mkdir(screenshots,{recursive:true});
 assert.ok(Number.isFinite(latency) && latency >= 0);
 const user = {id:'fixture-navigation', username:'导航测试', points:0};
 const rows = Array.from({length:36}, (_, i) => ({
@@ -63,13 +66,20 @@ function observeNavigation(selectors) {
     const target = window.nextTarget;
     window.nextTarget = null;
     const timing = window.navigationTiming = {target};
+    const trigger = event.target.closest('a, button, [role="menuitem"]');
     const start = performance.now();
     function frame() {
       if (timing !== window.navigationTiming || performance.now() - start > 15000) return;
+      const elapsed = Math.round(performance.now() - start);
+      const bar = document.querySelector('[role="progressbar"][aria-label="正在切换页面"]');
+      if (visible(bar) && bar.getBoundingClientRect().top <= 8) timing.progressMs ??= elapsed;
+      if (timing.progressMs != null || (trigger?.ariaBusy === 'true' && visible(trigger))) timing.feedbackMs ??= elapsed;
       if (location.pathname === target) {
         const [main, card] = selectors[target];
-        const elapsed = Math.round(performance.now() - start);
-        if (visible(document.querySelector(main))) timing.mainMs ??= elapsed;
+        if (visible(document.querySelector(main))) {
+          timing.mainMs ??= elapsed;
+          timing.feedbackMs ??= elapsed;
+        }
         const first = document.querySelector(card);
         if (visible(first)) {
           timing.cardMs ??= elapsed;
@@ -90,9 +100,123 @@ function summarize(requests) {
     images:count('image'), api:requests.filter(r => r.type === 'api').map(r => r.path)};
 }
 
-const entry = (page, name) => page.getByRole('button',{name,exact:true}).or(page.getByRole('link',{name,exact:true})).first();
+const entry = (page, name) => {
+  const nav = page.getByRole('navigation',{name:'工作区'});
+  return nav.getByRole('link',{name,exact:true}).or(nav.getByRole('button',{name,exact:true}));
+};
+const logo = page => page.getByAltText('Logo').first();
+const activate = (locator, mobile) => mobile ? locator.tap() : locator.click();
+const options = width => ({viewport:{width,height:844}, isMobile:width < 600, hasTouch:width < 600, serviceWorkers:'block'});
+const privateReads = requests => requests.filter(r => r.type === 'api' &&
+  !['/api/user/profile', '/api/auth/refresh', '/api/plugin/version', lists['/market']].includes(r.path));
+
+// Block requests before the first document so even idle or pointer prefetch cannot warm the destination.
+async function hold(page, matches) {
+  let release, blocked = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(matches, async route => {
+    blocked = true;
+    await gate;
+    await route.fallback();
+  });
+  return {release, blocked:() => blocked};
+}
+
+async function earlyNavigation(page, width, step) {
+  const mobile = width < 600;
+  const guest = step === 'guest-logo';
+  const {requests, errors} = await prepare(page, guest);
+  const preHydration = step === 'before-hydration';
+  const gate = await hold(page, preHydration ? /\/_next\/static\/chunks\/app\/market\/page[^/]*\.js/ : '**/api/user/profile');
+  try {
+    await page.goto(new URL('/market',origin).href,{waitUntil:'commit'});
+    await expect.poll(gate.blocked).toBe(true);
+    if (preHydration) {
+      const dispatch = entry(page,'临摹图需');
+      await expect(dispatch).toBeInViewport();
+      await activate(dispatch,mobile);
+      await page.waitForURL(url => url.pathname === '/dispatch',{waitUntil:'commit',timeout:2000});
+      assert.deepEqual(requests.filter(r=>r.type === 'document').map(r=>r.path),['/market','/dispatch']);
+    } else {
+      await activate(logo(page),mobile);
+      await expect(page.getByRole('progressbar',{name:'正在切换页面'})).toBeVisible();
+      if (step === 'change-destination') {
+        await activate(entry(page,'临摹图需'),mobile);
+        await page.waitForURL(url => url.pathname === '/dispatch',{timeout:5000});
+      }
+      assert.deepEqual(privateReads(requests),[]);
+    }
+  } finally { gate.release(); }
+  const target = preHydration || step === 'change-destination' ? '/dispatch' : guest ? '/market' : '/home';
+  await expect(page.locator(selectors[target][1]).first()).toBeInViewport({timeout:5000});
+  await expect(page.getByRole('progressbar',{name:'正在切换页面'})).toBeHidden();
+  assert.equal(new URL(page.url()).pathname,target);
+  if (guest) {
+    await expect(page.getByRole('link',{name:/登录/}).first()).toBeVisible();
+    assert.deepEqual(privateReads(requests),[]);
+  } else assert.deepEqual(listRequests(requests).filter(path=>path!==lists['/market']),[lists[target]]);
+  assert.deepEqual(errors,[]);
+  console.log(JSON.stringify({width, step, target, ...summarize(requests)}));
+}
+
+async function slowNavigation(page, width, step) {
+  const mobile = width < 600;
+  const target = step === 'slow-logo' ? '/home' : '/dispatch';
+  const {requests, errors} = await prepare(page);
+  const gate = await hold(page,url=>url.pathname===target);
+  await page.addInitScript(observeNavigation,selectors);
+  try {
+    await page.goto(new URL('/market',origin).href);
+    await expect(page.locator('main article').first()).toBeVisible();
+    let control = step === 'slow-logo' ? logo(page) : entry(page,'临摹图需');
+    if (step === 'slow-menu') {
+      await activate(page.getByRole('button',{name:/打开个人菜单/}),mobile);
+      control = page.getByRole('menuitem',{name:'临摹图需',exact:true});
+    }
+    await page.evaluate(target => { window.nextTarget = target; },target);
+    await activate(control,mobile);
+    await page.waitForFunction(() => window.navigationTiming?.progressMs != null || window.navigationTiming?.mainMs != null,
+      null,{timeout:1500});
+    await expect.poll(async () => gate.blocked() || await page.locator(selectors[target][0]).isVisible()).toBe(true);
+    if (screenshots && step === 'slow-sidebar') await page.screenshot({path:`${screenshots}/pending-${width}.png`});
+    if (step === 'cancel-navigation') await activate(entry(page,'图市'),mobile);
+  } finally { gate.release(); }
+  if (step === 'cancel-navigation') {
+    await expect(page.getByRole('progressbar',{name:'正在切换页面'})).toBeHidden();
+    await page.waitForTimeout(3 * latency + 350);
+    assert.equal(new URL(page.url()).pathname,'/market');
+    await expect(page.getByRole('link',{name:'图市',exact:true})).toHaveAttribute('aria-current','page');
+    assert.deepEqual(errors,[]);
+    console.log(JSON.stringify({width,step,target:'/market'}));
+    return;
+  }
+  await page.waitForFunction(() => window.navigationTiming?.imageMs != null && window.navigationTiming.mainMs != null,
+    null,{timeout:15000});
+  const timing = await page.evaluate(() => window.navigationTiming);
+  await expect(page.getByRole('progressbar',{name:'正在切换页面'})).toBeHidden();
+  assert.equal(new URL(page.url()).pathname,target);
+  assert.deepEqual(listRequests(requests),[lists['/market'],lists[target]]);
+  assert.deepEqual(errors,[]);
+  console.log(JSON.stringify({width,step,...timing}));
+}
+
 const browser = await chromium.launch();
 try {
+  const failures = [];
+  for (const width of [1280,390]) {
+    for (const step of ['before-hydration','member-logo','guest-logo','change-destination','slow-sidebar','slow-menu','slow-logo','cancel-navigation']) {
+      const page = await browser.newPage(options(width));
+      try {
+        if (step.startsWith('slow-') || step === 'cancel-navigation') await slowNavigation(page,width,step);
+        else await earlyNavigation(page,width,step);
+      } catch (error) {
+        const timing = await page.evaluate(()=>window.navigationTiming).catch(()=>null);
+        console.error({width,step,url:page.url(),timing,error:error.message.split('\n')[0]});
+        failures.push(error);
+      } finally { await page.close(); }
+    }
+  }
+  if (failures.length) throw new AggregateError(failures,'Early or delayed workspace navigation failed');
   // A points event during navigation must not lose the first page request. A slow profile read
   // should cover both entries if the user returns to the library before it finishes.
   {
@@ -125,9 +249,9 @@ try {
   }
   for (const width of [1280,390]) {
     const mobile = width < 600;
-    const page = await browser.newPage({viewport:{width,height:844}, isMobile:mobile, hasTouch:mobile, serviceWorkers:'block'});
+    const page = await browser.newPage(options(width));
     const {requests, errors} = await prepare(page);
-    const click = locator => mobile ? locator.tap() : locator.click();
+    const click = locator => activate(locator,mobile);
     await page.addInitScript(observeNavigation, selectors);
     await page.goto(new URL('/home',origin).href);
     await expect(page.locator('[data-selection-card] img').first()).toBeInViewport({timeout:15000});
@@ -159,9 +283,8 @@ try {
       const images = requests.slice(start).filter(r => r.type === 'image' && r.item !== null).map(r => r.item);
       assert.equal(images.length, new Set(images).size, `Repeated thumbnail on ${step}`);
     }
-    const logo = page.getByAltText('Logo').first();
     await navigate(entry(page,'临摹图需'), '/dispatch', 'gallery-dispatch');
-    await navigate(logo, '/home', 'dispatch-logo');
+    await navigate(logo(page), '/home', 'dispatch-logo');
     await navigate(entry(page,'图市'), '/market', 'gallery-market');
     await navigate(entry(page,'图库'), '/home', 'market-gallery');
     await navigate(entry(page,'图市'), '/market', 'gallery-market-repeat');

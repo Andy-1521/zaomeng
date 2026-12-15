@@ -4,7 +4,7 @@ import FileAction from "@/components/ui/FileAction";
 import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
-import Link from "next/link";
+import { PageLink as Link } from "@/components/PageNavigation";
 import DispatchAfterSaleWork from "./DispatchAfterSaleWork";
 import DispatchEffectThumbnail from "./DispatchEffectThumbnail";
 import ChatTextarea from "./ChatTextarea";

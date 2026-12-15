@@ -4,7 +4,8 @@ import Button from "@/components/ui/Button";
 import PointsIconLabel from "@/components/PointsIconLabel";
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import Link from "next/link";
+import NextLink from "next/link";
+import { PageLink as Link, usePageNavigation, usePendingPath, workspaceLogo } from "@/components/PageNavigation";
 import { useRouter, usePathname } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
@@ -45,7 +46,9 @@ function scheduleIdleTask(callback: () => void, timeout = 900) {
 export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, workspaceIdentity, logout } = useUser();
+  const { user, workspaceIdentity, isLoading, logout } = useUser();
+  const navigate = usePageNavigation();
+  const pending = usePendingPath();
   const [pluginConnection, setPluginConnection] = useState<"checking" | "connected" | "disconnected">("checking");
   const pluginReady = pluginConnection === "connected";
   const [pluginVersion, setPluginVersion] = useState<string | null>(null);
@@ -77,16 +80,7 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
     ? (pluginNeedsUpdate ? "已连接 · 可更新" : "已连接")
     : (pluginConnection === "checking" ? "检测中" : "未连接");
 
-  const handleLogoClick = () => {
-    const targetPath = user?.id ? "/home" : "/market";
-    if (pathname === targetPath) {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      return;
-    }
-
-    startWorkspaceList(targetPath, workspaceIdentity);
-    router.push(targetPath);
-  };
+  const logoPath = user?.id ? "/home" : "/market";
 
   useEffect(() => {
     if (!user?.id || document.hidden) return;
@@ -175,11 +169,16 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
       <nav className="fixed inset-x-0 top-0 z-[120] border-b border-white/[0.08] bg-[#030b14]/82 px-3 py-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-2xl sm:px-6 sm:py-2">
         <div className="mx-auto flex max-w-[92vw] items-center justify-between gap-2 2xl:max-w-[1780px]">
           <div className="flex min-w-0 items-center gap-2">
-          <Button
-            onClick={handleLogoClick}
-            onPointerEnter={() => {
-              const path = user?.id ? '/home' : '/market';
-              if (path !== pathname) router.prefetch(path);
+          <NextLink
+            href={logoPath}
+            prefetch={false}
+            aria-busy={pending === workspaceLogo || pending === logoPath}
+            onNavigate={event => {
+              event.preventDefault();
+              if (pending !== logoPath) navigate(workspaceLogo);
+            }}
+            onPointerEnter={event => {
+              if (event.pointerType === 'mouse' && !isLoading && logoPath !== pathname) router.prefetch(logoPath);
             }}
             className="group flex shrink-0 items-center gap-2 rounded-full px-1.5 py-0.5 transition-colors hover:bg-white/[0.04] sm:gap-2.5 sm:px-2"
           >
@@ -193,7 +192,7 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
             <h1 className="whitespace-nowrap bg-gradient-to-r from-purple-400 to-blue-400 bg-clip-text text-lg font-bold text-transparent transition-all group-hover:from-purple-300 group-hover:to-blue-300 sm:text-xl">
               造梦AI
             </h1>
-          </Button>
+          </NextLink>
 
             <div className="group/plugin relative">
             <Link href="/plugin" prefetch={false} onPointerEnter={() => router.prefetch('/plugin')} onFocus={() => router.prefetch('/plugin')}
@@ -319,9 +318,9 @@ export default function Navbar({ showUserMenu = true, alertHost }: NavbarProps) 
                               <Link
                                 key={item.href}
                                 href={item.href}
-                                prefetch={accountMenuOpen && item.href !== pathname}
-                                onPointerEnter={() => { if (item.href !== pathname) router.prefetch(item.href); }}
-                                onFocus={() => { if (item.href !== pathname) router.prefetch(item.href); }}
+                                prefetch={false}
+                                onPointerEnter={event => { if (event.pointerType === 'mouse' && item.href !== pathname) router.prefetch(item.href); }}
+                                onFocus={event => { if (event.currentTarget.matches(':focus-visible') && item.href !== pathname) router.prefetch(item.href); }}
                                 role="menuitem"
                                 onNavigate={() => {
                                   if (item.href === '/dispatch' && pathname !== item.href) startWorkspaceList('/dispatch', workspaceIdentity);

@@ -2,7 +2,7 @@
 
 import Button from "@/components/ui/Button";
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import { PageLink as Link } from '@/components/PageNavigation';
 import Image from 'next/image';
 import OrderNumber from './OrderNumber';
 import DiamondIcon from './DiamondIcon';

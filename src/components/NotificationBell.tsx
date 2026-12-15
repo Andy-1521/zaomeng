@@ -5,7 +5,7 @@ import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import Link from 'next/link';
+import { PageLink as Link } from '@/components/PageNavigation';
 import { getNotificationPanelClassName } from '@/lib/notificationPanelClassName';
 import { useUser } from '@/contexts/UserContext';
 import { useNotificationInbox } from '@/lib/useDispatchChatUnread';

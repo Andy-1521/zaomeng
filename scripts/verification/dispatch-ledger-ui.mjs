@@ -128,8 +128,10 @@ try {
     assert.equal(new Set(colors).size, 3);
     for (const card of await page.locator('article').all()) {
       const copyBox = await card.getByRole('button', {name: /复制订单号/}).boundingBox();
-      const claimBox = await card.getByRole('button', {name: '我要接单'}).boundingBox();
-      assert.ok(copyBox.x + copyBox.width <= claimBox.x || copyBox.y + copyBox.height <= claimBox.y, 'claim covers the order copy action');
+      const statusBox = await card.getByText('待接单', {exact:true}).boundingBox();
+      assert.ok(copyBox && statusBox && (copyBox.x + copyBox.width <= statusBox.x || copyBox.y + copyBox.height <= statusBox.y),
+        'assignment status covers the order copy action');
+      await expect(card.getByRole('button', {name:'我要接单'})).toHaveCount(0);
     }
     await page.screenshot({path: snapshotDir + '/hall-' + (mobile ? 'touch' : 'desktop') + '.png'});
     assert.deepEqual(errors, []);

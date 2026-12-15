@@ -110,7 +110,7 @@ try {
   const login = url => url.pathname === '/login' && url.searchParams.get('next') === '/home';
   await guest.goto(new URL('/market', origin).href);
   await expect(guest.getByRole('link', {name:'登录'}).first()).toBeVisible({timeout:10000});
-  await guest.getByRole('button', {name:'图库', exact:true}).click();
+  await guest.getByRole('link', {name:'图库', exact:true}).click();
   await guest.waitForURL(login, {timeout:10000});
   await guest.goto(new URL('/home', origin).href);
   await guest.waitForURL(login, {timeout:10000});

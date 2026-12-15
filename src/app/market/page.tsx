@@ -1,6 +1,7 @@
 "use client";
 
 import FileAction from "@/components/ui/FileAction";
+import { services } from "@/lib/publicPages";
 import CloseButton from "@/components/ui/CloseButton";
 import Pagination from "@/components/ui/Pagination";
 import BackToTop from "@/components/ui/BackToTop";
@@ -15,7 +16,8 @@ import {
   useState,
 } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
+import { PageLink, usePageNavigation } from "@/components/PageNavigation";
 import DiamondPaymentButton from "@/components/DiamondPaymentButton";
 import { VipShield } from "@/components/VipAvatarBadge";
 import DiamondAmount, { OriginalDiamondAmount } from "@/components/DiamondAmount";
@@ -224,7 +226,7 @@ function getFileTitle(fileName: string) {
 }
 
 export default function MarketPage() {
-  const router = useRouter();
+  const navigate = usePageNavigation();
   const [query, setQuery] = useState("");
   const searchParams = useMemo(() => new URLSearchParams(query), [query]);
   const marketSectionRef = useRef<HTMLElement | null>(null);
@@ -309,9 +311,9 @@ export default function MarketPage() {
   const requireLogin = useCallback(
     (next = "/market") => {
       showToast("登录后可继续使用完整图市功能", "info");
-      router.push(`/login?next=${encodeURIComponent(next)}`);
+      navigate(`/login?next=${encodeURIComponent(next)}`);
     },
-    [router],
+    [navigate],
   );
 
   useEffect(() => {
@@ -1211,6 +1213,13 @@ export default function MarketPage() {
               ) : null}
             </div>
           </section>
+          {activeTab === "market" && (
+            <nav aria-label="造梦AI服务" className="mt-8 flex flex-wrap justify-center gap-x-6 gap-y-3 border-t border-white/10 pt-5 text-sm text-white/65">
+              {services.map(({ slug, name }) => (
+                <PageLink key={slug} href={`/services/${slug}`} prefetch={false} className="hover:text-cyan-200">{name}</PageLink>
+              ))}
+            </nav>
+          )}
         </main>
       </div>
 

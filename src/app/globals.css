@@ -47,6 +47,31 @@ body::selection {
   color: #fff;
 }
 
+.zm-page-progress {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 9999;
+  pointer-events: none;
+  height: 3px;
+  background: #67e8f9;
+  transform-origin: left;
+  animation: zm-page-progress 4s ease-out forwards;
+}
+
+dialog a[aria-busy="true"] {
+  cursor: progress;
+  opacity: .65;
+}
+
+@keyframes zm-page-progress {
+  from { transform: scaleX(.18); }
+  to { transform: scaleX(.94); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zm-page-progress { animation: none; }
+}
+
 .zaomeng-page-shell {
   position: relative;
   min-height: 100vh;

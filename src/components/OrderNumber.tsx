@@ -1,5 +1,5 @@
 import Button from "@/components/ui/Button";
-import Link from 'next/link';
+import { PageLink as Link } from '@/components/PageNavigation';
 
 export default function OrderNumber({ orderNumber, href, onCopy }: {
   orderNumber: string;
@@ -10,7 +10,7 @@ export default function OrderNumber({ orderNumber, href, onCopy }: {
   return <span className="inline-flex max-w-full items-center gap-1.5 align-middle text-[11px]">
     <span className="shrink-0 text-white/50">订单号</span>
     {href
-      ? <Link href={href} title={`查看订单 ${orderNumber}`} className={numberClass + ' underline decoration-white/35 underline-offset-2 hover:text-cyan-200'}>{orderNumber}</Link>
+      ? <Link href={href} prefetch={false} title={`查看订单 ${orderNumber}`} className={numberClass + ' underline decoration-white/35 underline-offset-2 hover:text-cyan-200'}>{orderNumber}</Link>
       : <span title={orderNumber} className={numberClass}>{orderNumber}</span>}
     <Button type="button" title="复制订单号" aria-label={`复制订单号 ${orderNumber}`} onClick={event => { event.stopPropagation(); onCopy(orderNumber); }}
       className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-white/55 transition hover:bg-white/[0.08] hover:text-white focus-visible:outline-cyan-300">

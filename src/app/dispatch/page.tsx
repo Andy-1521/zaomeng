@@ -25,7 +25,7 @@ import reviewStyle from "@/components/AdminArtworkReviews.module.css";
 
 import { Suspense, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import Image from "next/image";
-import Link from "next/link";
+import { PageLink as Link } from "@/components/PageNavigation";
 import { useRouter, useSearchParams } from "next/navigation";
 import { quoteDiamonds, dispatchPricing, formatDiamonds } from "@/lib/diamondWallet";
 import DispatchImageField, { DispatchThumbnails } from "@/components/DispatchImageField";

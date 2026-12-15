@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
+import { PageLink as Link } from '@/components/PageNavigation';
 import { Layers, ZoomIn } from 'lucide-react';
 import { useUser } from '@/contexts/UserContext';
 import { quoteBatch, type BatchItem } from '@/lib/dispatchBatch';

@@ -10,6 +10,7 @@ import { diamondPackages } from "@/lib/diamondWallet";
 import { useState, useEffect, useCallback, useRef } from "react";
 import Image, { type ImageLoaderProps, type ImageProps } from "next/image";
 import { useRouter } from "next/navigation";
+import { usePageNavigation } from "@/components/PageNavigation";
 import { dispatchReviewsHref } from "@/lib/dispatchView";
 import AdminDispatchQueue from "@/components/AdminDispatchQueue";
 import AdminSupportDesk, { type SupportTicketRecord, type SupportTicketStatusFilter, type SupportTicketPriorityFilter, type SupportTicketTypeFilter } from "@/components/AdminSupportDesk";
@@ -673,6 +674,7 @@ export default function AdminGenerationsPage() {
 
 function AdminWorkspace() {
   const router = useRouter();
+  const navigate = usePageNavigation();
   const [activeTab, setActiveTab] = useState<TabType>("generations");
   useEffect(() => {
     function syncTab() {
@@ -1638,7 +1640,7 @@ function AdminWorkspace() {
                 {marketStats.dailyPurchases && <MarketPurchaseTrend days={marketStats.dailyPurchases} />}
                 <section className={styles.surface} aria-label="素材状态">
                   <header className={styles.panelHead}><h2>素材状态</h2>
-                    <Button variant="primary" type="button" className={styles.action} onClick={() => router.push(marketStats.pendingItems > 0 ? "/market?tab=pending" : "/market")}>
+                    <Button variant="primary" type="button" className={styles.action} onClick={() => navigate(marketStats.pendingItems > 0 ? "/market?tab=pending" : "/market")}>
                       {marketStats.pendingItems > 0 ? "处理待审核" : "查看图市"}
                     </Button>
                   </header>
