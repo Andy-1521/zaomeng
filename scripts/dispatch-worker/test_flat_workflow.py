@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from PIL import Image, PngImagePlugin
 
 import artwork
+import flat_check
 import project_artist as artist
 import worker
 
@@ -65,6 +66,43 @@ class FlatWorkflow(unittest.TestCase):
         proof, subtle = artist.revision_proof(old,new,action)
         self.assertEqual(proof.size,(1200,640))
         self.assertEqual(subtle,['1','2'])
+        self.assertIsNone(artist.changed_outside(old,new,action['regions']))
+        new.putpixel((19,30),(0,0,0,255))
+        self.assertEqual(artist.changed_outside(old,new,action['regions']),(19,30,20,31))
+
+    def test_first_draft_checks_selected_photo_and_detail_in_same_turn(self):
+        def inspect(directory):
+            self.assertTrue((directory/'flat_check.py').is_file())
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        action=self.flat_action() | {'observations':['左上红色边界形状与原照一致']}
+        checks,renderer,generate,prompts=self.produce([action],paint=inspect)
+        self.assertTrue(checks['visualPassed'])
+        self.assertIn('左上红色边界',checks['visualReview'])
+        self.assertEqual(len(prompts),1)
+        self.assertTrue((self.work/'flat-check.jpg').exists())
+        generate.assert_not_called()
+        renderer.assert_not_called()
+        d=self.work/'design'
+        receipt=json.loads((d/'flat-check.json').read_text())
+        inputs=receipt['order'],receipt['photos']
+        for filename in ('order.json','flat.png','flat-check.jpg'):
+            original=(d/filename).read_bytes()
+            (d/filename).write_bytes(original+b'changed')
+            self.assertIsNone(artist.initial_review(d,d/'flat.png',action,self.work,inputs))
+            (d/filename).write_bytes(original)
+        Image.new('RGBA',(48,64),'yellow').save(d/'photo-0.png')
+        inspect_again=flat_check.prepare(d,receipt['regions'])
+        self.assertTrue(inspect_again.is_file())
+        self.assertIsNone(artist.initial_review(d,d/'flat.png',action,self.work,inputs))
+        with self.assertRaises(ValueError):
+            flat_check.prepare(d,[[0,0,0,20,25,2,2,49,27]])
+
+    def test_first_draft_without_evidence_needs_attention_without_extra_generation(self):
+        checks,_,generate,prompts=self.produce([self.flat_action()])
+        self.assertFalse(checks['visualPassed'])
+        self.assertIn('首稿局部',checks['reviewPoints'][0]['text'])
+        self.assertEqual(len(prompts),1)
+        generate.assert_not_called()
 
     def test_unchanged_revision_never_returns_as_passed(self):
         action = self.flat_action() | {'regions':[[0,0,10,10]]}
@@ -87,6 +125,9 @@ class FlatWorkflow(unittest.TestCase):
         self.assertIn('立即结束本轮',prompts[0])
         self.assertNotIn('revision-check.jpg',prompts[0])
         self.assertIn('已生成 revision-check.jpg',prompts[2])
+        self.assertIn('标注以外',prompts[2])
+        self.assertFalse(checks['visualPassed'])
+        self.assertIn('标注外',checks['reviewPoints'][0]['text'])
         self.assertTrue((self.work/'design/revision-check.jpg').exists())
         self.assertEqual(checks['revisionRegions'],1)
         generate.assert_not_called()

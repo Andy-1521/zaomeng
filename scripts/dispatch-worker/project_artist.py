@@ -81,13 +81,17 @@ def flat_instructions(stage):
                "同部位两次无改善就换方法。已有订单授权脑补、类似文字或同图复用时继续沿用，不反复向买家要图；"
                "类似文字必须保持可见字形和版式，并标注为推测，不能冒充原文。")
     if stage == "preview":
-        return common + ('除订单明确要求留缺口外，先主动补齐镜头、支架、手指下方和裁掉的四角。关掉遮挡层，沿四边和接缝逐一核对线条、花纹节奏、色差与漏底，再交完整画面。'
+        return common + ('按本单资料先核对所有实拍，选对款式和最清晰的角度。区分印花、壳框、磁吸环和高光；分片校正，核对主体姿态、手和物品接触、相邻图案次序、字尾笔画，沿补绘边查直缝、重复脸、漏底和断线。'
+                         '除订单明确要求留缺口外，先主动补齐镜头、支架、手指下方和裁掉的四角。关掉遮挡层，沿四边和接缝逐一核对线条、花纹节奏、色差与漏底，再交完整画面。'
                          '镂空按印花判断透明区，保留应露底的部分，不照搬相机孔。无需买家另写位置。'
                          '常规补绘、重复纹样和机型裁切说明只记入自检，勿逐处询问是否接受。reviewPoints 仅列会改变成稿且无法自行解决的选择，如原文不明、目标款冲突、白墨分区不明。'
                          '优先列影响最大的问题，同因合并，一项一句，不漏独立风险。推补和已证实内容分开记录。'
                          '当前只做平面预审，禁止制作或校验 PSD，禁止 render/proof_psd/finish。'
                          '返修先查 flat-assets/ 下上版分件和摆放清单，只重做受影响部分，保留其余分件并复制到本轮根目录，不能把旧画面压成一层。'
                          '若平面稿已有分件，顺手将已有的合成清单保存为 placement.json，含 size 和 groups，每组含 name、templateGroupId、origin、layers，实底可用 base。每层含中文 name、file、at，按从下到上排列，at 为可见左上角。无需为此提前拆层。'
+                         '首稿在本轮内完成审图。保存 flat.png 后从彩绘项目根目录运行 .local-tools/psd-inspect/bin/python -B "订单目录/flat_check.py" \'[[0,10,15,90,98,30,20,140,150]]\'。替换为实际路径和坐标，每项 [原照序号从0起,原照左,上,右,下,成稿左,上,右,下]，两边各用自己的像素坐标，框同一内容。'
+                         '选最容易退稿的1至3处，例如字尾或眼睛和补绘接缝。用 view_image 打开生成的 flat-check.jpg，先看全图，再按顺序逐处对照，镂空另查换底。放大模糊处核对，发现有依据的错误先局部修，修完重跑再看。'
+                         '首稿 action.json 加 observations 字符串数组，每框一句写具体部位、实拍特征及本稿核对结果，不能只写通过。用小图核稿，不要反复加载大图。返修沿用原位变化核验。'
                          '提交 {"action":"flat","file":"flat.png","summary":"核对记录",'
                          '"passed":false,"reviewPoints":[{"text":"待决定部位与可选处理","file":"evidence.png"}],'
                          '"regions":[[左,上,右,下]]}。无待确认项才 passed:true。PNG 必须原尺寸，镂空必须真实透明。'
@@ -200,7 +204,41 @@ def revision_proof(old, flat, action):
     return proof, subtle
 
 
-def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None, checked_digest=None):
+def changed_outside(old, flat, regions):
+    # Compare visible pixels only. Keep the saved per-region proof reproducible.
+    delta = ImageChops.difference(old.convert('RGBa'), flat.convert('RGBa'))
+    for box in regions:
+        delta.paste((0,0,0,0), box)
+    return delta.point(([0]*8+[255]*248)*4).getbbox(alpha_only=False)
+
+
+def initial_review(directory, path, action, work, inputs):
+    # The review is evidence for the human reviewer, never permission to approve.
+    try:
+        receipt=json.loads(local_file(directory,'flat-check.json',8192).read_text())
+        if not inputs or (receipt['order'], receipt['photos']) != inputs:
+            return None
+        board=local_file(directory,'flat-check.jpg',4*1024*1024,('jpg',))
+        notes=action.get('observations')
+        if (not isinstance(notes,list) or not 1 <= len(notes) <= 3 or len(notes)!=len(receipt['regions'])
+                or not all(isinstance(n,str) and len(n.strip())>=8 for n in notes)
+                or len({n.strip() for n in notes})!=len(notes)):
+            return None
+        for name,file in [('flat',path),('order',local_file(directory,'order.json',1024*1024)),('board',board)]:
+            if receipt[name]!=hashlib.sha256(file.read_bytes()).hexdigest():
+                return None
+        with Image.open(board) as im:
+            if im.format!='JPEG' or im.size!=(960,640+288*len(notes)):
+                return None
+            im.load()
+            detail = im.crop((0,640,im.width,im.height))
+        shutil.copyfile(board,work/'flat-check.jpg')
+        return '；'.join(n.strip()[:100] for n in notes), detail
+    except (ValueError,KeyError,TypeError,OSError,Manual,RecursionError,Image.DecompressionBombError):
+        return None
+
+
+def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None, checked_digest=None, review_inputs=None):
     path = local_file(directory, action.get("file"), 120*1024*1024, ("png",))
     with Image.open(path) as image:
         if image.format != "PNG" or image.width*image.height > MAX_PIXELS:
@@ -212,13 +250,24 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
         raise Manual("平面预审缺少逐区核对记录")
     before = previous.get("flatReference") or previous.get("previousEffectUrl")
     proof = None
+    if not before and brief.get('flatStage')=='preview' and action['passed']:
+        review=initial_review(directory,path,action,work,review_inputs)
+        if review and not action.get('reviewPoints'):
+            observations, proof = review
+            action={**action,'summary':str(action['summary'])[:320]+'。局部对照：'+observations}
+        else:
+            points=action.get('reviewPoints')
+            note='首稿局部核对记录缺失或与成稿不符，请对照实拍复核主体、字形和补绘边界。'
+            action={**action,'passed':False,'reviewPoints':points if isinstance(points,list) and points else [{'text':note}]}
     subtle = []
     exception = str(action.get('unchangedReason') or '').strip()[:96] if before else ''
     if exception:
         entries = action.get('reviewPoints')
         action = {**action,'passed':False,'reviewPoints':[{'text':'未通过原位对照，待确认：'+exception},*(entries if isinstance(entries,list) else [])]}
     elif before:
-        proof, subtle = revision_proof(raster(before),flat,action)
+        old = raster(before)
+        proof, subtle = revision_proof(old,flat,action)
+        outside = changed_outside(old, flat, action['regions'])
         signature = (hashlib.sha256(path.read_bytes()).digest(),json.dumps(action['regions']))
         if inspected is not None and signature not in inspected:
             proof.save(work/'revision-check.jpg', quality=95, subsampling=0)
@@ -226,9 +275,14 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
             inspected.clear()
             inspected.add(signature)
             if checked_digest is None:
-                raise RevisionNeedsWork('已生成 revision-check.jpg。左为上版，中为本版，右为变化位置。打开逐项核对原照、上版和最新反馈，确认同类问题也已解决。若无误，保留文件和 regions，写明每项核对结果后再次提交 flat。')
+                warning = f'标注以外也有变化，范围 {outside}。还原误改处，有依据的修改需补充对应标注。' if outside else ''
+                raise RevisionNeedsWork(warning+'已生成 revision-check.jpg。左为上版，中为本版，右为变化位置。打开逐项核对原照、上版和最新反馈，确认同类问题也已解决。若无误，保留文件和 regions，写明每项核对结果后再次提交 flat。')
             if hashlib.sha256((work/'revision-check.jpg').read_bytes()).hexdigest() != checked_digest:
                 raise Manual('返修原位对照与核验记录不一致，请重新核对')
+        if outside:
+            entries = action.get('reviewPoints')
+            message = f'返修标注外也有可见变化，范围 {outside}，请核实是否误改。'
+            action = {**action,'passed':False,'reviewPoints':[{'text':message},*(entries if isinstance(entries,list) else [])]}
         if subtle:
             entries = action.get('reviewPoints')
             message = '第 '+'、'.join(subtle)+' 处变化很小，请对照上版确认反馈是否落实。'
@@ -246,7 +300,7 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
     digest = hashlib.sha256((work/"effect.png").read_bytes()).hexdigest()
     assets = {}
     for asset in directory.iterdir():
-        if asset.name in ("action.json", "order.json") or asset.suffix not in (".png", ".json"):
+        if asset.name in ("action.json", "order.json", "flat-check.json") or asset.suffix not in (".png", ".json"):
             continue
         try:
             verified = local_file(directory, asset.name, 120*1024*1024)
@@ -259,7 +313,7 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
                   requiresVisualAttention=not action["passed"], reviewPoints=points,
                   generation=generations, hollow=bool(brief.get("hollow")), templateApplied=False,
                   notes="平面预审 · 未制作 PSD · 等待审核员确认画面")
-    if proof:
+    if proof and before:
         checks['revisionRegions'] = len(action['regions'])
         if checked_digest:
             checks['resumedRevision'] = True
@@ -490,7 +544,7 @@ def invoke_once(cli, project, directory, prompt, work, step, lease, progress, st
                         raise StepInterrupted(f'{reason}，本步骤累计达到 60 分钟上限，请检查会话后续作')
                     # A rejected review payload will not shrink on transport retry.
                     # Let the existing one-time recovery reuse this order's saved files.
-                    if (stage in ('layers', 'verify') and last_error == 'payload' and started_id
+                    if (stage in ('codex', 'layers', 'verify') and last_error == 'payload' and started_id
                             and started_id == thread_id and session_file.exists()
                             and session_file.read_text().strip() == started_id):
                         raise ContextTooLarge('Codex 核稿请求过大（413），请从已保存的分层和回图续作')
@@ -983,6 +1037,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     if brief.get('flatStage') in ('preview', 'approved') and reference:
         restore_flat_assets(work,directory,reference)
     (directory/"order.json").write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
+    review_inputs = None
+    if brief.get('flatStage') == 'preview' and not reference:
+        review_inputs = (hashlib.sha256((directory/'order.json').read_bytes()).hexdigest(),
+                         [hashlib.sha256((directory/name).read_bytes()).hexdigest() for name in files['photo']])
+        publish_to_design(Path(__file__).with_name('flat_check.py'),directory,'flat_check.py')
     revision = checked_revision(work,directory,files,brief)
     if revision:
         lease()
@@ -1063,6 +1122,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             refreshed = work/"updated-order.json"
             refreshed.write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False))
             publish_to_design(refreshed,directory,"order.json")
+            if review_inputs:
+                review_inputs = (hashlib.sha256(refreshed.read_bytes()).hexdigest(), review_inputs[1])
             state += " 审核员有补充要求，请重新读取 order.json 及新增标注并落实修改，再核对返稿。"
         if pending_plate is None:
             progress(stage)
@@ -1121,7 +1182,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             continue
         if phase == 'preview' and kind == 'flat':
             try:
-                return submit_flat(work,directory,action,sources[0],previous,brief,generations,inspected)
+                return submit_flat(work,directory,action,sources[0],previous,brief,generations,inspected,review_inputs=review_inputs)
             except RevisionNeedsWork as error:
                 revision_attempts += 1
                 if revision_attempts > 4:

@@ -23,7 +23,7 @@ import { workerStageLabel, type WorkerStage } from "@/lib/dispatchWorkerStage";
 import styles from './AdminArtworkReviews.module.css';
 import market from '@/app/market/Market.module.css';
 
-import { dispatchFailure } from '@/lib/dispatchFailure';
+import { dispatchFailure, isStorageInterruption } from '@/lib/dispatchFailure';
 
 const endpoint = '/api/admin/dispatch-reviews';
 const statusLabel = { closed:'已结案', review: '待审稿', intervention: '需人工介入', processing: '制作中', queued: '待制作', delivered: '已交付' };
@@ -323,8 +323,9 @@ function ReviewDetail({item, upload, locked, busy, disconnected, historyOpen, se
   const draft = drafts.at(-1);
   const flatReview = item.status === 'review' && item.checks?.flatStage === 'preview';
   const stopped = item.status === 'intervention';
-  const problem = stopped && !item.issue ? dispatchFailure(item.reason,item.failureStage) : null;
   const approvedFlat = item.checks?.flatStage === 'approved';
+  const storageFailure = approvedFlat && item.mode === 'automation' && isStorageInterruption(item.reason);
+  const problem = stopped && (!item.issue || storageFailure) ? dispatchFailure(item.reason,item.failureStage) : null;
   const files: ReviewFiles = draft ?? item;
   const selecting = choice?.review===item.version && item.status==='review';
   const selected = selecting ? drafts.find(d=>d.version===choice.selected) : null;

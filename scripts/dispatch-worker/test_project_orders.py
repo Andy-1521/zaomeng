@@ -362,7 +362,7 @@ class ProjectOrders(unittest.TestCase):
             self.assertLess(clock[0],1800)
 
     def test_oversized_review_stops_repeating_rejected_payload(self):
-        for stage in ('layers', 'verify'):
+        for stage in ('codex', 'layers', 'verify'):
             with self.subTest(stage=stage):
                 self.check_oversized_review(stage)
 

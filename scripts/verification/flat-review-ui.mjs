@@ -24,6 +24,8 @@ const run=async()=>{
     await page.keyboard.press('Escape');
     await page.getByRole('button',{name:'待回复画师',exact:true}).click();
     const dialog=page.getByRole('dialog',{name:'彩绘审稿'});const form=dialog.getByRole('form',{name:'画师对话'});
+    const resume=dialog.getByRole('button',{name:'保留确认稿，重试分层'});
+    await expect(resume).toHaveCount(0);
     const note=form.getByRole('textbox',{name:'修改要求'});await note.fill('保留底纹。');
     await form.getByRole('button',{name:'补齐遮挡和四边'}).click();
     await expect(note).toHaveValue(/^保留底纹。\n按原图笔触/);assert.equal(sent.length,0);
@@ -71,6 +73,17 @@ const run=async()=>{
     await page.reload();await expect(dialog.getByText('生图模式不支持',{exact:true})).toBeVisible();
     await expect(dialog.getByRole('button',{name:'手工替换文件'})).toHaveCount(0);
     await page.screenshot({path:`${out}/生图中断-${width}.png`});
+    item.checks={flatStage:'approved'};item.reason='白墨是否避开字尾';item.issue={nextStep:'请确认白墨范围',images:[]};
+    await page.reload();await expect(dialog.getByLabel('画师状态').getByText('白墨是否避开字尾',{exact:true})).toBeVisible();
+    await expect(resume).toHaveCount(0);
+    item.reason='Photoshop 原生组装在第 105 行因暂存盘已满中止';item.issue={nextStep:'请释放暂存空间',images:[]};
+    await page.reload();await expect(resume).toBeVisible();
+    await expect(dialog.getByRole('button',{name:'改要求并重审画面'})).toBeDisabled();
+    await resume.scrollIntoViewIfNeeded();await page.screenshot({path:`${out}/原稿续作-${width}.png`});
+    const version=item.version;
+    await resume.click();await expect.poll(()=>sent.length).toBe(3);
+    assert.deepEqual(sent[2],{action:'retry',jobId:item.jobId,version});
+    await expect(resume).toHaveCount(0);
     assert.deepEqual(errors,[]);assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     console.log(width,'recommend/contact/flat-approval PASS');await ctx.close();
   }}finally{await browser.close()}
