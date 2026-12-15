@@ -1,6 +1,7 @@
 "use client";
 
 import FileAction from "@/components/ui/FileAction";
+import { services } from "@/lib/publicPages";
 import CloseButton from "@/components/ui/CloseButton";
 import Pagination from "@/components/ui/Pagination";
 import BackToTop from "@/components/ui/BackToTop";
@@ -1211,6 +1212,13 @@ export default function MarketPage() {
               ) : null}
             </div>
           </section>
+          {activeTab === "market" && (
+            <nav aria-label="造梦AI服务" className="mt-8 flex flex-wrap justify-center gap-x-6 gap-y-3 border-t border-white/10 pt-5 text-sm text-white/65">
+              {services.map(({ slug, name }) => (
+                <a key={slug} href={`/services/${slug}`} className="hover:text-cyan-200">{name}</a>
+              ))}
+            </nav>
+          )}
         </main>
       </div>
 
