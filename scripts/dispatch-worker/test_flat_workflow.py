@@ -137,6 +137,15 @@ class FlatWorkflow(unittest.TestCase):
         self.assertEqual(checks['reviewPoints'],uncertain['reviewPoints'])
         generate.assert_not_called()
 
+    def test_inspection_notes_keep_complete_sentences_in_the_review_limit(self):
+        note='已修正字尾。'
+        detail='原照与新版都可辨认最后一笔。'
+        self.assertEqual(artist.review_text(note,detail),note+detail)
+        text=artist.review_text(note,detail*70)
+        self.assertLessEqual(len(text),650)
+        self.assertTrue(text.startswith(note+detail))
+        self.assertTrue(text.endswith(detail))
+
     def test_rejected_pixels_cannot_be_cleared_by_repeating_pass(self):
         def paint(directory):
             flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])

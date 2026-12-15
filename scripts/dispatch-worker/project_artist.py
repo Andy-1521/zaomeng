@@ -197,6 +197,15 @@ def inspection_prompt(approved):
             'result 为 pass、repair 或 uncertain。修完需再看新版，不能以旧图结论放行。缺少依据时 passed:false，reviewPoints 只列影响成稿的具体问题。')
 
 
+def review_text(*parts):
+    # Keep the operator's decision and first observations ahead of optional detail.
+    text = '。'.join(p.strip().rstrip('。；') for p in parts if p.strip())
+    if len(text) > 649:
+        end = max(text.rfind(mark, 480, 649) for mark in '。；')
+        return text[:end]+'。' if end >= 0 else text[:649]+'…'
+    return text+'。'
+
+
 def inspection_result(action):
     entry = action.get('inspection')
     entry = entry if isinstance(entry,dict) else {}
@@ -206,7 +215,7 @@ def inspection_result(action):
     points = action.get('reviewPoints')
     if (action['passed'] and not points and entry.get('result') == 'pass'
             and all(isinstance(v,str) and len(v.strip())>=8 for v in (subject,detail)) and subject.strip()!=detail.strip()):
-        return dict(action,summary=str(action['summary'])[:420]+f'。{subject[:110]}。{detail[:110]}'), None
+        return dict(action,summary=review_text(str(action['summary']),subject,detail)), None
     if not isinstance(points,list) or not points:
         reason = detail if entry.get('result')=='uncertain' and isinstance(detail,str) and detail.strip() else '交稿前目审未完成，请复核实拍及本轮成稿。'
         points = [{'text':reason}]
@@ -281,7 +290,7 @@ def initial_review(directory, path, action, work, inputs):
             im.load()
             detail = im.crop((0,640,im.width,im.height))
         shutil.copyfile(board,work/'flat-check.jpg')
-        return '；'.join(n.strip()[:100] for n in notes), detail
+        return '；'.join(n.strip().rstrip('。；')[:100] for n in notes), detail
     except (ValueError,KeyError,TypeError,OSError,Manual,RecursionError,Image.DecompressionBombError):
         return None
 
@@ -305,7 +314,7 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
         review=initial_review(directory,path,action,work,review_inputs)
         if review:
             observations, proof = review
-            action={**action,'summary':str(action['summary'])[:320]+'。局部对照：'+observations}
+            action={**action,'summary':review_text(str(action['summary']),'局部对照：'+observations)}
         elif review_inputs:
             warning = '首稿局部核对记录缺失或与成稿不符，请运行 flat_check.py 补齐同部位对照。'
     subtle = []
