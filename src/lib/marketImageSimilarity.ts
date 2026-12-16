@@ -11,7 +11,8 @@ const CHANNEL_MEAN = [0.485, 0.456, 0.406];
 const CHANNEL_STD = [0.229, 0.224, 0.225];
 const MODEL = path.join(process.cwd(), 'models/market/dinov2-small-int8.onnx');
 
-type PatternView = { global: Float32Array; regions: Float32Array[] };
+type Tone = [number, number, number];
+type PatternView = { global: Float32Array; regions: Float32Array[]; tone?: Tone };
 let session: Promise<InferenceSession> | undefined;
 
 function loadModel() {
@@ -47,9 +48,29 @@ function summarizeRegions(tokens: Float32Array) {
   return regions;
 }
 
-async function describe(view: sharp.Sharp): Promise<PatternView> {
-  const pixels = await view.flatten({ background: '#fff' }).toColourspace('srgb')
+function rgbPixels(view: sharp.Sharp) {
+  return view.flatten({ background: '#fff' }).toColourspace('srgb')
     .removeAlpha().resize(EDGE, EDGE, { fit: 'fill' }).raw().toBuffer();
+}
+
+function averageTone(pixels: Buffer, firstRow: number): Tone {
+  const sum: Tone = [0, 0, 0];
+  const start = firstRow * EDGE * 3;
+  for (let i = start; i < pixels.length; i += 3) {
+    sum[0] += pixels[i]; sum[1] += pixels[i + 1]; sum[2] += pixels[i + 2];
+  }
+  const count = (pixels.length - start) / 3;
+  return [sum[0] / count, sum[1] / count, sum[2] / count];
+}
+
+// Skip the camera band when comparing the colour of the printed area.
+const PRINT_START = Math.floor(EDGE / 3);
+export async function describeArtworkTone(input: Buffer) {
+  return averageTone(await rgbPixels(sharp(input).rotate()), PRINT_START);
+}
+
+async function describe(view: sharp.Sharp, toneStart?: number): Promise<PatternView> {
+  const pixels = await rgbPixels(view);
   const area = EDGE * EDGE;
   const channels = new Float32Array(3 * area);
   for (let c = 0; c < 3; c++) {
@@ -60,11 +81,13 @@ async function describe(view: sharp.Sharp): Promise<PatternView> {
   const model = await loadModel();
   const outputs = await model.run({ pixel_values: new Tensor('float32', channels, [1, 3, EDGE, EDGE]) }, ['last_hidden_state']);
   const tokens = outputs.last_hidden_state.data as Float32Array;
-  return { global: normalize(tokens.slice(0, DIMENSIONS)), regions: summarizeRegions(tokens) };
+  const result: PatternView = { global: normalize(tokens.slice(0, DIMENSIONS)), regions: summarizeRegions(tokens) };
+  if (toneStart !== undefined) result.tone = averageTone(pixels, toneStart);
+  return result;
 }
 
 export function describeMarketArtwork(input: Buffer) {
-  return describe(sharp(input).rotate());
+  return describe(sharp(input).rotate(), PRINT_START);
 }
 
 function preparePhoto(input: Buffer) {
@@ -85,15 +108,65 @@ export async function describePrintCenter(input: Buffer) {
   return describeCrop(await preparePhoto(input), 0.34, 0.40, 0.32, 0.45);
 }
 
+// A pale gradient may have almost no keypoints. Look for a smooth patch inside
+// the case in all four orientations, excluding hands, camera edges and flat white.
+async function smoothPrint(photo: Buffer) {
+  const side = 320, size = side / 4;
+  const pixels = await sharp(photo).resize(side, side, { fit: 'fill' }).flatten({ background: '#fff' })
+    .toColourspace('srgb').removeAlpha().raw().toBuffer();
+  const light = (i: number) => (pixels[i] + 2 * pixels[i+1] + pixels[i+2]) / 4;
+  let best: { left: number; top: number; angle: number; variation: number } | undefined;
+  for (const angle of [0, 90, 180, 270]) {
+    for (const offset of [-0.1, 0, 0.1]) {
+      const x = angle === 90 ? 0.7 : angle === 270 ? 0.3 : 0.5 + offset;
+      const y = angle === 0 ? 0.7 : angle === 180 ? 0.3 : 0.5 + offset;
+      const left = Math.round(side * x) - size / 2, top = Math.round(side * y) - size / 2;
+      let total = 0, variation = 0;
+      for (let row = 1; row < size; row++) {
+        for (let col = 1; col < size; col++) {
+          const i = ((top + row) * side + left + col) * 3;
+          const l = light(i);
+          total += l;
+          variation += Math.abs(l - light(i - 3)) + Math.abs(l - light(i - side * 3));
+        }
+      }
+      const count = (size - 1) ** 2;
+      if (total / count < 150 || variation / count > 5 || variation / count < 1) continue;
+      if (!best || variation < best.variation) best = { left, top, angle, variation };
+    }
+  }
+  if (!best) return;
+  const { left, top, angle } = best;
+  // Materialize the patch before rotation so the coordinates stay in photo space.
+  const patch = await sharp(pixels, { raw: { width: side, height: side, channels: 3 } })
+    .extract({ left, top, width: size, height: size }).raw().toBuffer();
+  return describe(sharp(patch, { raw: { width: size, height: size, channels: 3 } }).rotate(angle), 0);
+}
+
 export async function describeProductPhoto(input: Buffer) {
   // Keep the full photo for off-centre cases. The tighter views reduce the
   // influence of the hand, camera cutout and product-page background.
   const photo = await preparePhoto(input);
-  return [
+  const views = [
     await describe(sharp(photo.data)),
     await describeCrop(photo, 0.18, 0.07, 0.64, 0.86),
     await describeCrop(photo, 0.20, 0.31, 0.60, 0.64),
   ];
+  const smooth = await smoothPrint(photo.data);
+  if (smooth) views.push(smooth);
+  return views;
+}
+
+export const SPARSE_PRINT_POINTS = 64;
+
+export function scoreSmoothPrint(view: PatternView, artwork: PatternView) {
+  if (!view.tone || !artwork.tone) return 0;
+  const [r, g, b] = view.tone, [ar, ag, ab] = artwork.tone;
+  // Chroma differences discount small changes in lighting. Colour alone
+  // cannot promote an unrelated design or award geometric match votes.
+  const distance = Math.hypot((r - g) - (ar - ag), (b - g) - (ab - ag), (g - ag) / 2);
+  const appearance = scoreMarketArtwork([view], artwork);
+  return appearance < 0.45 ? 0 : 0.65 * appearance + 0.35 * Math.max(0, 1 - distance / 60);
 }
 
 function dot(a: Float32Array, b: Float32Array) {

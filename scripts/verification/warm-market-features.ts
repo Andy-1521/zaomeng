@@ -7,7 +7,7 @@ import { marketManager } from '../../src/storage/database/marketManager';
 
 // Run separately from deployment so old listings cannot delay a release.
 export async function warmMarketFeatures() {
-  const { marketFeatureKey, readMarketFeature } = await import('../../src/lib/marketSearchFeatures');
+  const { marketFeatureKey, readMarketFeature, backfillMarketTone } = await import('../../src/lib/marketSearchFeatures');
   const totals = { scanned: 0, reused: 0, generated: 0, failed: 0 };
   let cursor = '';
   const pageSize = 64;
@@ -20,7 +20,7 @@ export async function warmMarketFeatures() {
         const { feature, cold } = await readMarketFeature(row, false);
         // The web server can use a memory-only result. A one-off process cannot.
         if (feature && (await stat(join(marketFeatureDirectory(), marketFeatureKey(row)))).isFile()) {
-          if (cold) totals.generated++;
+          if (cold || await backfillMarketTone(row, feature)) totals.generated++;
           else totals.reused++;
           continue;
         }

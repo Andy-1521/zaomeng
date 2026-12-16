@@ -17,6 +17,36 @@ function sample(print: Print, count: number): Print {
   return { ...print, points, descriptors };
 }
 
+test('dense descriptor filtering preserves the original point indices and the exact L2 ratio boundary', async () => {
+  const points = Array.from({ length: 256 }, () => ({ x: 0, y: 0 }));
+  const makePrint = (): Print => ({ width: 200, height: 200, columns: 64,
+    points: points.slice(), descriptors: new Float32Array(256 * 64) });
+  const query = makePrint(), artwork = makePrint();
+  for (let i = 0; i < 256; i++) {
+    query.descriptors[i * 64 + 63] = 1;
+    artwork.descriptors[i * 64 + 63] = 1;
+  }
+  // All distractors are tied. Only every twentieth row has a distinct neighbor.
+  for (let i = 0; i < 10; i++) {
+    const source = i * 20 + 12;
+    query.points[source] = artwork.points[i] = { x: i % 5 * 38, y: i < 5 ? 20 : 100 };
+    query.descriptors[source * 64 + 63] = 0;
+    query.descriptors[source * 64 + i] = 1;
+    const ratio = i === 9 ? 0.78001 : 0.77999;
+    const cosine = 1 - ratio ** 2;
+    artwork.descriptors[i * 64 + 63] = 0;
+    artwork.descriptors[i * 64 + i] = cosine;
+    artwork.descriptors[i * 64 + 62] = Math.sqrt(1 - cosine ** 2);
+  }
+  const before = query.descriptors.slice();
+  assert.equal(await printMatchSupport(query, artwork), 9);
+  assert.deepEqual(query.descriptors, before);
+  // Scaling both sets preserves the ratio and exercises the non-unit path.
+  query.descriptors = query.descriptors.map(x => x * 2);
+  artwork.descriptors = artwork.descriptors.map(x => x * 2);
+  assert.equal(await printMatchSupport(query, artwork), 9);
+});
+
 test('empty and short candidate lists return exactly one score per available print', async () => {
   assert.deepEqual(await verifyMarketPatterns(Buffer.alloc(0), []), []);
   const query = await describePrint(photo, 'photo');

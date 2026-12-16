@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { readLocalPreviewMarketItems, type LocalPreviewMarketItem } from './localPreviewMarket';
-import { describePrintCenter, describeProductPhoto, distinctFirst, nearCopy, scoreMarketArtwork, scoreMarketGlobal, scorePrintDetail } from './marketImageSimilarity';
+import {
+  describePrintCenter, describeProductPhoto, distinctFirst, nearCopy, scoreMarketArtwork, scoreMarketGlobal,
+  scorePrintDetail, scoreSmoothPrint, SPARSE_PRINT_POINTS,
+} from './marketImageSimilarity';
 import { MAX_PRINT_ALTERNATIVES, MAX_PRINT_CANDIDATES, MIN_PRINT_SUPPORT, STRONG_PRINT_SUPPORT, verifyMarketPatterns } from './marketPatternMatch';
 import { readMarketFeature, readMarketGlobal, type Feature } from './marketSearchFeatures';
 import { marketListingView } from './marketListingView';
@@ -128,8 +131,12 @@ async function rankPrints(scan: Scan, local: boolean) {
   if (prints.length > 1 && best < MIN_PRINT_SUPPORT) {
     // A tight view can recover pale line art, but is not geometric evidence of a match.
     center ??= await describePrintCenter(scan.photo);
+    const smooth = scan.query.find(view => view.tone);
     for (const { candidate: { match }, feature } of prints) {
       match.similarityScore = (match.similarityScore + scoreMarketArtwork([center], feature.appearance)) / 2;
+      if (smooth && feature.print.points.length < SPARSE_PRINT_POINTS) {
+        match.similarityScore = Math.max(match.similarityScore, scoreSmoothPrint(smooth, feature.appearance));
+      }
     }
   }
   // Only break close, strong ties. A shared motif alone need not be the same edition.
@@ -207,7 +214,11 @@ export async function beginMarketSearch(photo: Buffer, viewer: string | null, lo
   const now = Date.now();
   for (const [id, search] of sessions) if (!search.step && search.expires < now) sessions.delete(id);
   if (sessions.size >= 16) {
-    const oldest = [...sessions.values()].filter(search => search.ready && !search.step).sort((a,b) => a.expires - b.expires)[0];
+    // A scan awaiting its next GET still owns work. Prefer completed pages, and
+    // only reclaim an unfinished scan after the client has stopped polling.
+    const oldest = [...sessions.values()]
+      .filter(search => search.ready && !search.step && (!search.scan || search.expires - TTL < now - 30_000))
+      .sort((a,b) => Number(!!a.scan) - Number(!!b.scan) || a.expires - b.expires)[0];
     if (!oldest) return null;
     sessions.delete(oldest.id);
   }
@@ -235,7 +246,10 @@ export async function marketSearchPage(id: string, viewer: string | null, page: 
     }).finally(() => { search.step = undefined; });
     await search.step;
   }
-  if (search.scan) return { success: true, searchId: id, processing: true, scanned: search.scan.scanned };
+  if (search.scan) {
+    search.expires = Date.now() + TTL;
+    return { success: true, searchId: id, processing: true, scanned: search.scan.scanned };
+  }
   if (viewer && (purchase === 'bought' || purchase === 'unbought')) {
     let recent: Set<string>;
     try { recent = await marketManager.purchasedIdsSince(viewer, search.startedAt); }

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { deserialize, serialize } from 'node:v8';
 import type { MarketSearchSource } from '@/storage/database/marketManager';
 import { marketFeatureDirectory } from './marketFeatureDirectory';
-import { describeMarketArtwork } from './marketImageSimilarity';
+import { describeArtworkTone, describeMarketArtwork, SPARSE_PRINT_POINTS } from './marketImageSimilarity';
 import { describePrint } from './marketPatternMatch';
 import { readMarketPreviewSource } from './marketPreviewImage';
 
@@ -79,9 +79,37 @@ function remember(file: string, entry: CachedFeature) {
 
 function validFeature({ appearance, print }: Feature) {
   const vector = (v: Float32Array) => v instanceof Float32Array && v.length === 384;
-  return vector(appearance?.global) && Array.isArray(appearance.regions) && appearance.regions.length === 16 &&
+  return vector(appearance?.global) && (!appearance.tone || (Array.isArray(appearance.tone) &&
+    appearance.tone.length === 3 && appearance.tone.every(v => Number.isFinite(v) && v >= 0 && v <= 255))) &&
+    Array.isArray(appearance.regions) && appearance.regions.length === 16 &&
     appearance.regions.every(vector) && Array.isArray(print?.points) && print.descriptors instanceof Float32Array &&
     print.descriptors.length === print.points.length * print.columns;
+}
+
+async function persist(file: string, raw: Buffer) {
+  const temp = file + '.' + randomUUID();
+  try {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(temp, raw);
+    await rename(temp, file);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+// Run only from the offline warmer. Ordinary searches can use legacy descriptors
+// without fetching images. Atomic replacement leaves the rollback copy intact.
+export async function backfillMarketTone(item: MarketSearchSource, feature: Feature) {
+  if (feature.appearance.tone || feature.print.points.length >= SPARSE_PRINT_POINTS) return false;
+  for (const source of sources(item)) {
+    const tone = await readMarketPreviewSource(source, 360, false).then(describeArtworkTone).catch(() => null);
+    if (!tone) continue;
+    const raw = serialize({ appearance: { ...feature.appearance, tone }, print: feature.print });
+    await persist(cacheFile(item), raw);
+    return true;
+  }
+  throw new Error('无法补齐图市配色特征');
 }
 
 async function load(file: string, item: MarketSearchSource, local: boolean): Promise<FeatureRead> {
@@ -106,15 +134,8 @@ async function load(file: string, item: MarketSearchSource, local: boolean): Pro
       feature = { appearance, print };
     } catch { continue; }
     const raw = serialize(feature);
-    const temp = file + '.' + randomUUID();
-    try {
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(temp, raw);
-      await rename(temp, file);
-    } catch {
-      // A read-only or full cache must not discard a valid result.
-      await rm(temp, { force: true }).catch(() => undefined);
-    }
+    // A read-only or full cache must not discard a valid result.
+    await persist(file, raw).catch(() => undefined);
     return { feature, fingerprint: createHash('sha256').update(raw).digest('hex'), cold: true };
   }
   return { feature: null, fingerprint: null, cold: true };

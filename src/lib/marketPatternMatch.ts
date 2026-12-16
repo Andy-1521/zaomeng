@@ -1,6 +1,6 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import sharp from 'sharp';
-import type { CV, Feature2D } from '@techstark/opencv-js';
+import type { CV, Feature2D, Mat } from '@techstark/opencv-js';
 
 // The Node build exposes KAZE after its WebAssembly runtime has initialized.
 type Runtime = CV & { KAZE: new (extended: boolean, upright: boolean, threshold: number) => Feature2D };
@@ -103,6 +103,44 @@ function consistentPoints(pairs: Pair[], artwork: Landmarks) {
   return best;
 }
 
+const MATCH_RATIO = 0.78;
+
+function unitDescriptors(matrix: Mat) {
+  const data = matrix.data32F, width = matrix.cols;
+  for (let i = 0; i < data.length; i += width) {
+    let norm = 0;
+    for (let j = i; j < i + width; j++) norm += data[j] * data[j];
+    if (!(Math.abs(norm - 1) < 0.00001)) return false;
+  }
+  return true;
+}
+
+function possibleMatches(cv: Runtime, query: Mat, artwork: Mat) {
+  if (query.rows * artwork.rows < 65536 || query.cols !== 64 || artwork.cols !== 64 ||
+    !unitDescriptors(query) || !unitDescriptors(artwork)) return;
+  // For unit KAZE descriptors, squared L2 is 2 * (1 - dot). A wide margin
+  // keeps rounding and near-ties for the original L2 matcher to decide.
+  const transposed = new cv.Mat(), dots = new cv.Mat(), empty = new cv.Mat();
+  try {
+    cv.transpose(artwork, transposed);
+    cv.gemm(query, transposed, 1, empty, 0, dots);
+    const values = dots.data32F, columns = artwork.rows;
+    const rows: number[] = [];
+    for (let start = 0; start < values.length; start += columns) {
+      let first = -Infinity, second = -Infinity;
+      for (let j = start; j < start + columns; j++) {
+        const dot = values[j];
+        if (dot > first) { second = first; first = dot; }
+        else if (dot > second) second = dot;
+      }
+      if (1 - first <= (1 - second) * MATCH_RATIO ** 2 + 0.001) rows.push(start / columns);
+    }
+    return rows;
+  } finally {
+    empty.delete(); dots.delete(); transposed.delete();
+  }
+}
+
 export async function printMatchSupport(photo: Landmarks, artwork: Landmarks) {
   if (photo.points.length < 8 || artwork.points.length < 8) return 0;
   const cv = await loadRuntime();
@@ -110,8 +148,16 @@ export async function printMatchSupport(photo: Landmarks, artwork: Landmarks) {
   const a = cv.matFromArray(artwork.points.length, artwork.columns, cv.CV_32F, artwork.descriptors);
   const matcher = new cv.BFMatcher(cv.NORM_L2, false);
   const matches = new cv.DMatchVectorVector();
+  let selected: Mat | undefined;
   try {
-    matcher.knnMatch(q, a, matches, 2);
+    const rows = possibleMatches(cv, q, a);
+    if (rows) {
+      if (rows.length < MIN_PRINT_SUPPORT) return 0;
+      const data = q.data32F, width = q.cols;
+      rows.forEach((row, i) => data.copyWithin(i * width, row * width, (row + 1) * width));
+      selected = q.rowRange(0, rows.length);
+    }
+    matcher.knnMatch(selected ?? q, a, matches, 2);
     const unique = new Map<number, Pair>();
     for (let i = 0; i < matches.size(); i++) {
       const neighbors = matches.get(i);
@@ -119,11 +165,12 @@ export async function printMatchSupport(photo: Landmarks, artwork: Landmarks) {
         if (neighbors.size() < 2) continue;
         const first = neighbors.get(0);
         const second = neighbors.get(1);
-        if (first.distance >= second.distance * 0.78) continue;
+        if (first.distance >= second.distance * MATCH_RATIO) continue;
         const ratio = first.distance / second.distance;
         const previous = unique.get(first.trainIdx);
         if (!previous || ratio < previous.ratio) {
-          unique.set(first.trainIdx, { photo: photo.points[first.queryIdx], artwork: artwork.points[first.trainIdx], ratio });
+          const index = rows ? rows[first.queryIdx] : first.queryIdx;
+          unique.set(first.trainIdx, { photo: photo.points[index], artwork: artwork.points[first.trainIdx], ratio });
         }
       } finally {
         neighbors.delete();
@@ -132,7 +179,7 @@ export async function printMatchSupport(photo: Landmarks, artwork: Landmarks) {
     const pairs = [...unique.values()].sort((a, b) => a.ratio - b.ratio).slice(0, 64);
     return pairs.length >= 8 ? consistentPoints(pairs, artwork) : 0;
   } finally {
-    matches.delete(); matcher.delete(); a.delete(); q.delete();
+    selected?.delete(); matches.delete(); matcher.delete(); a.delete(); q.delete();
   }
 }
 

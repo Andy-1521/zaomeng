@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { deserialize, serialize } from 'node:v8';
-import { distinctFirst } from './marketImageSimilarity';
-import { marketFeatureKey, readMarketFeature, readMarketGlobal, type Feature } from './marketSearchFeatures';
+import sharp from 'sharp';
+import { describeArtworkTone, describeProductPhoto, distinctFirst, scoreSmoothPrint } from './marketImageSimilarity';
+import { backfillMarketTone, marketFeatureKey, readMarketFeature, readMarketGlobal, type Feature } from './marketSearchFeatures';
 
 test('near copies cannot crowd out other designs or drop listing IDs', () => {
   function vector(axis: number) {
@@ -51,6 +52,50 @@ test('keys match the existing ordered, deduplicated URLs and update timestamp', 
   assert.equal(marketFeatureKey(item), key);
   assert.equal(marketFeatureKey({ ...item, id:'b', purchased:true, thumbnailUrl:null }), key);
   assert.notEqual(marketFeatureKey({ ...item, updatedAt:null }), key);
+});
+
+test('sparse gradients keep their printed tone through quarter turns and ignore the camera band', async () => {
+  const data = Buffer.alloc(320 * 320 * 3);
+  for (let y = 0; y < 320; y++) {
+    for (let x = 0; x < 320; x++) {
+      const shade = Math.round(Math.sin(x / 9) * 18);
+      const offset = (y * 320 + x) * 3;
+      if (y < 106) data.set([20, 50, 60], offset);
+      else data.set([210 + shade, 200 + shade, 230 + shade], offset);
+    }
+  }
+  const photo = await sharp(data, {raw:{width:320,height:320,channels:3}}).png().toBuffer();
+  const tone = await describeArtworkTone(photo);
+  assert.ok(Math.abs(tone[2] - 230) < 3);
+  for (const angle of [0, 90, 180, 270]) {
+    const views = await describeProductPhoto(await sharp(photo).rotate(angle).png().toBuffer());
+    const patch = views.find(view => view.tone);
+    assert.ok(patch?.tone && patch.tone[2] - patch.tone[0] > 15);
+    assert.ok(scoreSmoothPrint(patch, { ...patch, tone }) > scoreSmoothPrint(patch, { ...patch, tone: [245,180,205] }));
+    assert.equal(scoreSmoothPrint(patch, { ...patch, tone: undefined }), 0);
+    const blank = new Float32Array(384);
+    assert.equal(scoreSmoothPrint(patch, { global:blank, regions:Array(16).fill(blank), tone }), 0);
+  }
+});
+
+test('offline colour backfill preserves legacy descriptors and hard-linked rollback files', async t => {
+  const dir = await cacheDir(t);
+  const item = {id:'sparse', thumbnailUrl:sample};
+  const file = path.join(dir, marketFeatureKey(item));
+  const feature: Feature = {
+    appearance: {global:new Float32Array(384),regions:Array.from({length:16},()=>new Float32Array(384))},
+    print: {width:10,height:10,columns:64,descriptors:new Float32Array(64),points:[{x:2,y:3}]},
+  };
+  const original = serialize(feature);
+  await writeFile(file, original);
+  const backup = path.join(dir,'backup');
+  await link(file,backup);
+  assert.equal(await backfillMarketTone(item,feature),true);
+  const updated = deserialize(await readFile(file));
+  assert.deepEqual(updated.appearance.tone,await describeArtworkTone(await readFile('public'+sample)));
+  assert.deepEqual(updated.print,feature.print);
+  assert.deepEqual(await readFile(backup),original);
+  assert.equal(await backfillMarketTone(item,updated),false);
 });
 
 test('legacy disk entries populate both caches, and small vectors outlive full-feature eviction', async t => {
