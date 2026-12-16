@@ -370,26 +370,19 @@ export default function MarketPage() {
       setRemovalItem(current => current?.id === requestedItem ? null : current);
     };
   }, [requestedItem, searchParams, user?.id]);
-  const loadMarketStats = useCallback(async () => {
-    if (!user?.isAdmin) {
-      setPendingCount(0);
-      return;
-    }
-
-    try {
-      const response = await fetch("/api/market/stats", {
-        credentials: "include",
-      });
-      const data = await parseJsonApiResponse<ApiResponse<MarketStats>>(
-        response,
-        "加载图市统计失败",
-      );
-      if (response.ok && data.success) {
-        setPendingCount(Number(data.data?.pendingCount || 0));
-      }
-    } catch {
-      setPendingCount(0);
-    }
+  const loadMarketStats = useCallback(() => {
+    if (!user?.isAdmin) return;
+    return fetch("/api/market/stats", { credentials: "include" })
+      .then(async (response) => {
+        const data = await parseJsonApiResponse<ApiResponse<MarketStats>>(
+          response,
+          "加载图市统计失败",
+        );
+        if (response.ok && data.success) {
+          setPendingCount(Number(data.data?.pendingCount || 0));
+        }
+      })
+      .catch(() => setPendingCount(0));
   }, [user?.isAdmin]);
 
   const listingRequest = useRef(0);
@@ -671,10 +664,6 @@ export default function MarketPage() {
         setTotal(data.total ?? data.data.length);
         setPage(1);
         setItems(data.data);
-        showToast(
-          imageSearchSummary(data.data),
-          data.data.length > 0 ? "success" : "info",
-        );
         setTimeout(() => {
           if (!controller.signal.aborted) scrollToBrowseMarket();
         }, 120);
@@ -901,7 +890,7 @@ export default function MarketPage() {
         setBusyItemId("");
       }
     },
-    [loadItems],
+    [loadItems, loadMarketStats],
   );
 
   const confirmListingRemoval = useCallback(
@@ -1092,7 +1081,7 @@ export default function MarketPage() {
                       ) : null}
                     </div>
                     <div className="min-w-0">
-                      <p className="text-sm font-medium text-cyan-50">
+                      <p role="status" className="text-sm font-medium text-cyan-50">
                         {imageSearchLoading
                           ? (scanCount ? `已比对 ${scanCount} 个素材` : "正在识别主图里的手机壳图案")
                           : imageSearchSummary(items)}
