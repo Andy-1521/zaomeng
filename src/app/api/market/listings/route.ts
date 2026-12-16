@@ -6,6 +6,7 @@ import { marketManager, transactionManager, userManager } from '@/storage/databa
 import { MarketApprovalConflict } from '@/storage/database/marketManager';
 import { defaultMarketPriceCents } from '@/lib/diamondWallet';
 import { marketListingView } from '@/lib/marketListingView';
+import { scheduleMarketFeatureWarmup } from '@/lib/marketFeatureWarmup';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { uploadToCozeStorage } from '@/lib/dualStorage';
 import { getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
@@ -436,6 +437,7 @@ export async function PATCH(request: NextRequest) {
 
     const item = await marketManager.reviewItem(body.id, body.status, body.rejectionReason);
     if (!item) return NextResponse.json({ success: false, message: '素材不存在' }, { status: 404 });
+    if (body.status === 'approved') scheduleMarketFeatureWarmup(item, isLocalPreviewRequest(request));
     return NextResponse.json({ success: true, data: marketListingView(item, userId) });
   } catch (error) {
     if (error instanceof MarketApprovalConflict)
@@ -456,6 +458,7 @@ export async function PATCH(request: NextRequest) {
       };
     });
     if (updatedItem instanceof NextResponse) return updatedItem;
+    if (body.status === 'approved') scheduleMarketFeatureWarmup(updatedItem, true);
     return NextResponse.json({ success: true, data: marketListingView(updatedItem, userId), preview: true });
   }
 }

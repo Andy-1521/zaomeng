@@ -55,6 +55,7 @@ ssh_cmd "mkdir -p '$REMOTE_RELEASE'"
 echo "[deploy] sync source"
 rsync -az --delete \
   --exclude ".git/" \
+  --exclude "/.cache/" \
   --exclude ".DS_Store" \
   --exclude "node_modules/" \
   --exclude ".next/" \
@@ -94,7 +95,8 @@ ssh_cmd "set -Eeuo pipefail
   pnpm install --frozen-lockfile
   pnpm exec tsc --noEmit --pretty false --incremental false
   pnpm build
-  pnpm exec tsx scripts/verification/init-production-database.ts"
+  pnpm exec tsx scripts/verification/init-production-database.ts
+  pnpm exec tsx scripts/verification/reuse-market-features.ts '${REMOTE_APP}'"
 
 echo "[deploy] switch production"
 ssh_cmd "set -Eeuo pipefail

@@ -1,117 +1,204 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import path from 'node:path';
-import { serialize, deserialize } from 'node:v8';
+import { randomUUID } from 'node:crypto';
 import { readLocalPreviewMarketItems, type LocalPreviewMarketItem } from './localPreviewMarket';
-import { describeMarketArtwork, describeProductPhoto, scoreMarketArtwork } from './marketImageSimilarity';
-import { describePrint, describePrintRegions, MIN_PRINT_SUPPORT, printMatchSupport } from './marketPatternMatch';
-import { readMarketPreviewSource } from './marketPreviewImage';
+import { describePrintCenter, describeProductPhoto, distinctFirst, nearCopy, scoreMarketArtwork, scoreMarketGlobal, scorePrintDetail } from './marketImageSimilarity';
+import { MAX_PRINT_ALTERNATIVES, MAX_PRINT_CANDIDATES, MIN_PRINT_SUPPORT, STRONG_PRINT_SUPPORT, verifyMarketPatterns } from './marketPatternMatch';
+import { readMarketFeature, readMarketGlobal, type Feature } from './marketSearchFeatures';
 import { marketListingView } from './marketListingView';
 import { marketManager, type MarketSearchSource } from '@/storage/database/marketManager';
 
-const READ_BATCH = 64;
-const COLD_BATCH = 2;
+const READ_BATCH = 512;
+const RERANK_LIMIT = 192;
+const SCAN_BUDGET_MS = 1800;
 const PAGE_SIZE = 36;
-// Scope derived data to this checkout and the descriptor/model version.
-const CACHE_DIR = path.join(process.cwd(), '.cache', 'market-image-features-v1');
 const sessions = new Map<string, Search>();
 const TTL = 15 * 60_000;
 
-type Print = Awaited<ReturnType<typeof describePrint>>;
-type Feature = { appearance: Awaited<ReturnType<typeof describeMarketArtwork>>; print: Print };
 type Match = { id: string; similarityScore: number; support: number; bought: boolean; own: boolean };
+type Candidate = {
+  match: Match; source: MarketSearchSource; copies: Match[]; global: Float32Array; fingerprint: string;
+  editions: Match[];
+};
 type Scan = {
   query: Awaited<ReturnType<typeof describeProductPhoto>>; photo: Buffer; after: string;
-  top: { match: Match; print: Print }[];
+  scanned: number; complete: boolean; shortlist: Map<string, Candidate>;
+  refined: Candidate[];
 };
 type Search = {
   id: string; viewer: string | null; local: boolean; keyword: string; expires: number; startedAt: Date;
   ready: boolean; scan?: Scan; step?: Promise<void>; results: Match[]; preview?: LocalPreviewMarketItem[];
 };
 
-async function featureFor(item: MarketSearchSource, local: boolean) {
-  const sources = [...new Set([item.thumbnailUrl, item.previewImageUrl, item.sourceImageUrl].filter((url): url is string => Boolean(url)))];
-  const key = createHash('sha256').update(JSON.stringify([sources,item.updatedAt])).digest('hex');
-  const file = path.join(CACHE_DIR, key);
-  try {
-    const feature = deserialize(await readFile(file)) as Feature;
-    return { feature, cold: false };
-  } catch { /* A missing or stale binary cache can be rebuilt from its source. */ }
-
-  for (const source of sources) {
-    let feature: Feature;
-    try {
-      const bytes = await readMarketPreviewSource(source, 360, local);
-      const [appearance, print] = await Promise.all([describeMarketArtwork(bytes), describePrint(bytes, 'artwork')]);
-      feature = { appearance, print };
-    } catch { continue; }
-    const temp = file + '.' + randomUUID();
-    try {
-      await mkdir(CACHE_DIR, { recursive: true });
-      await writeFile(temp, serialize(feature));
-      await rename(temp, file);
-    } finally { await rm(temp, { force: true }); }
-    return { feature, cold: true };
-  }
-  return { feature: null, cold: true };
-}
-
 const appearanceOrder = (a: Match, b: Match) => b.similarityScore - a.similarityScore || a.id.localeCompare(b.id);
+const candidateOrder = (a: { match: Match }, b: { match: Match }) => appearanceOrder(a.match, b.match);
 
-async function candidates(search: Search, after: string): Promise<MarketSearchSource[]> {
+async function candidates(search: Search, after: string, limit: number): Promise<MarketSearchSource[]> {
   if (!search.preview) {
-    try { return await marketManager.imageSearchCandidates(search.keyword, after, READ_BATCH, search.viewer); }
+    try { return await marketManager.imageSearchCandidates(search.keyword, after, limit, search.viewer); }
     catch (error) {
       const items = await readLocalPreviewMarketItems(search.local);
       if (!items) throw error;
       const keyword = search.keyword.toLowerCase();
-      search.preview = items.filter(item => item.status === 'approved' &&
+      search.preview = items.filter(item => item.status === 'approved' && (!keyword ||
         [item.title, item.category, item.description, ...(Array.isArray(item.tags) ? item.tags : [])]
-          .some(field => typeof field === 'string' && field.toLowerCase().includes(keyword)))
+          .some(field => typeof field === 'string' && field.toLowerCase().includes(keyword))))
         .sort((a,b) => String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
     }
   }
-  return search.preview.filter(item => item.id && item.id > after).slice(0, READ_BATCH).map(item => ({
+  return search.preview.filter(item => item.id && item.id > after).slice(0, limit).map(item => ({
     id: String(item.id), thumbnailUrl: item.thumbnailUrl as string, previewImageUrl: item.previewImageUrl as string,
     sourceImageUrl: item.sourceImageUrl as string, updatedAt: item.updatedAt, sellerId: item.sellerId,
     purchased: !!search.viewer && (item.buyerId === search.viewer || !!item.purchasedBy?.includes(search.viewer)),
   }));
 }
 
-async function advance(search: Search) {
-  const scan = search.scan;
-  if (!scan) return;
-  const rows = await candidates(search, scan.after);
-  let cold = 0;
-  for (const row of rows) {
-    if (cold >= COLD_BATCH) return;
-    const read = await featureFor(row, search.local);
-    scan.after = row.id;
-    if (read.cold) cold++;
-    if (!read.feature) continue;
-    const match = { id: row.id, similarityScore: scoreMarketArtwork(scan.query, read.feature.appearance),
-      support: 0, bought: Boolean(row.purchased), own: row.sellerId === search.viewer };
-    search.results.push(match);
-    scan.top.push({ match, print: read.feature.print });
-    scan.top.sort((a,b) => appearanceOrder(a.match,b.match));
-    if (scan.top.length > 32) scan.top.pop();
+async function shortlistCandidates(search: Search, scan: Scan, deadline: number) {
+  while (!scan.complete) {
+    const limit = READ_BATCH - scan.scanned % READ_BATCH;
+    const rows = await candidates(search, scan.after, limit);
+    // Keep the cursor contiguous even when a cold download in the pair finishes last.
+    for (let i = 0; i < rows.length; i += 2) {
+      const pair = rows.slice(i, i + 2);
+      const reads = await Promise.all(pair.map(row => readMarketGlobal(row, search.local)));
+      for (const [index, source] of pair.entries()) {
+        scan.after = source.id;
+        scan.scanned++;
+        const { global, fingerprint } = reads[index];
+        if (!global || !fingerprint) continue;
+        const existing = scan.shortlist.get(fingerprint);
+        const match = { id: source.id, similarityScore: existing?.match.similarityScore ?? scoreMarketGlobal(scan.query, global),
+          support: 0, bought: Boolean(source.purchased), own: source.sellerId === search.viewer };
+        search.results.push(match);
+        // Identical descriptors share a slot, never the seller or purchase metadata.
+        if (existing) existing.copies.push(match);
+        else scan.shortlist.set(fingerprint, { match, source, copies: [], editions: [], global, fingerprint });
+      }
+      if (performance.now() >= deadline) break;
+    }
+    // Prune on stable batch boundaries, even if a slow read split a batch across requests.
+    scan.complete = rows.length < limit && (!rows.length || scan.after === rows.at(-1)?.id);
+    if (scan.shortlist.size > RERANK_LIMIT && (scan.complete || scan.scanned % READ_BATCH === 0)) {
+      const ordered = [...scan.shortlist.values()].sort(candidateOrder);
+      // Reserve a quarter of the shortlist for high-scoring versions of related prints.
+      const selected = distinctFirst(ordered, RERANK_LIMIT * 3 / 4, (representative, other) => {
+        // Only retain listing references, so discarded vectors can leave the bounded cache.
+        const editions = representative.editions;
+        if (editions.includes(other.match)) return;
+        editions.push(other.match);
+        editions.sort(appearanceOrder);
+        if (editions.length > 3) editions.pop();
+      }).slice(0, RERANK_LIMIT);
+      scan.shortlist = new Map(selected.map(row => [row.fingerprint, row]));
+    }
+    if (performance.now() >= deadline) return;
   }
-  if (rows.length === READ_BATCH) return;
-  if (scan.top.length) {
-    const print = await describePrint(scan.photo, 'photo');
-    for (const candidate of scan.top) candidate.match.support = await printMatchSupport(print,candidate.print);
-    if (!scan.top.some(candidate => candidate.match.support >= MIN_PRINT_SUPPORT)) {
-      const regions = await describePrintRegions(scan.photo);
-      for (const candidate of scan.top.slice(0,16)) {
-        for (const region of regions) {
-          const support = await printMatchSupport(region,candidate.print);
-          if (support >= MIN_PRINT_SUPPORT) { candidate.match.support = support; break; }
-        }
+}
+
+async function rankPrints(scan: Scan, local: boolean) {
+  scan.refined.sort(candidateOrder);
+  const diverse = scan.scanned > RERANK_LIMIT;
+  const ranked = diverse ? distinctFirst(scan.refined, MAX_PRINT_CANDIDATES) : scan.refined;
+  const top = ranked.splice(0, MAX_PRINT_CANDIDATES);
+  const prints: { candidate: Candidate; feature: Feature }[] = [];
+  for (const candidate of top) {
+    const { feature } = await readMarketFeature(candidate.source, local);
+    if (feature) prints.push({ candidate, feature });
+  }
+  async function alternatives(near: number[]) {
+    const extra: Feature['print'][] = [];
+    for (const candidate of ranked) {
+      if (!near.some(i => nearCopy(prints[i].candidate.global, candidate.global))) continue;
+      const { feature } = await readMarketFeature(candidate.source, local);
+      if (!feature) continue;
+      prints.push({ candidate, feature });
+      extra.push(feature.print);
+      if (extra.length === MAX_PRINT_ALTERNATIVES) break;
+    }
+    return extra;
+  }
+  let center: Awaited<ReturnType<typeof describePrintCenter>> | undefined;
+  const scores = await verifyMarketPatterns(scan.photo, prints.map(candidate => candidate.feature.print), async i => {
+    // A matching camera cutout can produce a few votes on an unrelated case photo.
+    center ??= await describePrintCenter(scan.photo);
+    const { candidate: { match }, feature } = prints[i];
+    const detail = scoreMarketArtwork([center], feature.appearance);
+    return detail >= 0.3 || match.similarityScore - detail <= 0.3;
+  }, diverse ? alternatives : undefined);
+  prints.forEach(({ candidate }, i) => { candidate.match.support = scores[i]; });
+  const best = Math.max(0, ...scores);
+  if (prints.length > 1 && best < MIN_PRINT_SUPPORT) {
+    // A tight view can recover pale line art, but is not geometric evidence of a match.
+    center ??= await describePrintCenter(scan.photo);
+    for (const { candidate: { match }, feature } of prints) {
+      match.similarityScore = (match.similarityScore + scoreMarketArtwork([center], feature.appearance)) / 2;
+    }
+  }
+  // Only break close, strong ties. A shared motif alone need not be the same edition.
+  const tied = prints.filter(({ candidate: { match } }) => match.support >= STRONG_PRINT_SUPPORT && match.support >= best * 0.9);
+  const details = new Map<Match, number>();
+  if (tied.length > 1) {
+    for (const { candidate: { match }, feature } of tied) details.set(match, scorePrintDetail(scan.query, feature.appearance));
+  }
+  const patternScore = (match: Match) => match.support >= MIN_PRINT_SUPPORT ? match.support : 0;
+  const promoted = ranked.filter(row => row.match.support >= MIN_PRINT_SUPPORT);
+  top.push(...promoted);
+  top.sort((a,b) => {
+    const left = details.get(a.match), right = details.get(b.match);
+    if (left !== undefined && right !== undefined && left !== right) return right - left;
+    return patternScore(b.match) - patternScore(a.match) || candidateOrder(a,b);
+  });
+  // Scores across stages have different scales. Retain every listing for later pages.
+  const unique = top.concat(ranked.filter(row => row.match.support < MIN_PRINT_SUPPORT));
+  const duplicates = unique.flatMap(({ match, copies }) => {
+    for (const copy of copies) {
+      copy.similarityScore = match.similarityScore;
+      copy.support = match.support;
+    }
+    return copies;
+  });
+  const matches = unique.map(row => row.match);
+  const first = unique[0];
+  if (!first) return [];
+  const verified = matches.filter(row => row.support >= MIN_PRINT_SUPPORT);
+  const leading = new Set(verified.length ? verified : [first.match]);
+  // Keep distinct hits first, then a bounded number of alternative listings.
+  for (const copy of duplicates) {
+    if (copy.support >= MIN_PRINT_SUPPORT && leading.size < verified.length + 3) leading.add(copy);
+  }
+  if (scan.scanned > RERANK_LIMIT) {
+    const limit = Math.max(1, verified.length) + 3;
+    for (const row of unique) {
+      if (leading.size >= limit) break;
+      if (!nearCopy(first.global, row.global)) continue;
+      leading.add(row.match);
+      for (const edition of row.editions) {
+        if (leading.size >= limit) break;
+        leading.add(edition);
       }
     }
   }
-  const patternScore = (match: Match) => match.support >= MIN_PRINT_SUPPORT ? match.support : 0;
-  search.results.sort((a,b) => patternScore(b) - patternScore(a) || appearanceOrder(a,b));
+  return [...leading, ...matches.filter(row => !leading.has(row)), ...duplicates.filter(row => !leading.has(row))];
+}
+
+async function advance(search: Search) {
+  const scan = search.scan;
+  if (!scan) return;
+  const deadline = performance.now() + SCAN_BUDGET_MS;
+  await shortlistCandidates(search, scan, deadline);
+  if (!scan.complete || performance.now() >= deadline) return;
+  // Only the shortlist needs the 16 region vectors and full print descriptors.
+  for (const [key, candidate] of scan.shortlist) {
+    const { match, source } = candidate;
+    const { feature } = await readMarketFeature(source, search.local);
+    scan.shortlist.delete(key);
+    if (feature) {
+      match.similarityScore = scoreMarketArtwork(scan.query, feature.appearance);
+      scan.refined.push(candidate);
+    }
+    if (performance.now() >= deadline) return;
+  }
+  const ranked = await rankPrints(scan, search.local);
+  const refined = new Set(ranked);
+  search.results = ranked.concat(search.results.filter(row => !refined.has(row)).sort(appearanceOrder));
   search.scan = undefined;
   search.preview = undefined;
 }
@@ -120,14 +207,15 @@ export async function beginMarketSearch(photo: Buffer, viewer: string | null, lo
   const now = Date.now();
   for (const [id, search] of sessions) if (!search.step && search.expires < now) sessions.delete(id);
   if (sessions.size >= 16) {
-    const oldest = [...sessions.values()].filter(search => search.ready && !search.scan).sort((a,b) => a.expires - b.expires)[0];
+    const oldest = [...sessions.values()].filter(search => search.ready && !search.step).sort((a,b) => a.expires - b.expires)[0];
     if (!oldest) return null;
     sessions.delete(oldest.id);
   }
   const search: Search = { id: randomUUID(), viewer, local, keyword, ready: false, startedAt: new Date(Math.floor(now / 1000) * 1000), expires: now + TTL, results: [] };
   sessions.set(search.id, search);
   try {
-    search.scan = { photo, query: await describeProductPhoto(photo), after: '', top: [] };
+    search.scan = { photo, query: await describeProductPhoto(photo), after: '', scanned: 0,
+      complete: false, shortlist: new Map(), refined: [] };
     search.ready = true;
     return search.id;
   } catch (error) {
@@ -141,10 +229,13 @@ export async function marketSearchPage(id: string, viewer: string | null, page: 
   if (!search || search.viewer !== viewer || search.expires < Date.now()) return null;
   search.expires = Date.now() + TTL;
   if (search.scan) {
-    search.step ??= advance(search).finally(() => { search.step = undefined; });
+    search.step ??= advance(search).catch(error => {
+      sessions.delete(id);
+      throw error;
+    }).finally(() => { search.step = undefined; });
     await search.step;
   }
-  if (search.scan) return { success: true, searchId: id, processing: true, scanned: search.results.length };
+  if (search.scan) return { success: true, searchId: id, processing: true, scanned: search.scan.scanned };
   if (viewer && (purchase === 'bought' || purchase === 'unbought')) {
     let recent: Set<string>;
     try { recent = await marketManager.purchasedIdsSince(viewer, search.startedAt); }

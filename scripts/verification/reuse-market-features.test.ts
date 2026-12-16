@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { marketFeatureCacheName } from '../../src/lib/marketFeatureDirectory';
+import { reuseMarketFeatures } from './reuse-market-features';
+
+test('releases reuse only completed matching features and keep rollback replacements independent', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'market-feature-release-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const live = join(base, 'live');
+  const release = join(base, 'new');
+  const source = join(live, '.cache', marketFeatureCacheName);
+  const target = join(release, '.cache', marketFeatureCacheName);
+  const key = 'a'.repeat(64);
+  const another = 'b'.repeat(64);
+  assert.equal(await reuseMarketFeatures(live, release), 0);
+  await mkdir(source, { recursive: true });
+  await mkdir(join(live, '.cache', 'market-image-features-v0'));
+  await writeFile(join(live, '.cache', 'market-image-features-v0', another), 'old');
+  await writeFile(join(live, '.cache', 'market-preview.json'), 'private');
+  await writeFile(join(source, key), 'current');
+  await writeFile(join(source, key + '.tmp'), 'partial');
+  await symlink(join(source, key), join(source, 'c'.repeat(64)));
+  await mkdir(join(source, 'd'.repeat(64)));
+  assert.equal(await reuseMarketFeatures(live, release), 1);
+  assert.deepEqual(await readdir(join(release, '.cache')), [marketFeatureCacheName]);
+  assert.deepEqual(await readdir(target), [key]);
+  assert.equal((await stat(join(source, key))).ino, (await stat(join(target, key))).ino);
+  await writeFile(join(target, key + '.tmp'), 'replacement');
+  await rename(join(target, key + '.tmp'), join(target, key));
+  assert.equal(await reuseMarketFeatures(live, release), 0);
+  assert.equal(await readFile(join(source, key), 'utf8'), 'current');
+  assert.equal(await readFile(join(target, key), 'utf8'), 'replacement');
+
+  const alternate = join(base, 'alternate');
+  await mkdir(alternate);
+  await symlink(join(live, '.cache'), join(alternate, '.cache'));
+  assert.equal(await reuseMarketFeatures(alternate, release), 0);
+  assert.equal(await reuseMarketFeatures(release, alternate), 0);
+});

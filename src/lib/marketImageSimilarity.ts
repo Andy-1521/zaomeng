@@ -67,25 +67,79 @@ export function describeMarketArtwork(input: Buffer) {
   return describe(sharp(input).rotate());
 }
 
+function preparePhoto(input: Buffer) {
+  return sharp(input).rotate().resize(640, 640, { fit: 'inside', withoutEnlargement: true })
+    .png().toBuffer({ resolveWithObject: true });
+}
+
+function describeCrop(photo: Awaited<ReturnType<typeof preparePhoto>>, x: number, y: number, w: number, h: number) {
+  const { data, info } = photo;
+  return describe(sharp(data).extract({
+    left: Math.floor(info.width * x), top: Math.floor(info.height * y),
+    width: Math.max(1, Math.floor(info.width * w)), height: Math.max(1, Math.floor(info.height * h)),
+  }));
+}
+
+export async function describePrintCenter(input: Buffer) {
+  // Stay below the camera cutout and inside the case edges on typical product photos.
+  return describeCrop(await preparePhoto(input), 0.34, 0.40, 0.32, 0.45);
+}
+
 export async function describeProductPhoto(input: Buffer) {
   // Keep the full photo for off-centre cases. The tighter views reduce the
   // influence of the hand, camera cutout and product-page background.
-  const { data, info } = await sharp(input).rotate().resize(640, 640, { fit: 'inside', withoutEnlargement: true })
-    .png().toBuffer({ resolveWithObject: true });
-  const views = [await describe(sharp(data))];
-  for (const [x, y, w, h] of [[0.18, 0.07, 0.64, 0.86], [0.20, 0.31, 0.60, 0.64]]) {
-    views.push(await describe(sharp(data).extract({
-      left: Math.floor(info.width * x), top: Math.floor(info.height * y),
-      width: Math.max(1, Math.floor(info.width * w)), height: Math.max(1, Math.floor(info.height * h)),
-    })));
-  }
-  return views;
+  const photo = await preparePhoto(input);
+  return [
+    await describe(sharp(photo.data)),
+    await describeCrop(photo, 0.18, 0.07, 0.64, 0.86),
+    await describeCrop(photo, 0.20, 0.31, 0.60, 0.64),
+  ];
 }
 
 function dot(a: Float32Array, b: Float32Array) {
   let similarity = 0;
   for (let i = 0; i < DIMENSIONS; i++) similarity += a[i] * b[i];
   return similarity;
+}
+
+export function scoreMarketGlobal(views: PatternView[], global: Float32Array) {
+  return Math.max(0, ...views.map(view => dot(view.global, global)));
+}
+
+// Normalized vectors within squared distance 0.2 have cosine similarity >= 0.9.
+// This only schedules comparisons. Near copies must never inherit another print's votes.
+export function nearCopy(a: Float32Array, b: Float32Array) {
+  let distance = 0;
+  for (let i = 0; i < DIMENSIONS; i++) {
+    distance += (a[i] - b[i]) ** 2;
+    if (distance > 0.2) return false;
+  }
+  return true;
+}
+
+export function distinctFirst<T extends { global: Float32Array }>(
+  ordered: T[], limit: number, onCopy?: (first: T, copy: T) => void,
+) {
+  const first: T[] = [], rest: T[] = [];
+  for (const row of ordered) {
+    if (first.length === limit) {
+      rest.push(row);
+      continue;
+    }
+    const representative = first.find(other => nearCopy(row.global, other.global));
+    if (representative) {
+      onCopy?.(representative, row);
+      rest.push(row);
+    } else first.push(row);
+  }
+  return first.concat(rest);
+}
+
+export function scorePrintDetail(views: PatternView[], artwork: PatternView) {
+  // Compare the central four cells of the lower case view, away from the camera and hand.
+  const lower = views[2];
+  return [5, 6, 9, 10].reduce((sum, i) =>
+    sum + Math.max(...artwork.regions.map(region => dot(lower.regions[i], region))), 0) / 4;
 }
 
 export function scoreMarketArtwork(views: PatternView[], artwork: PatternView) {

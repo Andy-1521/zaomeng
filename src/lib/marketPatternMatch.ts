@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import sharp from 'sharp';
 import type { CV, Feature2D } from '@techstark/opencv-js';
 
@@ -9,6 +10,8 @@ type Landmarks = { points: Point[]; descriptors: Float32Array; columns: number; 
 let runtime: Promise<Runtime> | undefined;
 
 function loadRuntime() {
+  // Webpack unwraps the external package's Promise and drops the dynamic import's default.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
   runtime ??= Promise.resolve(require('@techstark/opencv-js') as Promise<Runtime>);
   return runtime;
 }
@@ -43,7 +46,7 @@ export async function describePrint(input: Buffer, kind: 'photo' | 'artwork'): P
 }
 
 // An e-commerce photo may show two small cases side by side or stacked.
-export async function describePrintRegions(input: Buffer) {
+async function* printRegions(input: Buffer) {
   const { data, info } = await sharp(input).rotate().resize(1100, 1100, { fit: 'inside', withoutEnlargement: true })
     .png().toBuffer({ resolveWithObject: true });
   const width = Math.ceil(info.width * 0.6);
@@ -54,11 +57,15 @@ export async function describePrintRegions(input: Buffer) {
     { left: 0, top: 0, width, height: info.height },
     { left: info.width - width, top: 0, width, height: info.height },
   ];
-  const prints = [];
   for (const region of regions) {
     const crop = await sharp(data).extract(region).png().toBuffer();
-    prints.push(await describePrint(crop, 'photo'));
+    yield await describePrint(crop, 'photo');
   }
+}
+
+export async function describePrintRegions(input: Buffer) {
+  const prints = [];
+  for await (const print of printRegions(input)) prints.push(print);
   return prints;
 }
 
@@ -130,3 +137,67 @@ export async function printMatchSupport(photo: Landmarks, artwork: Landmarks) {
 }
 
 export const MIN_PRINT_SUPPORT = 8;
+export const STRONG_PRINT_SUPPORT = 24;
+export const MAX_PRINT_CANDIDATES = 48;
+export const MAX_PRINT_ALTERNATIVES = 4;
+
+export async function verifyMarketPatterns(
+  photo: Buffer, candidates: Landmarks[], acceptWeak?: (index: number) => Promise<boolean>,
+  alternatives?: (nearMisses: number[]) => Promise<Landmarks[]>,
+): Promise<number[]> {
+  const scores = Array<number>(candidates.length).fill(0);
+  const limit = Math.min(candidates.length, MAX_PRINT_CANDIDATES);
+  if (!candidates.slice(0, limit).some(print => print.points.length >= MIN_PRINT_SUPPORT)) return scores;
+
+  // The OpenCV matcher runs synchronously. Give other requests a turn between pairs.
+  let comparisons = 0;
+  async function compare(view: Landmarks, index: number, print = candidates[index]) {
+    if (comparisons && comparisons % 2 === 0) await yieldToEventLoop();
+    comparisons++;
+    const votes = await printMatchSupport(view, print);
+    if (votes >= MIN_PRINT_SUPPORT && votes < STRONG_PRINT_SUPPORT && acceptWeak && !await acceptWeak(index)) return 0;
+    return votes;
+  }
+
+  // Finish each batch before stopping so different editions can match together.
+  const query = await describePrint(photo, 'photo');
+  let best = 0;
+  for (let i = 0; i < limit; i++) {
+    scores[i] = await compare(query, i);
+    best = Math.max(best, scores[i]);
+    if (i + 1 === 8 && best >= STRONG_PRINT_SUPPORT) return scores;
+    if (i + 1 === 32 && best >= MIN_PRINT_SUPPORT) return scores;
+  }
+  if (best >= MIN_PRINT_SUPPORT) return scores;
+
+  // Re-encoding can erase fine print details. Check a few alternate editions of
+  // near misses with the same query and threshold before trying expensive crops.
+  if (alternatives && best >= MIN_PRINT_SUPPORT - 2) {
+    const near = scores.flatMap((votes, i) => votes >= MIN_PRINT_SUPPORT - 2 ? [i] : []);
+    const extra = await alternatives(near);
+    for (const print of extra.slice(0, MAX_PRINT_ALTERNATIVES)) {
+      const votes = await compare(query, scores.length, print);
+      scores.push(votes);
+      best = Math.max(best, votes);
+    }
+    if (best >= MIN_PRINT_SUPPORT) return scores;
+  }
+
+  // Compute each crop once, only while some eligible prints still need it.
+  const remaining = new Set<number>();
+  for (let i = 0; i < Math.min(limit, 16); i++) {
+    if (candidates[i].points.length >= MIN_PRINT_SUPPORT) remaining.add(i);
+  }
+  if (!remaining.size) return scores;
+  for await (const region of printRegions(photo)) {
+    for (const i of remaining) {
+      const support = await compare(region, i);
+      if (support >= MIN_PRINT_SUPPORT) {
+        scores[i] = support;
+        remaining.delete(i);
+      }
+    }
+    if (!remaining.size) break;
+  }
+  return scores;
+}
