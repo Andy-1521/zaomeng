@@ -144,7 +144,7 @@ test('single review is pinned to each new automated PSD order, not to the server
       assert.equal((await jobs.submit(jobId,repair.lease,files(jobId),repair.version,digest(repair.revisionNote))).status,'review');
       assert.equal((await jobs.archivedDeliveries([jobId])).length,1);
     });
-    await t.test('isolate only the immediate revision of the exact previous pair, including automatic lease recovery',async ctx=>{
+    await t.test('keep the immediate revision of the same pair across automatic recovery and unchanged manual retries',async ctx=>{
       process.env.DISPATCH_SINGLE_REVIEW='1';
       await order('rounds');
       let current=(await scoped('rounds'))!;
@@ -153,7 +153,12 @@ test('single review is pinned to each new automated PSD order, not to the server
       const picture='调整文字排版',layers='画面保持不动，只调整 PSD 分组';
       async function submitAndReturn(note:string,supplement?:string) {
         const pair=files(jobId);
+        Object.assign(pair.checks,{retryRevision:{queuedVersion:current.version+2,draftVersion:1}});
         await jobs.submit(jobId,current.lease,pair,current.version,digest(current.revisionNote));
+        assert.equal((await jobs.get(jobId))?.checks?.retryRevision,undefined);
+        const archived=(await jobs.draftHistory([jobId])).at(-1)!.draft;
+        assert.equal(archived.version,current.version+1);
+        assert.equal(archived.checks?.retryRevision,undefined);
         const result=await jobs.decide(jobId,current.version+1,'revise',note,undefined,'admin');
         if (supplement) await jobs.decide(jobId,result.version,'supplement',supplement,undefined,'admin');
         current=(await scoped('rounds'))!;
@@ -178,14 +183,35 @@ test('single review is pinned to each new automated PSD order, not to the server
         assert.equal(current.roundRevisionNote,layers);
         assert.equal(current.revisionNote,picture+'\n'+layers);
       }
-      await jobs.fail(jobId,current.lease,'制作中断');
-      await jobs.decide(jobId,current.version+1,'retry',undefined,undefined,'admin');
-      current=(await scoped('rounds'))!;
+      async function retry(note?:string,supplement?:string){
+        await jobs.fail(jobId,current.lease,'制作中断');
+        const retry=await jobs.decide(jobId,current.version+1,'retry',note,undefined,'admin');
+        if (supplement) await jobs.decide(jobId,retry.version,'supplement',supplement,undefined,'admin');
+        current=(await scoped('rounds'))!;
+      }
+      const originalPair=[current.previousEffectKey,current.previousPsdKey];
+      for (let n=0;n<2;n++) {
+        await retry();
+        assert.equal(current.roundRevisionNote,layers);
+        assert.equal(current.revisionNote,picture+'\n'+layers);
+        assert.deepEqual([current.previousEffectKey,current.previousPsdKey],originalPair);
+        await reconnect();
+        assert.equal(current.roundRevisionNote,layers);
+      }
+      await submitAndReturn(layers);
+      await retry(picture+'\n'+layers);
+      assert.equal(current.roundRevisionNote,undefined);
+      await submitAndReturn(layers);
+      await retry(undefined,picture+'\n'+layers);
+      assert.equal(current.roundRevisionNote,undefined);
+      await retry();
       assert.equal(current.roundRevisionNote,undefined);
       await submitAndReturn(layers);
       await jobs.decide(jobId,current.version,'supplement',picture+'\n'+layers,undefined,'admin');
       await reconnect();
       assert.ok(current.revisionNote.endsWith('\n'+layers));
+      assert.equal(current.roundRevisionNote,undefined);
+      await retry();
       assert.equal(current.roundRevisionNote,undefined);
       await submitAndReturn(picture+'\n'+layers);
       assert.equal(current.roundRevisionNote,picture+'\n'+layers);

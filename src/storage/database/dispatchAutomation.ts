@@ -60,7 +60,7 @@ export type DraftAssets = { effectKey: string; psdKey: string; comparisonKey?: s
 export type ArchivedAssets = Omit<DraftAssets, "psdKey"> & { psdKey: string | null };
 // These fields describe a server-owned review decision, never worker assertions.
 const flatApprovalFields = ["flatStage", "flatEffect", "flatComparison", "flatReviewer", "flatVersion", "flatApprovedAt", "flatSha256"];
-const reviewFields = new Set([...flatApprovalFields, "singleReview", "revisionHollow", "templateChanged", "supersededBeforeReview", "psdReplaced", "psdChecks"]);
+const reviewFields = new Set([...flatApprovalFields, "singleReview", "retryRevision", "revisionHollow", "templateChanged", "supersededBeforeReview", "psdReplaced", "psdChecks"]);
 function workerChecks(checks?: Record<string, unknown> | null) {
   return Object.fromEntries(Object.entries(checks ?? {}).filter(([key]) => !reviewFields.has(key)));
 }
@@ -257,18 +257,22 @@ function joinNotes(previous: string, note?: string) {
   return [previous, note?.trim()].filter(Boolean).join("\n").slice(-16000);
 }
 
-async function roundRevisionNote(tx: Transaction, job: Job) {
+async function roundRevision(tx: Transaction, job: Job) {
   if (!job.singleReview || !job.effectKey || !job.psdKey || !job.revisionNote || job.questionId ||
-      job.revisionAttachments?.length || job.checks?.templateChanged) return;
-  // Only automatic lease recovery advances both counters. Any intervening
-  // supplement, manual retry or reassignment breaks this direct-return offset.
-  const returnedVersion = job.version - job.leaseRound - 1;
+      !job.leaseRound || job.revisionAttachments?.length || job.checks?.templateChanged) return;
+  // A failure advances the version once after the last lease. Only an unchanged
+  // retry may carry the prior draft across a new queue entry and lease sequence.
+  const queuedVersion = job.version - job.leaseRound - (job.status === 'failed' ? 1 : 0);
+  const retry = job.checks?.retryRevision as {queuedVersion:number; draftVersion:number} | undefined;
+  const returnedVersion = retry?.queuedVersion === queuedVersion ? retry.draftVersion : queuedVersion - 1;
+  if (!Number.isSafeInteger(returnedVersion) || returnedVersion < 1 || returnedVersion >= queuedVersion) return;
   const [revision] = await tx.select({note:messages.note, checks:drafts.checks}).from(messages)
     .innerJoin(drafts,and(eq(drafts.jobId,messages.jobId),eq(drafts.version,messages.version)))
     .where(and(eq(messages.jobId,job.id),eq(messages.version,returnedVersion),eq(messages.kind,'revise'),
       eq(drafts.effectKey,job.effectKey),eq(drafts.psdKey,job.psdKey)));
   if (!revision?.note || revisionHollow(revision.checks) !== revisionHollow(job.checks)) return;
-  if (job.revisionNote === revision.note || job.revisionNote.endsWith('\n'+revision.note)) return revision.note;
+  if (job.revisionNote === revision.note || job.revisionNote.endsWith('\n'+revision.note))
+    return {note:revision.note, draftVersion:returnedVersion};
 }
 
 export function productionQuestion(question: {text:string; attachments:unknown[]}, pending = false) {
@@ -460,7 +464,7 @@ class DispatchAutomation {
       }
       const previous = await revisionBaseFiles(tx, order, job, baseVersion);
       return { jobId: job.id, order: {...order, ...productionFinish(order,job.checks)}, artistChecks, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
-        roundRevisionNote:await roundRevisionNote(tx,job),
+        roundRevisionNote:(await roundRevision(tx,job))?.note,
         singleReview:job.singleReview || undefined,
         templateChanged:job.checks?.templateChanged === true && job.checks.flatStage === 'preview',
         flatStage:job.checks?.flatStage === "approved" ? "approved" as const : job.checks?.flatStage === "preview" ? "preview" as const : undefined,
@@ -793,8 +797,12 @@ class DispatchAutomation {
           if (!note?.trim() && !screenshots.length) throw new DispatchAutomationError(400, "请填写修改要求或添加截图");
           await tx.insert(messages).values({ ...check, jobId, version, reviewerId, note: note?.trim() || "", attachments: screenshots, createdAt: now });
         }
+        const changed = revise || note?.trim() || screenshots.length;
+        const prior = changed ? undefined : await roundRevision(tx,job);
+        const checks = changed ? resetFlatApproval(job.checks,note) : prior
+          ? {...job.checks,retryRevision:{queuedVersion:version+1,draftVersion:prior.draftVersion}} : job.checks;
         await tx.update(jobs).set({ status: "queued", version: version + 1, lease: null, leaseExpiresAt: null, error: null, issue:null,
-          checks:revise || note?.trim() || screenshots.length ? resetFlatApproval(job.checks,note) : job.checks,
+          checks,
           round: revise && job.status === "review" && job.round !== null ? job.round + 1 : job.round,
           revisionNote: joinNotes(job.revisionNote, note || (screenshots.length ? "请按本轮截图标注修改。" : "")),
           // A failed attempt produced no new draft, so its outstanding annotations still apply.
