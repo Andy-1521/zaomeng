@@ -137,6 +137,17 @@ function unmatchedTemplateGroups(template:Layers, draft:Layers) {
   return missing;
 }
 
+function fitsStackBudget(layers:ReviewLayer[]) {
+  // Review previews fit inside 960px. Bound both decoded pixels and requests per pane.
+  if (layers.length > 64) return false;
+  let pixels = 0;
+  for (const {width,height} of layers) {
+    const scale = Math.min(1, 960 / Math.max(width,height));
+    pixels += Math.ceil(width * scale) * Math.ceil(height * scale);
+  }
+  return pixels <= 20 * 1024 * 1024;
+}
+
 function layerState(doc:Layers, selection:Selection) {
   const children = new Map<number|null,ReviewLayer[]>();
   const visible = new Set<number>();
@@ -172,9 +183,11 @@ function layerState(doc:Layers, selection:Selection) {
     }
     return {solo:0,toggled};
   }
+  const shown = doc.layers.filter(layer=>!layer.isGroup && layer.canPreview && show(layer));
+  const edited = !selection.solo && selection.toggled.size>0;
+  const overBudget = edited && !fitsStackBudget(shown);
   return {doc, children, show, toggle, selection, selected:byId.get(selection.solo),
-    stack:!selection.solo && selection.toggled.size>0,
-    shown:doc.layers.filter(layer=>!layer.isGroup && layer.canPreview && show(layer)),
+    shown, overBudget, stack:edited && !overBudget,
   };
 }
 type LayerState = ReturnType<typeof layerState>;
@@ -183,10 +196,10 @@ function LayerCanvas({state,endpoint,placement}:{state:LayerState; endpoint:stri
   const [failed,setFailed] = useState(false);
   const [attempt,setAttempt] = useState(0);
   const {doc,selection,shown,stack,children,show} = state;
-  const [pending,setPending] = useState(stack ? shown.length : 1);
-  if (stack && shown.length>16) return <span className={styles.overlay}>叠图最多同时显示 16 层</span>;
+  const total = stack ? shown.length : 1;
+  const [pending,setPending] = useState(total);
   if (failed) return <span className={styles.overlay}>图层加载失败<Button type="button" className="underline" onClick={()=>{
-    setAttempt(attempt+1);setPending(stack ? shown.length : 1);setFailed(false);
+    setAttempt(attempt+1);setPending(total);setFailed(false);
   }}>重试</Button></span>;
   function image(layer?:ReviewLayer) {
     const location = layer ? {left:(layer.left ?? 0)/doc.width*100+'%',top:(layer.top ?? 0)/doc.height*100+'%',
@@ -196,14 +209,16 @@ function LayerCanvas({state,endpoint,placement}:{state:LayerState; endpoint:stri
       onLoad={()=>setPending(n=>Math.max(0,n-1))} onError={()=>setFailed(true)}
       style={{...location,opacity:stack ? layer?.opacity : 1}}/>;
   }
-  // Each group has its own opacity. PSD metadata is in Photoshop panel order (top first).
+  // Admit one more image per completed request without changing Photoshop's paint order.
+  const admitted = stack ? new Set(shown.slice(0, total - pending + 3).map(layer=>layer.id)) : null;
   function draw(parent:number|null):ReactNode {
     return children.get(parent)?.slice().reverse().map(layer=>show(layer) && (layer.isGroup
       ? <span key={layer.id} className={styles.compositeGroup} style={{opacity:layer.opacity}}>{draw(layer.id)}</span>
-      : layer.canPreview && image(layer)));
+      : admitted?.has(layer.id) && image(layer)));
   }
-  return <><div {...placement}>{stack ? draw(null) : image(selection.solo ? shown[0] : undefined)}</div>
-    {pending>0 && <span className={styles.overlay}>预览加载中…</span>}
+  return <><div {...placement} aria-busy={pending>0}>{stack ? draw(null) : image(selection.solo ? shown[0] : undefined)}</div>
+    {pending>0 && <span className={styles.overlay}>{stack ? `正在载入图层 ${total-pending}/${total}` : '预览加载中…'}</span>}
+    {state.overBudget && !pending && <span className={styles.limit} role="status">叠图过大，当前为原始整图，未应用显隐。可单独查看图层。</span>}
     {stack && !shown.length && <span className={styles.overlay}>未显示像素层</span>}
   </>;
 }
@@ -239,7 +254,7 @@ function usePane(source:Source) {
   const [selection,change]=useState(initial);
   const state=doc ? layerState(doc,selection) : null;
   const key=`${source.endpoint}:${selection.solo}:${[...selection.toggled]}`;
-  const label=source.label + (state?.selected ? ` · ${state.selected.name}` : state?.stack ? ' · 临时叠图' : '');
+  const label=source.label + (state?.selected ? ` · ${state.selected.name}` : state?.overBudget ? ' · 原始整图' : state?.stack ? ' · 临时叠图' : '');
   const endpoint=source.endpoint;
   const picture = !endpoint ? source : {label, effect:true, canvas:{size:doc ?? undefined,
     render:(placement:CanvasPlacement)=>state ? <LayerCanvas key={key} placement={placement} state={state} endpoint={endpoint}/> : status}};
@@ -270,12 +285,12 @@ function ReviewLayers({item,version,close}:ReviewProps & {close:()=>void}) {
   const mismatch=before && after && (before.width!==after.width || before.height!==after.height);
   const unmatched = useMemo(()=>source.customTemplate && before && after
     ? unmatchedTemplateGroups(before, after) : [], [source.customTemplate, before, after]);
-  return <FormDialog className={`${modal.panel} ${modal.workspace} ${styles.dialog}`} titleId={titleId} close={close}>
+  return <FormDialog className={`${modal.panel} ${modal.reviewPanel} ${styles.dialog}`} titleId={titleId} close={close}>
     <FormDialogHeader titleId={titleId} title="PSD 图层" close={close} closeLabel="关闭图层"
       actions={<WorkspaceSelect label="图层对照来源" value={String(index)}
         options={options.map(({label},i)=>({value:String(i),label}))}
         onChange={value=>{setIndex(Number(value));setLeft(false);reference.change(initial);}}/>}/>
-    <div className={styles.workspace}>
+    <div className={`${modal.body} ${styles.workspace}`}>
       <div className="min-w-0">
         <ArtworkComparison key={index} sources={[reference.picture]} result={current.picture}/>
         {mismatch && <p className={styles.caution} role="status">{source.label}与 V{version} 画布尺寸不同，请核对比例和印刷范围。</p>}

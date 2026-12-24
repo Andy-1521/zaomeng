@@ -102,7 +102,9 @@ async function createFixtures(context, page, account = reviewer) {
       const groups = pathNames.map((name, i) => ({
         id: -i-1, name, parentId: i ? -i : null, isGroup: true, visible: true, canPreview: false,
       }));
-      const leaves = (template ? ['模板定位','模板白墨'] : ['彩绘', '底色']).map((name, i) => ({
+      const names = template ? ['模板定位','模板白墨'] : items[0].singleReview
+        ? [...Array.from({length:19}, (_,i)=>`分件${i+1}`),'底色'] : ['彩绘','底色'];
+      const leaves = names.map((name, i) => ({
         id: i + 1, name, left: 0, top: 0, width: 1200, height, visible: true, canPreview: true, parentId: -groups.length, isGroup: false,
       }));
       return route.fulfill({ json: { width: 1200, height, layers: [...groups, ...leaves] } });
@@ -1036,11 +1038,48 @@ async function checkSingleReview(browser,width) {
     await expect(images.first()).toHaveCSS('background-color','rgb(237, 0, 125)');
     await expect(images.last().locator('..')).toHaveCSS('background-color','rgb(237, 0, 125)');
     await page.screenshot({path:`${output}/single-layers-${width}.png`});
+    const stack = layers.locator('figure').last().locator('img');
+    const closeLayers = layers.getByRole('button',{name:'关闭图层'});
+    const block = '**/api/dispatch/reviews/psd-preview?jobId=a&version=3&layer=*';
+    let unblock;
+    const held = new Promise(resolve=>{unblock=resolve;});
+    await page.route(block,async route=>{await held; await route.fallback();});
+    await layers.getByRole('button',{name:'隐藏底色',exact:true}).click();
+    try {
+      await expect(stack).toHaveCount(3);
+      await expect(stack.first()).toBeHidden();
+      await expect(layers.getByText('正在载入图层 0/19')).toBeVisible();
+    } finally {unblock();}
+    await expect(stack).toHaveCount(19);
+    await expect(stack.first()).toBeVisible();
+    await expect.poll(()=>stack.evaluateAll(nodes=>nodes.every(n=>n.complete && n.naturalWidth>0))).toBe(true);
+    assert.deepEqual(await stack.evaluateAll(nodes=>nodes.map(n=>Number(new URL(n.src).searchParams.get('layer')))),Array.from({length:19},(_,i)=>19-i));
+    await expect(closeLayers).toBeInViewport();
+    await page.unroute(block);
+    await layers.getByRole('button',{name:'恢复文件原始显隐'}).click();
+    await expect(stack).toHaveCount(1);
+    await expect(stack).toHaveAttribute('src',/version=3&layer=0/);
     await layers.getByLabel('图层对照来源').selectOption({label:'订单原照'});
     await expect(images.first()).toHaveAttribute('src',item.sourceImageUrl);
     await layers.getByRole('button',{name:'品红底'}).click();
     await expect(images.first()).not.toHaveCSS('background-color','rgb(237, 0, 125)');
     await layers.getByRole('button',{name:'关闭图层'}).click();
+
+    // A large stack must not silently present the saved composite as a successful toggle.
+    const oversized = Array.from({length:25},(_,i)=>({id:i+1,name:`大图${i+1}`,left:0,top:0,width:1200,height:1200,
+      visible:true,canPreview:true,parentId:null,isGroup:false}));
+    await page.route('**/api/dispatch/reviews/psd-preview?jobId=a&version=3',route=>route.fulfill({
+      json:{width:1200,height:1200,layers:oversized}
+    }),{times:1});
+    await filesFor(panel).getByRole('button',{name:'PSD 图层',exact:true}).click();
+    await layers.getByRole('button',{name:'隐藏大图25',exact:true}).click();
+    await expect(layers.getByText(/当前为原始整图，未应用显隐/)).toBeVisible();
+    await expect(stack).toHaveAttribute('src',/version=3&layer=0/);
+    await layers.getByRole('button',{name:/^大图25/}).click();
+    await expect(stack).toHaveAttribute('src',/version=3&layer=25/);
+    await expect(layers.getByText(/未应用显隐/)).toHaveCount(0);
+    await expect(closeLayers).toBeInViewport();
+    await closeLayers.click();
 
     Object.assign(checks,{revisionRegions:2,resumedRevision:true});
     await page.reload();

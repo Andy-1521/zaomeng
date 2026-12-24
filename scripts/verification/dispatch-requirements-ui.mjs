@@ -10,12 +10,15 @@ await mkdir(out,{recursive:true});
 const browser = await chromium.launch();
 try {
   for (const width of [1110,390,320]) {
-    const page = await browser.newPage({viewport:{width,height:width===320?568:width===390?844:748},serviceWorkers:'block'});
+    const page = await browser.newPage({viewport:{width,height:width===320?568:width===390?844:748},serviceWorkers:'block',permissions:['clipboard-read','clipboard-write']});
     page.setDefaultTimeout(6500);
     const errors=[], changes=[];
     page.on('pageerror', error=>errors.push(error.message));
+    page.on('console', message=>{
+      if (message.text().includes('Encountered two children with the same key')) errors.push(message.text());
+    });
     const user={id:'test',username:'体验买家'};
-    const order={id:'r1',title:'落日海滩',orderNumber:'DP202612200102',userId:user.id,material:'通用',sourceImageUrl:'/assets/phone-case-demo.jpg',
+    const order={id:'r1',title:'落日海滩 · 一轮交付 · 浅绿色实底',orderNumber:'DP12345678-abcd-4321-8abc-0123456789ab',userId:user.id,material:'通用',sourceImageUrl:'/assets/phone-case-demo.jpg',
       status:'in_progress',deliveryHours:9,hollow:true,note:'保留原有字样',createdAt:new Date().toISOString(),requirementsRevision:'v1',designerName:'画师'};
     const orders=[order,{...order,id:'r2',title:'仅交成稿',materialTemplate:{imageOnly:true},status:'pending_assignment',designerName:null},
       {...order,id:'r3',title:'已交付订单',status:'delivered',deliveredAt:new Date().toISOString()},
@@ -65,6 +68,17 @@ try {
       assert.ok(await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('dialog[open]')].every(el=>el.scrollWidth<=el.clientWidth+1)),`${width} ${label} overflow`);
       await page.screenshot({path:`${out}/${label}-${width}.png`});
     };
+    const checkIdentity = async name=>{
+      const dialog=page.getByRole('dialog',{name,exact:true});
+      const title=dialog.getByText(order.title,{exact:true});
+      const number=dialog.getByText(order.orderNumber,{exact:true});
+      assert.ok(await title.evaluate(el=>el.scrollWidth<=el.clientWidth),`${width} ${name} title clipped`);
+      const bounds=await title.boundingBox();
+      assert.ok((await number.boundingBox()).y>=bounds.y+bounds.height,`${width} ${name} number crowds title`);
+      assert.ok(await number.evaluate(el=>el.clientHeight<=Math.ceil(parseFloat(getComputedStyle(el).lineHeight))),`${width} ${name} number wrapped`);
+      await dialog.getByRole('button',{name:`复制订单号 ${order.orderNumber}`}).click();
+      await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toBe(order.orderNumber);
+    };
     await page.goto(new URL('/dispatch?view=mine',origin).href);
     await button(order.title).click();
     const detail=page.getByRole('dialog',{name:order.title});
@@ -77,6 +91,7 @@ try {
     const note=page.getByLabel('补充说明');
     await expect(note).toHaveAttribute('maxlength','1000');
     await note.fill('背景请保留浅绿色'); await capture('补充要求');
+    await checkIdentity('补充制作要求');
     await update.click(); await expect(page.getByText(/提交结果待核实/)).toBeVisible(); await update.click();
     await expect(detail).toContainText('背景请保留浅绿色');
     await expect(detail.getByText('制作要求已更新')).toBeInViewport();
@@ -98,6 +113,7 @@ try {
     await button('重试预览').click(); await expect(confirm).toBeEnabled();
     await button('取消').click(); assert.equal(changes.length,2);
     await choose(replace); await expect(confirm).toBeEnabled(); await capture('换模板');
+    await checkIdentity(replace);
     await button('预览模板').click();
     const viewer=page.getByRole('dialog',{name:template.name,exact:true});
     await expect(viewer).toContainText('1234 × 2500');
@@ -161,6 +177,7 @@ try {
     for (const entry of orders.slice(1)) {
       await button(entry.title).click(); await expect(page.getByRole('dialog',{name:entry.title})).toBeVisible();
       await expect(button('补充要求')).toHaveCount(entry.id==='r2'?1:0);
+      if (entry.id==='r2') await expect(button('取消订单')).toBeVisible();
       await expect(button(replace)).toHaveCount(0);
       await button('关闭订单详情').click();
     }

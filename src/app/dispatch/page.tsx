@@ -1066,7 +1066,7 @@ function DispatchPageContent() {
               <CloseButton aria-label="关闭订单详情" title="关闭订单详情" onClick={closeOrderDetail} />
             </header>
             <div className={`${modal.body} ${dispatchStyle.detailBody}`}>
-            {selectedOrderIsMine && view === 'mine' && !selectedOrder.intervention && <DispatchRequirements key={selectedOrder.id} order={selectedOrder} images={sourceImages} />}
+            {selectedOrderIsMine && view === 'mine' && !selectedOrder.intervention && <DispatchRequirements key={selectedOrder.id + '-requirements'} order={selectedOrder} images={sourceImages} />}
             {((reviewStaff && view === 'hall') || !!selectedOrder.ticketProgress) && <TicketProgress order={selectedOrder} now={clockNow}/>}
             {compareImages && earlierVersions.some(v => v.comparisonImageUrl) && <label className={dispatchStyle.compareSource}>
               左侧对照

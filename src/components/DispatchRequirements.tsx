@@ -5,6 +5,7 @@ import { Check, Eye, PencilLine, Upload } from 'lucide-react';
 import { formatLabel, isImageOnly, type MaterialTemplate } from '@/lib/dispatchTemplates';
 import { toUserFacingErrorMessage } from '@/lib/userFacingError';
 import Button from './ui/Button';
+import OrderNumber, { copyOrderNumber } from './OrderNumber';
 import FormDialog, { FormDialogHeader } from './FormDialog';
 import modal from './FormDialog.module.css';
 import styles from './DispatchPublishControls.module.css';
@@ -106,7 +107,10 @@ export default function DispatchRequirements({ order, images }: { order: Order; 
       <FormDialogHeader title={replacing ? '更换 PSD 模板' : '补充制作要求'} titleId={titleId} close={close} closeLabel="关闭更新窗口" disabled={busy}/>
       <div className={modal.body}>
         <fieldset className={styles.fields} disabled={busy || stale}>
-          <div className="flex min-w-0 items-center justify-between gap-2"><strong className="truncate">{order.title}</strong><span className="max-w-[70%] shrink-0 break-all text-xs text-white/55">{order.orderNumber}</span></div>
+          <div className="min-w-0">
+            <strong className="block truncate" title={order.title}>{order.title}</strong>
+            <OrderNumber compact orderNumber={order.orderNumber} onCopy={copyOrderNumber}/>
+          </div>
           {replacing ? <>
             <p className="break-words text-xs text-white/65 [overflow-wrap:anywhere]">当前模板：{currentTemplate}</p>
             <div className={styles.toolbar}>

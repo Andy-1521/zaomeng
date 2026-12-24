@@ -42,13 +42,19 @@
 .row summary svg { display:inline; margin-right:6px; vertical-align:middle; }
 .tabs button[aria-pressed=true], .row button:last-child[aria-pressed=true], .inspector button:enabled:hover, .row summary:hover { background:rgb(196 181 253 / .12); color:var(--accent); }
 .compositeGroup, .overlay { position:absolute; inset:0; }
+.dialog [aria-busy=true] > .compositeGroup, .dialog [aria-busy=true] > img { visibility:hidden; }
+.limit { position:absolute; inset:auto 0 0; padding:6px; color:#f7dba6; background:#15151cf2; pointer-events:none; }
 .overlay { display:grid; place-content:center; text-align:center; padding:6px; background:#15151ce0; color:#fff; pointer-events:none; }
 .overlay button { pointer-events:auto; min-height:36px; cursor:pointer; }
 .caution { margin-top:6px; color:#f7dba6; font-size:12px; }
 @media (max-width:860px) {
-  .workspace { grid-template-columns: minmax(0,1fr); gap:4px; padding:0 12px 12px; }
+  .workspace { gap:10px; padding:0 12px 12px; }
   .dialog header { gap:6px; padding-inline:12px; }
   .dialog header select { max-width:136px; }
-  .tree { height:auto; max-height: min(27dvh,260px); }
   .row button, .row summary { min-height:38px; }
+}
+@media (max-width:739px) {
+  .workspace { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); gap:4px; }
+  .tabs, .summary, .groupDiff { flex:none; }
+  .tree { height:auto; min-height:110px; max-height:min(27dvh,260px); }
 }
