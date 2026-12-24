@@ -59,12 +59,13 @@ export default function DispatchPublishDialog({open, close, initialImage, initia
   },[initialImage,initialName]);
   if (!open || !user) return null;
   const price = dispatchPricing(hours,listing);
+  const walletReady = user.ordinaryCents != null && user.vipCents != null;
   const alternate = dispatchPricing(hours,!listing);
   const quoteFor = (rate: typeof price) => quoteDiamonds(rate.list,user.ordinaryCents ?? 0,user.vipCents ?? 0,true,rate.vip);
   const quote = quoteFor(price);
   const savings = Math.abs(quoteFor(alternate).payable-quote.payable);
   const invalidTitle = !!photo && title.trim().length < 2;
-  const disabled = busy || template.blocked || !photo || !!sourceError || invalidTitle || (!quote.affordable && !uncertain);
+  const disabled = busy || template.blocked || !photo || !!sourceError || invalidTitle || (!uncertain && (!walletReady || !quote.affordable));
   const dirty = photo || sourceError || note || attachments.length || hours !== 24 || hollow || !listing || !template.enabled || template.custom || template.error || template.format !== '通用';
   function reset() {
     template.reset(); setTitle(''); setPhoto(undefined); setSourceError(''); setAttachments([]); setNote(''); setHours(24); setHollow(false);
@@ -117,7 +118,7 @@ export default function DispatchPublishDialog({open, close, initialImage, initia
   }
   const action = uncertain ? '重试原单' : '确认下单';
   const payable = retryAmount ?? quote.payable;
-  const warning = sourceError || error || (invalidTitle ? '订单名称至少需要两个字' : !quote.affordable ? '钻石余额不足' : '');
+  const warning = sourceError || error || (invalidTitle ? '订单名称至少需要两个字' : walletReady && !quote.affordable ? '钻石余额不足' : '');
   return <FormDialog titleId="dispatch-publish-title" close={dismiss} className={`${modal.panel} ${modal.publish} flex w-[528px] flex-col text-sm`}>
     <FormDialogHeader title="发布临摹需求" titleId="dispatch-publish-title" close={dismiss} closeLabel="关闭发布需求窗口" disabled={busy}
       actions={dirty && !locked && (confirmReset ? <>
@@ -158,6 +159,7 @@ export default function DispatchPublishDialog({open, close, initialImage, initia
     </div>
     <footer className={`${modal.footer} flex-wrap justify-end`}>
       {warning && <p role="alert" className="w-full text-xs text-amber-200">{warning}</p>}
+      {!walletReady && !uncertain && <div className="w-full text-xs text-white/70">余额待核对<Button type="button" className="ml-2 text-violet-200" onClick={()=>void refreshUser()}>刷新余额</Button></div>}
       <ListingField checked={listing} onChange={setListing} disabled={locked} savings={savings}/>
       <DiamondPaymentButton payable={payable} listPrice={price.list} actionText={action} label={`${action}，实付 ${formatDiamonds(payable)} 钻`}
         pendingLabel={sending ? '提交中…' : undefined} disabled={disabled} onClick={()=>void submit()}/>

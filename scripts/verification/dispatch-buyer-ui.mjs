@@ -24,11 +24,15 @@ try {
     const alert = {id:'demo',key:'demo',orderId:order.id,kind:'dispatch',alertType:'delivery-ready',title:order.title,
       actionLabel:'查看交付',actionable:true,read:false,createdAt:now,href:'/dispatch?order=sample'};
     const messages = [{id:'prior',beforeDelivery:true,role:'buyer',isOwn:true,sender:{name:user.username},text:'保留底色',createdAt:now,attachments:[]}];
-    let legacyThread = false;
+    let legacyThread = false, signedIn = false;
     await context.route('**/api/**',async route => {
       const request = route.request(), path = new URL(request.url()).pathname;
       const reply = data => route.fulfill({json:{success:true,data}});
-      if (path === '/api/user/profile' || path === '/api/auth/refresh') return reply(user);
+      if (path === '/api/auth/login') {
+        signedIn = true;
+        return reply({id:user.id,username:user.username});
+      }
+      if (path === '/api/user/profile' || path === '/api/auth/refresh') return signedIn ? reply(user) : route.fulfill({status:401,json:{success:false}});
       if (path === '/api/notifications') return reply({items:[alert],userId:user.id});
       if (path === '/api/dispatch/orders' && request.method()==='GET') {
         const target = new URL(request.url()).searchParams.get('order');
@@ -78,6 +82,16 @@ try {
       await page.screenshot({path:`${out}/${name}-${width}.png`});
     };
     const missing = page.getByRole('alert').filter({hasText:'订单不存在或当前账号无权查看'});
+    // A login response contains identity only. Don't rely on a full reload to read the wallet.
+    await page.goto(new URL('/login?next=%2Fdispatch%3Fview%3Dmine',origin).href);
+    await page.locator('input[name=email]').fill('buyer@example.test');
+    await page.locator('input[name=password]').fill('local-fixture');
+    await button('登录').last().click();
+    await button('发布需求').click();
+    await page.getByLabel('选择彩绘主图文件').setInputFiles('public/assets/phone-case-demo.jpg');
+    await expect(button('确认下单，实付 4.9 钻')).toBeEnabled();
+    await expect(page.getByText('钻石余额不足',{exact:true})).toHaveCount(0);
+    await button('关闭发布需求窗口').click();
     const listPath = '/dispatch?view=mine&page=2&q=DP';
     await page.goto(new URL(`${listPath}&order=gone&files=1`,origin).href);
     await expect(missing).toBeVisible();

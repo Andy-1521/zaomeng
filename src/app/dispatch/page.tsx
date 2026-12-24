@@ -46,7 +46,7 @@ import Navbar from "@/components/Navbar";
 import Sidebar from "@/components/Sidebar";
 import { fetchWorkspaceList } from "@/lib/workspaceNavigation";
 import { UnreadBadge } from "@/components/ui/UnreadBadge";
-import { useUser } from "@/contexts/UserContext";
+import { useUserOnPageEntry } from "@/contexts/UserContext";
 import { showToast } from "@/lib/toast";
 import { toUserFacingErrorMessage } from "@/lib/userFacingError";
 import { dispatchGroupLabels, dispatchPages, dispatchPageSize, getDispatchGroup, parseDispatchGroup, type DispatchCounts, type DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
@@ -413,7 +413,7 @@ function clearOrderLink(params: URLSearchParams) {
 function DispatchPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, workspaceIdentity, isLoading, refreshUser } = useUser();
+  const { user, workspaceIdentity, isLoading, refreshUser } = useUserOnPageEntry();
   const [alertHost,setAlertHost] = useState<HTMLDivElement | null>(null);
   const publishOpen = user && canAccessDispatchView(user, "mine") && (searchParams.get("compose") === "1" || !!searchParams.get("image"));
   const [orderRows, setOrders] = useState<DispatchOrder[]>([]);
