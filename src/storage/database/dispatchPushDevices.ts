@@ -4,6 +4,8 @@ import type { PushSubscription } from 'web-push';
 import type { NextRequest, NextResponse } from 'next/server';
 import { digest, pushDeviceCookie, type PushConfig } from '@/lib/dispatchPush';
 import { getMysqlPool } from './client';
+import { listPendingAssignments } from './dispatchNotificationManager';
+import { withReceiptKey } from './notificationReceipts';
 
 // Disabled deployments should not need a schema migration or a running notification job.
 let ready: Promise<void> | undefined;
@@ -52,12 +54,16 @@ export async function updatePushDevice(config: PushConfig, user: string, sub: Pu
   }
   if (row) return { status: 200, subscribed: true, device: row.id };
   const id = randomUUID();
+  // Order creation has second precision. Remember the claims already present in
+  // this second so another order in the same second is not lost or replayed.
+  const since = Date.now();
+  const seen = (await listPendingAssignments(user, Math.floor(since / 1000))).map(item => withReceiptKey(item).key);
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
     if (previous) await connection.execute('DELETE FROM dispatch_push_devices WHERE id=? AND user_id=?', [previous, user]);
     await connection.execute(`INSERT INTO dispatch_push_devices(id,endpoint_id,user_id,scope_id,subscription,since_ms,seen)
-      VALUES(?,?,?,?,?,?,JSON_ARRAY())`, [id, endpoint, user, config.scope, JSON.stringify(sub), Date.now()]);
+      VALUES(?,?,?,?,?,?,?)`, [id, endpoint, user, config.scope, JSON.stringify(sub), since, JSON.stringify(seen)]);
     await connection.commit();
     return { status: 200, subscribed: true, device: id };
   } catch (error) {
@@ -73,9 +79,10 @@ export async function detachPushDevice(request: NextRequest, response: NextRespo
   if (!id || !/^[a-f0-9-]{36}$/.test(id)) return;
   try {
     const db = await getMysqlPool();
-    await db.execute('DELETE FROM dispatch_push_devices WHERE id=? AND user_id<>?', [id, nextUser ?? '']);
-    if (!nextUser) response.cookies.delete(pushDeviceCookie);
+    const [result] = await db.execute<ResultSetHeader>('DELETE FROM dispatch_push_devices WHERE id=? AND user_id<>?', [id, nextUser ?? '']);
+    if (!nextUser || result.affectedRows) response.cookies.delete(pushDeviceCookie);
   } catch {
+    response.headers.set('X-Dispatch-Push-Detach', 'unconfirmed');
     console.warn('[dispatch-push] 设备注销未确认');
   }
 }

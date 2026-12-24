@@ -109,8 +109,9 @@ export default function Navbar({ showUserMenu = true, alertHost, alertView, onHo
   const handleLogout = async () => {
     setLoggingOut(true);
     try {
-      await logout();
-      showToast("已退出登录，当前为游客模式", "info");
+      const { pushStopped } = await logout();
+      if (pushStopped) showToast("已退出登录，当前为游客模式", "info");
+      else showToast("已退出登录，推送关闭未确认，请在系统设置中关闭通知", "error");
     } catch {
       setLoggingOut(false);
       showToast("退出登录失败，请重试", "error");

@@ -28,7 +28,7 @@ export async function dispatchPushTick(config: PushConfig, send = deliverPush) {
       WHERE id=? AND lease_ms<=? AND retry_ms=? AND test_ms<=>?`, [lease, id, now, device.retry_ms, test]);
     if (!claim.affectedRows) continue;
     const seen = new Set(device.seen);
-    let failures = device.failures, tested = false, next = Date.now() + 15000;
+    let failures = device.failures, tested = false, next = device.retry_ms;
     const notify = async (payload: PushPayload) => {
       const [live] = await db.execute<RowDataPacket[]>(`SELECT d.id FROM dispatch_push_devices d JOIN users u ON u.id=d.user_id
         WHERE d.id=? AND d.lease_ms=? AND u.is_active AND (u.is_admin OR u.is_reviewer)`, [id, lease]);
@@ -48,18 +48,20 @@ export async function dispatchPushTick(config: PushConfig, send = deliverPush) {
         if (now - test < 60000) await notify(testNotice);
       }
       if (device.retry_ms <= now) {
+        next = Date.now() + 15000;
         if (!byUser.has(user)) byUser.set(user, listDispatchPushEvents(staff));
         const events = await byUser.get(user)!;
         // Never replay the existing inbox on first sign-up or flood the phone after a long outage.
         const cutoff = Math.max(device.since_ms, now - 3600000);
-        const pending = events.filter(e => e.at >= cutoff && !seen.has(e.id));
+        const claimCutoff = Math.floor(cutoff / 1000) * 1000;
+        const pending = events.filter(e => e.at >= (e.pendingClaim ? claimCutoff : cutoff) && !seen.has(e.id));
         for (const event of pending.slice(0, 5)) {
           if (!await notify({ title: event.title, href: event.href, tag: 'dispatch-' + digest(event.orderId).slice(0, 24) })) break;
           seen.add(event.id);
         }
         if (pending.length > 5) next = Date.now() + 5000;
+        failures = 0;
       }
-      failures = 0;
     } catch (err) {
       const code = Number((err as { statusCode?: number })?.statusCode);
       if (code === 404 || code === 410) {

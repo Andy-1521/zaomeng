@@ -27,10 +27,12 @@ export function pendingAssignmentNotification(order: Pending): NotificationItem 
   };
 }
 
-export async function listPendingAssignments(userId: string) {
+export async function listPendingAssignments(userId: string, fromSecond?: number) {
   const [rows] = await (await getMysqlPool()).query<(RowDataPacket & Omit<Pending,'createdAt'> & {createdEpoch:number})[]>(
     `SELECT id, title, UNIX_TIMESTAMP(created_at) AS createdEpoch, delivery_hours AS deliveryHours FROM dispatch_orders
-     WHERE status = 'pending_assignment' AND user_id <> ? ORDER BY created_at DESC`, [userId]);
+     WHERE status = 'pending_assignment' AND user_id <> ?
+     ${fromSecond === undefined ? '' : 'AND created_at >= FROM_UNIXTIME(?)'} ORDER BY created_at DESC`,
+    fromSecond === undefined ? [userId] : [userId, fromSecond]);
   return rows.map(({createdEpoch, ...order}) => pendingAssignmentNotification({
     ...order, createdAt: new Date(Number(createdEpoch) * 1000).toISOString(),
   }));

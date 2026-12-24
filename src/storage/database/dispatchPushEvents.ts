@@ -7,7 +7,7 @@ import { listAfterSaleIntake, listArtworkNotifications, listCancellationRequests
 import { readNotificationReceipts, receiptKeys, withReceiptKey } from './notificationReceipts';
 
 type Staff = { id: string; isAdmin: boolean; isReviewer: boolean };
-export type DispatchPushEvent = { id: string; orderId: string; title: string; href: string; at: number };
+export type DispatchPushEvent = { id: string; orderId: string; title: string; href: string; at: number; pendingClaim?: boolean };
 type CurrentOrder = {
   id: string; status: string; cancelling: number; interventionId: string | null;
   title: string; messageId: string | null; messageAt: Date | null; text: string; beforeDelivery: number;
@@ -78,7 +78,7 @@ function pushCandidates(orders: CurrentOrder[], items: NotificationItem[], now: 
     const keys = receiptKeys(receipt);
     const chat = messages.get(order.id);
     if (sale && chat && chat.createdAt === item.createdAt) keys.push(...receiptKeys(withReceiptKey(chat)));
-    const event = { id: receipt.key, orderId: order.id, title, href: item.href, at };
+    const event = { id: receipt.key, orderId: order.id, title, href: item.href, at, pendingClaim: item.pendingClaim };
     result.set(order.id, { event, keys });
   }
   return [...result.values()];

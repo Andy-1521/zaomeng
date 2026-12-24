@@ -88,6 +88,7 @@ try {
       if (url.origin !== origin) return route.abort();
       if (!url.pathname.startsWith('/api/')) return route.continue();
       const ok = json => route.fulfill({ json:{success:true, ...json} });
+      if (url.pathname === '/api/auth/logout') return route.fulfill({ headers: { 'X-Dispatch-Push-Detach':'unconfirmed' }, json:{success:true} });
       if (url.pathname === '/api/user/profile' || url.pathname === '/api/auth/refresh') return ok({ data:user });
       if (url.pathname === '/api/notifications') return ok({ data:{ userId:user.id, items:user.id === 'buyer' ? [] : [pending], partial:false } });
       if (url.pathname === '/api/admin/dispatch-orders/auto-claim') return ok({ enabled:false });
@@ -189,6 +190,12 @@ try {
     await snapshot('buyer');
     await expect(toggle).toHaveCount(0);
     assert.equal(calls.length, previous);
+    // A server-side detach error still stops this browser's own push subscription.
+    await page.evaluate(() => { sessionStorage.pushKey = btoa('stale'.repeat(13)); });
+    await page.getByRole('button',{name:/^通知(?:，|$)/}).click();
+    await page.getByRole('button',{name:/打开个人菜单/}).click();
+    await page.getByRole('menuitem',{name:'退出登录'}).click();
+    await expect.poll(() => page.evaluate(() => sessionStorage.pushKey)).toBeUndefined();
     assert.deepEqual(errors, []);
     await context.close();
   }

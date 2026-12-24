@@ -10,6 +10,8 @@ import { getMysqlPool } from '@/storage/database/client';
 import { dispatchPushTick } from '@/storage/database/dispatchPushWorker';
 import { initializeDatabase } from '@/storage/database/init-db';
 import { POST as logout } from '../../auth/logout/route';
+import { POST as register } from '../../auth/register/route';
+import { verifyCodeStore } from '@/utils/verifyCodeStore';
 import { GET, POST } from './route';
 
 const origin = 'https://preview.example.org';
@@ -105,7 +107,45 @@ test('staff push lifecycle and delivery with an isolated database and a recordin
       await due(); await tick(410);
       assert.equal((await (await POST(req('status'))).json()).subscribed, false);
     });
+    await t.test('only the order arriving after subscription in the same SQL second is sent', async t => {
+      const second = Math.floor(Date.now() / 1000);
+      t.mock.method(Date, 'now', () => second * 1000 + 650);
+      const insert = (id: string) => db.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,created_at)
+        VALUES (?,?,'buyer','测试','test','测试',24,'pending_assignment',FROM_UNIXTIME(?))`, [id, 'DP'+id, second]);
+      await insert('earlier');
+      const response = await POST(req('subscribe'));
+      device = response.cookies.get(pushDeviceCookie)?.value;
+      assert.ok(device);
+      await insert('newer');
+      const before = sent.length;
+      await tick();
+      assert.deepEqual(sent.slice(before).map(p => p.href), ['/dispatch?view=hall&order=newer']);
+      await logout(req());
+    });
+    await t.test('registering a different user on a subscribed browser detaches the previous staff device', async t => {
+      const response = await POST(req('subscribe'));
+      device = response.cookies.get(pushDeviceCookie)?.value;
+      assert.ok(device);
+      t.mock.method(verifyCodeStore, 'check', async () => true);
+      t.mock.method(verifyCodeStore, 'remove', async () => true);
+      const r = new NextRequest(origin+'/api/auth/register', { method: 'POST', headers: req().headers,
+        body: JSON.stringify({email:'new@example.test', username:'新买家', password:randomUUID(), verifyCode:'test'}) });
+      assert.equal((await register(r)).status, 200);
+      assert.equal((await (await POST(req('status'))).json()).subscribed, false);
+    });
+    await t.test('a failed detach still clears the login and tells this browser to stop the subscription', async t => {
+      const response = await POST(req('subscribe'));
+      device = response.cookies.get(pushDeviceCookie)?.value;
+      assert.ok(device);
+      const fail = t.mock.method(db, 'execute', async () => { throw new Error('offline'); });
+      const result = await logout(req());
+      fail.mock.restore();
+      assert.equal(result.cookies.get('user')?.value, '');
+      assert.equal(result.headers.get('X-Dispatch-Push-Detach'), 'unconfirmed');
+      await logout(req());
+    });
     await t.test('explicit disable, sign-out and loss of permission stop pending delivery', async () => {
+      const before = sent.length;
       for (const action of ['unsubscribe','logout','demote']) {
         const response = await POST(req('subscribe'));
         device = response.cookies.get(pushDeviceCookie)?.value;
@@ -118,7 +158,7 @@ test('staff push lifecycle and delivery with an isolated database and a recordin
         const [rows] = await db.query<mysql.RowDataPacket[]>('SELECT id FROM dispatch_push_devices');
         assert.equal(rows.length, 0);
       }
-      assert.equal(sent.length, 4);
+      assert.equal(sent.length, before);
     });
   } finally {
     await (await getMysqlPool()).end();

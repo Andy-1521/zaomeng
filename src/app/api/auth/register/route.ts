@@ -4,6 +4,7 @@ import { verifyCodeStore } from '@/utils/verifyCodeStore';
 import { InvitationError, registerWithInvitation } from '@/storage/database/invitations';
 import { AUTH_COOKIE_NAME, buildAuthCookieUser, createAuthCookieValue, getAuthCookieOptions } from '@/lib/serverAuth';
 import { createDevPreviewUser, isLocalDevPreviewHost, readDevPreviewUserByEmail } from '@/lib/devPreviewUser';
+import { detachPushDevice } from '@/storage/database/dispatchPushDevices';
 
 /**
  * 用户注册接口（使用本地 MySQL 数据库存储）
@@ -21,7 +22,7 @@ function isDatabaseUnavailable(error: unknown) {
   return message.includes('ECONNREFUSED') || message.includes('ETIMEDOUT') || message.includes('connect ') || message.includes('Failed query');
 }
 
-function buildRegisterResponse(user: Parameters<typeof buildAuthCookieUser>[0], request: NextRequest, message = '注册成功', preview = false) {
+async function buildRegisterResponse(user: Parameters<typeof buildAuthCookieUser>[0], request: NextRequest, message = '注册成功', preview = false) {
   const authUser = buildAuthCookieUser(user);
   const userData = createAuthCookieValue(authUser);
   const response = NextResponse.json({
@@ -31,6 +32,7 @@ function buildRegisterResponse(user: Parameters<typeof buildAuthCookieUser>[0], 
     ...(preview ? { preview: true } : {}),
   });
   response.cookies.set(AUTH_COOKIE_NAME, userData, getAuthCookieOptions(request));
+  await detachPushDevice(request, response, authUser.id);
   return response;
 }
 
