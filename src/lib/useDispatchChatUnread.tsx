@@ -14,9 +14,10 @@ type Feed = {
   refresh: () => void;
   ignore: (keys: string[]) => Promise<void>;
   markRead: (ids: string[], orderId?: string) => Promise<void>;
+  markRendered: (orderId: string, messageIds: string[]) => void;
 };
 const FeedContext = createContext<Feed>({ items: emptyItems, loaded: false, warning: '', now: 0,
-  refresh: () => {}, ignore: async () => {}, markRead: async () => {} });
+  refresh: () => {}, ignore: async () => {}, markRead: async () => {}, markRendered: () => {} });
 
 function NotificationProvider({ userId, children }: { userId?: string; children: ReactNode }) {
   const [items, setItems] = useState<InboxItem[]>(emptyItems);
@@ -155,6 +156,20 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
     }
   }, [userId]);
 
+  // The order window and the review window may render the same conversation.
+  // Share pending and saved receipts within this account, not across logins.
+  const observed = useRef(new Set<string>());
+  const markRendered = useCallback((orderId: string, messageIds: string[]) => {
+    if (!userId || document.hidden) return;
+    const seen = observed.current;
+    const key = (id:string) => JSON.stringify([orderId,id]);
+    const fresh = messageIds.filter(id => !seen.has(key(id)));
+    if (!fresh.length) return;
+    fresh.forEach(id => seen.add(key(id)));
+    while (seen.size > 2048) seen.delete(seen.values().next().value!);
+    void markRead(fresh, orderId).catch(() => fresh.forEach(id => seen.delete(key(id))));
+  }, [userId, markRead]);
+
   const ignore = useCallback(async (keys: string[]) => {
     for (let offset = 0; offset < keys.length; offset += 200) {
       const batch = keys.slice(offset, offset + 200);
@@ -169,7 +184,7 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
       refresh();
     }
   }, [refresh]);
-  const feed = useMemo(() => ({ items, loaded, now, warning, refresh, markRead, ignore }), [items, loaded, now, warning, refresh, markRead, ignore]);
+  const feed = useMemo(() => ({ items, loaded, now, warning, refresh, markRead, markRendered, ignore }), [items, loaded, now, warning, refresh, markRead, markRendered, ignore]);
   return <FeedContext.Provider value={feed}>{children}</FeedContext.Provider>;
 }
 
@@ -187,20 +202,9 @@ export function DispatchChatUnreadProvider({ children }: { children: ReactNode }
 export function useNotificationInbox() { return useContext(FeedContext); }
 
 export function useDispatchChatUnread(userId?: string) {
-  const {items: inbox, loaded: ready, markRead} = useNotificationInbox();
+  const {items: inbox, loaded: ready, markRead, markRendered} = useNotificationInbox();
   const loaded = !!userId && ready;
   const items = useMemo(() => loaded ? inbox.filter(item => item.chat && !item.read) : emptyItems, [inbox, loaded]);
   const unreadByOrder = useMemo(() => countUnreadChats(items), [items]);
-  const observed = useRef({userId, byOrder: new Map<string, Set<string>>()});
-  const markRendered = useCallback((orderId: string, messageIds: string[]) => {
-    if (!userId || document.hidden) return;
-    if (observed.current.userId !== userId) observed.current = {userId, byOrder: new Map()};
-    const seen = observed.current.byOrder.get(orderId) ?? new Set<string>();
-    observed.current.byOrder.set(orderId, seen);
-    const fresh = messageIds.filter(id => !seen.has(id));
-    if (!fresh.length) return;
-    fresh.forEach(id => seen.add(id));
-    void markRead(fresh, orderId).catch(() => fresh.forEach(id => seen.delete(id)));
-  }, [userId, markRead]);
   return { items, loaded, unreadByOrder, markRendered, markRead };
 }

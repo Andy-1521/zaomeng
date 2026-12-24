@@ -1,4 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
+import { randomUUID } from 'node:crypto';
 import { DispatchAutomationError } from "@/lib/dispatchAutomationError";
 import { mayReviewOrder, type ReviewerOrder } from "@/lib/dispatchReviewer";
 import type { RowDataPacket } from "mysql2/promise";
@@ -23,11 +24,31 @@ export async function requireReviewOwner(tx:Transaction, order:Pick<ReviewerOrde
   if (!mayReviewOrder(order,actor)) throw new DispatchAutomationError(403,order.reviewerId ? "订单已由其他审核员接手，当前仅可查看" : "请先接手审核");
 }
 
+async function writeReviewer(tx:Transaction, orderId:string, previous:string|null, next:string|null, actorId:string, action:Change['action']) {
+  if (previous === next) return;
+  // A submitted ticket has already consumed autoRepair. Rotate its revision too,
+  // so a delayed callback stays revoked even if the original reviewer returns.
+  await tx.update(orders).set({reviewerId:next,reviewerClaimedAt:next ? now : null,
+    afterSalePreference:sql`IF(JSON_CONTAINS_PATH(${orders.afterSalePreference},'one','$.artistId'),
+      JSON_SET(JSON_REMOVE(${orders.afterSalePreference},'$.autoRepair'),'$.revision',${randomUUID()}),${orders.afterSalePreference})`
+  }).where(eq(orders.id,orderId));
+  await tx.execute(sql`INSERT INTO dispatch_reviewer_history(order_id,previous_reviewer_id,reviewer_id,actor_id,action,created_at)
+    VALUES (${orderId},${previous},${next},${actorId},${action},UTC_TIMESTAMP(3))`);
+}
+
+// The caller holds the order lock. A failed assignment must roll back the claim too.
+export async function claimLockedReview(tx:Transaction, orderId:string, previous:string|null, actorId:string) {
+  const actor = await currentStaff(tx,actorId);
+  if (!actor.isReviewer || (previous && previous !== actor.id)) throw new DispatchAutomationError(403,"当前无法接手此订单的审核");
+  await writeReviewer(tx,orderId,previous,actor.id,actor.id,'claim');
+}
+
 export async function changeDispatchReviewer(orderId:string, actorId:string, change:Change) {
   const db = await getDb();
   await db.transaction(async tx => {
     const [order] = await tx.select({reviewerId:orders.reviewerId}).from(orders).where(eq(orders.id,orderId)).for("update");
     if (!order) throw new DispatchAutomationError(404,"订单不存在");
+    if (change.action === 'claim') return claimLockedReview(tx,orderId,order.reviewerId,actorId);
     const actor = await currentStaff(tx,actorId);
     let next: string|null = null;
     if (change.action === "assign") {
@@ -38,16 +59,10 @@ export async function changeDispatchReviewer(orderId:string, actorId:string, cha
         const [valid] = await tx.select({id:users.id}).from(users).where(and(eq(users.id,next),eq(users.isReviewer,true),eq(users.isActive,true))).for("share");
         if (!valid) throw new DispatchAutomationError(400,"请选择有效的审核员");
       }
-    } else if (change.action === "claim") {
-      if (!actor.isReviewer || (order.reviewerId && order.reviewerId !== actor.id)) throw new DispatchAutomationError(403,"当前无法接手此订单的审核");
-      next = actor.id;
     } else {
       throw new DispatchAutomationError(403,"审核员接手后由管理员改派或清空");
     }
-    if (order.reviewerId === next) return;
-    await tx.update(orders).set({reviewerId:next,reviewerClaimedAt:next ? now : null}).where(eq(orders.id,orderId));
-    await tx.execute(sql`INSERT INTO dispatch_reviewer_history(order_id,previous_reviewer_id,reviewer_id,actor_id,action,created_at)
-      VALUES (${orderId},${order.reviewerId},${next},${actor.id},${change.action},UTC_TIMESTAMP(3))`);
+    await writeReviewer(tx,orderId,order.reviewerId,next,actor.id,change.action);
   },{isolationLevel:"read committed"});
 }
 

@@ -7,6 +7,10 @@ export type CancellationEntry = { action: CancellationAction; reason: string; ac
 export type CancellationChange = {action: CancellationAction; reason: string; version: number};
 export const cancellationLabels = {request:'已申请取消', approve:'取消申请已通过', reject:'取消申请未通过', direct:'订单已取消'};
 
+export function cancellationPending(history:unknown) {
+  return Array.isArray(history) && history.at(-1)?.action === 'request';
+}
+
 export function parseCancellationChange(value: unknown): CancellationChange {
   const body = value as Partial<CancellationChange> | null;
   if (!body || !Object.hasOwn(cancellationLabels, String(body.action)) || !Number.isSafeInteger(body.version) ||
@@ -21,7 +25,7 @@ export function checkCancellationChange(order: {status:string; userId:string; re
   if (change.action === 'request' ? order.userId !== actor.id : !(actor.isAdmin || actor.isReviewer && order.reviewerId === actor.id))
     throw new DispatchCancellationError('无权操作此订单',403);
   if (order.status !== 'in_progress' || order.deliveredAt || order.confirmedAt) throw new DispatchCancellationError('仅可取消制作中且尚未交付的订单',409);
-  const pending = history.at(-1)?.action === 'request';
+  const pending = cancellationPending(history);
   if (history.length !== change.version || (change.action === 'request' && pending) || (['approve','reject'].includes(change.action) && !pending))
     throw new DispatchCancellationError('申请状态已变化，请刷新订单',409);
 }

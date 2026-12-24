@@ -36,6 +36,8 @@ test('market stats count purchases by Beijing day, including empty days and hist
     assert.equal(stats.totalSalesPoints, 56);
     assert.equal(stats.todayPurchases, 2);
     assert.equal(stats.todaySalesPoints, 11);
+    const midnight = await marketManager.getAdminPurchaseTrend({ startDate: '2026-12-31', endDate: '2027-01-01' });
+    assert.deepEqual(midnight.periods, stats.dailyPurchases.slice(-2));
     const single = await marketManager.getAdminPurchaseTrend({ startDate: '2026-12-25', endDate: '2026-12-25' });
     assert.deepEqual(single.periods, [{ date: '2026-12-25', purchases: 1 }]);
     const long = await marketManager.getAdminPurchaseTrend({ startDate: '2026-09-30', endDate: '2026-12-31' });

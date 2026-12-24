@@ -1,4 +1,7 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
+import { eq } from 'drizzle-orm';
+import { dispatchOrders } from '@/storage/database/shared/schema';
+import { cancellationPending } from '@/lib/dispatchCancellation';
 import { deliveryImageUrl, respondWithDispatchEffect, dispatchPreviewResponse } from "@/lib/dispatchDeliveryPreview";
 import { respondWithPsdPreview } from "@/lib/dispatchReviewPsd";
 import { buildAttachmentContentDisposition } from "@/lib/contentDisposition";
@@ -8,10 +11,28 @@ import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, isCon
 import { DISPATCH_REVISION_PSD_FOLDER, DISPATCH_REVISION_UPLOAD_FOLDER, isRevisionPsd, normalizeDispatchRevisionSubmission } from "@/lib/dispatchRevision";
 import { DispatchAutomationError } from "@/lib/dispatchAutomationError";
 import { RevisionAccessError } from "@/lib/dispatchRevisionConversation";
+import type { ReviewBuyerMessage } from '@/lib/dispatchTicketMessages';
 import { previewRevisionConversation } from "@/lib/localPreviewRevisionMessages";
-import { databaseRevisionConversation } from "@/storage/database/dispatchRevisionManager";
+import { answerServiceQuestion, databaseRevisionConversation } from "@/storage/database/dispatchRevisionManager";
+import { dispatchPlannedRepair } from '@/storage/database/dispatchAfterSaleWork';
+import { getDb } from '@/storage/database/client';
+import { latestOrderBuyerNote, latestTicketBuyerMessage } from '@/storage/database/dispatchAutomation';
 
 type Context = { params: Promise<{ id: string }> };
+
+function deferService(run:()=>Promise<unknown>,action:string) {
+  // The buyer message is already committed. On any failure it stays in the staff inbox.
+  try {
+    after(async () => {
+      await new Promise(resolve => setTimeout(resolve,3000));
+      try { await run(); }
+      catch (error) {
+        if ((error instanceof RevisionAccessError || error instanceof DispatchAutomationError) && [403,404,409].includes(error.status)) return;
+        console.warn(`[Dispatch] ${action}未完成，保留人工待处理`);
+      }
+    });
+  } catch { console.warn(`[Dispatch] 未安排${action}，保留人工待处理`); }
+}
 
 async function refreshExpiredImage(url: string): Promise<string> {
   const key = getAliyunOSSKeyFromUrl(url);
@@ -38,10 +59,41 @@ async function handleConversation(request: NextRequest, context: Context) {
         throw new RevisionAccessError(400, error instanceof Error ? error.message : "提交内容无效");
       }
     }
-    const { protectDelivery, ...data } = actor.preview
-      ? await previewRevisionConversation(id, actor, submission)
-      : await databaseRevisionConversation(id, actor, submission);
     const messageId = request.nextUrl.searchParams.get("attachment");
+    // Staff may also be the buyer. Only the review panel reads in the staff role.
+    const reviewRead = request.method === 'GET' && messageId === null && request.nextUrl.searchParams.get('review') === '1';
+    const progressRead = request.method === 'GET' && messageId === null && !reviewRead && request.nextUrl.searchParams.get('progress') === '1';
+    // An open review can outlive an inbox notification. Compare against the same
+    // message used at approval, without rebuilding the entire chat and delivery history.
+    const known = reviewRead && !actor.preview && request.headers.get('x-review-brief')?.match(/^(0|[1-9]\d{0,8}):([a-zA-Z0-9-]{0,64})$/);
+    if (known) {
+      if (!actor.isAdmin && !actor.isReviewer) throw new RevisionAccessError(403,'没有审稿权限');
+      const ticket = Number(known[1]);
+      const db = await getDb();
+      const [latest,[order]] = await Promise.all([
+        ticket ? latestTicketBuyerMessage(db,id,ticket) : latestOrderBuyerNote(db,id),
+        db.select({hold:dispatchOrders.interventionMessageId, history:dispatchOrders.cancellationHistory})
+          .from(dispatchOrders).where(eq(dispatchOrders.id,id)).limit(1),
+      ]);
+      if (!order) throw new RevisionAccessError(404,'派单不存在');
+      if ((latest || !ticket) && (latest ?? '') === known[2]) {
+        const held = !!order.hold || cancellationPending(order.history);
+        return NextResponse.json({success:true,unchanged:true,...(held && {intervention:true})},{headers:{'Cache-Control':'private, no-store'}});
+      }
+    }
+    const { protectDelivery, serviceQuestion, plannedRepair, ...data } = actor.preview
+      ? {...await previewRevisionConversation(id, actor, submission, reviewRead),serviceQuestion:undefined,plannedRepair:undefined}
+      : await databaseRevisionConversation(id, actor, submission, reviewRead, progressRead);
+    if (plannedRepair) deferService(()=>dispatchPlannedRepair(plannedRepair),'自动派修');
+    else if (serviceQuestion) deferService(()=>answerServiceQuestion(serviceQuestion),'自动答复');
+    if (reviewRead) {
+      const messages:ReviewBuyerMessage[] = data.messages.filter(m=>m.role === 'buyer' && (!m.beforeDelivery || m.reviewNote))
+        .map(({id,role,text,createdAt,beforeDelivery,reviewNote,ticketNo,quotedTicket,ticketState,attachments})=>
+          ({id,role,text,createdAt,beforeDelivery,reviewNote,ticketNo,quotedTicket,ticketState,attachmentCount:attachments.length}));
+      const workingTask = 'workingTask' in data ? data.workingTask : null;
+      const held = ('intervention' in data && !!data.intervention) || ('cancellationPending' in data && !!data.cancellationPending);
+      return NextResponse.json({success:true,data:{messages,workingTask,...(held && {intervention:true})}},{headers:{'Cache-Control':'private, no-store'}});
+    }
     if (request.method === "GET" && messageId !== null) {
       const index = request.nextUrl.searchParams.get("index") ?? "";
       const message = data.messages.find(row => row.id === messageId && row.role !== "buyer");

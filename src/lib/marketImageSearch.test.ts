@@ -3,6 +3,25 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { marketManager } from '@/storage/database/marketManager';
 import { beginMarketSearch, marketSearchPage } from './marketImageSearch';
+import { reservePrintDetails } from './marketImageSimilarity';
+
+test('strong detail hits share a bounded shortlist without crowding out the original leaders or losing listings', () => {
+  const rows = Array.from({length:240},(_,i) => {
+    const global = new Float32Array(384);
+    global[i > 229 ? 230 : i] = 1;
+    return { global, centerScore:i };
+  });
+  for (const limit of [192,48]) {
+    const order = reservePrintDetails(rows,limit);
+    assert.deepEqual(order.slice(0,limit-16),rows.slice(0,limit-16));
+    assert.equal(order.length,rows.length);
+    assert.equal(new Set(order).size,rows.length);
+    assert.ok(order.indexOf(rows.at(-1)!) < limit);
+    assert.ok(order.indexOf(rows[229]) < limit);
+    assert.ok(order.indexOf(rows[235]) >= limit);
+  }
+  assert.deepEqual(reservePrintDetails(rows,240),rows);
+});
 
 test('full search pool protects polling scans and reclaims completed pages before abandoned scans', async t => {
   const photo = await readFile('public/assets/market-hero/thumbs/dev-market-01.webp');

@@ -9,7 +9,8 @@ import BackToTop from "@/components/ui/BackToTop";
 import Button from "@/components/ui/Button";
 import { canAccessDispatchView } from "@/lib/dispatchPermissions";
 import { maxBatchSize } from "@/lib/dispatchBatch";
-import DispatchBatchDialog from "@/components/DispatchBatchDialog";
+import DispatchBatchDialog, { type BatchRetries } from "@/components/DispatchBatchDialog";
+import Sidebar from "@/components/Sidebar";
 import { ChevronDown, Layers, SlidersHorizontal } from 'lucide-react';
 import CloseButton from './ui/CloseButton';
 import WorkspaceSelect from "./WorkspaceSelect";
@@ -1468,6 +1469,7 @@ export default function QuickCreatePage() {
   const aiReferenceInputRef = useRef<HTMLInputElement>(null);
   const { user, workspaceIdentity, setPoints } = useUser();
   const [batch, setBatch] = useState<CapturedImageRecord[] | null>(null);
+  const batchRetries = useState<BatchRetries>(() => new Map());
   const gallerySectionRef = useRef<HTMLDivElement>(null);
   const imageButtonRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const dragDepthRef = useRef(0);
@@ -4904,6 +4906,18 @@ export default function QuickCreatePage() {
     showAiPromptPanel,
   ]);
 
+  const openSelectedBatch = () => {
+    if (processingAction !== null) return showToast('请等待当前操作完成', 'info');
+    if (selectedImageList.length > maxBatchSize) return showToast(`每批最多选择 ${maxBatchSize} 张素材`, 'info');
+    const photos: CapturedImageRecord[] = [];
+    for (const url of selectedImageList) {
+      const photo = selectedCapturedImages.find(image => image.imageUrl === url);
+      if (!photo) return showToast('素材已变化，请重新选择', 'error');
+      photos.push(photo);
+    }
+    setBatch(photos);
+  };
+
   const renderSelectionAction = (action: SelectionAction) => {
     const multiple = action.id === 'dispatch' && libraryView === 'gallery' && selectedImageList.length > 1;
     const disabled = (!multiple && selectedImageList.length !== 1) || processingAction !== null;
@@ -4921,17 +4935,12 @@ export default function QuickCreatePage() {
           if (!imageUrl) return;
 
           if (action.id === "dispatch") {
-            if (multiple) {
-              if (selectedImageList.length > maxBatchSize) return showToast(`每批最多选择 ${maxBatchSize} 张素材`, 'info');
-              const photos = selectedImageList.map(url => selectedCapturedImages.find(image => image.imageUrl === url));
-              if (photos.some(photo => !photo)) return showToast('素材已变化，请重新选择', 'error');
-              setBatch(photos as CapturedImageRecord[]);
-              return;
-            }
+            if (multiple) return openSelectedBatch();
             const image = selectedCapturedImages.find(
               (item) => item.imageUrl === imageUrl,
             );
             const params = new URLSearchParams({
+              view: 'mine',
               image: imageUrl,
               name: image?.pageTitle || "图库素材",
             });
@@ -4975,7 +4984,8 @@ export default function QuickCreatePage() {
     <div
       className={`flex-1 px-6 py-8 overflow-y-auto ${selectedImageList.length > 0 && !isTaskHistoryExpanded ? (isCompactActionBar ? 'pb-48' : 'pb-28') : ''}`}
     >
-      {batch && user && <DispatchBatchDialog photos={batch} onClose={done => {
+      <Sidebar activeTab="material-library" />
+      {batch && user && <DispatchBatchDialog photos={batch} retries={batchRetries} onClose={done => {
         setBatch(null);
         if (done) clearSelectionState();
       }}/>}

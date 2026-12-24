@@ -110,6 +110,21 @@ test("order revision API persists private conversations, atomically retries send
     assert.equal((await call("reviewer", { description: "新消息" })).status, 403);
     assert.equal((await call("admin", { description: "新消息" })).status, 200);
     assert.equal((await call("buyer", payload)).status, 200);
+
+    const opened = await call('buyer', {description:'请改成实底',newTicket:true,clientId:'ticket-1'});
+    const buyerMessageId = opened.data.messages.at(-1).id;
+    const close = {description:'已核对',resolvesTicket:1,quotedTicket:1,clientId:'resolve-1'};
+    assert.equal((await call('admin', close)).status, 409);
+    assert.equal((await call('admin', {...close,buyerMessageId:42})).status, 400);
+    const update = await call('buyer', {description:'字别动',quotedTicket:1});
+    assert.equal((await call('admin', {...close,buyerMessageId})).status, 409);
+    const current = {...close,buyerMessageId:update.data.messages.at(-1).id};
+    await call('buyer', {description:'另一个问题',newTicket:true,clientId:'ticket-2'});
+    assert.equal((await call('admin', current)).status, 200);
+    await call('buyer', {description:'谢谢',quotedTicket:1});
+    const replay = await call('admin', current);
+    assert.equal(replay.status, 200);
+    assert.equal(replay.data.messages.filter((m:{resolvesTicket?:number})=>m.resolvesTicket===1).length, 1);
   } finally {
     process.chdir(cwd);
     if (mysql !== undefined) process.env.MYSQL_URL = mysql;

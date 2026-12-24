@@ -87,6 +87,13 @@ test('gallery batch checks, concurrent replays, rollback, duplicate orders and i
     await pool.query(`UPDATE dispatch_orders SET source_image_url='https://dispatch-fixture.oss-cn-hangzhou.aliyuncs.com/missing.jpg' WHERE id=?`, [orders[2].id]);
     assert.deepEqual(await (await send(check)).json(),{duplicates:[-1,-1,1],previous:[false,true,true],historyIncomplete:true});
     assert.deepEqual(await counts(),[5000,0,4,5]);
+    const imageOnlyBatch = {...body, requestId:randomUUID(), materialTemplate:{imageOnly:true}, total:1080,
+      items:[{...items[0],expectedCents:540},{...items[1],repeat:true}]};
+    assert.equal((await send(imageOnlyBatch)).status,200);
+    assert.equal((await send(imageOnlyBatch)).status,200);
+    assert.deepEqual(await counts(),[3920,0,6,7]);
+    const [flat] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM dispatch_orders WHERE JSON_EXTRACT(material_template, '$.imageOnly') = TRUE");
+    assert.equal(flat.length,2);
   } finally {
     await (await getMysqlPool()).end();
     await root.query(`DROP DATABASE ${database}`);

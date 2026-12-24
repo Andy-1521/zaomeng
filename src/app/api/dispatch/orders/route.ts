@@ -1,5 +1,5 @@
 import { dispatchOrderFields, mayReviewOrder, reviewOwnership } from "@/lib/dispatchReviewer";
-import { dispatchFailure } from '@/lib/dispatchFailure';
+import { dispatchFailure, isWorkerInterruption } from '@/lib/dispatchFailure';
 import { buyerProgress } from '@/lib/dispatchCardState';
 import { assignmentStates } from "@/storage/database/dispatchAssignment";
 import { deliveryPreviewFields, deliveryImageUrl } from "@/lib/dispatchDeliveryPreview";
@@ -8,17 +8,22 @@ import { getDispatchCounts, getDispatchGroup, parseDispatchGroup } from "@/lib/d
 import { NextRequest, NextResponse } from "next/server";
 import { getOrdersWithAfterSale } from "@/lib/dispatchAfterSale";
 import { getDispatchActor } from "@/lib/dispatchActor";
-import { canAccessDispatchView, getHallStatus, isDispatchHallOrder } from "@/lib/dispatchPermissions";
+import { canAccessDispatchView, canDeliverDispatchOrders, getDispatchHallFilter, isDispatchHallOrder, isDispatchTask } from "@/lib/dispatchPermissions";
+import { canDeliverDispatchOrder } from "@/lib/dispatchTransitions";
+import { matchesDispatchFilters, readDispatchFilters } from '@/lib/dispatchOrderFilters';
+import { previewDeskTickets } from '@/lib/localPreviewRevisionMessages';
 import { isAllowedDispatchAssetUrl } from "@/lib/dispatchAccess";
-import { dispatchOrderManager, normalizeDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
-import { createPreviewDispatchOrder, previewPublishedVersions, previewDeliverySummaries, isLocalDispatchPreviewRequest, listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
+import { activeRevisionJobs, dispatchOrderManager, normalizeDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
+import { ticketProgressFor } from '@/lib/dispatchTicketProgress';
+import { latestResolvedTicket } from '@/lib/dispatchTicketMessages';
+import { createPreviewDispatchOrder, previewPublishedVersions, previewDeliverySummaries, isLocalDispatchPreviewRequest, listPreviewDispatchOrders, previewAfterSaleAssignmentIds, previewDispatchAssignmentMode } from "@/lib/localPreviewDispatchOrders";
 
 import { accountBadges } from "@/lib/dispatchAccountBadges";
-import { getMysqlPool } from "@/storage/database/client";
+import { getDb, getMysqlPool } from "@/storage/database/client";
 import type { RowDataPacket } from "mysql2/promise";
 
 async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
-  const links = new Map<string, { id: string; status: string; progressAt?: string; failureLabel?:string; flatStage?: 'preview' | 'approved'; isRevision: boolean; awaitingReply:boolean; round: number | null; stage: string | null; connectionWarning: string | null }>();
+  const links = new Map<string, { id: string; status: string; waitingForBuyer:boolean; progressAt?: string; failureLabel?:string; flatStage?: 'preview' | 'approved'; isRevision: boolean; awaitingReply:boolean; round: number | null; stage: string | null; connectionWarning: string | null }>();
   if (adminHall && orders.length) {
     const pool = await getMysqlPool();
     const [jobs] = await pool.query<RowDataPacket[]>(
@@ -26,6 +31,7 @@ async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
         DATE_FORMAT(IF(status='processing', worker_progress_at, updated_at), '%Y-%m-%dT%H:%i:%sZ') AS progress_at,
         JSON_UNQUOTE(JSON_EXTRACT(j.checks_json, '$.flatStage')) AS flat_stage,
         (status='failed' AND issue_json IS NOT NULL) AS awaiting_reply,
+        (reply_until>UTC_TIMESTAMP(3)) AS waiting_for_buyer,
         CASE WHEN status='processing' AND production_mode='automation' THEN
           CASE WHEN updated_at <= UTC_TIMESTAMP(3) - INTERVAL 90 SECOND THEN '画师联系中断'
                WHEN worker_stage='reconnecting' THEN '制作端正在重新连接' END END AS connection_warning,
@@ -36,10 +42,11 @@ async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
     );
     for (const job of jobs) {
       const isRevision = Number(job.is_revision) === 1;
+      const awaitingReply = Boolean(job.awaiting_reply) && !isWorkerInterruption(job.error);
       if (job.production_mode === "automation" || isRevision || job.status === "review" || job.status === "failed" || job.status === "approved")
-        links.set(job.order_id, { id: job.id, status: job.status, isRevision, awaitingReply:Boolean(job.awaiting_reply),
-          progressAt: job.progress_at ?? undefined,
-          failureLabel: job.status === 'failed' && !job.awaiting_reply ? dispatchFailure(job.error,job.worker_stage).label : undefined,
+        links.set(job.order_id, { id: job.id, status: job.status, isRevision, awaitingReply,
+          progressAt: job.progress_at ?? undefined, waitingForBuyer:Boolean(job.waiting_for_buyer),
+          failureLabel: job.status === 'failed' && !awaitingReply ? dispatchFailure(job.error,job.worker_stage).label : undefined,
           flatStage: job.flat_stage === 'preview' || job.flat_stage === 'approved' ? job.flat_stage : undefined,
           stage: job.status === "processing" && job.production_mode === "automation" ? job.worker_stage : null, round: job.revision_round ?? null, connectionWarning: job.connection_warning ?? null });
     }
@@ -47,14 +54,15 @@ async function hallReviewLinks(orders: { id: string }[], adminHall: boolean) {
   return links;
 }
 
-async function activeRevisions(orders: {id:string;status:string}[]) {
+async function activeRevisions(orders: {id:string;status:string;interventionMessageId?:string|null}[]) {
   const delivered = orders.filter(order => ["delivered","completed","in_progress"].includes(order.status));
-  if (!delivered.length) return new Map<string, { manual: boolean; status: string }>();
-  const [jobs] = await (await getMysqlPool()).query<RowDataPacket[]>(
-    `SELECT order_id, production_mode, status
-     FROM dispatch_automation_jobs WHERE status NOT IN ('approved','closed') AND order_id IN (?)`,
-    [delivered.map(order => order.id)]);
-  return new Map(jobs.map(job => [String(job.order_id), { manual: job.production_mode === "manual", status: String(job.status) }]));
+  const jobs = await activeRevisionJobs(await getDb(), delivered.map(order => order.id));
+  const held = new Set(delivered.filter(order=>order.interventionMessageId).map(order=>order.id));
+  return new Map(jobs.map(job => {
+    const ticketProgress = ticketProgressFor(job);
+    if (ticketProgress && held.has(job.orderId)) ticketProgress.stage='paused';
+    return [job.orderId, { manual: job.mode === 'manual', status: job.status, ticketProgress }];
+  }));
 }
 
 function isDatabaseUnavailable(error: unknown) {
@@ -89,16 +97,23 @@ export async function GET(request: NextRequest) {
   const staff = actor.isAdmin || Boolean(actor.isReviewer);
   const adminHall = dispatchView === "hall" && staff;
   const mayViewConversation = dispatchView === "mine" || staff;
-  const hallStatus = getHallStatus(adminHall, request.nextUrl.searchParams.get("status"));
+  const params = request.nextUrl.searchParams;
+  const hallStatus = getDispatchHallFilter(adminHall, params.get("status"));
+  const filters = readDispatchFilters(params);
+  if (((params.get('from') || params.get('to')) && !filters.from) || (params.has('by') && !['order','delivery'].includes(params.get('by')!))) {
+    return NextResponse.json({success:false, message:'筛选日期无效'}, {status:400});
+  }
   const pageSize = Number(request.nextUrl.searchParams.get("pageSize") ?? 100);
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
     return NextResponse.json({ message: "每页订单数无效" }, { status: 400 });
   }
   const paging = { limit: pageSize + 1, offset: (page - 1) * pageSize };
-  const scope = dispatchView === "mine" ? { userId: actor.id }
+  const access = dispatchView === "mine" ? { userId: actor.id }
     : dispatchView === "accepted" ? { designerUserId: actor.id, designerName: actor.username }
     : adminHall ? {} : { status: "pending_assignment" as const };
+  const scope = {...access, filters, desk: adminHall ? actor : undefined};
   const filter = dispatchView !== "hall" ? { group }
+    : isDispatchTask(hallStatus) ? {task:hallStatus}
     : hallStatus === "delivered" ? { group: "review" as const }
     : (hallStatus === "aftersale" || hallStatus === "completed") ? { group: hallStatus }
     : { status: hallStatus };
@@ -119,15 +134,24 @@ export async function GET(request: NextRequest) {
         orders.push(extra);
       }
     }
-    const [afterSale, names, histories, reviewLinks, revisions, assignments] = await Promise.all([getOrdersWithAfterSale(orders), accountBadges(orders, staff), dispatchOrderManager.deliverySummaries(orders), hallReviewLinks(orders, adminHall), activeRevisions(orders), staff ? assignmentStates(orders.map(order => order.id)) : undefined]);
+    const [afterSale, names, histories, reviewLinks, revisions, assignments] = await Promise.all([getOrdersWithAfterSale(orders), accountBadges(orders, staff), dispatchOrderManager.deliverySummaries(orders,actor), hallReviewLinks(orders, adminHall), activeRevisions(orders), staff ? assignmentStates(orders.map(order => order.id)) : undefined]);
     return NextResponse.json({ success: true, data: await Promise.all(orders.map(async order => ({
       ...(target === order.id && { sourcePreviewUrls: await Promise.all([...new Set([order.sourceImageUrl,...(order.sourceImageUrls ?? [])])].map(url =>
         getAliyunOSSThumbnailUrlFromUrl(url, 960, 1800 - Math.floor(Date.now() / 1000) % 900))) }),
       sourceThumbnailUrl: await getAliyunOSSThumbnailUrlFromUrl(order.sourceImageUrl, 256, 1800 - Math.floor(Date.now() / 1000) % 900),
       ...dispatchOrderFields(order), ...assignments?.get(order.id),
+      ...(!order.deliveredAt && ['pending_assignment','in_progress'].includes(order.status) &&
+        ((dispatchView === 'mine' && order.userId === actor.id) || dispatchView === 'accepted' ||
+          (dispatchView === 'hall' && canDeliverDispatchOrders(actor) && canDeliverDispatchOrder(order, actor))) &&
+        {requirementsRevision: order.requirementsRevision}),
       ...(dispatchView === "mine" && order.userId === actor.id && {productionProgress: buyerProgress(order.status, revisions.get(order.id))}),
-      ...((order.userId === actor.id || staff) && {cancellationHistory:order.cancellationHistory?.map(({actorId,...entry})=>entry)}),
-      ...(staff && {reviewOwnership:reviewOwnership(order,actor,names.get(order.reviewerId || "")),canAssign:!!assignments?.get(order.id)?.canAssign && mayReviewOrder(order,actor)}), artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
+      ...(mayViewConversation && ['delivered','completed'].includes(order.status) && {ticketProgress: revisions.get(order.id)?.ticketProgress ?? null}),
+      ...((order.userId === actor.id || staff) && {cancellationHistory:order.cancellationHistory?.map(({action,reason,at})=>({action,reason,at}))}),
+      ...(staff && {reviewOwnership:reviewOwnership(order,actor,names.get(order.reviewerId || "")),
+        canAssign:!!assignments?.get(order.id)?.canAssign && mayReviewOrder(order,actor),
+        canClaimAndAssign:adminHall && !actor.isAdmin && !!actor.isReviewer && !order.reviewerId && !!assignments?.get(order.id)?.canAssign}),
+      ...(adminHall && hallStatus === 'resolved' && order.id !== detailOnlyId && {resolvedTicketCount:order.resolvedTicketCount, resolvedTicketNo:order.resolvedTicketNo}),
+      artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
       manualRevision: dispatchView === "accepted" && revisions.get(order.id)?.manual ? revisions.get(order.id)?.status : undefined, ...deliveryPreviewFields(order, histories.get(order.id)),
       ...(!mayViewConversation && {hasOrderConversation:undefined}), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
     }))), counts: getDispatchCounts(countRows), detailOnlyId, hasMore, serverTime: new Date().toISOString() });
@@ -138,26 +162,50 @@ export async function GET(request: NextRequest) {
         : dispatchView === "accepted"
           ? await listPreviewDispatchOrders(undefined, undefined, { userId: actor.id, username: actor.username }) || []
           : await listPreviewDispatchOrders(actor.id) || [];
-      const [afterSale, names, histories] = await Promise.all([getOrdersWithAfterSale(orders, true), accountBadges(orders, staff, true), previewDeliverySummaries(orders)]);
-      const categories = orders.map(order => {
+      const accountRows = orders.flatMap(order => [order, ...(order.afterSalePreference ? [{userId:order.userId,designerUserId:order.afterSalePreference.artistId}] : [])]);
+      const [afterSale, names, histories, tickets, afterSalePlans] = await Promise.all([getOrdersWithAfterSale(orders, true), accountBadges(accountRows, staff, true),
+        previewDeliverySummaries(orders), adminHall ? previewDeskTickets(orders, actor) : null, previewAfterSaleAssignmentIds(orders)]);
+      const categories = orders.filter(order => matchesDispatchFilters(order, filters, adminHall
+        ? [names.get(order.userId)?.name, order.designerName, names.get(order.designerUserId || '')?.name] : [])).map(order => {
         const history = histories.get(order.id);
         const personalGroup = getDispatchGroup(order.status, history?.hasOpenTickets ?? afterSale.has(order.id), history?.revisionAwaitingReview);
         const category = personalGroup === "aftersale" ? personalGroup : order.status;
-        return { order, personalGroup, category, total: 1 } as const;
+        const resolved = tickets && latestResolvedTicket(tickets.resolutions.get(order.id) ?? [],
+          history?.deliveryVersions.map(v => ({version:v.version, at:v.deliveredAt})) ?? []);
+        return { order, personalGroup, category, total: 1, reply: Number(!!tickets?.reply.has(order.id)),
+          resolved: Number(!!resolved), resolvedTicketNo: resolved?.ticketNo, resolvedTicketCount: resolved?.count, resolvedAt:resolved?.at ?? 0 } as const;
       });
+      if (adminHall && hallStatus === 'resolved') categories.sort((a,b) => b.resolvedAt-a.resolvedAt);
       const matching = categories.filter(row => dispatchView === "hall"
-        ? hallStatus === "all" || row.category === hallStatus
+        ? hallStatus === "all" || row.category === hallStatus || ((hallStatus === 'reply' || hallStatus === 'resolved') && !!row[hallStatus])
         : group === "all" || row.personalGroup === group).map(row => row.order);
       const batch = matching.slice(paging.offset, paging.offset + pageSize);
       const linked = orders.find(order => order.id === request.nextUrl.searchParams.get("order"));
       const detailOnlyId = linked && !batch.includes(linked) ? linked.id : undefined;
       if (detailOnlyId && linked) batch.push(linked);
-      return NextResponse.json({ success: true, counts: getDispatchCounts(categories), detailOnlyId, hasMore: matching.length > paging.offset + pageSize, data: batch.map(order => ({
+      return NextResponse.json({ success: true, counts: getDispatchCounts(categories), detailOnlyId, hasMore: matching.length > paging.offset + pageSize, data: batch.map(order => {
+        const assignmentMode = previewDispatchAssignmentMode(order, afterSalePlans.has(order.id));
+        const afterSaleAssignment = assignmentMode.afterSaleOnly && order.afterSalePreference
+          ? {...order.afterSalePreference, artist:names.get(order.afterSalePreference.artistId) ?? null} : undefined;
+        return {
         ...dispatchOrderFields(order), ...deliveryPreviewFields(order, histories.get(order.id)),
-        ...((order.userId === actor.id || staff) && {cancellationHistory:order.cancellationHistory?.map(({actorId,...entry})=>entry)}),
+        ...(!order.deliveredAt && ['pending_assignment','in_progress'].includes(order.status) &&
+          ((dispatchView === 'mine' && order.userId === actor.id) || dispatchView === 'accepted' ||
+            (dispatchView === 'hall' && canDeliverDispatchOrders(actor) && canDeliverDispatchOrder(order, actor))) &&
+          {requirementsRevision: order.requirementsRevision}),
+        ...(staff && {
+          assignmentVersion: order.assignmentVersion ?? 0,
+          assignmentArtist: order.designerUserId ? names.get(order.designerUserId) ?? null : null,
+          ...assignmentMode,
+          ...(afterSaleAssignment && {afterSaleAssignment}),
+          canAssign: assignmentMode.canAssign && mayReviewOrder({reviewerId:order.reviewerId ?? null}, actor),
+          canClaimAndAssign: adminHall && !actor.isAdmin && !!actor.isReviewer && !order.reviewerId && assignmentMode.canAssign,
+        }),
+        ...((order.userId === actor.id || staff) && {cancellationHistory:order.cancellationHistory?.map(({action,reason,at})=>({action,reason,at}))}),
+        ...(adminHall && hallStatus === 'resolved' && order.id !== detailOnlyId && (() => { const row = categories.find(item => item.order.id === order.id); return row?.resolved ? {resolvedTicketNo:row.resolvedTicketNo,resolvedTicketCount:row.resolvedTicketCount} : {}; })()),
         ...(staff && {reviewOwnership:reviewOwnership({...order,reviewerId:order.reviewerId ?? null,reviewerClaimedAt:order.reviewerClaimedAt ?? null},actor)}),
       ...(!mayViewConversation && {hasOrderConversation:undefined}), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),
-      })), preview: true, serverTime: new Date().toISOString() });
+      }; }), preview: true, serverTime: new Date().toISOString() });
     }
     console.error("[Dispatch] 查询用户派单失败", error);
     return NextResponse.json({ success: false, message: safeMessage(error) }, { status: 500 });

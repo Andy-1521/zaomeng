@@ -1,6 +1,7 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { deliveryIsoTime } from "@/lib/dispatchDeliveryHistory";
 import { accountProfiles } from "@/lib/dispatchAccountBadges";
+import { requireNoIntervention } from '@/lib/dispatchAutomationError';
 import type { DispatchActor } from "@/lib/dispatchActor";
 import { isDispatchTransitionAllowed } from "@/lib/dispatchTransitions";
 import { getDb } from "./client";
@@ -19,10 +20,11 @@ export async function releaseArtistOrder(orderId: string, actor: DispatchActor, 
     if (order.status !== "in_progress") throw new DispatchAutomationError(409, "仅制作中且未交付的订单可放弃");
     if (!isDispatchTransitionAllowed(order, { status: "in_progress", designer: actor }))
       throw new DispatchAutomationError(403, "仅接单画师可放弃此单");
+    requireNoIntervention(order);
     const [job] = await tx.select().from(automationJobs).where(eq(automationJobs.orderId, orderId)).for("update");
     if (job) {
       await preserveLiveDraft(tx, job);
-      await tx.update(automationJobs).set({ status: "closed", version: job.version + 1, productionArtistId: null,
+      await tx.update(automationJobs).set({ status: "closed", version: job.version + 1, productionArtistId: null, questionId:null, replyUntil:null,
         lease: null, leaseExpiresAt: null, workerStage: null, workerProgressAt: null, updatedAt: sql`UTC_TIMESTAMP(3)` })
         .where(eq(automationJobs.id, job.id));
     }

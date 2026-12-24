@@ -4,7 +4,8 @@ import { canAccessDispatchView, canReviewDispatchOrders } from "@/lib/dispatchPe
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { readReviewPsd } from "@/lib/dispatchReviewPsd";
 import { reviewError } from "@/lib/dispatchReviewApi";
-import { caseTemplates, maxTemplateBytes } from "@/lib/dispatchTemplates";
+import { readDispatchPsd, ReviewInputError } from "@/lib/dispatchReviewFiles";
+import { caseTemplates } from "@/lib/dispatchTemplates";
 import { getAliyunOSSDownloadUrl, uploadToAliyunOSS } from "@/lib/aliyunOSS";
 import { dispatchOrderManager } from "@/storage/database/dispatchOrderManager";
 import { listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
@@ -14,17 +15,15 @@ export async function POST(request: NextRequest) {
   if (!actor || !canAccessDispatchView(actor, "mine")) return NextResponse.json({ message: "需要派单用户账号" }, { status: 403 });
   try {
     const file = (await request.formData()).get("file");
-    if (!(file instanceof File) || !/^.{1,150}\.psd$/i.test(file.name) || file.size < 26 || file.size > maxTemplateBytes) {
+    if (!(file instanceof File) || !/^.{1,150}\.psd$/i.test(file.name)) {
       return NextResponse.json({ message: "请选择 120 MB 内的 PSD 文件" }, { status: 400 });
     }
-    const bytes = Buffer.from(await file.arrayBuffer());
-    if (bytes.toString("ascii", 0, 4) !== "8BPS" || bytes.readUInt16BE(4) !== 1) {
-      return NextResponse.json({ message: "文件格式与 PSD 不符" }, { status: 400 });
-    }
+    const bytes = await readDispatchPsd(file);
     const key = `dispatch-templates/users/${actor.id}/${randomUUID()}.psd`;
     await uploadToAliyunOSS(bytes, key, "application/octet-stream", true);
     return NextResponse.json({ key, name: file.name });
-  } catch {
+  } catch (error) {
+    if (error instanceof ReviewInputError) return reviewError(error);
     return NextResponse.json({ message: "模板上传失败，请重试" }, { status: 503 });
   }
 }

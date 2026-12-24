@@ -6,7 +6,7 @@ import { isImageEditTimeoutError, runRunningHubImageEditWithMetaFromUrl } from '
 import { getColorExtractionPoints, getGeneratePsdPoints, type ExtractionTier } from '@/lib/pricing';
 import { tryCreateAndUploadResultThumbnailFromUrl } from '@/lib/resultThumbnail';
 import { getCookieUserId, isBodyUserMismatch } from '@/lib/serverAuth';
-import { readDevPreviewUser } from '@/lib/devPreviewUser';
+import { isLocalDevPreviewHost, readDevPreviewUser } from '@/lib/devPreviewUser';
 
 const PSD_POINTS = getGeneratePsdPoints();
 const COLOR_EXTRACTION_IMAGE_EDIT_TIMEOUT_MS = 600000;
@@ -64,10 +64,7 @@ function isDatabaseUnavailable(error: unknown) {
 }
 
 function isLocalPreviewRequest(request: NextRequest) {
-  const hostname = request.nextUrl.hostname;
-  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
-  return isLocalHost && isLocalWorkspace;
+  return isLocalDevPreviewHost(request.nextUrl.hostname);
 }
 
 async function getColorExtractionUser(userId: string, request: NextRequest) {

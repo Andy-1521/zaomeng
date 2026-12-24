@@ -1,7 +1,7 @@
 import { link, lstat, mkdir, opendir } from 'node:fs/promises';
 import { join } from 'node:path';
 import dotenv from 'dotenv';
-import { marketFeatureCacheName } from '../../src/lib/marketFeatureDirectory';
+import { marketFeatureCacheName, marketGlobalIndexName } from '../../src/lib/marketFeatureDirectory';
 
 async function cacheDirectory(root: string, create: boolean) {
   let directory = root;
@@ -23,10 +23,10 @@ export async function reuseMarketFeatures(live: string, release: string) {
   // Feature writers replace via atomic rename. Each release keeps its own directory
   // while immutable entries share disk blocks with the rollback copy.
   for await (const entry of await opendir(source)) {
-    if (!entry.isFile() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
+    if (!entry.isFile() || (entry.name !== marketGlobalIndexName && !/^[a-f0-9]{64}$/.test(entry.name))) continue;
     try {
       await link(join(source, entry.name), join(target, entry.name));
-      count++;
+      if (entry.name !== marketGlobalIndexName) count++;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'EEXIST' && code !== 'ENOENT') throw error;

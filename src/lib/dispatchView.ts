@@ -1,7 +1,7 @@
 export type DispatchView = "mine" | "hall" | "accepted";
 
 export const DISPATCH_HALL_HREF = "/dispatch?view=hall";
-export const DISPATCH_HALL_HINT = "公开派单，设计师可自行接单";
+export const DISPATCH_HALL_HINT = "制作订单由系统或人工指派";
 
 export function dispatchReviewsHref(jobId?: string | null) {
   if (!jobId) return DISPATCH_HALL_HREF;

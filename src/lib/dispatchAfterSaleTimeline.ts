@@ -1,10 +1,10 @@
-import { deliveryIsoTime, type DeliveryVersion } from "./dispatchDeliveryHistory";
+import { deliveryIsoTime, type DeliveryCredit, type DeliveryVersion } from "./dispatchDeliveryHistory";
 import type { RevisionMessage } from "./dispatchRevisionConversation";
 
-type PublishedVersion = Pick<DeliveryVersion, "version" | "comparisonImageUrl" | "deliveredAt" | "designerName" | "buyerMessages">;
+type PublishedVersion = DeliveryCredit & Pick<DeliveryVersion, "version" | "comparisonImageUrl" | "deliveredAt" | "designerName" | "buyerMessages">;
 export type AfterSaleEvent =
   | { kind: "message"; id: string; version: number | null }
-  | { kind: "delivery"; version: number; image: string | null; at: string | null; designer: string | null }
+  | (DeliveryCredit & { kind: "delivery"; version: number; image: string | null; at: string | null; designer: string | null })
   | { kind: "receipt"; at: string | null; buyer: string | null };
 
 export function afterSaleTimeline(order: {
@@ -26,6 +26,7 @@ export function afterSaleTimeline(order: {
   function appendDelivery(version: PublishedVersion) {
     activeVersion = version.version;
     timeline.push({ kind: "delivery", version: version.version, image: version.comparisonImageUrl || null,
+      ...(version.submittedBy && {submittedBy:version.submittedBy}), ...(version.handEdited && {handEdited:true}),
       at: deliveryIsoTime(version.deliveredAt), designer: version.designerName || null });
   }
   for (const message of messages) {

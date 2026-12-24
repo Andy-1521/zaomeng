@@ -34,6 +34,18 @@ export function dispatchWorkLinks(role: DispatchRole) {
 export const hallStatuses = ["all", "pending_assignment", "in_progress", "delivered", "aftersale", "completed", "cancelled"] as const;
 export type HallStatus = typeof hallStatuses[number];
 
+export const dispatchTasks = ['artwork', 'reply', 'intervention', 'resolved'] as const;
+export type DispatchTask = typeof dispatchTasks[number];
+export type DispatchHallFilter = HallStatus | DispatchTask;
+
+export function isDispatchTask(value: string | null): value is DispatchTask {
+  return dispatchTasks.some(task => task === value);
+}
+
+export function getDispatchHallFilter(staff: boolean, value: string | null): DispatchHallFilter {
+  return staff && isDispatchTask(value) ? value : getHallStatus(staff, value);
+}
+
 export function getHallStatus(admin: boolean, value: string | null): HallStatus {
   if (!admin) return "pending_assignment";
   return hallStatuses.find(status => status === value) ?? "all";

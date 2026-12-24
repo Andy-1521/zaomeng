@@ -1,4 +1,4 @@
-"""Mac dispatch queue consumer. Only the site owns claim selection and job state."""
+"""Desktop dispatch queue consumer. Only the site owns claim selection and job state."""
 import argparse
 import concurrent.futures
 import hashlib
@@ -14,7 +14,7 @@ import ssl
 import tempfile
 import time
 import threading
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -37,15 +37,43 @@ def public_address(host, port):
     return str(addresses[0])
 
 
+def private_site(hostname):
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    networks = (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"),
+                ipaddress.ip_network("192.168.0.0/16"))
+    return address.version == 4 and any(address in network for network in networks)
+
+
+def default_work_dir(environ=None, home=None, *, windows=None):
+    environ = os.environ if environ is None else environ
+    if environ.get("DISPATCH_WORK_DIR"):
+        return Path(environ["DISPATCH_WORK_DIR"]).expanduser().resolve()
+    windows = os.name == "nt" if windows is None else windows
+    if windows:
+        path_type = Path if os.name == "nt" else PureWindowsPath
+        home = path_type(home or str(Path.home()))
+        base = environ.get("LOCALAPPDATA") or str(home / "AppData" / "Local")
+        return path_type(base) / "ZaomengDispatch" / "jobs"
+    home = Path(home or Path.home())
+    return home / "Library" / "Application Support" / "ZaomengDispatch" / "jobs"
+
+
 def download(url, path, site, hosts, limit):
     for _ in range(4):
         parsed = urlsplit(url)
-        local = (parsed.scheme, parsed.netloc) == (site.scheme, site.netloc) and site.hostname in {"127.0.0.1", "localhost", "::1"}
+        site_origin = (parsed.scheme, parsed.netloc) == (site.scheme, site.netloc)
+        local = site_origin and site.hostname in {"127.0.0.1", "localhost", "::1"}
         if parsed.username or parsed.password or not parsed.hostname or parsed.hostname not in hosts:
             raise Manual("素材域名未经配置，请核对对象存储域名和附件来源")
         if not local and (parsed.scheme != "https" or parsed.port not in (443, None)):
             raise Manual("素材链接须使用可信 HTTPS 地址")
-        peer = ("::1" if parsed.hostname == "::1" else "127.0.0.1") if local else public_address(parsed.hostname, 443)
+        if local:
+            peer = "::1" if parsed.hostname == "::1" else "127.0.0.1"
+        else:
+            peer = public_address(parsed.hostname, 443)
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         sock = socket.create_connection((peer, port), timeout=45)
         conn = http.client.HTTPConnection(parsed.hostname, port, timeout=45)
@@ -78,12 +106,24 @@ def download(url, path, site, hosts, limit):
 
 
 class Site:
-    def __init__(self, origin, token, hosts):
+    def __init__(self, origin, token, hosts, *, trial_cert=None):
         self.origin = urlsplit(origin.rstrip("/"))
-        if (self.origin.scheme != "https" and not (self.origin.scheme == "http" and self.origin.hostname in {"127.0.0.1", "localhost", "::1"})) or self.origin.path or self.origin.username or self.origin.password or self.origin.query or self.origin.fragment:
+        loopback_http = self.origin.scheme == "http" and self.origin.hostname in {"127.0.0.1", "localhost", "::1"}
+        if not self.origin.hostname or (self.origin.scheme != "https" and not loopback_http) or self.origin.path or self.origin.username is not None or self.origin.query or self.origin.fragment:
             raise ValueError("DISPATCH_SITE_URL 必须为 HTTPS 站点或本机测试站点")
         self.hosts = set(hosts) | {self.origin.hostname}
-        self.client = httpx.Client(base_url=origin, headers={"Authorization": "Bearer " + token}, trust_env=False, timeout=120)
+        ca = os.environ.get('DISPATCH_LAN_CA_FILE') if private_site(self.origin.hostname) else None
+        verify = ssl.create_default_context(cafile=ca) if ca else True
+        if trial_cert is not None:
+            if token or not ca or origin != 'https://192.168.31.220:5002':
+                raise ValueError('开发设备证书只能用于指定的局域网开发站')
+            verify.load_cert_chain(*trial_cert)
+            headers = {}
+        else:
+            if not token:
+                raise ValueError('缺少制作端授权')
+            headers = {"Authorization": "Bearer " + token}
+        self.client = httpx.Client(base_url=origin, headers=headers, verify=verify, trust_env=False, timeout=120)
 
     def action(self, action, **values):
         response = self.client.post(ENDPOINT, json={"action": action, **values},
@@ -133,34 +173,79 @@ def failure_reason(exc, stage):
     return "制作步骤异常（" + type(exc).__name__ + "），请检查本机工作目录或重新排队"
 
 
+def transient_site_error(exc):
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in (502, 503, 504)
+    return (isinstance(exc, httpx.TransportError) and not isinstance(exc.__cause__, ssl.SSLError)
+            and 'CERTIFICATE' not in str(exc).upper())
+
+
 def retry_renewal(renew):
     # Stay well inside the ten-minute lease. Never replay a claim, upload or paid step.
     for delay in (1, 2, 4, 8, 12, 15, 20, 20, None):
         try:
             renew()
             return
-        except httpx.HTTPStatusError as exc:
-            if delay is None or exc.response.status_code not in (502, 503, 504):
-                raise
-        except httpx.TransportError:
-            if delay is None:
+        except httpx.HTTPError as exc:
+            if delay is None or not transient_site_error(exc):
                 raise
         time.sleep(delay)
 
 
-def run_job(site, job, root):
+def stop_before_production(site, job, reason):
+    """Report a confirmed claim once. A missing receipt must never trigger a new claim."""
+    try:
+        receipt = site.action('fail', jobId=job['jobId'], lease=job['lease'], reason=reason)
+    except (httpx.HTTPError, ValueError, OSError):
+        return False
+    return isinstance(receipt, dict) and receipt.get('success') is True
+
+
+def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_review=None, on_requeued=None):
+    """None distinguishes an unconfirmed pre-production stop from a known failure."""
     ownership = {"jobId": job["jobId"], "lease": job["lease"]}
     label = hashlib.sha256(str(job["jobId"]).encode()).hexdigest()[:16]
-    work = Path(tempfile.mkdtemp(prefix=label + "-", dir=root))
+    try:
+        work = Path(tempfile.mkdtemp(prefix=label + "-", dir=root))
+    except OSError:
+        reason = '制作端无法创建工作目录，本轮未开始制作，请检查本机磁盘空间和目录权限'
+        confirmed = stop_before_production(site, job, reason)
+        print(f'{label} {reason}' + ('' if confirmed else '；报停结果未确认，请核对网站'), flush=True)
+        return False if confirmed else None
     done = threading.Event()
     lost = threading.Event()
 
     stage = None
     pending = None
+    brief = {}
+    brief_version = job.get('version')
+    failure_sent = False
+    # A scoped PSD run must never turn into a new paid preview inside produce().
+    plate_only = scoped_trial and job.get('flatStage') == 'approved'
+    single_review = job.get('singleReview') is True
+
+    def remember(status='unknown', failure=None):
+        if not record_trial:
+            return
+        try:
+            from project_artist import trial_snapshot
+            snapshot = trial_snapshot(os.environ.get('DISPATCH_CODEX_PROJECT', ''), __file__)
+            if snapshot and root == snapshot.parent / 'jobs':
+                from thread_history import record
+                # A single-review task never enters a separate human flat review.
+                flat_stage = None if single_review else brief.get('flatStage', job.get('flatStage'))
+                record(work, job, status, stage, flat_stage, brief_version, failure)
+        except Exception:
+            # A local history failure cannot turn an accepted submission into a retry.
+            print(f'{label} 本机任务摘要未记录', flush=True)
+
     # Only the job thread writes stage updates. Background renewals carry no progress.
     def progress(value):
         nonlocal stage, pending
+        changed = value != stage
         stage = pending = value
+        if changed:
+            remember()
         try:
             renew()
         except httpx.HTTPStatusError as exc:
@@ -190,11 +275,76 @@ def run_job(site, job, root):
     def check_lease():
         retry_renewal(renew)
 
+    def preview_note_identity():
+        if brief.get('flatStage') != 'preview':
+            return {}
+        return {'briefNoteHash': hashlib.sha256(brief['revision'].encode('utf-8')).hexdigest()}
+
+    def report_failure(exc, on_stale=None):
+        nonlocal failure_sent
+        if lost.is_set() or failure_sent:
+            return
+        details = {}
+        if isinstance(exc, ArtworkQuestion):
+            images = []
+            for name, path in exc.images:
+                try:
+                    images.append({"name":name, "key":site.upload("comparison", path, ownership)})
+                except (httpx.HTTPError, Manual, OSError, ValueError):
+                    print(f"{label} 问题截图上传失败，保留文字反馈", flush=True)
+            details["issue"] = {"nextStep":exc.next_step, "images":images}
+        if on_stale and brief_version is not None:
+            details['briefVersion'] = brief_version
+            details.update(preview_note_identity())
+        # Never follow a versioned question with an unversioned failure, even
+        # when the receipt or the subsequent brief read is lost.
+        failure_sent = True
+        for attempt in range(3):
+            if lost.is_set():
+                return
+            try:
+                site.action('fail', **ownership, reason=failure_reason(exc, stage), **details)
+                return
+            except httpx.TransportError:
+                if attempt < 2:
+                    time.sleep(5)
+                    continue
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code == 409 and 'briefVersion' in details:
+                    update = on_stale()  # This read must still own the same lease.
+                    if update:
+                        failure_sent = False
+                        return update
+            except (httpx.HTTPError, ValueError):
+                pass
+            print(f"{label} 无法写回失败状态，请核对网络及租约", flush=True)
+            return
+
     threading.Thread(target=heartbeat, daemon=True).start()
     try:
         order = job["order"]
+        remember()
+        if plate_only and not os.environ.get('DISPATCH_CODEX_PROJECT'):
+            raise Manual('只制版任务缺少画师项目配置，已停止，未调用生图')
+        image_only = order.get('imageOnly') is True
+        if single_review and (image_only or job.get('flatStage') != 'preview' or type(brief_version) is not int
+                              or brief_version < 0 or not os.environ.get('DISPATCH_CODEX_PROJECT')):
+            raise Manual('合并送审需由项目画师领取有效的 PSD 画面任务，已停止')
+        template_changed = job.get('templateChanged') is True
+        if template_changed and (image_only or job.get('flatStage') != 'preview' or not job.get('templateUrl')):
+            raise Manual('更换模板后须附新模板并重新预审画面，请重新领取最新要求')
+        if image_only and (job.get('flatStage') != 'preview' or job.get('templateUrl') or job.get('previousPsdUrl')):
+            raise Manual('本单只交成稿，请核对制作阶段及所附文件')
         if order.get("deliveryHours") not in (3,9,24):
             raise Manual("订单交期超出网站支持的 3、9、24 小时选项，请检查接单范围")
+        revision_hollow = order.get('revisionHollow')
+        if revision_hollow is not None:
+            if type(revision_hollow) is not bool or revision_hollow is not order.get('hollow'):
+                raise Manual('返修工艺与当前任务不一致，请重新领取最新要求')
+            if job.get('flatStage') not in ('preview','approved'):
+                raise Manual('返修工艺已变更，请先进行画面预审，不能直接制版')
+            if not revision_hollow:
+                order = {**order, 'hollowDetails': None, 'hollowAttachments': []}
         check_lease()
         progress("download")
         urls = list(dict.fromkeys(order.get("sourceImageUrls") or [order.get("sourceImageUrl")]))
@@ -222,9 +372,21 @@ def run_job(site, job, root):
         if previous and len(previous) != 2 and not job.get('flatStage'):
             raise Manual("返修缺少上一版效果图或分层 PSD，请补全原稿再继续")
         brief = {k: order.get(k) for k in ("orderNumber","title","material","customMaterial","customTemplate","templateName","hollow","hollowDetails","note")}
+        if image_only:
+            brief['imageOnly'] = True
+        if single_review:
+            brief['singleReview'] = True
+        if template_changed:
+            brief['templateChanged'] = True
+        if revision_hollow is not None:
+            brief['revisionHollow'] = revision_hollow
         if job.get("artistChecks"):
             brief["artistChecks"] = job["artistChecks"]
         brief["revision"] = job.get("revisionNote") or ""
+        if single_review and not revision_images and not template_changed:
+            current = job.get('roundRevisionNote')
+            if isinstance(current,str) and current and (brief['revision'] == current or brief['revision'].endswith('\n'+current)):
+                brief['roundRevisionNote'] = current
         if job.get('flatStage') in ('preview','approved'):
             if not os.environ.get('DISPATCH_CODEX_PROJECT'):
                 raise Manual('当前制作端不支持画面预审，请更新制作端配置')
@@ -240,19 +402,26 @@ def run_job(site, job, root):
             if job['flatStage'] == 'approved' and ('flatReference' not in previous or not job.get('flatReferenceKey') or not job.get('flatComparisonKey')):
                 raise Manual('已确认画面文件缺失，请核对预审记录')
         progress("prepare")
-        brief_version = job.get("version")
         def updates():
             nonlocal brief_version
+            # The development bridge reports a lost upstream connection as HTTP 502.
             for attempt in range(4):
                 try:
-                    result = site.action("brief", **ownership, version=brief_version)
+                    result = site.action("brief", **ownership, version=brief_version, **preview_note_identity())
                     break
-                except httpx.TransportError:
-                    if attempt == 3:
+                except httpx.HTTPError as exc:
+                    if attempt == 3 or not transient_site_error(exc):
                         raise
                     time.sleep(2 ** attempt)
                     check_lease()
+            if plate_only and (brief_version is None or result.get('version') != brief_version or result.get('flatStage') != 'approved'):
+                raise Manual('制作要求已更新或画面确认已失效，本次仅制版，已停止。请重新进行人工画面预审')
+            if single_review and (result.get('singleReview') is not True or result.get('flatStage') != 'preview'
+                                  or type(result.get('version')) is not int or result['version'] < brief_version):
+                raise Manual('合并送审任务阶段或版本已变化，已停止，请核对最新任务')
             if result["version"] == brief_version:
+                if brief.get('flatStage') == 'preview' and 'note' in result and result['note'] != brief['revision']:
+                    return result['note'], []
                 return None
             if brief.get('flatStage') and result.get('flatStage'):
                 brief['flatStage'] = result['flatStage']
@@ -261,21 +430,39 @@ def run_job(site, job, root):
                 new_images.append(fetch_revision(image, i))
             revision_images.extend(new_images)
             brief_version = result["version"]
+            remember()
             return result["note"], new_images
 
         options = {}
         make_art = produce
         if os.environ.get("DISPATCH_CODEX_PROJECT"):
-            from project_artist import produce as make_art
+            from project_artist import produce as make_art, trial_snapshot
             sessions = root / ".codex-sessions"
             sessions.mkdir(mode=0o700, exist_ok=True)
-            scope = [site.origin.geturl(), os.path.realpath(os.environ["DISPATCH_CODEX_PROJECT"]), str(job["jobId"])]
+            project = os.path.realpath(os.environ["DISPATCH_CODEX_PROJECT"])
+            snapshot = trial_snapshot(project, __file__)
+            # Session paths also scope paid receipts. Keep both stable across v6 releases.
+            scope = [site.origin.geturl(), str(snapshot.parent) if snapshot else project, str(job["jobId"])]
             session_key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
-            options.update(progress=progress, updates=updates, session_file=sessions / session_key, wait=STOP.wait)
+            options.update(progress=progress, updates=updates, session_file=sessions / session_key, wait=STOP.wait,
+                           on_blocked=lambda exc: report_failure(exc, updates))
         checks = make_art(work, sources, attachments, template, previous, brief, check_lease, revision_images=revision_images, **options)
+        if plate_only:
+            if checks.get('flatPreview') or brief.get('flatStage') != 'approved':
+                raise Manual('本次仅制版，不能提交新画面。请重新进行人工画面预审')
+            updates()  # Cover changes received during the final Photoshop export or inspection.
+        if single_review and (checks.get('flatPreview') or checks.get('singleReview') is not True
+                              or checks.get('visualPassed') is not True or checks.get('photoshopReopened') is not True
+                              or checks.get('requiresVisualAttention') is True
+                              or (template is not None and checks.get('templateApplied') is not True)
+                              or checks.get('flatSha256') != hashlib.sha256((work/'effect.png').read_bytes()).hexdigest()
+                              or not all((work/name).is_file() and (work/name).stat().st_size for name in ('draft.psd','comparison.jpg'))):
+            raise Manual('合并送审缺少通过自检的原稿、对照图或重开核验的 PSD，未提交')
         progress("upload")
         keys = {}
         flat = checks.get('flatPreview') is True
+        if image_only and not flat:
+            raise Manual('本单只交成稿，请提交核对后的平面 PNG')
         if flat:
             outputs = (("effect","effect.png"),("comparison","comparison.jpg"))
         elif job.get('flatStage') == 'approved':
@@ -288,13 +475,15 @@ def run_job(site, job, root):
         for kind, name in outputs:
             check_lease()
             keys[kind+"Key"] = site.upload(kind, work / name, ownership)
-        if os.environ.get("DISPATCH_CODEX_PROJECT") and not flat:
+        if os.environ.get("DISPATCH_CODEX_PROJECT") and (not flat or image_only):
             project_path = str(Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve())
             origin = site.origin.geturl()
             record = dict(job=job["jobId"], orderNumber=order.get("orderNumber"), owner=origin+"/"+str(order["id"]), site=origin,
                           project=project_path, title=order["title"], material=order.get("customMaterial") or order["material"],
-                          hollow=order.get("hollow"), date=str(order["createdAt"])[:10],
-                          effectKey=keys["effectKey"], psdKey=keys["psdKey"])
+                          hollow=brief['hollow'], date=str(order["createdAt"])[:10],
+                          effectKey=keys["effectKey"], psdKey=keys.get("psdKey"), imageOnly=image_only)
+            if 'revisionHollow' in brief:
+                record['revisionHollow'] = brief['revisionHollow']
             write_json(work/"project-archive.json",record)
         for point in checks.get("reviewPoints", []):
             filename = point.pop("file", None)
@@ -306,37 +495,39 @@ def run_job(site, job, root):
                     print(f"{label} 局部图上传失败，保留待核对项", flush=True)
         if flat:
             result = site.action('flat', **ownership, **keys, checks=checks, version=brief_version)
+            remember(result.get('status'))
+            if scoped_trial and result.get('status') != 'review':
+                if result.get('status') == 'queued' and on_requeued:
+                    on_requeued()
+                print(f'{label} 平面稿未进入审稿，请先核对最新要求和网站回执', flush=True)
+                return False
+            if scoped_trial and not image_only and on_flat_review is not None:
+                on_flat_review(result.get('version'))
             print(f"{label} 平面稿已提交：{result['status']}",flush=True)
-            return
-        result = site.action("submit", **ownership, **keys, checks=checks, **({"briefVersion":brief_version} if brief_version is not None else {}))
+            return True
+        result = site.action("submit", **ownership, **keys, checks=checks, **({"briefVersion":brief_version} if brief_version is not None else {}),
+                             **(preview_note_identity() if single_review else {}))
+        remember(result.get('status'))
+        if (plate_only or single_review) and result.get('status') != 'review':
+            # A late supplement can atomically requeue this job and release its lease.
+            if result.get('status') == 'queued' and on_requeued:
+                on_requeued()
+            detail = '请核对最新要求及合并送审回执' if single_review else '请核对最新要求并重新进行人工画面预审'
+            print(f"{label} 未确认 PSD 已进入审稿，{detail}", flush=True)
+            return False
         message = "有新要求，已转入续作" if result.get("status") == "queued" else "已提交审稿"
         print(f"{label} {message}", flush=True)
+        return True
     except Exception as exc:
+        remember('question' if isinstance(exc, ArtworkQuestion) else 'failed', type(exc).__name__)
         reason = failure_reason(exc, stage)
-        (work / "status.txt").write_text(reason)
+        report_failure(exc)
+        try:
+            (work / "status.txt").write_text(reason, encoding='utf-8')
+        except OSError:
+            print(f'{label} 本机错误记录未写入', flush=True)
         print(f"{label} {reason} {work.name}", flush=True)
-        details = {}
-        if isinstance(exc, ArtworkQuestion) and not lost.is_set():
-            images = []
-            for name, path in exc.images:
-                try:
-                    images.append({"name":name, "key":site.upload("comparison", path, ownership)})
-                except (httpx.HTTPError, Manual, OSError, ValueError):
-                    print(f"{label} 问题截图上传失败，保留文字反馈", flush=True)
-            details["issue"] = {"nextStep":exc.next_step, "images":images}
-        if not lost.is_set():
-            for attempt in range(3):
-                try:
-                    site.action("fail", **ownership, reason=reason, **details)
-                    break
-                except httpx.TransportError:
-                    if attempt < 2:
-                        time.sleep(5)
-                        continue
-                except (httpx.HTTPError, ValueError):
-                    pass
-                print(f"{label} 无法写回失败状态，请核对网络及租约", flush=True)
-                break
+        return False
     finally:
         done.set()
 
@@ -350,27 +541,32 @@ def main():
     capacity = int(os.environ.get("DISPATCH_CONCURRENCY", "1"))
     if not 1 <= capacity <= MAX_PRODUCTION_SLOTS:
         raise ValueError(f"并发数须为 1 到 {MAX_PRODUCTION_SLOTS}")
-    root = Path(os.environ.get("DISPATCH_WORK_DIR", "~/Library/Application Support/ZaomengDispatch/jobs")).expanduser().resolve()
+    root = default_work_dir()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    token = os.environ.get("DISPATCH_WORKER_TOKEN") or keychain("zaomeng.dispatch.worker")
-    site = Site(os.environ["DISPATCH_SITE_URL"], token, filter(None, os.environ.get("DISPATCH_ASSET_HOSTS","").split(",")))
+    origin = os.environ["DISPATCH_SITE_URL"]
+    credential = 'zaomeng.dispatch.worker.dev' if private_site(urlsplit(origin).hostname) else 'zaomeng.dispatch.worker'
+    token = os.environ.get("DISPATCH_WORKER_TOKEN") or keychain(credential)
+    site = Site(origin, token, filter(None, os.environ.get("DISPATCH_ASSET_HOSTS","").split(",")))
     if os.environ.get("DISPATCH_CODEX_PROJECT"):
         from project_artist import configuration
         project, _ = configuration()
         print(f"制作方式：Codex 项目 · {project.name} · 同时制作 {capacity} 单", flush=True)
     else:
         Models()
-    ps = subprocess.run(["/usr/bin/osascript","-e",'tell application id "com.adobe.Photoshop" to get version'],capture_output=True,timeout=30)
-    if ps.returncode:
-        raise Manual("无法访问 Photoshop，请核对安装及 macOS 自动化授权")
+    from artwork import photoshop_version
+    version = photoshop_version()
     if args.doctor:
-        print("本机制作依赖、凭据及 Photoshop 连接正常")
+        if os.environ.get('DISPATCH_CODEX_PROJECT'):
+            Models()
+        site.client.close()
+        print(f"本机凭据可读取，Photoshop {version} 可连接；未验证远端授权或领取订单")
         return 0
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
     signal.signal(signal.SIGINT, lambda *_: STOP.set())
     with concurrent.futures.ThreadPoolExecutor(max_workers=capacity) as pool:
         active = set()
         next_archive = 0
+        connected = False
         while not STOP.is_set():
             if os.environ.get("DISPATCH_CODEX_PROJECT") and time.monotonic() >= next_archive:
                 try:
@@ -381,13 +577,22 @@ def main():
             active = {f for f in active if not f.done()}
             if len(active) < capacity:
                 try:
-                    job = site.action("claim", slots=capacity, twoStage=bool(os.environ.get('DISPATCH_CODEX_PROJECT'))).get("job")
+                    project_worker = bool(os.environ.get('DISPATCH_CODEX_PROJECT'))
+                    job = site.action("claim", slots=capacity, twoStage=project_worker,
+                                      **({'singleReview':True} if project_worker else {})).get("job")
+                    if not connected:
+                        print("制作队列已连接：" + ("已领取" if job else "暂无待领任务"), flush=True)
+                        connected = True
                     if job:
                         active.add(pool.submit(run_job, site, job, root))
                         if not args.once:
                             continue
                 except (httpx.HTTPError, ValueError) as exc:
-                    print(f"领取失败 {type(exc).__name__}，请检查站点、令牌或网络", flush=True)
+                    connected = False
+                    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                    reason = f"HTTP {status}" if status else type(exc).__name__
+                    hint = "核对站点与制作端的授权配置" if status in (401, 403) else "检查站点或网络"
+                    print(f"领取失败 {reason}，请{hint}", flush=True)
                     if args.once:
                         return 1
             if args.once:

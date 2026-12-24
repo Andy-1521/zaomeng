@@ -30,6 +30,17 @@ export function dispatchTimestamp(value: string) {
   return Date.parse(sqlUtc ? value.replace(" ", "T") + "Z" : value);
 }
 
+// Round time left up and elapsed time down, including at the deadline itself.
+export function dispatchDeadlineSpan(due:number, now:number, compact=false) {
+  const minutes = Math.abs(Math.ceil((due-now)/60_000));
+  if (!minutes) return '';
+  const hours = Math.floor(minutes/60);
+  const space = compact ? '' : ' ';
+  const part = (n:number, unit:string) => n ? `${n}${space}${unit}` : '';
+  if (due <= now && hours >= 24) return [part(Math.floor(hours/24),'天'),part(hours%24,'小时')].filter(Boolean).join(space);
+  return [part(hours,'小时'),part(minutes%60,hours || compact ? '分' : '分钟')].filter(Boolean).join(space);
+}
+
 export function formatDispatchWaitTime(createdAt: string, now = Date.now()) {
   const created = dispatchTimestamp(createdAt);
   if (!Number.isFinite(created)) return "刚刚发布";

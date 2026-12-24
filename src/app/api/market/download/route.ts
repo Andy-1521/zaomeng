@@ -7,6 +7,7 @@ import { join } from 'path';
 import { marketManager } from '@/storage/database';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { getAliyunOSSDownloadUrl, getAliyunOSSKeyFromUrl } from '@/lib/aliyunOSS';
+import { isLocalDevPreviewHost } from '@/lib/devPreviewUser';
 
 type LocalPreviewMarketItem = Record<string, unknown> & {
   id?: string;
@@ -20,10 +21,7 @@ type LocalPreviewMarketItem = Record<string, unknown> & {
 };
 
 function isLocalPreviewRequest(request: NextRequest) {
-  const hostname = request.nextUrl.hostname;
-  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
-  return isLocalHost && isLocalWorkspace;
+  return isLocalDevPreviewHost(request.nextUrl.hostname);
 }
 
 function getExtension(url: string, fallback: string) {

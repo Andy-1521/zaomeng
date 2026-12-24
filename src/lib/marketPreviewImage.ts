@@ -2,6 +2,7 @@ import { dispatchMarketCompositeKey, dispatchMarketFileKey } from './dispatchMar
 import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
+import { MAX_PREVIEW_INPUT_PIXELS } from './serverImageValidation';
 import { getAliyunOSSKeyFromUrl, getAliyunOSSProcessedUrl, getAliyunOSSUrl, getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
 import { localUploadRoots } from '@/lib/localUploadStorage';
 import { marketWatermarkVersion, type MarketPreviewKind } from '@/lib/marketPreviewImageUrl';
@@ -143,7 +144,7 @@ function watermark(width: number, height: number, style: WatermarkStyle) {
 }
 
 export async function renderMarketPreviewImage(source: Buffer, kind: MarketPreviewKind, mark: WatermarkStyle | false = kind === 'image' ? 'market' : false) {
-  const pipeline = sharp(source, { limitInputPixels: 64 * 1024 * 1024 });
+  const pipeline = sharp(source, { limitInputPixels: MAX_PREVIEW_INPUT_PIXELS });
   const { format } = await pipeline.metadata();
   if (!format || !['jpeg', 'png', 'webp', 'gif', 'heif', 'tiff'].includes(format)) throw new Error('预览文件无效');
   const edge = MAX_EDGE[kind];

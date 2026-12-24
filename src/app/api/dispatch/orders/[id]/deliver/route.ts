@@ -34,7 +34,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     if (comparisonImageUrl && !comparisonImageKey?.startsWith(`dispatch-comparisons/${actor.id}/`)) return NextResponse.json({ success: false, message: "交付效果图无效" }, { status: 400 });
     const fileKeys = [comparisonImageKey, sourceFileKey].filter((key): key is string => Boolean(key));
     await Promise.all(fileKeys.map(key => assertAliyunOSSObjectExists(key)));
-    const delivery = { comparisonImageUrl: comparisonImageUrl || null, sourceFileKey: sourceFileKey || null, clientId };
+    // 交付预览按权限重新签名，历史版本不保存上传时的短期签名。
+    const image = comparisonImageKey ? new URL(comparisonImageUrl) : null;
+    const delivery = { comparisonImageUrl: image ? image.origin + image.pathname : null, sourceFileKey: sourceFileKey || null, clientId,
+      requirementsRevision: body?.requirementsRevision };
     const updated = actor.preview ? await deliverPreviewDispatchOrder(id, actor, delivery)
       : await dispatchOrderManager.deliver(id, actor.id, actor.username, delivery);
     if (!updated) return NextResponse.json({ success: false, message: "订单状态已更新，请刷新后重试" }, { status: 409 });

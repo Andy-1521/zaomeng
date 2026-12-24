@@ -1,0 +1,29 @@
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 6px;
+  padding-top: 4px;
+}
+
+@media (hover: none), (max-width: 639px) {
+  .actions > [data-file-action] { min-height: 40px; font-size: 12px; }
+  .actions > [data-file-action=view] { min-width: 40px; }
+}
+
+@media (hover: hover) and (min-width: 640px) {
+  .actions {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: max-content;
+    max-width: calc(100% - 8px);
+    padding: 2px 10px;
+    border-radius: 8px;
+    background: #191925f2;
+    transition: opacity .15s;
+  }
+  :not(:hover):not(:focus-within) > .actions { opacity: 0; pointer-events: none; }
+}

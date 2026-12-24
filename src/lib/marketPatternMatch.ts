@@ -1,48 +1,68 @@
+import path from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { Worker } from 'node:worker_threads';
 import sharp from 'sharp';
-import type { CV, Feature2D, Mat } from '@techstark/opencv-js';
+import type { CV, Mat } from '@techstark/opencv-js';
 
-// The Node build exposes KAZE after its WebAssembly runtime has initialized.
-type Runtime = CV & { KAZE: new (extended: boolean, upright: boolean, threshold: number) => Feature2D };
 type Point = { x: number; y: number };
 type Pair = { photo: Point; artwork: Point; ratio: number };
 type Landmarks = { points: Point[]; descriptors: Float32Array; columns: number; width: number; height: number };
-let runtime: Promise<Runtime> | undefined;
+let runtime: Promise<CV> | undefined;
 
 function loadRuntime() {
   // Webpack unwraps the external package's Promise and drops the dynamic import's default.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  runtime ??= Promise.resolve(require('@techstark/opencv-js') as Promise<Runtime>);
+  runtime ??= Promise.resolve(require('@techstark/opencv-js') as Promise<CV>);
   return runtime;
 }
 
+// KAZE is one synchronous WASM call. Use one detector across searches, including
+// concurrent uploads, and release its WASM heap when the site is idle.
+let detector: Worker | undefined;
+let idle: NodeJS.Timeout | undefined;
+let nextId = 0;
+const pending = new Map<number, { resolve: (result: Landmarks) => void; reject: (error: Error) => void }>();
+
+function startDetector() {
+  const worker = new Worker(path.join(process.cwd(), 'src/lib/marketPrintDetector.mjs'), { execArgv: [], env: {} });
+  function failed(error: Error) {
+    if (worker !== detector) return;
+    detector = undefined;
+    clearTimeout(idle);
+    for (const task of pending.values()) task.reject(error);
+    pending.clear();
+  }
+  worker.on('error', failed);
+  worker.on('exit', () => failed(new Error('图案特征提取线程已退出')));
+  worker.on('message', ({ id, result, error }) => {
+    const task = pending.get(id);
+    if (!task) return;
+    pending.delete(id);
+    if (error) task.reject(error);
+    else task.resolve(result);
+    if (!pending.size) {
+      worker.unref();
+      idle = setTimeout(() => {
+        detector = undefined;
+        void worker.terminate();
+      }, 60_000).unref();
+    }
+  });
+  return worker;
+}
+
 export async function describePrint(input: Buffer, kind: 'photo' | 'artwork'): Promise<Landmarks> {
-  const cv = await loadRuntime();
   const edge = kind === 'photo' ? 760 : 440;
   const { data, info } = await sharp(input).rotate().flatten({ background: '#fff' })
     .resize(edge, edge, { fit: 'inside' }).greyscale().raw().toBuffer({ resolveWithObject: true });
-  const image = cv.matFromArray(info.height, info.width, cv.CV_8UC1, data);
-  const mask = new cv.Mat();
-  const keys = new cv.KeyPointVector();
-  const matrix = new cv.Mat();
-  const detector = new cv.KAZE(false, false, 0.0005);
-  try {
-    detector.detectAndCompute(image, mask, keys, matrix);
-    const indices = Array.from({ length: keys.size() }, (_, i) => ({ i, key: keys.get(i) }));
-    const limit = kind === 'photo' ? 1800 : 640;
-    if (indices.length > limit) {
-      indices.sort((a, b) => b.key.response - a.key.response);
-      indices.length = limit;
-    }
-    const descriptors = new Float32Array(indices.length * matrix.cols);
-    const points = indices.map(({ i, key }, j) => {
-      descriptors.set(matrix.data32F.subarray(i * matrix.cols, (i + 1) * matrix.cols), j * matrix.cols);
-      return key.pt as Point;
-    });
-    return { points, descriptors, columns: matrix.cols, width: info.width, height: info.height };
-  } finally {
-    detector.delete(); matrix.delete(); keys.delete(); mask.delete(); image.delete();
-  }
+  return new Promise((resolve, reject) => {
+    const worker = detector ??= startDetector();
+    const id = ++nextId;
+    worker.postMessage({ id, data, width: info.width, height: info.height, limit: kind === 'photo' ? 1800 : 640 });
+    clearTimeout(idle);
+    worker.ref();
+    pending.set(id, { resolve, reject });
+  });
 }
 
 // An e-commerce photo may show two small cases side by side or stacked.
@@ -115,7 +135,7 @@ function unitDescriptors(matrix: Mat) {
   return true;
 }
 
-function possibleMatches(cv: Runtime, query: Mat, artwork: Mat) {
+function possibleMatches(cv: CV, query: Mat, artwork: Mat) {
   if (query.rows * artwork.rows < 65536 || query.cols !== 64 || artwork.cols !== 64 ||
     !unitDescriptors(query) || !unitDescriptors(artwork)) return;
   // For unit KAZE descriptors, squared L2 is 2 * (1 - dot). A wide margin
@@ -199,7 +219,7 @@ export async function verifyMarketPatterns(
   // The OpenCV matcher runs synchronously. Give other requests a turn between pairs.
   let comparisons = 0;
   async function compare(view: Landmarks, index: number, print = candidates[index]) {
-    if (comparisons && comparisons % 2 === 0) await yieldToEventLoop();
+    if (comparisons) await yieldToEventLoop();
     comparisons++;
     const votes = await printMatchSupport(view, print);
     if (votes >= MIN_PRINT_SUPPORT && votes < STRONG_PRINT_SUPPORT && acceptWeak && !await acceptWeak(index)) return 0;

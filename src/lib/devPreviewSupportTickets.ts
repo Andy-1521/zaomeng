@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto';
 import type { SupportTicketPriority, SupportTicketStatus, SupportTicketType } from '@/storage/database/supportTicketManager';
 import { emptySupportCounts, type AdminSupportOptions } from '@/storage/database/supportTicketManager';
 import type { DispatchRevisionAttachment } from '@/lib/dispatchRevision';
+import { isLocalDevPreviewHost } from './devPreviewUser';
 import { listPreviewDispatchOrders } from './localPreviewDispatchOrders';
 
 export type DevPreviewSupportTicket = {
@@ -51,9 +52,7 @@ async function writeCache(cache: SupportTicketCache) {
 }
 
 export function isLocalSupportPreviewRequest(url: { hostname: string }) {
-  const isLocalHost = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1';
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
-  return isLocalHost && isLocalWorkspace;
+  return isLocalDevPreviewHost(url.hostname);
 }
 
 async function partitionPreviewTickets() {

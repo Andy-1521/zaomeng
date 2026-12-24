@@ -8,6 +8,7 @@ import { createAuthCookieValue } from "@/lib/serverAuth";
 import { dispatchOrderManager } from "./dispatchOrderManager";
 import { getMysqlPool } from "./client";
 import { requestAfterSaleWork, submitManualAfterSaleDraft,readAfterSaleWork } from "./dispatchAfterSaleWork";
+import { buyerTicketMessages } from '@/lib/dispatchTicketMessages';
 import { dispatchAutomation } from "./dispatchAutomation";
 import { initializeDatabase } from "./init-db";
 import { GET as orders } from "@/app/api/dispatch/orders/route";
@@ -156,38 +157,55 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     assert.equal((await post("reviewer",{...application,clientId:randomUUID()})).status,403);
     assert.equal((await post("artist",{description:"回复"})).status,403);
     assert.equal(await dispatchOrderManager.confirm(caseId,"buyer",0),null);
-    await assert.rejects(requestAfterSaleWork(caseId,staff,0,"",identity(),async()=>[],1,async()=>{
+    const ticketBrief = async (ticketNo:number) => {
+      const {data} = await (await conversation(request('reviewer',path),caseContext)).json();
+      return {ticketNo,buyerMessageId:buyerTicketMessages(data.messages,ticketNo).at(-1)!.id};
+    };
+    const firstBrief = await ticketBrief(1);
+    await assert.rejects(requestAfterSaleWork(caseId,staff,0,"",identity(),async()=>[],firstBrief,async()=>{
       throw new Error("模拟稿件上传失败");
     }),/模拟稿件上传失败/);
     assert.equal((await readAfterSaleWork(caseId,staff)).eligible,true);
-    const first = await requestAfterSaleWork(caseId,staff,0,"第一张工单的内部说明",identity(),async()=>[],1);
+    const first = await requestAfterSaleWork(caseId,staff,0,"第一张工单的内部说明",identity(),async()=>[],firstBrief);
     assert.equal(await dispatchOrderManager.confirm(caseId,"buyer",0),null);
     const more = await Promise.all(["调整边缘","咨询格式"].map(description=>post("buyer",{description,newTicket:true,clientId:randomUUID()})));
     assert.deepEqual(more.map(r=>r.status),[200,200]);
     assert.equal((await post("buyer",{description:"补充要求",quotedTicket:99})).status,400);
     for (const sender of ["reviewer","buyer"]) assert.equal((await post(sender,{description:"引用原申请",quotedTicket:2})).status,200);
-    const resolution={description:"格式已说明",clientId:randomUUID(),resolvesTicket:3,quotedTicket:3};
+    const resolution={description:"格式已说明",clientId:randomUUID(),resolvesTicket:3,quotedTicket:3,buyerMessageId:(await ticketBrief(3)).buyerMessageId};
     assert.equal((await post("buyer",resolution)).status,403);
     assert.equal((await post("reviewer",{...resolution,quotedTicket:2})).status,400);
     assert.equal((await post("reviewer",{...resolution,resolvesTicket:1,quotedTicket:1})).status,409);
-    async function approveNumbered() {
+    async function approveNumbered(previousTicketDraft?: number) {
       const {manualTask} = await readAfterSaleWork(caseId,artist);
       const draft = await submitManualAfterSaleDraft(caseId,artist,manualTask!.version,identity(),async jobId=>({
         effectKey:`dispatch-review/${jobId}/effect-${randomUUID()}.png`,psdKey:`dispatch-review/${jobId}/psd-${randomUUID()}.psd`,
       }));
-      const approve = () => dispatchAutomation.decide(first.jobId,draft.version,"approve",undefined,undefined,staff.id);
+      if (previousTicketDraft !== undefined) {
+        await assert.rejects(dispatchAutomation.decide(first.jobId,draft.version,"approve",undefined,undefined,staff.id,[],previousTicketDraft),
+          {status:409, message:/本次修稿/});
+        const {data} = await (await conversation(request("buyer",path),caseContext)).json();
+        assert.equal(data.messages.find((m:{ticketNo:number})=>m.ticketNo===2).ticketState,"working");
+        assert.deepEqual(data.timeline.filter((e:{kind:string})=>e.kind==="delivery").map((e:{version:number})=>e.version),[0,1]);
+      }
+      const {data:thread} = await (await conversation(request('reviewer',path),caseContext)).json();
+      const {ticketNo} = thread.workingTask;
+      const seen = thread.messages.findLast((m:{role:string;ticketNo?:number;quotedTicket?:number}) =>
+        m.role === 'buyer' && (m.quotedTicket ?? m.ticketNo) === ticketNo);
+      const approve = () => dispatchAutomation.decide(first.jobId,draft.version,"approve",undefined,undefined,staff.id,[],draft.version,undefined,seen.id);
       const [released, replayed] = await Promise.all([approve(),approve()]);
       assert.deepEqual(released,replayed);
+      return draft.version;
     }
-    await approveNumbered();
+    const firstTicketDraft = await approveNumbered();
     assert.equal(await dispatchOrderManager.confirm(caseId,"buyer",1),null);
     assert.ok((await group("aftersale")).some((o:{id:string;hasOpenTickets:boolean})=>o.id===caseId && o.hasOpenTickets));
     const staffFeed = await notifications(request("reviewer","/api/notifications"));
     assert.ok((await staffFeed.json()).data.items.some((n:{orderId:string;title:string})=>n.orderId===caseId && n.title.includes("2 张")));
     for (let i=0;i<2;i++) assert.equal((await post("reviewer",resolution)).status,200);
     // Release the second case even though there have been no buyer messages since the first release.
-    await requestAfterSaleWork(caseId,staff,1,"第二张工单的内部说明",identity(),async()=>[],2);
-    await approveNumbered();
+    await requestAfterSaleWork(caseId,staff,1,"第二张工单的内部说明",identity(),async()=>[],await ticketBrief(2));
+    await approveNumbered(firstTicketDraft);
     assert.equal((await post("buyer",{description:"谢谢",quotedTicket:1})).status,200);
     assert.equal((await readAfterSaleWork(caseId,staff)).eligible,false);
     await assert.rejects(requestAfterSaleWork(caseId,staff,2,"不应产生修稿",identity(),async()=>[]),/没有待处理工单/);
@@ -223,7 +241,7 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
       assert.equal(ticket.ticketNo,ticketNo);
       const intake = (await (await notifications(request("reviewer","/api/notifications"))).json()).data.items;
       assert.ok(intake.some((n:{orderId:string;status:string})=>n.orderId===caseId && n.status==="待接待"));
-      await requestAfterSaleWork(caseId,staff,ticketNo-2,"需要调整",identity(),async()=>[],ticketNo);
+      await requestAfterSaleWork(caseId,staff,ticketNo-2,"需要调整",identity(),async()=>[],{ticketNo,buyerMessageId:ticket.id});
       await approveNumbered();
       const order = (await dispatchOrderManager.getById(caseId))!;
       assert.equal(order.status,"completed");
@@ -236,11 +254,16 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
         record.timeline.findIndex((e:{id:string})=>e.id===ticket.id));
       const feed = (await (await notifications(request("buyer","/api/notifications"))).json()).data.items;
       const notice = feed.find((n:{id:string})=>n.id===`dispatch-delivery-${caseId}-${ticketNo-1}`);
-      assert.equal(new URL(notice.href,"http://localhost").searchParams.get("message"),ticket.id);
+      const target = new URL(notice.href,"http://localhost");
+      assert.equal(target.pathname,"/dispatch");
+      assert.equal(target.searchParams.get("view"),"mine");
+      assert.equal(target.searchParams.get("order"),caseId);
+      assert.equal(target.searchParams.get("message"),ticket.id);
+      assert.equal(target.searchParams.has("chat"),false);
       assert.ok(!notice.reviewDelivery);
     }
     assert.equal((await post("buyer",{newTicket:true,description:"格式咨询",clientId:randomUUID()})).status,200);
-    const answer = {quotedTicket:6,resolvesTicket:6,description:"已说明 PSD 兼容设置",clientId:randomUUID()};
+    const answer = {quotedTicket:6,resolvesTicket:6,description:"已说明 PSD 兼容设置",clientId:randomUUID(),buyerMessageId:(await ticketBrief(6)).buyerMessageId};
     const [solved,retry] = await Promise.all([post("reviewer",answer),post("reviewer",answer)]);
     assert.deepEqual([solved.status,retry.status],[200,200]);
     const resolved = (await solved.json()).data.messages;

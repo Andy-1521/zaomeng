@@ -28,12 +28,13 @@ export default function FormDialog({ id, titleId, className, children, close }: 
   </dialog>;
 }
 
-export function FormDialogHeader({ title, titleId, icon, close, closeLabel, disabled }: {
-  title: string; titleId: string; icon?: ReactNode; close: () => void; closeLabel: string; disabled?: boolean;
+export function FormDialogHeader({ title, titleId, icon, actions, close, closeLabel, disabled }: {
+  title: string; titleId: string; icon?: ReactNode; actions?: ReactNode; close: () => void; closeLabel: string; disabled?: boolean;
 }) {
   return <header className={styles.header + " border-b border-white/10"}>
     {icon && <span className={styles.icon} aria-hidden="true">{icon}</span>}
     <h2 id={titleId}>{title}</h2>
-    <CloseButton aria-label={closeLabel} onClick={close} disabled={disabled} className="ml-auto"/>
+    {actions && <div className="ml-auto flex shrink-0 items-center">{actions}</div>}
+    <CloseButton aria-label={closeLabel} onClick={close} disabled={disabled} className={actions ? 'shrink-0' : 'ml-auto'}/>
   </header>;
 }

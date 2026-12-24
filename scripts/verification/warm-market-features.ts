@@ -7,7 +7,8 @@ import { marketManager } from '../../src/storage/database/marketManager';
 
 // Run separately from deployment so old listings cannot delay a release.
 export async function warmMarketFeatures() {
-  const { marketFeatureKey, readMarketFeature, backfillMarketTone } = await import('../../src/lib/marketSearchFeatures');
+  const { marketFeatureKey, readMarketFeature, backfillMarketTone, buildMarketGlobalIndex, MAX_GLOBALS } = await import('../../src/lib/marketSearchFeatures');
+  const keys = new Set<string>();
   const totals = { scanned: 0, reused: 0, generated: 0, failed: 0 };
   let cursor = '';
   const pageSize = 64;
@@ -19,17 +20,21 @@ export async function warmMarketFeatures() {
       try {
         const { feature, cold } = await readMarketFeature(row, false);
         // The web server can use a memory-only result. A one-off process cannot.
-        if (feature && (await stat(join(marketFeatureDirectory(), marketFeatureKey(row)))).isFile()) {
+        const key = marketFeatureKey(row);
+        if (feature && (await stat(join(marketFeatureDirectory(), key))).isFile()) {
           if (cold || await backfillMarketTone(row, feature)) totals.generated++;
           else totals.reused++;
+          if (keys.size < MAX_GLOBALS) keys.add(key);
           continue;
         }
       } catch { /* Continue with other approved listings. */ }
       totals.failed++;
       console.warn('[图市] 搜图特征未保存', row.id);
     }
-    if (rows.length < pageSize) return totals;
+    if (rows.length < pageSize) break;
   }
+  if (!totals.failed && keys.size && await buildMarketGlobalIndex(keys) !== keys.size) throw new Error('图市检索索引生成不完整');
+  return totals;
 }
 
 if (require.main === module) {

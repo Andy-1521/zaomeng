@@ -208,6 +208,17 @@ export function distinctFirst<T extends { global: Float32Array }>(
   return first.concat(rest);
 }
 
+// Keep a tight crop from displacing the whole-photo matches. Use the last
+// few places for distinct crop hits, without dropping rows from pagination.
+export function reservePrintDetails<T extends { global: Float32Array; centerScore: number }>(ordered:T[], limit:number) {
+  if (ordered.length <= limit) return ordered;
+  const slots = Math.min(16, Math.floor(limit / 3));
+  const byDetail = [...ordered].sort((a,b) => b.centerScore - a.centerScore);
+  const strongest = new Set(distinctFirst(byDetail,slots).slice(0,slots));
+  const rest = ordered.slice(limit - slots);
+  return ordered.slice(0,limit - slots).concat(rest.filter(row => strongest.has(row)),rest.filter(row => !strongest.has(row)));
+}
+
 export function scorePrintDetail(views: PatternView[], artwork: PatternView) {
   // Compare the central four cells of the lower case view, away from the camera and hand.
   const lower = views[2];

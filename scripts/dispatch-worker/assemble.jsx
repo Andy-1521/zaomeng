@@ -1,11 +1,14 @@
 // Trusted data-only Photoshop assembly. The worker prepends a JSON specification.
 (function () {
+    // A document may have opened between the COM probe and starting this script.
+    if (spec.protectOpenDocuments && app.documents.length) {
+        log("ps-busy", "busy");
+        return;
+    }
     var oldUnits = app.preferences.rulerUnits;
     var oldDialogs = app.displayDialogs;
     var owned = [];
     var previous = app.documents.length ? app.activeDocument : null;
-    app.preferences.rulerUnits = Units.PIXELS;
-    app.displayDialogs = DialogModes.NO;
     function opened(path) {
         var d = app.open(File(path));
         owned.push(d);
@@ -38,6 +41,18 @@
         copy.close(SaveOptions.DONOTSAVECHANGES);
         app.activeDocument = doc;
     }
+    function exportWhite(doc, channelName, filename) {
+        var whiteSource = doc.channels.getByName(channelName);
+        doc.activeChannels = [whiteSource];
+        doc.selection.selectAll();
+        doc.selection.copy();
+        var plate = app.documents.add(doc.width, doc.height, doc.resolution, "White ink", NewDocumentMode.GRAYSCALE);
+        owned.push(plate);
+        plate.paste();
+        plate.saveAs(File(spec.work + "/" + filename), new PNGSaveOptions(), true, Extension.LOWERCASE);
+        plate.close(SaveOptions.DONOTSAVECHANGES);
+        app.activeDocument = doc;
+    }
     // Capture original layer objects before adding artwork; template layers may share names.
     function indexLayers(container, map) {
         for (var i = 0; i < container.layers.length; i++) {
@@ -45,6 +60,20 @@
             map[layer.id] = layer;
             if (layer.typename == "LayerSet") indexLayers(layer, map);
         }
+    }
+    function findGroup(container, path) {
+        for (var n = 0; n < path.length; n++) {
+            var match = null;
+            for (var i = 0; i < container.layerSets.length; i++) {
+                var group = container.layerSets[i];
+                if (group.name !== path[n]) continue;
+                if (match) throw Error("Ambiguous template group path");
+                match = group;
+            }
+            if (!match) throw Error("Template group path missing");
+            container = match;
+        }
+        return container;
     }
     function reveal(layer) {
         if (layer.parent.typename == "LayerSet") reveal(layer.parent);
@@ -65,7 +94,10 @@
             else if (item.typename == "LayerSet") prune(item, keep);
         }
     }
+    var templateStage = "";
     try {
+        app.preferences.rulerUnits = Units.PIXELS;
+        app.displayDialogs = DialogModes.NO;
         var doc, initial = null, originals = {}, hideForInk = [];
         if (spec.existing) {
             doc = opened(spec.work + "/draft.psd");
@@ -73,40 +105,34 @@
             indexLayers(doc, originals);
             for (var j = 0; j < spec.hideForInk.length; j++) originals[spec.hideForInk[j]].visible = false;
             png(doc, "ink.png");
-            if (spec.hollow) {
-                var whiteSource = doc.channels.getByName(spec.whiteChannel);
-                doc.activeChannels = [whiteSource];
-                doc.selection.selectAll();
-                doc.selection.copy();
-                var plate = app.documents.add(doc.width, doc.height, doc.resolution, "White ink", NewDocumentMode.GRAYSCALE);
-                owned.push(plate);
-                plate.paste();
-                plate.saveAs(File(spec.work + "/white.png"), new PNGSaveOptions(), true, Extension.LOWERCASE);
-                plate.close(SaveOptions.DONOTSAVECHANGES);
-                app.activeDocument = doc;
-            }
+            if (spec.hollow) exportWhite(doc, spec.whiteChannel, "white.png");
             log("ps-ok", String(doc.resolution));
             return;
         }
         var keep = {};
         if (spec.template) {
             // This path is a task-local input copy. Save the artwork to a separate PSD.
+            templateStage = "template-open";
             doc = opened(spec.template);
             if (Math.round(doc.width.as("px")) != spec.size[0] || Math.round(doc.height.as("px")) != spec.size[1]) throw Error("Template size mismatch");
             if (doc.mode != DocumentMode.RGB && doc.mode != DocumentMode.CMYK) throw Error("Unsupported template color mode");
+            templateStage = "template-map";
             doc.activeChannels = doc.componentChannels;
             indexLayers(doc, originals);
             for (var t = 0; t < spec.groups.length; t++) {
                 var gid = spec.groups[t].templateGroupId;
                 if (!gid) continue;
-                var target = originals[gid];
+                var pathRef = spec.groups[t].templateGroupPath;
+                var target = pathRef ? findGroup(doc, pathRef) : originals[gid];
                 if (!target || target.typename != "LayerSet") throw Error("Template layer group missing");
+                if (pathRef) spec.groups[t].templateGroupId = target.id;
                 while (target.typename == "LayerSet") {
                     keep[target.id] = true;
                     target = target.parent;
                 }
             }
             // A temporary root layer keeps even a single locked background removable.
+            templateStage = "template-prune";
             initial = doc.artLayers.add();
             initial.name = "__dispatch_empty_canvas__";
             if (initial.parent.typename != "Document") initial.move(doc.layers[0], ElementPlacement.PLACEBEFORE);
@@ -119,6 +145,7 @@
             initial = doc.activeLayer;
             initial.name = "__dispatch_empty_canvas__";
         }
+        if (spec.template) templateStage = "template-place";
         if (spec.hollow && spec.preview) {
             var substrate = place(doc, spec.preview, "底材预览_不印刷", null, 0, 0);
             // Template artwork is nested. A root-level preview above it hides the entire print.
@@ -148,38 +175,52 @@
             var initialBounds = initial.bounds;
             if (initialBounds[0].as("px") == initialBounds[2].as("px")) initial.remove();
         }
+        var whiteName = "白墨参考_白印黑空";
         if (spec.white) {
             var white = opened(spec.white);
             white.selection.selectAll(); white.selection.copy();
             white.close(SaveOptions.DONOTSAVECHANGES);
             app.activeDocument = doc;
-            var channel = doc.channels.add();
-            channel.name = "白墨参考_白印黑空";
+            var channel = null;
+            for (var c = 0; c < doc.channels.length; c++) {
+                var current = doc.channels[c];
+                if (current.name !== whiteName) continue;
+                if (channel || current.kind == ChannelType.COMPONENT || current.kind == ChannelType.SPOTCOLOR)
+                    throw Error("Ambiguous template white ink channel");
+                channel = current;
+            }
+            if (!channel) {
+                channel = doc.channels.add();
+                channel.name = whiteName;
+            }
             doc.activeChannels = [channel];
             executeAction(charIDToTypeID("past"), undefined, DialogModes.NO);
             doc.selection.deselect();
             doc.activeChannels = doc.componentChannels;
         }
+        if (spec.template) templateStage = "template-save";
         var path = spec.work + "/draft.psd";
         var options = new PhotoshopSaveOptions();
         options.layers = true; options.alphaChannels = true; options.embedColorProfile = true;
         doc.saveAs(File(path), options, true, Extension.LOWERCASE);
         doc.close(SaveOptions.DONOTSAVECHANGES);
+        if (spec.template) templateStage = "template-reopen";
         doc = opened(path);
         png(doc, "effect.png");
         var reopened = {};
         indexLayers(doc, reopened);
         for (var h = 0; h < hideForInk.length; h++) reopened[hideForInk[h]].visible = false;
         png(doc, "ink.png");
+        if (spec.white) exportWhite(doc, whiteName, "white-reopened.png");
         log("ps-ok", String(doc.resolution));
     } catch (error) {
-        log("ps-error.txt", error.message + " (line " + error.line + ")");
+        log("ps-error.txt", (templateStage ? templateStage + "\n" : "") + error.message + " (line " + error.line + ")");
     } finally {
         for (var k = owned.length - 1; k >= 0; k--) {
             try { owned[k].close(SaveOptions.DONOTSAVECHANGES); } catch (ignore) {}
         }
         if (previous) { try { app.activeDocument = previous; } catch (ignore) {} }
-        app.preferences.rulerUnits = oldUnits;
-        app.displayDialogs = oldDialogs;
+        try { app.preferences.rulerUnits = oldUnits; }
+        finally { app.displayDialogs = oldDialogs; }
     }
 })();

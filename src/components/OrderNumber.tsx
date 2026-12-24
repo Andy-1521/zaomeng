@@ -1,17 +1,28 @@
 import Button from "@/components/ui/Button";
 import { PageLink as Link } from '@/components/PageNavigation';
+import { showToast } from '@/lib/toast';
 
-export default function OrderNumber({ orderNumber, href, onCopy }: {
+export async function copyOrderNumber(value: string) {
+  try { await navigator.clipboard.writeText(value); showToast('订单号已复制','success'); }
+  catch { showToast('请手动复制订单号','error'); }
+}
+
+export default function OrderNumber({ orderNumber, href, onCopy, compact = false }: {
   orderNumber: string;
   href?: string;
   onCopy: (value: string) => void;
+  compact?: boolean;
 }) {
-  const numberClass = 'min-w-0 truncate font-mono font-medium text-white/76';
+  // Batch order numbers end with a shared fingerprint, not the item index.
+  const batch = compact && /^(DPB[\da-f]{32})(-\d{2})[\da-f]{12}$/i.exec(orderNumber);
+  const numberClass = 'min-w-0 font-mono font-medium text-white/76 ' + (compact || href ? 'truncate' : 'whitespace-normal [overflow-wrap:anywhere]');
   return <span className="inline-flex max-w-full items-center gap-1.5 align-middle text-[11px]">
     <span className="shrink-0 text-white/50">订单号</span>
     {href
       ? <Link href={href} prefetch={false} title={`查看订单 ${orderNumber}`} className={numberClass + ' underline decoration-white/35 underline-offset-2 hover:text-cyan-200'}>{orderNumber}</Link>
-      : <span title={orderNumber} className={numberClass}>{orderNumber}</span>}
+      : batch ? <span title={orderNumber} className={numberClass + ' inline-flex'}>
+        <span className="truncate">{batch[1]}</span><span className="shrink-0">{batch[2]}</span><span className="sr-only">{orderNumber.slice(-12)}</span>
+      </span> : <span title={orderNumber} className={numberClass}>{orderNumber}</span>}
     <Button type="button" title="复制订单号" aria-label={`复制订单号 ${orderNumber}`} onClick={event => { event.stopPropagation(); onCopy(orderNumber); }}
       className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-white/55 transition hover:bg-white/[0.08] hover:text-white focus-visible:outline-cyan-300">
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">

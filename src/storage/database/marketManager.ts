@@ -246,9 +246,9 @@ export class MarketManager {
     const last = new Date(range.endDate);
     const interval = (last.getTime() - first.getTime()) / trendDayMs + 1 > 90 ? 'month' : 'day';
     const pool = await getMysqlPool();
-    // TIMESTAMP values have an epoch independent of the SQL session time zone.
+    // DIV avoids rounding the last seconds before midnight into the following day.
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT DATE_FORMAT(TIMESTAMPADD(DAY, FLOOR((UNIX_TIMESTAMP(created_at) + 28800) / 86400), '1970-01-01'), ?) AS period,
+      `SELECT DATE_FORMAT(TIMESTAMPADD(DAY, (UNIX_TIMESTAMP(created_at) + 28800) DIV 86400, '1970-01-01'), ?) AS period,
               COUNT(*) AS purchases
        FROM market_purchases WHERE created_at >= FROM_UNIXTIME(?) AND created_at < FROM_UNIXTIME(?)
        GROUP BY period`,
@@ -296,7 +296,7 @@ export class MarketManager {
     // Keep older purchases in a single group. The rollup and daily counts share a snapshot.
     const [purchaseRows] = await pool.query<RowDataPacket[]>(
       `SELECT CASE WHEN created_at >= FROM_UNIXTIME(?) AND created_at < FROM_UNIXTIME(?)
-                   THEN FLOOR((UNIX_TIMESTAMP(created_at) - ?) / 86400) ELSE -1 END AS dayIndex,
+                   THEN (UNIX_TIMESTAMP(created_at) - ?) DIV 86400 ELSE -1 END AS dayIndex,
               COUNT(*) AS purchases, SUM(price_points) AS salesPoints,
               SUM(seller_points) AS sellerPoints, SUM(platform_fee_points) AS platformFeePoints
        FROM market_purchases GROUP BY dayIndex WITH ROLLUP`,

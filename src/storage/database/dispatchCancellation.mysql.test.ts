@@ -10,6 +10,8 @@ import { dispatchOrderManager } from "./dispatchOrderManager";
 import { POST } from "@/app/api/dispatch/orders/[id]/cancel/route";
 import { GET as notifications } from '@/app/api/notifications/route';
 import { dispatchAutomation } from './dispatchAutomation';
+import { databaseRevisionConversation } from './dispatchRevisionManager';
+import { GET as reviewBrief } from '@/app/api/dispatch/orders/[id]/revision/route';
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
 test("cancellation enforces ownership and pending status, and reverses the original debit once", {skip: !socketPath}, async () => {
@@ -77,14 +79,52 @@ test("cancellation enforces ownership and pending status, and reverses the origi
     await pool.query("INSERT INTO dispatch_automation_jobs(id,order_id,status,version,attempt,lease,lease_expires_at,revision_note,updated_at) VALUES (?,?,'processing',4,1,'worker-lease',UTC_TIMESTAMP()+INTERVAL 1 HOUR,'',UTC_TIMESTAMP())",[production,production]);
     await pool.query("INSERT INTO diamond_entries(user_id,reference_id,kind,ordinary_delta,vip_delta,list_cents) VALUES ('buyer',?,'dispatch',-100,-341,490)",[production]);
     assert.equal((await change('buyer','request',0,'改款')).status,200);
+    const pending = async (user:string) => {
+      const req=new NextRequest('http://localhost/api/notifications?scope=active');
+      req.cookies.set('user',createAuthCookieValue({id:user}));
+      const feed=await (await notifications(req)).json();
+      assert.equal(feed.success,true);
+      return feed.data.items.filter((n:{orderId:string;actionable:boolean})=>n.orderId===production && n.actionable);
+    };
+    assert.deepEqual((await pending('reviewer')).map((n:{actionLabel:string})=>n.actionLabel),['处理申请']);
+    assert.deepEqual(await pending('other'),[]);
+    await assert.rejects(dispatchAutomation.renew(production,'worker-lease'),{status:409});
+    const held=await dispatchAutomation.get(production);
+    assert.equal(held?.intervention,true);
+    assert.equal(held?.status,'queued');
+    await assert.rejects(dispatchAutomation.decide(production,held!.version,'supplement','继续',undefined,'reviewer'),/取消申请/);
     assert.equal((await change('other','approve',1,'越权')).status,403);
     assert.equal((await change('reviewer','reject',1,'已开始绘图')).status,200);
+    assert.deepEqual(await pending('reviewer'),[]);
+    assert.equal((await dispatchAutomation.get(production))?.intervention,false);
+    const buyer={id:'buyer',username:'Buyer',isAdmin:false,isDesigner:false};
+    const reviewer={id:'reviewer',username:'Reviewer',isAdmin:false,isDesigner:false,isReviewer:true};
+    const chat=(description:string)=>({description,attachments:[],clientId:randomUUID()});
+    const stopped=await databaseRevisionConversation(production,buyer,chat('请先停止制作'));
+    assert.equal((await dispatchAutomation.get(production))?.version,6);
+    const stopId=stopped.intervention!.messageId;
+    const resume={...chat('已与您核实，继续制作'),resumeIntervention:stopId,buyerMessageId:stopId};
     assert.equal((await change('buyer','request',2,'仍需取消')).status,200);
+    assert.deepEqual((await pending('reviewer')).map((n:{actionLabel:string})=>n.actionLabel),['处理申请']);
+    await assert.rejects(databaseRevisionConversation(production,reviewer,resume),{status:409});
+    const poll=async()=>{
+      const req=new NextRequest(`http://localhost/api/dispatch/orders/${production}/revision?review=1`);
+      req.cookies.set('user',createAuthCookieValue({id:'reviewer'}));
+      req.headers.set('x-review-brief',`0:${stopId}`);
+      return (await reviewBrief(req,{params:Promise.resolve({id:production})})).json();
+    };
+    assert.deepEqual(await poll(),{success:true,unchanged:true,intervention:true});
+    assert.equal((await change('reviewer','reject',3,'需要再沟通')).status,200);
+    assert.deepEqual(await poll(),{success:true,unchanged:true,intervention:true});
+    assert.deepEqual((await pending('reviewer')).map((n:{actionLabel:string})=>n.actionLabel),['处理留言']);
+    await databaseRevisionConversation(production,reviewer,resume);
+    assert.deepEqual(await poll(),{success:true,unchanged:true});
+    assert.equal((await change('buyer','request',4,'还是要取消')).status,200);
     assert.equal((await change('reviewer','approve',1,'旧申请')).status,409);
-    const approvals = await Promise.all([change('reviewer','approve',3,'同意改款'),change('admin','approve',3,'同意改款')]);
+    const approvals = await Promise.all([change('reviewer','approve',5,'同意改款'),change('admin','approve',5,'同意改款')]);
     assert.deepEqual(approvals.map(r=>r.status).sort(),[200,409]);
     const [job] = await pool.query<mysql.RowDataPacket[]>('SELECT status,version,lease FROM dispatch_automation_jobs WHERE order_id=?',[production]);
-    assert.deepEqual([job[0].status,job[0].version,job[0].lease],['closed',5,null]);
+    assert.deepEqual([job[0].status,job[0].version,job[0].lease],['closed',7,null]);
     await assert.rejects(dispatchAutomation.fail(production,'worker-lease','迟到的回写'),{status:409});
     const [money] = await pool.query<mysql.RowDataPacket[]>("SELECT ordinary_delta,vip_delta FROM diamond_entries WHERE kind='dispatch-refund' AND reference_id=?",['DP'+production]);
     assert.deepEqual(money.map(x=>[x.ordinary_delta,x.vip_delta]),[[100,341]]);
@@ -95,8 +135,20 @@ test("cancellation enforces ownership and pending status, and reverses the origi
     const direct = randomUUID(); await order(direct);
     await pool.query("UPDATE dispatch_orders SET status='completed' WHERE id=?",[direct]);
     assert.equal((await change('admin','direct',0,'取消',direct)).status,409);
-    await pool.query("UPDATE dispatch_orders SET status='in_progress' WHERE id=?",[direct]);
+    await pool.query("UPDATE dispatch_orders SET status='in_progress',reviewer_id='reviewer' WHERE id=?",[direct]);
+    await pool.query(`INSERT INTO dispatch_automation_jobs(id,order_id,status,version,attempt,revision_note,updated_at)
+      VALUES (?,?,'queued',1,0,'',UTC_TIMESTAMP())`,[direct,direct]);
+    const waiting=await databaseRevisionConversation(direct,reviewer,{...chat('请确认背景是否镂空？'),waitMinutes:5,jobVersion:1});
+    assert.ok(waiting.productionWait?.until);
+    assert.equal((await dispatchAutomation.get(direct,true))?.replyUntil,waiting.productionWait.until);
+    const [before]=await pool.query<mysql.RowDataPacket[]>('SELECT question_id FROM dispatch_automation_jobs WHERE id=?',[direct]);
+    assert.equal(before[0].question_id,waiting.messages.at(-1)?.id);
     assert.equal((await change('admin','direct',0,'无法制作',direct)).status,200);
+    const [closed]=await pool.query<mysql.RowDataPacket[]>('SELECT status,question_id,reply_until FROM dispatch_automation_jobs WHERE id=?',[direct]);
+    assert.deepEqual({...closed[0]},{status:'closed',question_id:null,reply_until:null});
+    // Older cancellations retained the waiting deadline. It must not override the archive status.
+    await pool.query('UPDATE dispatch_automation_jobs SET question_id=?,reply_until=UTC_TIMESTAMP(3)+INTERVAL 5 MINUTE WHERE id=?',[before[0].question_id,direct]);
+    assert.equal((await dispatchAutomation.get(direct,true))?.replyUntil,null);
   } finally {
     await (await getMysqlPool()).end();
     if (oldUrl === undefined) delete process.env.MYSQL_URL; else process.env.MYSQL_URL=oldUrl;

@@ -17,7 +17,10 @@ export function PageNavigation({ children }: { children: ReactNode }) {
   const [target, setTarget] = useState<string | null>(null);
   const navigate = useCallback((href: string) => {
     // Only plain workspace URLs use the default list. Deep links have their own queries.
-    const list = href === '/market' || href === '/home' || href === '/dispatch' ? href : null;
+    // Batch order is a dispatch view. Warm the same route data before opening it.
+    const list = href.startsWith('/dispatch?view=mine&batch=1')
+      ? '/dispatch'
+      : href === '/market' || href === '/home' || href === '/dispatch' ? href : null;
     startWorkspaceList(list === pathname ? null : list, workspaceIdentity);
     setTarget(href);
     startTransition(() => router.push(href));

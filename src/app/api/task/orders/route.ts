@@ -8,13 +8,11 @@ import { eq, and, desc, sql, notInArray } from 'drizzle-orm';
 import { reconcileProcessingTransactions } from '@/lib/reconcileProcessingTransactions';
 import { getAliyunOSSThumbnailUrlFromUrl, refreshAliyunOSSUrlFromUrl, refreshAliyunOSSUrlsInValue } from '@/lib/aliyunOSS';
 import { getCookieUserId } from '@/lib/serverAuth';
+import { isLocalDevPreviewHost } from '@/lib/devPreviewUser';
 
 
 function isLocalPreviewRequest(request: NextRequest) {
-  const hostname = request.nextUrl.hostname;
-  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
-  return isLocalHost && isLocalWorkspace;
+  return isLocalDevPreviewHost(request.nextUrl.hostname);
 }
 
 type LocalMarketPreviewItem = {

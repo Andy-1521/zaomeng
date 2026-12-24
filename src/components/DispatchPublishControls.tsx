@@ -1,46 +1,99 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Eye, Layers, RotateCcw, Upload } from 'lucide-react';
 import { formatDiamonds } from "@/lib/diamondWallet";
-import { orderFormats } from "@/lib/dispatchTemplates";
-import WorkspaceSelect from "./WorkspaceSelect";
+import { formatLabel, orderFormats, standardMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import { uploadDispatchTemplate, useTemplateGuide } from './DispatchMaterialTemplate';
+import DispatchPositionPreview from './DispatchPositionPreview';
+import styles from './DispatchPublishControls.module.css';
 import Button from "./ui/Button";
 
-const templates = orderFormats.map(value => ({ value, label: value === '全屏图' ? '全屏图（菲林壳）' : value }));
-const withCustom = [...templates, { value: '自定义', label: '自定义' }];
+type TemplateChoice = {
+  enabled: boolean;
+  format: typeof orderFormats[number];
+  custom?: Awaited<ReturnType<typeof uploadDispatchTemplate>>;
+  error?: string;
+};
 
-export function TemplateField({ value, onChange, disabled, allowCustom, children }: {
-  value: string; onChange: (value: string) => void; disabled: boolean; allowCustom?: boolean; children?: ReactNode;
+export function usePublishTemplate(initial?: TemplateChoice) {
+  const [enabled, setEnabled] = useState(initial?.enabled ?? true);
+  const [format, setFormat] = useState<TemplateChoice['format']>(initial?.format ?? orderFormats[0]);
+  const [custom, setCustom] = useState<TemplateChoice['custom']>(initial?.custom);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState(initial?.error ?? '');
+  const materialTemplate: MaterialTemplate = !enabled ? {imageOnly:true} : custom ?? {id:standardMaterialTemplate(format)!.id};
+  const selection = enabled && custom
+    ? {material:'自定义', materialTemplate, customMaterial:custom.name.slice(0,60)}
+    : {material:format, materialTemplate};
+  const preview = useTemplateGuide({material:selection.material, value:custom ?? materialTemplate});
+  function restore() { setCustom(undefined); setError(''); }
+  function reset() { restore(); setEnabled(true); setFormat(orderFormats[0]); }
+  async function upload(file: File) {
+    setUploading(true);
+    restore();
+    try { setCustom(await uploadDispatchTemplate(file)); }
+    catch (err) { setError(err instanceof Error ? err.message : '模板上传失败，请重新上传'); }
+    finally { setUploading(false); }
+  }
+  return {enabled, setEnabled, format, setFormat, custom, uploading, error, upload, restore, reset, selection, preview,
+    blocked: uploading || (enabled && (Boolean(error) || preview.loading || preview.failed))};
+}
+
+export function TemplateField({ template, images, disabled }: {
+  template: ReturnType<typeof usePublishTemplate>; images: string[]; disabled: boolean;
 }) {
-  return <fieldset disabled={disabled} className="min-w-0">
-    <legend className="mb-1.5 text-xs font-medium text-white/60">PSD 模板</legend>
-    <div className="grid [&>span]:w-full">
-      <WorkspaceSelect label="PSD 模板" options={allowCustom ? withCustom : templates} value={value}
-        disabled={disabled} onChange={onChange} className="sm:h-12" />
-      {children}
+  const {enabled, format, custom, error, uploading} = template;
+  const {guide, loading, failed, retry, download} = template.preview;
+  const [open, setOpen] = useState(false);
+  const group = useId();
+  const name = custom?.name ?? formatLabel(format);
+  return <fieldset className={styles.template} disabled={disabled || uploading}>
+    <div className={styles.toolbar}>
+      <label className={styles.toggle}><input type="checkbox" checked={enabled} onChange={e=>template.setEnabled(e.target.checked)}/>分层 PSD</label>
+      {enabled && <div className={styles.tools}>
+        <Button type="button" disabled={loading || !!error || (!guide && !failed)} onClick={failed ? retry : () => setOpen(true)}
+          aria-label={failed ? '重试预览' : `预览${custom ? '客户' : '通用'}模板 · ${name}`} title={name}>
+          <Eye size={16}/>{loading ? '读取中…' : failed ? '重试预览' : '预览模板'}
+        </Button>
+        <label><Upload size={16}/>{uploading ? '上传中…' : '替换模板'}
+          <input type="file" accept=".psd" aria-label="上传 PSD 模板" onChange={e=>{
+            const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file) void template.upload(file);
+          }}/>
+        </label>
+      </div>}
     </div>
+    {enabled && failed && <p role="alert" className="text-xs text-rose-200">无法读取模板，请重试预览或替换文件</p>}
+    {enabled && (custom || error ? <div className={styles.custom}>
+      {error ? <span role="alert" className="text-rose-200">{error}</span> : <><Layers size={16}/><span title={name}>{name}</span></>}
+      <Button type="button" onClick={template.restore}><RotateCcw size={15}/>恢复通用模板</Button>
+    </div> : <div className={styles.presets} role="radiogroup" aria-label="通用模板">
+      {orderFormats.map(value=><label key={value}><input type="radio" name={group} value={value} checked={format===value}
+        onChange={()=>template.setFormat(value)}/>{formatLabel(value)}</label>)}
+    </div>)}
+    {open && guide && <DispatchPositionPreview guide={guide} images={images} title={name} download={download} close={()=>setOpen(false)}/>}
   </fieldset>;
 }
 
 export const deliveryTiers = [
-  { hours: 24, name: "标准", color: "border-sky-300/30 bg-sky-400/12 text-sky-100", selected: "border-sky-300 bg-sky-400/30 ring-1 ring-sky-300" },
-  { hours: 9, name: "加急", color: "border-amber-300/40 bg-amber-400/16 text-amber-100", selected: "border-amber-300 bg-amber-400/30 ring-1 ring-amber-300" },
-  { hours: 3, name: "特急", color: "border-rose-300/40 bg-rose-400/18 text-rose-100", selected: "border-rose-300 bg-rose-400/30 ring-1 ring-rose-300" },
+  { hours: 24, name: "标准", color: "border-sky-300/30 bg-sky-400/12 text-sky-100" },
+  { hours: 9, name: "加急", color: "border-amber-300/40 bg-amber-400/16 text-amber-100" },
+  { hours: 3, name: "特急", color: "border-rose-300/40 bg-rose-400/18 text-rose-100" },
 ];
 
+export function DeliveryTimeBadge({ hours }: { hours: number }) {
+  const tier = deliveryTiers.find(tier => tier.hours === hours) ?? deliveryTiers[0];
+  return <span data-hours={hours} className={`inline-flex items-center whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-semibold ${tier.color}`} title={`下单时效：${hours} 小时`}>{tier.name} {hours} 小时</span>;
+}
+
 export function DeliveryTierField({ hours, onChange }: { hours: number; onChange: (hours: number) => void }) {
-  return (
-    <fieldset><legend className="mb-1.5 text-xs font-medium text-white/60">期望交付</legend><div className="grid grid-cols-3 gap-1.5">
-      {deliveryTiers.map(tier => {
-        const active = hours === tier.hours;
-        return <Button key={tier.hours} type="button" aria-pressed={active} aria-label={`${tier.hours}小时内交付`}
-          onClick={() => onChange(tier.hours)}
-          className={`flex min-h-12 flex-col items-center justify-center rounded-lg border px-1 py-1.5 text-xs transition ${active ? tier.selected + " text-white" : "border-white/15 bg-white/[0.035] text-white/60 hover:bg-white/[0.08] hover:text-white/85"}`}>
-          <span className="text-[10px]">{tier.name}</span><span className="font-semibold">{tier.hours} 小时</span>
-        </Button>;
-      })}
-    </div></fieldset>
-  );
+  const group = useId();
+  return <div role="radiogroup" aria-label="交付时效" className={styles.tiers}>
+    {deliveryTiers.map(tier => <label key={tier.hours}>
+      <input type="radio" name={group} checked={hours===tier.hours} value={tier.hours} onChange={()=>onChange(tier.hours)}/>
+      {tier.name} {tier.hours} 小时
+    </label>)}
+  </div>;
 }
 
 export function ListingField({ checked, onChange, savings, disabled }: {
@@ -50,7 +103,7 @@ export function ListingField({ checked, onChange, savings, disabled }: {
     <label className="flex min-h-9 cursor-pointer items-center gap-2 text-xs text-white/80">
       <input type="checkbox" className="size-4 shrink-0 accent-violet-400" checked={checked} disabled={disabled}
         onChange={event => onChange(event.target.checked)} />
-      允许平台使用成品{savings > 0 && `（${checked ? '已省' : '可省'} ${formatDiamonds(savings)} 钻）`}
+      <span>允许平台使用成品{savings > 0 && <span className="whitespace-nowrap">（{checked ? '已省' : '可省'} {formatDiamonds(savings)} 钻）</span>}</span>
     </label>
     <UsageScopeHint />
   </div>;

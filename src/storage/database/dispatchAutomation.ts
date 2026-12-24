@@ -1,39 +1,177 @@
-import { DispatchAutomationError } from "@/lib/dispatchAutomationError";
+import { DispatchAutomationError, requireNoIntervention } from "@/lib/dispatchAutomationError";
+import { revisionFinish, revisionHollow } from "@/lib/dispatchRevisionFinish";
+import { buyerTicketMessages, isBuyerChatNote } from '@/lib/dispatchTicketMessages';
+import { inferArtistCheck } from '@/lib/dispatchArtistLearning';
+import { cancellationPending } from '@/lib/dispatchCancellation';
+import { dispatchHeld } from './dispatchHolds';
 import { queueReceivedDelivery } from "./dispatchMarketSubmission";
 import { requireReviewOwner } from "./dispatchReviewer";
 import type { WorkerStage } from "@/lib/dispatchWorkerStage";
-import { randomInt, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
+import { createHash, randomInt, randomUUID } from "node:crypto";
+import { and, asc, desc, eq, exists, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import { artistCheckIds, artistCheckInstructions, type ArtistCheckId } from "@/lib/dispatchArtistChecks";
 import { automationArtistIds, maxProductionSlots } from "@/lib/dispatchAutomationArtists";
-import { caseTemplates } from "@/lib/dispatchTemplates";
+import { caseTemplates, isImageOnly, requiresInitialPsdPair } from "@/lib/dispatchTemplates";
 import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHistory";
 import { getDb } from "./client";
 import { marketItems, dispatchRevisionMessages as chat, dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
-import { artworkFailures, afterSaleWork, automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ArtworkIssue, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
+import { artworkFailures, afterSaleWork, afterSaleStarts, automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ArtworkIssue, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
 import { buyerMessages } from "./dispatchOrderManager";
 
 type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
 type Job = typeof jobs.$inferSelect;
-export type DraftAssets = { effectKey: string; psdKey: string; comparisonKey?: string | null; checks?: Record<string, unknown> | null };
-type ArchivedAssets = Omit<DraftAssets, "psdKey"> & { psdKey: string | null };
-// These fields describe a server-owned review decision, never worker assertions.
-const flatFields = ["flatStage", "flatEffect", "flatComparison", "flatReviewer", "flatVersion", "flatApprovedAt", "flatSha256"] as const;
-function workerChecks(checks?: Record<string, unknown> | null) {
-  return Object.fromEntries(Object.entries(checks ?? {}).filter(([key]) => !flatFields.some(field => field === key)));
+type Draft = typeof drafts.$inferSelect;
+
+// Only a later adopted worker draft can turn an opted-in finding into a
+// reusable check. A buyer edit or reassignment starts a different brief.
+async function learnFromRevision(tx:Transaction, chosen:Draft, fromVersion:number) {
+  if (chosen.source!=='worker' || !chosen.submittedById) return;
+  const events=await tx.select({kind:messages.kind,version:messages.version,note:messages.note,
+    checkArtistId:messages.checkArtistId,artistCheck:messages.artistCheck,
+    draft:{source:drafts.source,submittedById:drafts.submittedById,version:drafts.version,checks:drafts.checks}})
+    .from(messages).leftJoin(drafts,and(eq(drafts.jobId,messages.jobId),eq(drafts.version,messages.version)))
+    .where(and(eq(messages.jobId,chosen.jobId),sql`${messages.version} >= ${fromVersion} AND ${messages.version} < ${chosen.version}`,
+      or(inArray(messages.kind,['buyer','reassign']),and(eq(messages.kind,'revise'),eq(messages.checkArtistId,chosen.submittedById),isNull(messages.artistCheck)))))
+    .orderBy(desc(messages.version));
+  for (const feedback of events) {
+    if (feedback.kind!=='revise') break;
+    const artistCheck=inferArtistCheck(feedback,feedback.draft,chosen);
+    if (artistCheck) await tx.update(messages).set({artistCheck})
+      .where(and(eq(messages.jobId,chosen.jobId),eq(messages.version,feedback.version),isNull(messages.artistCheck)));
+  }
 }
-export function resetFlatApproval(checks: Record<string, unknown> | null) {
-  return checks?.flatStage ? {...workerChecks(checks), flatStage:"preview"} : checks;
+export async function latestOrderBuyerNote(db: Pick<Transaction, 'select'>, orderId: string) {
+  const rows = await db.select({id:chat.id, text:chat.text, attachments:chat.attachments, clientId:chat.clientId})
+    .from(chat).where(and(eq(chat.orderId,orderId),eq(chat.beforeDelivery,true),eq(chat.role,'buyer')))
+    .orderBy(desc(chat.createdAt),desc(chat.id));
+  return rows.find(isBuyerChatNote)?.id ?? null;
+}
+
+export async function latestTicketBuyerMessage(db: Pick<Transaction, 'select'>, orderId: string, ticketNo: number,
+    state: 'open' | 'working' = 'working') {
+  const rows = await db.select({id:chat.id, role:chat.role, ticketNo:chat.ticketNo, ticketState:chat.ticketState, quotedTicket:chat.quotedTicket})
+    .from(chat).where(and(eq(chat.orderId, orderId), eq(chat.role, 'buyer'), eq(chat.beforeDelivery, false)))
+    .orderBy(asc(chat.createdAt), asc(chat.id));
+  const messages = buyerTicketMessages(rows, ticketNo);
+  return messages[0]?.ticketState === state ? messages.at(-1)!.id : null;
+}
+export type DraftAssets = { effectKey: string; psdKey: string; comparisonKey?: string | null; checks?: Record<string, unknown> | null };
+export type ArchivedAssets = Omit<DraftAssets, "psdKey"> & { psdKey: string | null };
+// These fields describe a server-owned review decision, never worker assertions.
+const flatApprovalFields = ["flatStage", "flatEffect", "flatComparison", "flatReviewer", "flatVersion", "flatApprovedAt", "flatSha256"];
+const reviewFields = new Set([...flatApprovalFields, "singleReview", "revisionHollow", "templateChanged", "supersededBeforeReview", "psdReplaced", "psdChecks"]);
+function workerChecks(checks?: Record<string, unknown> | null) {
+  return Object.fromEntries(Object.entries(checks ?? {}).filter(([key]) => !reviewFields.has(key)));
+}
+
+// The worker merges PSD results over the flat report, including dimensions and visual checks.
+// Only the approved preview snapshot can supply those fields after a manual PSD change.
+const pictureFields = new Set(["width", "height", "hollow", "proposedHollow", "finishBasis", "visualReview", "buyerReview",
+  "visualPassed", "requiresVisualAttention", "revisionRegions", "revisionException"]);
+function replacedPsdChecks(checks:Job['checks'], flat?:Draft) {
+  const approved = checks?.flatStage === "approved";
+  const preview = approved && flat && !flat.psdKey && flat.version === checks.flatVersion && flat.checks?.flatStage === "preview" &&
+    flat.effectKey === checks.flatEffect && flat.comparisonKey === checks.flatComparison ? flat.checks : null;
+  const approval = Object.entries(checks ?? {}).filter(([key]) => key === "reviewPoints" || (approved && flatApprovalFields.includes(key)));
+  return { ...Object.fromEntries(approval), ...revisionFinish(checks), psdReplaced:true,
+    ...Object.fromEntries(Object.entries(preview ?? {}).filter(([key]) => pictureFields.has(key))) };
+}
+
+async function loadReplacementChecks(tx:Transaction, jobId:string, checks:Job['checks']) {
+  const [flat] = checks?.flatStage === "approved" && typeof checks.flatVersion === "number"
+    ? await tx.select().from(drafts).where(and(eq(drafts.jobId,jobId),eq(drafts.version,checks.flatVersion))) : [];
+  return replacedPsdChecks(checks,flat);
+}
+
+// A replacement artist may resume the approved plate, not inherit the previous
+// artist's PSD or its checks. The submitted file pair stays in the draft archive.
+async function archivedPlate(tx:Transaction, job:Job, confirmedFinish?:boolean) {
+  const checks = job.checks;
+  if (checks?.flatStage !== 'approved' || typeof checks.flatVersion !== 'number' || !checks.flatReviewer) return;
+  const [flat] = await tx.select().from(drafts).where(and(eq(drafts.jobId,job.id),eq(drafts.version,checks.flatVersion)));
+  if (!flat || flat.psdKey || flat.checks?.flatStage !== 'preview' ||
+      flat.checks.supersededBeforeReview || !flat.comparisonKey || flat.effectKey !== checks.flatEffect ||
+      flat.comparisonKey !== checks.flatComparison || job.effectKey !== flat.effectKey || job.comparisonKey !== flat.comparisonKey) return;
+  const finish = revisionHollow(checks) ?? confirmedFinish;
+  if (job.status === 'closed') {
+    // Re-entering the public queue is not an explicit reviewer handoff. Require
+    // the original approval event as well as the matching, unmodified proof.
+    if (checks.templateChanged || flat.checks.flatEffect !== flat.effectKey || flat.checks.flatComparison !== flat.comparisonKey ||
+        flat.checks.flatSha256 !== checks.flatSha256 || (finish !== undefined && flat.checks.hollow !== finish)) return;
+    const [approval] = await tx.select({reviewer:messages.reviewerId}).from(messages)
+      .where(and(eq(messages.jobId,job.id),eq(messages.version,flat.version),eq(messages.kind,'plate')));
+    if (approval?.reviewer !== checks.flatReviewer) return;
+  }
+  return {psdKey:null,checks:{...flat.checks,...(finish !== undefined && {revisionHollow:finish}),templateChanged:undefined,flatStage:'approved',
+    flatReviewer:checks.flatReviewer,flatVersion:flat.version,flatApprovedAt:checks.flatApprovedAt}};
+}
+
+export async function restartApprovedPlate(tx:Transaction, job:Job) {
+  if (job.checks?.flatStage !== 'approved' || !job.psdKey) return;
+  const plate = await archivedPlate(tx,job);
+  if (!plate) throw new DispatchAutomationError(409,'未能核对已确认的平面稿，请退回修改后再改派');
+  return plate;
+}
+
+function legacyPsdReport(checks:Job['checks']) {
+  return checks?.flatStage === "approved" && (checks.psdReplaced !== true || checks.psdChecks !== undefined);
+}
+function verifyFinish(job: Job, checks?: DraftAssets['checks']) {
+  const expected = revisionHollow(job.checks);
+  if (expected !== undefined && checks?.hollow !== expected)
+    throw new DispatchAutomationError(409, `本轮要求${expected ? '镂空' : '实底'}，请按最新要求重新核对稿件`);
+}
+function productionFinish(order: typeof orders.$inferSelect, checks: Job['checks']) {
+  const hollow = revisionHollow(checks) ?? order.hollow;
+  return { ...revisionFinish(checks), hollow, hollowDetails: hollow ? order.hollowDetails : null,
+    hollowAttachments: hollow ? order.hollowAttachments : [] };
+}
+export function resetFlatApproval(checks: Job['checks'], note?: string) {
+  const finish = {...revisionFinish(checks, note), ...(checks?.templateChanged === true && {templateChanged:true})};
+  if (checks?.singleReview === true || finish.revisionHollow !== revisionHollow(checks)) return {...finish, flatStage:"preview"};
+  return checks?.flatStage ? {...workerChecks(checks), ...finish, flatStage:"preview"} : checks;
 }
 export { DispatchAutomationError } from "@/lib/dispatchAutomationError";
 
 const now = sql`UTC_TIMESTAMP(3)`;
 const leaseExpiry = sql`DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE)`;
 const leaseExpired = sql`${jobs.leaseExpiresAt} <= UTC_TIMESTAMP(3)`;
-const reclaimable = or(eq(jobs.status, "queued"), and(eq(jobs.status, "processing"), leaseExpired,
+const readyQueued = and(eq(jobs.status, "queued"), or(isNull(jobs.replyUntil), sql`${jobs.replyUntil} <= UTC_TIMESTAMP(3)`));
+const reclaimable = or(readyQueued, and(eq(jobs.status, "processing"), leaseExpired,
   sql`${jobs.leaseRound} < 3`));
 const conflict = () => new DispatchAutomationError(409, "任务状态或版本已更新，请刷新后重试");
+
+// Internal scheduling estimates only. Reserve one ten-minute lease per remaining stage.
+const stageSeconds = 10 * 60;
+const afterSale = sql`${orders.status} IN ('delivered','completed')`;
+const elapsed = sql`GREATEST(0, TIMESTAMPDIFF(SECOND, ${orders.createdAt}, CURRENT_TIMESTAMP))`;
+const remaining = sql`(${orders.deliveryHours} * 3600 - ${elapsed})`;
+// Keep the full lead through an after-sale PSD so a fresh ticket cannot jump its approved correction.
+const productionLead = sql`CASE WHEN JSON_EXTRACT(${orders.materialTemplate}, '$.imageOnly') = TRUE
+  OR (${orders.status} = 'in_progress' AND EXISTS (SELECT 1 FROM ${jobs}
+    WHERE ${jobs.orderId} = ${orders.id} AND JSON_UNQUOTE(JSON_EXTRACT(${jobs.checks}, '$.flatStage')) = 'approved'))
+  THEN ${stageSeconds} ELSE ${2 * stageSeconds} END`;
+// Use the active ticket's wait, falling back to its handoff or a legacy job, never the original sale date.
+const ticketWait = sql`TIMESTAMPDIFF(SECOND, COALESCE(
+  (SELECT COALESCE(m.created_at, w.created_at) FROM dispatch_after_sale_work w
+    LEFT JOIN dispatch_revision_messages m ON m.order_id = w.order_id AND m.ticket_no = w.ticket_no
+      AND m.sender_role = 'buyer' AND m.ticket_state = 'working' AND m.before_delivery = FALSE
+    WHERE w.order_id = ${orders.id} ORDER BY w.delivery_version DESC, w.job_version DESC LIMIT 1),
+  (SELECT ${jobs.updatedAt} FROM ${jobs} WHERE ${jobs.orderId} = ${orders.id})), UTC_TIMESTAMP(3))`;
+const generalQueuePriority = [
+  // Inside the final two stages of a real deadline, protect earliest delivery first.
+  asc(sql`CASE WHEN ${afterSale} THEN ${2 * stageSeconds} ELSE LEAST(${remaining}, ${2 * stageSeconds}) END`),
+  // Weigh after-sales against the shortest tier. Credit other waits up to one hour per day.
+  asc(sql`(CASE WHEN ${afterSale} THEN 3 * 3600 - ${ticketWait}
+    ELSE ${remaining} - LEAST(3600, ${elapsed} / 24) END) - ${productionLead}`),
+];
+
+async function orderSelection(tx: Transaction, orderId: string) {
+  const [order] = await tx.select({selection:orders.materialTemplate}).from(orders).where(eq(orders.id, orderId));
+  if (!order) throw conflict();
+  return order.selection;
+}
 
 const standardTemplates = caseTemplates.filter(template => !template.archived);
 const validTemplateSelection = or(
@@ -54,20 +192,28 @@ function verifyAssetKey(jobId:string, kind:"effect"|"psd"|"comparison",key:unkno
   }
 }
 
-function verifyAssets(jobId: string, assets: Partial<DraftAssets>) {
+export function verifyAssets(jobId: string, assets: Partial<ArchivedAssets>, imageOnly = false) {
+  if (imageOnly && assets.psdKey) throw new DispatchAutomationError(400, "本单只交付成稿，无需上传 PSD");
   for (const [kind, key] of [["effect", assets.effectKey], ["psd", assets.psdKey], ["comparison", assets.comparisonKey]] as const) {
-    if (kind === "comparison" && key == null) continue;
+    if ((kind === "comparison" || (kind === "psd" && imageOnly)) && key == null) continue;
     verifyAssetKey(jobId,kind,key);
   }
-  if (!assets.effectKey || !assets.psdKey) throw new DispatchAutomationError(400, "请提供效果图和 PSD 文件");
-  return { effectKey: assets.effectKey, psdKey: assets.psdKey, comparisonKey: assets.comparisonKey ?? null, checks: assets.checks ?? null };
+  if (!assets.effectKey || (!imageOnly && !assets.psdKey)) throw new DispatchAutomationError(400, imageOnly ? "请提供效果图" : "请提供效果图和 PSD 文件");
+  return { effectKey: assets.effectKey, psdKey: assets.psdKey ?? null, comparisonKey: assets.comparisonKey ?? null, checks: assets.checks ?? null };
 }
 
-export async function archiveDraft(tx: Transaction, job: Pick<Job, "id" | "round">, version: number, source: "worker" | "replacement" | "artist", assets: ArchivedAssets, request?:{clientId:string; fingerprint:string}) {
+export async function archiveDraft(tx: Transaction, job: Pick<Job, "id" | "round">, version: number, source: "worker" | "replacement" | "artist", assets: ArchivedAssets, submittedById: string | null, request?:{clientId:string; fingerprint:string}) {
   const [previous] = job.round === null ? [] : await tx.select({ fileVersion: drafts.fileVersion }).from(drafts)
     .where(and(eq(drafts.jobId, job.id), eq(drafts.round, job.round))).orderBy(desc(drafts.fileVersion)).limit(1);
-  await tx.insert(drafts).values({ ...assets, ...request, jobId: job.id, version, round: job.round,
+  await tx.insert(drafts).values({ ...assets, ...request, jobId: job.id, version, round: job.round, submittedById,
     fileVersion: job.round === null ? null : (previous?.fileVersion ?? 0) + 1, source, createdAt: now });
+}
+
+// A handoff changes the production artist, not the original order's settlement owner.
+async function submittingArtist(tx: Transaction, job: Job) {
+  if (job.productionArtistId) return job.productionArtistId;
+  const [order] = await tx.select({id:orders.designerUserId}).from(orders).where(eq(orders.id,job.orderId));
+  return order?.id ?? null;
 }
 
 // Older installations can gain a live draft after initialization (e.g. restored test data).
@@ -111,16 +257,28 @@ function joinNotes(previous: string, note?: string) {
   return [previous, note?.trim()].filter(Boolean).join("\n").slice(-16000);
 }
 
-class DispatchAutomation {
-  async queueContact() {
-    const db = await getDb();
-    const [policy] = await db.select({lastPoll:automationSettings.lastPollAt}).from(automationSettings).where(eq(automationSettings.id,1));
-    const [active] = await db.select({contact:jobs.updatedAt})
-      .from(jobs).where(and(eq(jobs.status,"processing"),eq(jobs.mode,"automation"))).orderBy(desc(jobs.updatedAt)).limit(1);
-    const contactAt = [deliveryIsoTime(policy?.lastPoll ?? null), deliveryIsoTime(active?.contact ?? null)].filter(Boolean).sort().at(-1) ?? null;
-    return {contactAt, stale: !!contactAt && Date.now() - Date.parse(contactAt) >= 90000};
-  }
+async function roundRevisionNote(tx: Transaction, job: Job) {
+  if (!job.singleReview || !job.effectKey || !job.psdKey || !job.revisionNote || job.questionId ||
+      job.revisionAttachments?.length || job.checks?.templateChanged) return;
+  // Only automatic lease recovery advances both counters. Any intervening
+  // supplement, manual retry or reassignment breaks this direct-return offset.
+  const returnedVersion = job.version - job.leaseRound - 1;
+  const [revision] = await tx.select({note:messages.note, checks:drafts.checks}).from(messages)
+    .innerJoin(drafts,and(eq(drafts.jobId,messages.jobId),eq(drafts.version,messages.version)))
+    .where(and(eq(messages.jobId,job.id),eq(messages.version,returnedVersion),eq(messages.kind,'revise'),
+      eq(drafts.effectKey,job.effectKey),eq(drafts.psdKey,job.psdKey)));
+  if (!revision?.note || revisionHollow(revision.checks) !== revisionHollow(job.checks)) return;
+  if (job.revisionNote === revision.note || job.revisionNote.endsWith('\n'+revision.note)) return revision.note;
+}
 
+export function productionQuestion(question: {text:string; attachments:unknown[]}, pending = false) {
+  const context = question.attachments.length ? '\n提问附件仅在沟通中可见，无法定位时请标明待核，不要猜测位置。' : '';
+  return pending
+    ? `待确认：${question.text}${context}\n买家尚未回复，先按现有订单资料制作，未确定处交由审稿人核对。`
+    : `接待人确认：${question.text}${context}`;
+}
+
+class DispatchAutomation {
   private async expireUnresponsiveJobs() {
     const db = await getDb();
     await db.update(jobs).set({ status: "failed", error: "制作端连续三次失联，请检查连接后重试",
@@ -128,74 +286,169 @@ class DispatchAutomation {
       .where(and(eq(jobs.status, "processing"), leaseExpired, sql`${jobs.leaseRound} >= 3`));
   }
 
-  async claim(slots = 1, twoStage = false) {
+  async claim(slots = 1, twoStage = false, singleReview = false) {
+    return this.claimEligible(slots, twoStage, singleReview);
+  }
+
+  async claimOrder(orderNumber: string, approvedOnly?: true, jobId?: string, expectedFlatVersion?: number, singleReview = false) {
+    if (expectedFlatVersion !== undefined) {
+      if (!approvedOnly || !jobId || !Number.isSafeInteger(expectedFlatVersion) || expectedFlatVersion < 1)
+        throw new DispatchAutomationError(400, '请指定本单已提审的画面版本');
+      // An idle wait should neither lock the queue nor start another paid drawing round.
+      const db = await getDb();
+      const [current] = await db.select({ id:jobs.id, number:orders.orderNumber, status:jobs.status,
+        mode:jobs.mode, version:jobs.version, checks:jobs.checks }).from(jobs).innerJoin(orders,eq(orders.id,jobs.orderId))
+        .where(and(eq(jobs.id,jobId),eq(orders.orderNumber,orderNumber)));
+      if (!current || current.id !== jobId || current.number !== orderNumber || current.mode !== 'automation') throw conflict();
+      if (current.status === 'review' && current.version === expectedFlatVersion && current.checks?.flatStage === 'preview') return null;
+      if (current.status !== 'queued' || current.version !== expectedFlatVersion + 1 ||
+          current.checks?.flatStage !== 'approved' || current.checks.flatVersion !== expectedFlatVersion) throw conflict();
+    }
+    return this.claimEligible(1, true, singleReview, { orderNumber, approvedOnly, jobId, expectedFlatVersion });
+  }
+
+  private async claimEligible(slots: number, twoStage: boolean, singleReview: boolean, target?: { orderNumber: string; approvedOnly?: true; jobId?: string; expectedFlatVersion?:number }) {
+    if (singleReview && (!twoStage || target?.approvedOnly)) throw new DispatchAutomationError(400, '接单流程参数不一致');
+    const enableSingleReview = process.env.DISPATCH_SINGLE_REVIEW === '1';
     if (!Number.isInteger(slots) || slots < 1 || slots > maxProductionSlots) throw new DispatchAutomationError(400, "制作并发数无效");
     const designerIds = automationArtistIds();
     const db = await getDb();
-    await this.expireUnresponsiveJobs();
+    if (!target) await this.expireUnresponsiveJobs();
     return db.transaction(async tx => {
-      // The heartbeat row serializes claims across concurrent worker polls.
-      const [heartbeat] = await tx.update(automationSettings).set({lastPollAt:now}).where(eq(automationSettings.id,1));
-      if (!heartbeat.affectedRows) throw new DispatchAutomationError(503, "制作队列尚未初始化");
+      // Both paths lock the policy row, but only a queue poll reports worker availability.
+      if (!target) {
+        const [heartbeat] = await tx.update(automationSettings).set({lastPollAt:now}).where(eq(automationSettings.id,1));
+        if (!heartbeat.affectedRows) throw new DispatchAutomationError(503, "制作队列尚未初始化");
+      }
       const [policy] = await tx.select().from(automationSettings).where(eq(automationSettings.id,1)).for("update");
       if (!policy) throw new DispatchAutomationError(503, "自动接单设置不可用");
       if (!designerIds.length) throw new DispatchAutomationError(503, "自动接单画师尚未配置");
-      const artists = await tx.select({ id: users.id, name: users.username }).from(users)
+      const artists = await tx.select({ id: users.id }).from(users)
         .where(and(inArray(users.id, designerIds), eq(users.isActive, true), eq(users.isDesigner, true)));
-      if (!artists.length) throw new DispatchAutomationError(503, "自动接单画师账号不可用");
-      const availableIds = artists.map(artist => artist.id);
+      const availableIds = artists.map(artist => artist.id).filter(id => designerIds.includes(id));
+      if (!availableIds.length) throw new DispatchAutomationError(503, "自动接单画师账号不可用");
       const productionArtist = sql<string>`COALESCE(${jobs.productionArtistId}, ${orders.designerUserId})`;
       const busy = await tx.select({artist:productionArtist}).from(jobs).innerJoin(orders, eq(orders.id,jobs.orderId))
         .where(and(eq(jobs.mode,"automation"), eq(jobs.status,"processing"),
           sql`${jobs.leaseExpiresAt} > UTC_TIMESTAMP(3)`)).limit(slots);
       if (busy.length >= slots) return null;
 
-      // During a rolling upgrade, an older worker may still poll. It cannot resume
-      // jobs that have entered the flat-review protocol.
-      const compatible = twoStage ? undefined : sql`JSON_EXTRACT(${jobs.checks}, '$.flatStage') IS NULL`;
+      // A rollout switch chooses the protocol once. A late poll, retry, reassignment or
+      // rollback cannot downgrade an order already pinned to a single review.
+      const needsNewWorker = sql`JSON_EXTRACT(${jobs.checks}, '$.flatStage', '$.revisionHollow', '$.templateChanged') IS NOT NULL`;
+      const compatible = and(singleReview ? undefined : eq(jobs.singleReview,false), twoStage ? undefined : sql`NOT (${needsNewWorker})`);
+      // Buyer edits mark an unclaimed task as preview too. Only work history, not
+      // the preview marker alone, distinguishes an existing proof from first pickup.
+      const firstAssignment = sql`(${jobs.status} IN ('queued','closed') AND ${jobs.attempt} = 0
+        AND ${jobs.effectKey} IS NULL AND ${jobs.psdKey} IS NULL AND ${jobs.comparisonKey} IS NULL
+        AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${jobs.checks}, '$.flatStage')), 'preview') = 'preview'
+        AND NOT EXISTS (SELECT 1 FROM ${drafts} WHERE ${drafts.jobId} = ${jobs.id}))`;
+      const reserveNew = enableSingleReview && !singleReview;
+      const imageOnly = sql`${orders.materialTemplate} = JSON_OBJECT('imageOnly',TRUE)`;
+      const pinnedJob = target?.jobId;
+      const ready = target ? and(readyQueued, pinnedJob === undefined ? undefined : eq(jobs.id, pinnedJob)) : reclaimable;
       const assigned = and(inArray(orders.status, ["in_progress", "delivered", "completed"]),
-        inArray(orders.id, tx.select({orderId:jobs.orderId}).from(jobs).where(and(eq(jobs.mode,"automation"),inArray(productionArtist,availableIds),reclaimable,compatible))));
+        twoStage ? undefined : and(eq(orders.finishConfirmed,false),sql`JSON_EXTRACT(${orders.materialTemplate}, '$.imageOnly') IS NULL`),
+        inArray(orders.id, tx.select({orderId:jobs.orderId}).from(jobs).where(and(eq(jobs.mode,"automation"),
+          inArray(sql`CAST(${productionArtist} AS BINARY)`,availableIds),sql`${productionArtist} <> ${orders.userId}`,ready,compatible,
+          reserveNew ? or(afterSale,imageOnly,sql`NOT ${firstAssignment}`) : undefined))));
       const unassigned = and(eq(orders.status,"pending_assignment"), inArray(orders.deliveryHours,[3,9,24]),
+        singleReview ? undefined : sql`NOT EXISTS (SELECT 1 FROM ${jobs} WHERE ${jobs.orderId} = ${orders.id} AND ${jobs.singleReview} = TRUE)`,
+        reserveNew ? or(imageOnly,sql`EXISTS (SELECT 1 FROM ${jobs} WHERE ${jobs.orderId} = ${orders.id} AND NOT ${firstAssignment})`) : undefined,
+        twoStage ? undefined : and(eq(orders.finishConfirmed,false),
+          sql`NOT EXISTS (SELECT 1 FROM ${jobs} WHERE ${jobs.orderId} = ${orders.id} AND ${needsNewWorker})`),
         notInArray(orders.userId,designerIds), isNull(orders.designerUserId), isNull(orders.designerName),
-        or(validTemplateSelection, sql`JSON_UNQUOTE(JSON_EXTRACT(${orders.materialTemplate}, '$.key')) REGEXP
+        or(validTemplateSelection, twoStage ? imageOnly : undefined,
+          sql`JSON_UNQUOTE(JSON_EXTRACT(${orders.materialTemplate}, '$.key')) REGEXP
           CONCAT('^dispatch-templates/users/', ${orders.userId}, '/[a-f0-9-]{36}[.]psd$')`),
         sql`${orders.createdAt} <= CURRENT_TIMESTAMP - INTERVAL 3 MINUTE`,
         sql`UNIX_TIMESTAMP(${orders.createdAt}) + ${orders.deliveryHours} * 3600 >= UNIX_TIMESTAMP()`);
-      const [order] = await tx.select().from(orders).where(policy.enabled ? or(assigned,unassigned) : assigned)
-        .orderBy(asc(orders.deliveryHours),asc(orders.createdAt),asc(orders.id)).limit(1).for("update",{skipLocked:true});
-      if (!order) return null;
+      const [order] = await tx.select().from(orders).where(and(sql`NOT ${dispatchHeld}`,target && eq(orders.orderNumber, target.orderNumber),
+        policy.enabled && !target?.approvedOnly && pinnedJob === undefined ? or(assigned,unassigned) : assigned))
+        .orderBy(...(target ? [] : generalQueuePriority),asc(orders.deliveryHours),asc(orders.createdAt),asc(orders.id))
+        .limit(1).for("update",{skipLocked:true});
+      // MySQL's default collation may also match a different case.
+      if (!order || (target && order.orderNumber !== target.orderNumber)) return null;
+      // The queue scan is only a snapshot. Lock the selected account after the order and job.
+      const lockArtist = async (id: string | null) => {
+        if (!id || id === order.userId || !availableIds.includes(id)) return null;
+        const [artist] = await tx.select({id:users.id,name:users.username}).from(users)
+          .where(and(eq(users.id,id),eq(users.isActive,true),eq(users.isDesigner,true))).for('share');
+        return artist?.id === id ? artist : null;
+      };
       const lease = randomUUID();
       let job: Job;
       if (order.status !== "pending_assignment") {
-        const [eligible] = await tx.select().from(jobs).where(and(eq(jobs.orderId, order.id), reclaimable,compatible)).for("update");
-        if (!eligible) return null;
+        const [locked] = await tx.select({job:jobs, firstAssignment:firstAssignment.mapWith(Boolean)})
+          .from(jobs).where(and(eq(jobs.orderId, order.id), ready,compatible)).for("update");
+        const eligible = locked?.job;
+        if (!eligible || eligible.mode !== 'automation' || (pinnedJob !== undefined && eligible.id !== pinnedJob)) return null;
+        if (enableSingleReview && locked.firstAssignment && order.status === 'in_progress' && !isImageOnly(order.materialTemplate)) {
+          if (!singleReview) return null;
+          eligible.singleReview = true;
+        }
+        if (!await lockArtist(eligible.productionArtistId ?? order.designerUserId)) return null;
+        // Approval may have changed between the read-only wait above and obtaining the job lock.
+        if (target?.expectedFlatVersion !== undefined && (eligible.version !== target.expectedFlatVersion + 1 ||
+            eligible.checks?.flatVersion !== target.expectedFlatVersion)) throw conflict();
+        // A pinned watcher can start at the PSD stage, not just resume there after review.
+        const requireApproval = target?.approvedOnly || (pinnedJob !== undefined && eligible.checks?.flatStage === "approved");
+        if (requireApproval && (isImageOnly(order.materialTemplate) || eligible.checks?.flatStage !== "approved" ||
+          !eligible.checks.flatReviewer || !Number.isInteger(eligible.checks.flatVersion) || eligible.psdKey ||
+          !eligible.effectKey || eligible.checks.flatEffect !== eligible.effectKey ||
+          !eligible.comparisonKey || eligible.checks.flatComparison !== eligible.comparisonKey)) return null;
         job = { ...eligible, leaseRound: eligible.status === "processing" ? eligible.leaseRound + 1 : 1, status: "processing", attempt: eligible.attempt + 1, version: eligible.version + 1 };
-        if (twoStage || job.checks?.flatStage) job.checks = {...job.checks, flatStage:job.checks?.flatStage === "approved" ? "approved" : "preview"};
-        await tx.update(jobs).set({ status: job.status, lease, leaseExpiresAt: leaseExpiry,
+        if (twoStage || job.checks?.flatStage) job.checks = {...(order.finishConfirmed && {revisionHollow:order.hollow}),
+          ...job.checks, flatStage:job.checks?.flatStage === "approved" ? "approved" : "preview"};
+        if (job.questionId && job.replyUntil) {
+          const [question] = await tx.select({text:chat.text,attachments:chat.attachments}).from(chat)
+            .where(and(eq(chat.id,job.questionId),eq(chat.orderId,order.id)));
+          if (question) job.revisionNote = joinNotes(job.revisionNote,productionQuestion(question,true));
+        }
+        await tx.update(jobs).set({ status: job.status, singleReview:job.singleReview, lease, leaseExpiresAt: leaseExpiry,
+          replyUntil:null, revisionNote:job.revisionNote,
           checks:job.checks, workerStage: null, workerProgressAt: null, attempt: job.attempt, leaseRound: job.leaseRound, version: job.version, updatedAt: now }).where(eq(jobs.id, job.id));
       } else {
-        const idle = artists.filter(artist => !busy.some(job => job.artist === artist.id));
-        const candidates = idle.length ? idle : artists;
-        const artist = candidates[randomInt(candidates.length)];
+        const [locked] = await tx.select({job:jobs,firstAssignment:firstAssignment.mapWith(Boolean)})
+          .from(jobs).where(eq(jobs.orderId, order.id)).for("update");
+        const previous = locked?.job;
+        const useSingleReview = previous?.singleReview || (enableSingleReview && (!previous || locked.firstAssignment) && !isImageOnly(order.materialTemplate));
+        if (useSingleReview && !singleReview) return null;
+        if (previous && previous.status !== "closed") {
+          if (target) return null;
+          throw conflict();
+        }
+        const idle = availableIds.filter(id => !busy.some(job => job.artist === id));
+        const candidates = idle.length ? idle : availableIds;
+        const artist = await lockArtist(candidates[randomInt(candidates.length)]);
+        if (!artist) return null;
         const designerId = artist.id;
         const designerName = getDispatchDesignerName(artist.name);
-        const [previous] = await tx.select().from(jobs).where(eq(jobs.orderId, order.id)).for("update");
-        if (previous && previous.status !== "closed") throw conflict();
         const id = previous?.id ?? randomUUID();
+        const plate = previous && twoStage && !useSingleReview && !isImageOnly(order.materialTemplate)
+          ? await archivedPlate(tx,previous,order.finishConfirmed ? order.hollow : undefined) : undefined;
+        const initialChecks = twoStage ? {flatStage:'preview', ...(order.finishConfirmed && {revisionHollow:order.hollow}),
+          ...revisionFinish(previous?.checks),
+          ...(previous?.checks?.templateChanged === true && {templateChanged:true})} : null;
         await tx.update(orders).set({ status: "in_progress", designerUserId: designerId, designerName, updatedAt: now })
           .where(eq(orders.id, order.id));
         if (previous) {
-          await tx.update(jobs).set({status:"processing", mode:"automation", productionArtistId:null, attempt:previous.attempt + 1,
-            checks:twoStage ? {flatStage:"preview"} : null, leaseRound:1, lease, leaseExpiresAt:leaseExpiry, version:previous.version + 1, error:null, issue:null, updatedAt:now})
+          await tx.update(jobs).set({status:"processing", mode:"automation", singleReview:useSingleReview, productionArtistId:null, attempt:previous.attempt + 1,
+            checks:initialChecks, ...plate, leaseRound:1, lease, leaseExpiresAt:leaseExpiry, version:previous.version + 1, error:null, issue:null, updatedAt:now})
             .where(eq(jobs.id,id));
         } else {
-          await tx.insert(jobs).values({ id, orderId: order.id, status: "processing", version: 1,
-            checks:twoStage ? {flatStage:"preview"} : null, round: 0, attempt: 1, leaseRound: 1, lease, leaseExpiresAt: leaseExpiry, revisionNote: "", updatedAt: now });
+          await tx.insert(jobs).values({ id, orderId: order.id, status: "processing", version: 1, singleReview:useSingleReview,
+            checks:initialChecks, round: 0, attempt: 1, leaseRound: 1, lease, leaseExpiresAt: leaseExpiry, revisionNote: "", updatedAt: now });
         }
         [job] = await tx.select().from(jobs).where(eq(jobs.id, id));
         Object.assign(order, { status: "in_progress", designerUserId: designerId, designerName });
       }
       const artistId = job.productionArtistId ?? order.designerUserId!;
+      // Record the lease grant, never a later heartbeat or an idle poll.
+      if (order.status === 'delivered' || order.status === 'completed') {
+        await tx.insert(afterSaleStarts).values({jobId:job.id,version:job.version,artistId,
+          plate:job.checks?.flatStage === 'approved',startedAt:now});
+      }
       const marked = await tx.select({ key: messages.artistCheck }).from(messages).where(eq(messages.checkArtistId, artistId))
         .union(tx.select({ key: afterSaleWork.artistCheck }).from(afterSaleWork).where(eq(afterSaleWork.checkArtistId, artistId)));
       const artistChecks = artistCheckIds.filter(key => marked.some(row => row.key === key)).map(key => artistCheckInstructions[key]);
@@ -206,7 +459,10 @@ class DispatchAutomation {
         baseVersion = work?.version;
       }
       const previous = await revisionBaseFiles(tx, order, job, baseVersion);
-      return { jobId: job.id, order, artistChecks, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
+      return { jobId: job.id, order: {...order, ...productionFinish(order,job.checks)}, artistChecks, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
+        roundRevisionNote:await roundRevisionNote(tx,job),
+        singleReview:job.singleReview || undefined,
+        templateChanged:job.checks?.templateChanged === true && job.checks.flatStage === 'preview',
         flatStage:job.checks?.flatStage === "approved" ? "approved" as const : job.checks?.flatStage === "preview" ? "preview" as const : undefined,
         flatReferenceKey:job.checks?.flatStage === "approved" ? job.checks.flatEffect as string : null,
         flatComparisonKey:job.checks?.flatStage === "approved" ? job.checks.flatComparison as string : null,
@@ -226,10 +482,10 @@ class DispatchAutomation {
 
   async workerBrief(jobId:string, lease:string) {
     const db = await getDb();
-    const [brief] = await db.select({version:jobs.version, note:jobs.revisionNote, attachments:jobs.revisionAttachments,checks:jobs.checks})
+    const [brief] = await db.select({version:jobs.version, note:jobs.revisionNote, attachments:jobs.revisionAttachments,checks:jobs.checks,singleReview:jobs.singleReview})
       .from(jobs).where(activeLease(jobId,lease));
     if (!brief) throw conflict();
-    return {...brief, flatStage:brief.checks?.flatStage === "approved" ? "approved" : "preview"};
+    return {...brief, singleReview:brief.singleReview || undefined, flatStage:brief.checks?.flatStage === "approved" ? "approved" : "preview"};
   }
 
   async submitFlat(jobId:string, lease:string, version:number, effectKey:string, comparisonKey:string, checks?:Record<string,unknown>) {
@@ -240,77 +496,129 @@ class DispatchAutomation {
     const db = await getDb();
     return db.transaction(async tx => {
       const [job] = await tx.select().from(jobs).where(eq(jobs.id,jobId)).for("update");
-      if (!job || job.mode !== "automation") throw conflict();
+      if (!job || job.mode !== "automation" || job.singleReview) throw conflict();
+      const imageOnly = isImageOnly(await orderSelection(tx, job.orderId));
       if (job.status === "review" && job.lease === lease && job.version === version+1 &&
-          job.checks?.flatStage === "preview" && job.effectKey === effectKey && job.comparisonKey === comparisonKey)
+          (imageOnly || job.checks?.flatStage === "preview") && job.effectKey === effectKey && job.comparisonKey === comparisonKey)
         return {status:"review" as const,version:job.version};
       if (job.checks?.flatStage === "approved") throw conflict();
       const fresh = job.version === version;
-      const assets = {effectKey,psdKey:null,comparisonKey,checks:{...workerChecks(checks),flatStage:"preview",flatEffect:effectKey,
-        flatComparison:comparisonKey,...(typeof checks?.flatSha256 === "string" && /^[a-f0-9]{64}$/.test(checks.flatSha256) ? {flatSha256:checks.flatSha256} : {})}};
+      verifyFinish(job, checks);
+      // The same lossless flat submission is final artwork for an image-only order.
+      const assets = {effectKey,psdKey:null,comparisonKey,checks:{...workerChecks(checks),...revisionFinish(job.checks),
+        ...(job.checks?.templateChanged === true && {templateChanged:true}),
+        ...(imageOnly ? {flatPreview:false} : {flatStage:"preview",flatEffect:effectKey,flatComparison:comparisonKey}),
+        ...(typeof checks?.flatSha256 === "string" && /^[a-f0-9]{64}$/.test(checks.flatSha256) ? {flatSha256:checks.flatSha256} : {})}};
       const [saved] = await tx.update(jobs).set({...assets,status:fresh ? "review" : "queued",version:job.version+1,
         lease:fresh ? lease : null,leaseExpiresAt:null,error:null,issue:null,updatedAt:now}).where(activeLease(jobId,lease));
       if (!saved.affectedRows) throw conflict();
-      await archiveDraft(tx,job,job.version+1,"worker",assets);
+      // A late upload is retained for comparison, but never reached the review queue.
+      await archiveDraft(tx,job,job.version+1,"worker",fresh ? assets : {
+        ...assets, checks:{...assets.checks,supersededBeforeReview:true},
+      }, await submittingArtist(tx,job));
       return {status:fresh ? "review" as const : "queued" as const,version:job.version+1};
     });
   }
 
-  async submit(jobId: string, lease: string, input: DraftAssets, briefVersion?:number) {
+  async submit(jobId: string, lease: string, input: DraftAssets, briefVersion?:number, briefNoteHash?:string) {
     let assets = verifyAssets(jobId, input);
     const db = await getDb();
     return db.transaction(async tx => {
       const [job] = await tx.select().from(jobs).where(eq(jobs.id, jobId)).for("update");
-      if (!job) throw conflict();
+      if (!job || job.mode !== 'automation') throw conflict();
+      const selection = await orderSelection(tx, job.orderId);
+      if (isImageOnly(selection)) throw conflict();
+      const flatSha256 = input.checks?.flatSha256;
+      if (job.singleReview && requiresInitialPsdPair(selection) && input.checks?.templateApplied !== true)
+        throw new DispatchAutomationError(400, '请按订单指定的 PSD 模板完成制版后再送审');
+      if (job.singleReview && (!Number.isSafeInteger(briefVersion) || !briefNoteHash || !/^[a-f0-9]{64}$/.test(briefNoteHash) ||
+          !assets.effectKey.endsWith('.png') || !assets.comparisonKey || typeof flatSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(flatSha256) ||
+          input.checks?.flatPreview === true || input.checks?.requiresVisualAttention === true ||
+          input.checks?.visualPassed !== true || input.checks?.photoshopReopened !== true))
+        throw new DispatchAutomationError(400, '合并送审需要最新要求、平面 PNG、内部对比图和通过自检及重开核验的 PSD');
+      const changedNote = job.singleReview && createHash('sha256').update(job.revisionNote).digest('hex') !== briefNoteHash;
       if (job.status === "review" && job.lease === lease && job.effectKey === assets.effectKey &&
-        job.psdKey === assets.psdKey && job.comparisonKey === assets.comparisonKey) return {status:"review" as const};
+        job.psdKey === assets.psdKey && job.comparisonKey === assets.comparisonKey &&
+        (!job.singleReview || (!changedNote && briefVersion === job.version - 1 && job.checks?.flatSha256 === flatSha256))) return {status:"review" as const};
       // A message can arrive during export or upload. Keep the new files as inputs for the same round.
       const [unread] = briefVersion === undefined ? await tx.select({version:messages.version}).from(messages)
         .where(and(eq(messages.jobId,jobId),eq(messages.version,job.version-1),eq(messages.kind,"supplement"))) : [];
-      if (unread || (briefVersion !== undefined && briefVersion !== job.version)) {
+      if (changedNote || unread || (briefVersion !== undefined && briefVersion !== job.version)) {
         const [saved] = await tx.update(jobs).set({...assets,checks:resetFlatApproval(job.checks),status:"queued",version:job.version+1,
           lease:null,leaseExpiresAt:null,updatedAt:now}).where(activeLease(jobId,lease));
         if (!saved.affectedRows) throw conflict();
         return {status:"queued" as const};
       }
-      if (job.checks?.flatStage === "preview") throw conflict();
+      if (job.singleReview ? job.checks?.flatStage !== 'preview' : job.checks?.flatStage === 'preview') throw conflict();
+      verifyFinish(job, input.checks);
       if (job.checks?.flatStage === "approved") {
         if (briefVersion === undefined || assets.effectKey !== job.checks.flatEffect || assets.comparisonKey !== job.checks.flatComparison) throw conflict();
         assets = {...assets,checks:{...job.checks,...workerChecks(input.checks),
           reviewPoints:job.checks.reviewPoints,psdChecks:workerChecks(input.checks)}};
-      } else assets = {...assets,checks:workerChecks(input.checks)};
+      } else assets = {...assets,checks:{...workerChecks(input.checks),...revisionFinish(job.checks),
+        ...(job.singleReview && {singleReview:true,flatSha256})}};
       const version = job.version + 1;
       const [result] = await tx.update(jobs).set({ ...assets, status: "review", version,
         error: null, leaseExpiresAt: null, updatedAt: now }).where(activeLease(jobId, lease));
       if (!result.affectedRows) throw conflict();
-      await archiveDraft(tx, job, version, "worker", assets);
+      await archiveDraft(tx, job, version, "worker", assets, await submittingArtist(tx,job));
       return {status:"review" as const};
     });
   }
 
-  async fail(jobId: string, lease: string, reason: string, issue?: ArtworkIssue) {
-    const db = await getDb();
+  private async recordFailure(db: Pick<Transaction,'update'>, jobId: string, lease: string, reason: string,
+    issue?: ArtworkIssue, briefVersion?: number, briefNoteHash?: string) {
     const [result] = await db.update(jobs).set({ status: "failed", version: sql`${jobs.version} + 1`, lease: null,
-      leaseExpiresAt: null, issue: issue ?? null, error: reason.trim().slice(0, 1000) || "制作失败", updatedAt: now }).where(activeLease(jobId, lease));
-    if (!result.affectedRows) throw conflict();
+      leaseExpiresAt: null, issue: issue ?? null, error: reason.trim().slice(0, 1000) || "制作失败", updatedAt: now })
+      .where(and(activeLease(jobId, lease), briefVersion === undefined ? undefined : eq(jobs.version, briefVersion),
+        briefNoteHash === undefined ? undefined : sql`SHA2(${jobs.revisionNote}, 256) = ${briefNoteHash}`));
+    return result.affectedRows;
+  }
+
+  async fail(jobId: string, lease: string, reason: string, issue?: ArtworkIssue, briefVersion?: number, briefNoteHash?: string) {
+    if (!await this.recordFailure(await getDb(), jobId, lease, reason, issue, briefVersion, briefNoteHash)) throw conflict();
     return { status: "failed" as const };
+  }
+
+  // Only the server knows a claim failed before responding. A worker-reported error never retracts a start.
+  async failUnsentClaim({jobId,lease,version}:{jobId:string;lease:string;version:number}, reason:string) {
+    const failed = await (await getDb()).transaction(async tx => {
+      const affected = await this.recordFailure(tx, jobId, lease, reason);
+      // Reassignment can invalidate the lease while files are being prepared. Only retract this grant.
+      await tx.delete(afterSaleStarts).where(and(eq(afterSaleStarts.jobId,jobId),eq(afterSaleStarts.version,version)));
+      return affected;
+    });
+    if (!failed) throw conflict();
   }
 
   private async rows(jobId?: string, archive = false) {
     const db = await getDb();
     if (!archive) await this.expireUnresponsiveJobs();
-    const rows = await db.select({ job: jobs, order: orders, artistName: users.username, artistAvatar: users.avatar, createdEpoch: sql<number>`UNIX_TIMESTAMP(${orders.createdAt})` }).from(jobs).innerJoin(orders, eq(orders.id, jobs.orderId))
+    // A reviewer may have delivered an older version: identify the selected file pair, not the latest version.
+    const replaced = exists(db.select({id:drafts.jobId}).from(drafts).where(and(eq(drafts.jobId,jobs.id),
+      eq(drafts.source,"replacement"),eq(drafts.psdKey,jobs.psdKey),eq(drafts.effectKey,jobs.effectKey),eq(drafts.comparisonKey,jobs.comparisonKey))));
+    const rows = await db.select({ job: jobs, order: orders, replaced, artistName: users.username, artistAvatar: users.avatar, createdEpoch: sql<number>`UNIX_TIMESTAMP(${orders.createdAt})` }).from(jobs).innerJoin(orders, eq(orders.id, jobs.orderId))
       .leftJoin(users,sql`${users.id} = COALESCE(${jobs.productionArtistId}, ${orders.designerUserId})`)
       .where(jobId ? eq(jobs.id, jobId) : undefined)
       .orderBy(asc(sql`${jobs.status} = 'approved'`), desc(jobs.updatedAt), desc(jobs.id)).limit(jobId ? 1 : 500);
+    const legacy = rows.filter(({replaced,job}) => replaced && legacyPsdReport(job.checks));
+    if (legacy.length) {
+      const flats = await db.select().from(drafts).where(or(...legacy.map(({job})=>
+        and(eq(drafts.jobId,job.id),eq(drafts.version,Number(job.checks?.flatVersion) || -1)))));
+      const versions = new Map(flats.map(flat=>[flat.jobId,flat]));
+      for (const {job} of legacy) job.checks = replacedPsdChecks(job.checks,versions.get(job.id));
+    }
     return rows.map(({ job, order, artistName, artistAvatar, createdEpoch }) => ({
+      intervention:!!order.interventionMessageId || cancellationPending(order.cancellationHistory),
       artistId:job.productionArtistId || order.designerUserId, artistName: artistName || order.designerName || "画师", artistAvatar,
       reviewerId:order.reviewerId, reviewerClaimedAt:order.reviewerClaimedAt, jobId: job.id, orderId: order.id, orderStatus: order.status, orderNumber: order.orderNumber, title: order.title, material: order.material,
       customMaterial: order.customMaterial, materialTemplate: order.materialTemplate, sourceImageUrl: order.sourceImageUrl,
-      sourceImageUrls: order.sourceImageUrls ?? [order.sourceImageUrl], note: order.note, hollow: order.hollow,
-      hollowDetails: order.hollowDetails, hollowAttachments: order.hollowAttachments, noteAttachments: order.noteAttachments,
-      status: job.status, mode: job.mode, round: job.round, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote, revisionAttachments: job.revisionAttachments ?? [],
+      sourceImageUrls: order.sourceImageUrls ?? [order.sourceImageUrl], note: order.note, originalHollow: order.hollow,
+      ...productionFinish(order,job.checks), noteAttachments: order.noteAttachments,
+      status: job.status, mode: job.mode, singleReview:job.singleReview, round: job.round, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote, revisionAttachments: job.revisionAttachments ?? [],
       workerStage: job.workerStage, workerProgressAt: deliveryIsoTime(job.workerProgressAt),
+      replyUntil: (job.status === 'queued' || job.status === 'review') && job.replyUntil &&
+        Date.parse(deliveryIsoTime(job.replyUntil)!) > Date.now() ? deliveryIsoTime(job.replyUntil) : null,
       error: job.error, issue: job.status === "failed" ? job.issue : null, checks: job.checks, effectKey: job.effectKey, psdKey: job.psdKey, comparisonKey: job.comparisonKey,
       deadline: new Date((Number(createdEpoch) + order.deliveryHours * 3600) * 1000).toISOString(),
       updatedAt: deliveryIsoTime(job.updatedAt)!, createdAt: new Date(Number(createdEpoch) * 1000).toISOString(), deliveryHours: order.deliveryHours,
@@ -324,9 +632,23 @@ class DispatchAutomation {
     const byJob = new Map<string, { kind:string; artistCheck?: string; version: number; note: string; attachments: ReviewScreenshot[]; reviewerName: string; reviewerId:string; createdAt: string }[]>();
     if (!jobIds.length) return byJob;
     const db = await getDb();
-    const history = await db.select({ message: messages, username: users.username }).from(messages)
+    // Older staff uploads also emitted a supplement at V before committing the draft at V+1.
+    // A real supplement consumes V+1 itself, so a subsequent upload cannot match that pair.
+    const uploadTicket = sql<number | null>`CASE WHEN ${messages.kind}='supplement'
+      AND ${messages.note} LIKE '为售后工单 #% 上传手改稿并提交审核' THEN (
+        SELECT w.ticket_no FROM dispatch_automation_drafts d
+        JOIN dispatch_automation_jobs j ON j.id=d.job_id
+        JOIN dispatch_after_sale_work w ON w.order_id=j.order_id AND w.job_id=j.id
+        WHERE d.job_id=${messages.jobId} AND d.review_version=${messages.version}+1
+          AND d.source='replacement' AND d.submitted_by_id=${messages.reviewerId}
+          AND d.client_id IS NOT NULL AND d.fingerprint IS NOT NULL AND d.created_at<=${messages.createdAt}
+          AND w.job_version<=${messages.version} ORDER BY w.job_version DESC LIMIT 1
+      ) END`;
+    const history = await db.select({ message: messages, username: users.username, uploadTicket }).from(messages)
       .leftJoin(users, eq(users.id, messages.reviewerId)).where(inArray(messages.jobId, jobIds)).orderBy(asc(messages.version));
-    for (const { message, username } of history) {
+    for (const { message, username, uploadTicket } of history) {
+      if (uploadTicket != null && !message.artistCheck && !message.checkArtistId && !message.attachments.length &&
+          message.note === `为售后工单 #${uploadTicket} 上传手改稿并提交审核`) continue;
       const entries = byJob.get(message.jobId) ?? [];
       entries.push({ kind:message.kind, artistCheck: message.artistCheck ? artistCheckInstructions[message.artistCheck] : undefined, version: message.version, note: message.note, attachments: message.attachments,
         reviewerId:message.reviewerId, reviewerName: username || "审稿人", createdAt: deliveryIsoTime(message.createdAt)! });
@@ -338,10 +660,16 @@ class DispatchAutomation {
   async draftHistory(jobIds: string[]) {
     const db = await getDb();
     if (!jobIds.length) return [];
-    return db.select({ draft: drafts, returnedAt: messages.createdAt, returnNote: messages.note })
+    const rows = await db.select({ draft: drafts, returnedAt: messages.createdAt, returnNote: messages.note })
       .from(drafts).innerJoin(jobs, eq(jobs.id,drafts.jobId))
       .leftJoin(messages, and(eq(messages.jobId,drafts.jobId),eq(messages.version,drafts.version),eq(messages.kind,"revise")))
       .where(inArray(drafts.jobId, jobIds)).orderBy(asc(drafts.version));
+    const versions = new Map(rows.map(({draft})=>[`${draft.jobId}:${draft.version}`,draft]));
+    for (const {draft} of rows) {
+      if (draft.source === "replacement" && draft.psdKey && legacyPsdReport(draft.checks))
+        draft.checks = replacedPsdChecks(draft.checks,versions.get(`${draft.jobId}:${draft.checks?.flatVersion}`));
+    }
+    return rows;
   }
 
   async archivedDeliveries(jobIds: string[]) {
@@ -372,13 +700,15 @@ class DispatchAutomation {
       .innerJoin(jobs, eq(jobs.orderId, approvals.orderId))
       .innerJoin(drafts, and(eq(drafts.jobId, jobs.id), eq(drafts.effectKey, approvals.effectKey),
         eq(drafts.version, sql`COALESCE(${approvals.selectedVersion}, ${approvals.version})`)))
-      .where(and(eq(orders.id, orderId), eq(approvals.deliveryVersion, deliveryVersion), eq(orders.hollow, true),
+      .where(and(eq(orders.id, orderId), eq(approvals.deliveryVersion, deliveryVersion),
+        sql`COALESCE(JSON_EXTRACT(${drafts.checks}, '$.revisionHollow') = TRUE, ${orders.hollow}) = TRUE`,
         inArray(orders.status, ["delivered", "completed"]), eq(drafts.source, 'worker'),
+        sql`JSON_EXTRACT(${orders.materialTemplate}, '$.imageOnly') IS NULL`,
         sql`JSON_EXTRACT(${drafts.checks}, '$.flatStage') IS NULL`));
     return row ?? null;
   }
 
-  async decide(jobId: string, version: number, action: "plate" | "approve" | "revise" | "retry" | "replace" | "supplement", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string, screenshots: ReviewScreenshot[] = [], selectedVersion = version, artistCheck?: ArtistCheckId) {
+  async decide(jobId: string, version: number, action: "plate" | "approve" | "revise" | "retry" | "replace" | "supplement", note?: string, replacement?: Partial<DraftAssets>, reviewerId?: string, screenshots: ReviewScreenshot[] = [], selectedVersion = version, artistCheck?: ArtistCheckId | 'auto', buyerMessageId?: string) {
     const db = await getDb();
     return db.transaction(async tx => {
       const [ref] = await tx.select({ orderId: jobs.orderId }).from(jobs).where(eq(jobs.id, jobId));
@@ -387,38 +717,66 @@ class DispatchAutomation {
       const [job] = await tx.select().from(jobs).where(eq(jobs.id, jobId)).for("update");
       if (!order || !job) throw new DispatchAutomationError(404, "审核任务不存在");
       await requireReviewOwner(tx,order,reviewerId);
+      const imageOnly = isImageOnly(order.materialTemplate);
       if (action === "approve") {
         const [prior] = await tx.select().from(approvals).where(and(eq(approvals.orderId, order.id), eq(approvals.version, version)));
         if (prior && (prior.selectedVersion ?? prior.version) !== selectedVersion) throw conflict();
         if (prior) return { status: "approved" as const, version, deliveryVersion: prior.deliveryVersion };
       }
       if (action === "plate") {
+        if (imageOnly || job.singleReview) throw conflict();
         const [prior] = await tx.select().from(messages).where(and(eq(messages.jobId,jobId),eq(messages.version,version),eq(messages.kind,"plate")));
         if (prior) return {status:job.status,version:job.version,deliveryVersion:null};
       }
       if (job.version !== version || !["in_progress", "delivered", "completed"].includes(order.status)) throw conflict();
+      requireNoIntervention(order);
+      if (job.replyUntil && Date.parse(deliveryIsoTime(job.replyUntil)!) > Date.now())
+        throw new DispatchAutomationError(409,'正在等待买家回复，请稍后再审稿');
+      const confirming = action === 'plate' || action === 'approve';
+      if (order.status === 'in_progress' && confirming &&
+          (buyerMessageId ?? null) !== await latestOrderBuyerNote(tx, order.id))
+        throw new DispatchAutomationError(409,'买家留言已更新，请重新核对后再确认');
+      // Sends and both confirmation steps hold the order lock. Only this delivery's active brief applies.
+      const [brief] = confirming && order.status !== 'in_progress' ? await tx.select({
+        ticketNo:afterSaleWork.ticketNo,jobVersion:afterSaleWork.jobVersion,
+      }).from(afterSaleWork).where(and(eq(afterSaleWork.orderId,order.id),
+        eq(afterSaleWork.deliveryVersion,sql`COALESCE((SELECT MAX(v.version) FROM dispatch_delivery_versions v WHERE v.order_id=${order.id}),0)`)))
+        .orderBy(desc(afterSaleWork.jobVersion)).limit(1) : [];
+      // A staff upload can create the brief and the draft at the same version.
+      if (brief && action === 'approve' && selectedVersion < brief.jobVersion)
+        throw new DispatchAutomationError(409,'旧稿仅供对照，请选择本次修稿的文件');
+      if (brief?.ticketNo && (!buyerMessageId || buyerMessageId !== await latestTicketBuyerMessage(tx, order.id, brief.ticketNo)))
+        throw new DispatchAutomationError(409,`工单 #${brief.ticketNo} 的买家要求已更新，请重新核对后再确认`);
 
       if (action === "plate") {
         if (!reviewerId || job.mode !== "automation" || job.status !== "review" || job.checks?.flatStage !== "preview" ||
             !job.effectKey || !job.comparisonKey || job.psdKey || job.checks.flatEffect !== job.effectKey || job.checks.flatComparison !== job.comparisonKey) throw conflict();
         await tx.insert(messages).values({jobId,version,kind:"plate",reviewerId,note:"平面画面确认通过，继续制作 PSD",attachments:[],createdAt:now});
         await tx.update(jobs).set({status:"queued",version:version+1,lease:null,leaseExpiresAt:null,
-          checks:{...job.checks,flatStage:"approved",flatReviewer:reviewerId,flatVersion:version,flatApprovedAt:new Date().toISOString()},updatedAt:now}).where(eq(jobs.id,jobId));
+          checks:{...job.checks,templateChanged:undefined,flatStage:"approved",flatReviewer:reviewerId,flatVersion:version,flatApprovedAt:new Date().toISOString()},updatedAt:now}).where(eq(jobs.id,jobId));
         return {status:"queued" as const,version:version+1,deliveryVersion:null};
       }
-      if (job.checks?.flatStage === "preview" && (action === "approve" || action === "replace")) throw conflict();
+      if (!imageOnly && job.checks?.flatStage === "preview" && (action === "approve" || (action === "replace" && !job.singleReview))) throw conflict();
 
       if (artistCheck && (!order.designerUserId || job.mode !== "automation" || !["supplement","revise"].includes(action))) {
         throw new DispatchAutomationError(400, "只有自动接单画师的审核反馈可保存跨单提醒");
       }
-      const check = artistCheck ? { artistCheck, checkArtistId: job.productionArtistId ?? order.designerUserId } : {};
+      if (artistCheck==='auto' && (action!=='revise' || job.status!=='review')) throw new DispatchAutomationError(400,'仅退回稿件时可选采用后归纳');
+      const check = artistCheck ? { artistCheck:artistCheck==='auto' ? null : artistCheck, checkArtistId: job.productionArtistId ?? order.designerUserId } : {};
       if (action === "supplement") {
         if (!["processing","queued"].includes(job.status) || !reviewerId) throw conflict();
         if (!note?.trim() && !screenshots.length) throw new DispatchAutomationError(400,"请填写补充要求或上传附件");
         await tx.insert(messages).values({...check,kind:"supplement",jobId,version,reviewerId,note:note?.trim() || "",attachments:screenshots,createdAt:now});
-        await tx.update(jobs).set({version:version+1,checks:resetFlatApproval(job.checks),revisionNote:joinNotes(job.revisionNote,note || "请查看补充标注图"),
+        const checks = resetFlatApproval(job.checks,note);
+        // A running worker only refreshes notes. Reclaim the task to replace its
+        // original print brief, attachments and any already-approved reference.
+        const restart = job.status === "processing" && revisionHollow(checks) !== revisionHollow(job.checks);
+        const status = restart ? "queued" : job.status;
+        await tx.update(jobs).set({version:version+1,checks,
+          ...(restart ? {status,lease:null,leaseExpiresAt:null,workerStage:null,workerProgressAt:null,updatedAt:now} : {}),
+          revisionNote:joinNotes(job.revisionNote,note || "请查看补充标注图"),
           revisionAttachments:[...(job.revisionAttachments ?? []),...screenshots]}).where(eq(jobs.id,jobId));
-        return {status:job.status,version:version+1,deliveryVersion:null};
+        return {status,version:version+1,deliveryVersion:null};
       }
       // Keep the failure and its disposition in the same transaction that clears the live error.
       if (job.status === "failed" && action !== "approve") {
@@ -436,7 +794,7 @@ class DispatchAutomation {
           await tx.insert(messages).values({ ...check, jobId, version, reviewerId, note: note?.trim() || "", attachments: screenshots, createdAt: now });
         }
         await tx.update(jobs).set({ status: "queued", version: version + 1, lease: null, leaseExpiresAt: null, error: null, issue:null,
-          checks:revise || note?.trim() || screenshots.length ? resetFlatApproval(job.checks) : job.checks,
+          checks:revise || note?.trim() || screenshots.length ? resetFlatApproval(job.checks,note) : job.checks,
           round: revise && job.status === "review" && job.round !== null ? job.round + 1 : job.round,
           revisionNote: joinNotes(job.revisionNote, note || (screenshots.length ? "请按本轮截图标注修改。" : "")),
           // A failed attempt produced no new draft, so its outstanding annotations still apply.
@@ -450,19 +808,29 @@ class DispatchAutomation {
         if (job.checks?.flatStage === "approved" && replacement.effectKey && replacement.effectKey !== job.checks.flatEffect)
           throw new DispatchAutomationError(409,"画面已确认，请退回修改后重新确认平面稿");
         const base = job.status === "review" ? job : null;
+        const sameEffect = base && (!replacement.effectKey || replacement.effectKey === base.effectKey);
+        const checks = replacement.psdKey
+          ? await loadReplacementChecks(tx,jobId,sameEffect ? job.checks : revisionFinish(job.checks))
+          : revisionFinish(job.checks);
         const assets = verifyAssets(jobId, { effectKey: replacement.effectKey ?? base?.effectKey ?? undefined,
-          psdKey: replacement.psdKey ?? base?.psdKey ?? undefined, comparisonKey: job.checks?.flatStage === "approved" ? job.comparisonKey : replacement.comparisonKey,
-          checks: job.checks?.flatStage === "approved" ? job.checks : workerChecks(replacement.checks) });
+          psdKey: replacement.psdKey ?? base?.psdKey ?? undefined, comparisonKey: sameEffect ? job.comparisonKey : replacement.comparisonKey,
+          checks }, imageOnly);
         await tx.update(jobs).set({ ...assets, status: "review", version: version + 1, error: null, lease: null,
           leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
-        await archiveDraft(tx, job, version + 1, "replacement", assets);
+        await archiveDraft(tx, job, version + 1, "replacement", assets, reviewerId ?? null);
         return { status: "review" as const, version: version + 1, deliveryVersion: null };
       }
-      if (action !== "approve" || job.status !== "review" || !job.effectKey || !job.psdKey || !order.designerUserId) throw conflict();
+      const requiresPsd = !imageOnly;
+      if (action !== "approve" || job.status !== "review" || !job.effectKey || Boolean(job.psdKey) !== requiresPsd || !order.designerUserId) throw conflict();
       if (!reviewerId) throw new DispatchAutomationError(403, "缺少审核人身份");
       const [chosen] = await tx.select().from(drafts).where(and(eq(drafts.jobId, jobId),eq(drafts.version,selectedVersion)));
-      if (!chosen || !chosen.psdKey || chosen.checks?.flatStage === "preview" || chosen.version > version) throw conflict();
-      const {effectKey,psdKey,comparisonKey,checks} = chosen;
+      if (!chosen || Boolean(chosen.psdKey) !== requiresPsd || chosen.checks?.flatStage === "preview" || chosen.checks?.supersededBeforeReview === true || chosen.version > version) throw conflict();
+      const [superseded] = await tx.select({version:messages.version}).from(messages).where(and(eq(messages.jobId,jobId),
+        eq(messages.kind,'buyer'),sql`${messages.version} >= ${selectedVersion}`)).limit(1);
+      if (superseded) throw new DispatchAutomationError(409,'买家已更新要求，旧稿仅供对照，请选择新稿');
+      const {effectKey,psdKey,comparisonKey} = chosen;
+      const checks = chosen.source === "replacement" && psdKey && legacyPsdReport(chosen.checks)
+        ? await loadReplacementChecks(tx,jobId,chosen.checks) : chosen.checks;
       const history = await tx.select().from(deliveries).where(eq(deliveries.orderId, order.id)).orderBy(asc(deliveries.version));
       const [counts] = await tx.select({ count: buyerMessages }).from(orders).where(eq(orders.id, order.id));
       const deliveryVersion = !history.length && order.status !== "in_progress" ? 1 : history.length;
@@ -472,8 +840,6 @@ class DispatchAutomation {
       if (!added.length || added.at(-1)?.version !== deliveryVersion) throw conflict();
       await tx.insert(deliveries).values(added.map(entry => ({ ...entry, orderId:order.id,
         deliveredAt: entry.version === deliveryVersion ? now : entry.deliveredAt?.replace("T"," ").replace("Z","") ?? null })));
-      const [brief] = await tx.select({ticketNo:afterSaleWork.ticketNo}).from(afterSaleWork)
-        .where(and(eq(afterSaleWork.orderId,order.id),eq(afterSaleWork.deliveryVersion,deliveryVersion - 1))).orderBy(desc(afterSaleWork.jobVersion)).limit(1);
       if (brief?.ticketNo) {
         await tx.update(chat).set({ticketState:"resolved",ticketDelivery:deliveryVersion})
           .where(and(eq(chat.orderId,order.id),eq(chat.ticketNo,brief.ticketNo),eq(chat.ticketState,"working")));
@@ -483,12 +849,13 @@ class DispatchAutomation {
           .where(and(eq(marketItems.dispatchOrderId, order.id), eq(marketItems.status, "pending")));
       }
       await tx.insert(approvals).values({ orderId: order.id, version, selectedVersion, deliveryVersion, effectKey, reviewerId, approvedAt: now });
+      if (order.status==='in_progress' || brief) await learnFromRevision(tx,chosen,brief?.jobVersion ?? 0);
       await tx.update(orders).set({ status: order.status === "completed" ? "completed" : "delivered", sourceFileKey: psdKey, comparisonImageUrl: effectUrl,
         deliveredAt: now, updatedAt: now }).where(eq(orders.id, order.id));
       if (order.status === "completed") {
         await queueReceivedDelivery(tx, { ...order, sourceFileKey: psdKey, comparisonImageUrl: effectUrl }, deliveryVersion, order.designerUserId);
       }
-      await tx.update(jobs).set({ status: "approved", effectKey,psdKey,comparisonKey,checks, lease: null, leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
+      await tx.update(jobs).set({ status: "approved", effectKey,psdKey,comparisonKey,checks, questionId:null,replyUntil:null, lease: null, leaseExpiresAt: null, updatedAt: now }).where(eq(jobs.id, jobId));
       return { status: "approved" as const, version, deliveryVersion };
     }, { isolationLevel: "read committed" });
   }

@@ -9,10 +9,11 @@ import { readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
 import { listPreviewDispatchOrders, previewDeliverySummaries } from '@/lib/localPreviewDispatchOrders';
 import { getOrdersWithAfterSale, listDispatchChatNotifications } from '@/lib/dispatchAfterSale';
 import { supportTicketManager } from '@/storage/database/supportTicketManager';
-import { listAfterSaleIntake, listArtistRevisionTasks, listArtworkNotifications } from "@/storage/database/dispatchNotificationManager";
+import { listAfterSaleIntake, listArtistRevisionTasks, listArtworkNotifications, listCancellationRequests } from "@/storage/database/dispatchNotificationManager";
+import { notificationHeld, pendingCancellationSql } from '@/storage/database/dispatchHolds';
 import { dispatchTimestamp } from "@/lib/dispatchCardState";
 import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
-import { cancellationLabels, type CancellationEntry } from '@/lib/dispatchCancellation';
+import { cancellationLabels, cancellationPending, type CancellationEntry } from '@/lib/dispatchCancellation';
 import type { SupportTicket } from '@/storage/database/shared/schema';
 
 import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
@@ -37,6 +38,7 @@ type MarketNotificationSource = {
 };
 
 type DispatchNotificationSource = {
+  interventionMessageId?:string|null;
   cancellationHistory?: CancellationEntry[] | null;
   id: string; orderNumber: string; userId: string; title: string; status: string;
   confirmedAt?: string | null; deliveryHours: number; designerUserId?: string | null; designerName: string | null; createdAt: string; updatedAt: string | null;
@@ -92,7 +94,7 @@ type DispatchNotificationHistory = { revisionAwaitingReview: boolean; revisionCo
 
 function toDispatchNotification(order: DispatchNotificationSource, designer: boolean, afterSale: boolean, history?: DispatchNotificationHistory, artist?: AccountProfile): NotificationItem | null {
   const { id, status } = order;
-  if (!id || !status || status === 'pending_assignment' || status === 'cancelled') return null;
+  if (!id || !status || order.interventionMessageId || cancellationPending(order.cancellationHistory) || status === 'pending_assignment' || status === 'cancelled') return null;
   const group = getDispatchGroup(status, history?.hasOpenTickets ?? afterSale, history?.revisionAwaitingReview);
   if (designer && (group === 'review' || group === 'aftersale')) return null;
   const title = order.title?.trim() || '手机壳彩绘派单';
@@ -286,7 +288,7 @@ async function listDeliveryRevisionNotifications(request: NextRequest, userId: s
   return events.map(row => ({
     orderId: row.orderId, orderTitle: row.title, deliveryVersion: row.version, id: `dispatch-delivery-${row.orderId}-${row.version}`, kind: 'dispatch', title: '画师已交付修改稿',
     description: `${row.title} · 第 ${row.version} 次修改交付`, href: '/dispatch?view=mine&order=' + encodeURIComponent(row.orderId) +
-      (row.ticketId ? '&chat=1&message=' + encodeURIComponent(row.ticketId) : ''),
+      (row.ticketId ? '&message=' + encodeURIComponent(row.ticketId) : ''),
     createdAt: new Date(row.deliveredAt).toISOString(), tone: 'info',
   }));
 }
@@ -368,7 +370,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
     const user = await actor;
     if (!user) return [];
     try {
-      return await listDispatchChatNotifications(user, false, { unreadOnly, orderId });
+      return await listDispatchChatNotifications(user, false, { unreadOnly, orderId, includeHolds:!chatOnly });
     } catch (error) {
       if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
       return listDispatchChatNotifications(user, true, { unreadOnly, orderId });
@@ -406,7 +408,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
     (async () => {
       const user = await actor;
       if (!(user?.isAdmin || user?.isReviewer)) return [];
-      return (await Promise.all([listArtworkNotifications(user, activeOnly), listAfterSaleIntake(user)])).flat();
+      return (await Promise.all([listArtworkNotifications(user, activeOnly), listAfterSaleIntake(user, activeOnly), listCancellationRequests(user)])).flat();
     })(),
   ]);
   for (const [index, source] of sources.entries()) {
@@ -414,7 +416,8 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
   }
   const partial = sources.some(source => source.status === 'rejected');
   if (sources.every(source => source.status === 'rejected')) throw new Error('通知来源不可用');
-  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).filter((item, index) => item.actionable || item.chat || item.status === '制作中' || item.kind === 'admin-artwork' || index < 24) : []));
+  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).filter((item, index) =>
+    item.actionable || item.chat || item.status === '制作中' || item.kind === 'admin-artwork' || item.id.startsWith('after-sale-reply-') || index < 24) : []));
   const eventsById = new Map(sorted.map(item => [item.id, item]));
   const items = sorted.filter(item => {
     if (item.kind !== 'dispatch' || item.status !== '待确认' || !item.deliveryVersion) return true;
@@ -474,7 +477,7 @@ async function deliverySignal(request: NextRequest, actor: NonNullable<Awaited<R
   let versions: unknown;
   try {
     const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(
-      `SELECT 'order' AS source,d.id,d.status,
+      `SELECT 'order' AS source,d.id,IF(${notificationHeld},'held',d.status) AS status,
          CASE WHEN d.status IN ('delivered','completed') THEN COALESCE((SELECT MAX(v.version) FROM dispatch_delivery_versions v
             WHERE v.order_id=d.id),0) ELSE 0 END AS version
        FROM dispatch_orders d WHERE (d.user_id=? AND (d.status IN ('in_progress','delivered')
@@ -483,9 +486,12 @@ async function deliverySignal(request: NextRequest, actor: NonNullable<Awaited<R
           OR (d.status IN ('in_progress','delivered') AND (d.designer_user_id=? OR (d.designer_user_id IS NULL AND BINARY d.designer_name=BINARY ?)))` : ''}
        ${claim ? `UNION ALL SELECT 'manual',j.id,j.status,j.version FROM dispatch_automation_jobs j
          JOIN dispatch_orders d ON d.id=j.order_id WHERE j.production_mode='manual' AND d.designer_user_id=? AND d.status IN ('in_progress','delivered','completed') AND j.status IN ('queued','failed','review')` : ''}
-       ${actor.isAdmin || actor.isReviewer ? `UNION ALL SELECT 'artwork',j.id,j.status,j.version FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
-         WHERE j.status IN ('review','failed') AND (? OR d.reviewer_id IS NULL OR d.reviewer_id=?)` : ''}
-       ORDER BY source,id`, [actor.id,...(claim ? [actor.id,actor.id,actor.username,actor.id] : []), ...(actor.isAdmin || actor.isReviewer ? [actor.isAdmin,actor.id] : [])]);
+       ${actor.isAdmin || actor.isReviewer ? `UNION ALL SELECT 'hold',d.id,IF(${pendingCancellationSql('d')},'cancelling','held'),COALESCE(JSON_LENGTH(d.cancellation_history),0) FROM dispatch_orders d
+         WHERE ${notificationHeld} AND (? OR d.reviewer_id IS NULL OR d.reviewer_id=?)
+         UNION ALL SELECT 'artwork',j.id,j.status,j.version FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
+         WHERE NOT ${notificationHeld} AND j.status IN ('review','failed') AND (j.reply_until IS NULL OR j.reply_until<=UTC_TIMESTAMP(3))
+          AND (? OR d.reviewer_id IS NULL OR d.reviewer_id=?)` : ''}
+       ORDER BY source,id`, [actor.id,...(claim ? [actor.id,actor.id,actor.username,actor.id] : []), ...(actor.isAdmin || actor.isReviewer ? [actor.isAdmin,actor.id,actor.isAdmin,actor.id] : [])]);
     versions = rows.map(row => [row.source, row.id, row.status, Number(row.version)]);
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;

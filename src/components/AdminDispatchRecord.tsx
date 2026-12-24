@@ -5,15 +5,14 @@ import CloseButton from "@/components/ui/CloseButton";
 import DispatchReviewerHistory from "./DispatchReviewerHistory";
 import DispatchReviewerControl from "@/components/DispatchReviewerControl";
 import type { ReviewOwnership } from "@/lib/dispatchReviewer";
-import DispatchArtistPicker from "./DispatchArtistPicker";
+import DispatchArtistPicker, {type ArtistAssignment} from "./DispatchArtistPicker";
 import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState } from "react";
 import type { HallStatus } from "@/lib/dispatchPermissions";
 import { dispatchTimestamp } from "@/lib/dispatchCardState";
 import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
-import type { MaterialTemplate } from "@/lib/dispatchTemplates";
+import { formatLabel, isImageOnly, type MaterialTemplate } from "@/lib/dispatchTemplates";
 import DiamondAmount from "@/components/DiamondAmount";
-import { showToast } from "@/lib/toast";
 import AdminArtworkReviews from "./AdminArtworkReviews";
 import DispatchAccount, { type DispatchProfile } from "./DispatchAccount";
 import DispatchAfterSaleDialog from "./DispatchAfterSaleDialog";
@@ -22,16 +21,17 @@ import { marketSubmissionLabels } from "./DispatchMarketSubmission";
 import DispatchMaterialTemplate from "./DispatchMaterialTemplate";
 import { DispatchPsdPreview } from "./DispatchReviewPsdPreview";
 import FeedbackImagePreview from "./FeedbackImagePreview";
-import OrderNumber from "./OrderNumber";
+import OrderNumber, { copyOrderNumber } from "./OrderNumber";
 import DispatchEffectThumbnail from "./DispatchEffectThumbnail";
 import styles from "./AdminDispatchRecord.module.css";
+import modal from "./FormDialog.module.css";
 
 
 export const statusLabels: Record<HallStatus, string> = { all: "全部", pending_assignment: "待接单", in_progress: "制作中", delivered: "待确认", aftersale: "售后中", completed: "已完成", cancelled: "已取消" };
 
 type ImageFile = { url: string; name: string };
 type Payment = { paidCents: number; savedCents: number; listCents: number; ordinaryCents: number; vipCents: number; refundCents: number };
-export type AdminOrder = {
+export type AdminOrder = ArtistAssignment & {
   id: string; title: string; orderNumber: string; userId: string; buyerName: string; designerName: string | null; designerUserId: string | null;
   assignmentVersion: number | null; assignmentArtist?: DispatchProfile | null; buyerAccount?: DispatchProfile; designerAccount?: DispatchProfile;
   reviewOwnership?:ReviewOwnership;
@@ -42,7 +42,7 @@ export type AdminOrder = {
   sourceImageUrl: string; sourcePreviewUrls?: (string | null)[]; sourceImageUrls?: string[] | null; material: string; customMaterial: string | null; materialTemplate: MaterialTemplate | null;
   hollow: boolean; hollowDetails: string | null; note: string | null; noteAttachments: ImageFile[] | null; hollowAttachments: ImageFile[] | null;
   comparisonImageUrl: string | null; deliveryAccess: "original" | "preview" | null;
-  deliveryVersions: { version: number; hasSourceFile: boolean; comparisonImageUrl: string | null; deliveredAt: string | null }[];
+  deliveryVersions: { version: number; submittedBy?: DispatchProfile; handEdited?: boolean; hollow?: boolean; hasSourceFile: boolean; comparisonImageUrl: string | null; deliveredAt: string | null }[];
 };
 
 const statusColors = {
@@ -63,10 +63,7 @@ export function orderTime(value: string) {
   return Number.isFinite(time) ? dateFormat.format(time) : "时间未记录";
 }
 
-export async function copyOrderNumber(value: string) {
-  try { await navigator.clipboard.writeText(value); showToast("订单号已复制","success"); }
-  catch { showToast("请手动复制订单号","error"); }
-}
+export { copyOrderNumber };
 
 const sections = ["订单详情", "交付文件", "审核记录", "买家工单"] as const;
 const heading = "mb-3 text-sm font-semibold text-white/90";
@@ -84,13 +81,14 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
   }, []);
   const images = [...new Set([order.sourceImageUrl, ...(order.sourceImageUrls ?? [])].filter(Boolean))];
   const versions = order.deliveryVersions ?? [];
+  const deliveredHollow = versions.at(-1)?.hollow ?? order.hollow;
   const artist = order.assignmentArtist ?? order.designerAccount ?? (order.designerName ? {name:order.designerName} : null);
   const payment = order.payment;
   const deadline = dispatchTimestamp(order.createdAt) + order.deliveryHours * 3_600_000;
   const base = "/api/dispatch/orders/" + encodeURIComponent(order.id);
   const original = order.deliveryAccess === "original";
   return <dialog ref={dialog} aria-label="订单档案" onCancel={event => {event.preventDefault(); onClose();}}
-    className="fixed inset-0 m-auto max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-3xl overflow-hidden rounded-2xl border border-white/15 bg-[#191820] p-0 text-white shadow-2xl backdrop:bg-black/70">
+    className={`${modal.panel} ${modal.workspace} fixed inset-0 m-auto w-[calc(100%-1.5rem)] max-w-3xl p-0 backdrop:bg-black/75 backdrop:backdrop-blur-sm`}>
     <div className="flex max-h-[92dvh] flex-col">
       <header className="flex items-start justify-between gap-3 px-4 pt-5 sm:px-6">
         <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="text-xs text-white/55">订单档案</span><OrderStatus order={order}/></div>
@@ -106,7 +104,8 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
       <div key={section} className="min-h-0 overflow-y-auto p-4 sm:p-6">
         {section === "订单详情" && <div className="space-y-5">
           <section aria-label="制作需求" className={styles.brief}>
-            <header className={styles.briefHead}><h3>制作需求</h3><span>{order.material === "自定义" ? order.customMaterial || "自定义材质" : order.material} · {order.hollow ? "镂空" : "实底"}</span></header>
+            <header className={styles.briefHead}><h3>制作需求</h3><span className="min-w-0 [overflow-wrap:anywhere]">{isImageOnly(order.materialTemplate) ? "仅高清成稿" : order.customMaterial || formatLabel(order.material)} · {order.hollow ? "镂空" : "实底"}
+              {deliveredHollow !== order.hollow && ` · 最近交付${deliveredHollow ? "镂空" : "实底"}`}</span></header>
             {order.hollow && (order.hollowDetails || !!order.hollowAttachments?.length) && <div className={styles.instruction}><h4>镂空位置</h4>
               {order.hollowDetails && <p>{order.hollowDetails}</p>}
               <DispatchThumbnails files={order.hollowAttachments ?? []} onPreview={showImage}/>
@@ -122,7 +121,8 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
           <section className="border-b border-white/10 pb-5"><h3 className={heading}>订单信息</h3>
             <dl className={facts}>
               <div><dt>下单用户</dt><dd><DispatchAccount profile={order.buyerAccount ?? {name:order.buyerName}}/></dd></div>
-              <div><dt>当前画师</dt><dd>{order.canAssign ? <DispatchArtistPicker order={order}/> : artist ? <DispatchAccount profile={artist}/> : "未接单"}</dd></div>
+              <div><dt>{order.afterSaleAssignment ? '售后画师' : '当前画师'}</dt><dd>{order.canAssign ? <DispatchArtistPicker order={order}/> : artist ? <DispatchAccount profile={artist}/> : "未接单"}</dd></div>
+              {order.afterSaleAssignment && artist && <div><dt>交付画师</dt><dd><DispatchAccount profile={artist}/></dd></div>}
               {order.reviewOwnership && <div><dt>当前审核员</dt><dd><DispatchReviewerControl orderId={order.id} title={order.title} state={order.reviewOwnership}/></dd></div>}
               <div><dt>下单时间</dt><dd>{orderTime(order.createdAt)}</dd></div>
               <div><dt>交付期限</dt><dd>{Number.isFinite(deadline) && dateFormat.format(deadline)} <span className="text-xs text-white/55">（{order.deliveryHours} 小时）</span></dd></div>
@@ -157,7 +157,9 @@ export default function AdminDispatchRecord({order, onClose}: {order: AdminOrder
             const url = version.comparisonImageUrl;
             return <li key={version.version} className={styles.delivery + (url ? "" : " " + styles.withoutImage)}>
               {url && <DispatchEffectThumbnail key={url} url={url} name={label + "效果图"} onPreview={showImage}/>}
-              <div className={styles.deliveryHeader}><h3 className="text-sm font-semibold">{label}</h3>
+              <div className={styles.deliveryHeader}><h3 className="text-sm font-semibold">{label} · {(version.hollow ?? order.hollow) ? '镂空' : '实底'}</h3>
+                {version.handEdited && <span className="text-xs">审核员手改稿</span>}
+                {version.submittedBy && <DispatchAccount profile={version.submittedBy} compact/>}
                 {version.deliveredAt && <time dateTime={version.deliveredAt} className="mt-1 block text-xs text-white/60">{orderTime(version.deliveredAt)}</time>}
               </div>
               {(url || (original && version.hasSourceFile)) && <div className={styles.downloads}>

@@ -2,15 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { marketManager, userManager } from '@/storage/database';
 import { marketRangeError, marketTrendToday } from '@/lib/marketTrendRange';
 import { getCookieUserId } from '@/lib/serverAuth';
-import { readDevPreviewUserById } from '@/lib/devPreviewUser';
+import { isLocalDevPreviewHost, readDevPreviewUserById } from '@/lib/devPreviewUser';
 import { countLocalPreviewMarketItemsByStatus, readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
 
 
 function isLocalPreviewRequest(request: NextRequest) {
-  const hostname = request.nextUrl.hostname;
-  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
-  return isLocalHost && isLocalWorkspace;
+  return isLocalDevPreviewHost(request.nextUrl.hostname);
 }
 export async function GET(request: NextRequest) {
   try {

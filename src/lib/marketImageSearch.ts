@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { readLocalPreviewMarketItems, type LocalPreviewMarketItem } from './localPreviewMarket';
 import {
-  describePrintCenter, describeProductPhoto, distinctFirst, nearCopy, scoreMarketArtwork, scoreMarketGlobal,
+  describePrintCenter, describeProductPhoto, distinctFirst, nearCopy, reservePrintDetails, scoreMarketArtwork, scoreMarketGlobal,
   scorePrintDetail, scoreSmoothPrint, SPARSE_PRINT_POINTS,
 } from './marketImageSimilarity';
 import { MAX_PRINT_ALTERNATIVES, MAX_PRINT_CANDIDATES, MIN_PRINT_SUPPORT, STRONG_PRINT_SUPPORT, verifyMarketPatterns } from './marketPatternMatch';
-import { readMarketFeature, readMarketGlobal, type Feature } from './marketSearchFeatures';
+import { readMarketFeature, readMarketGlobal, refreshMarketGlobalIndex, type Feature } from './marketSearchFeatures';
 import { marketListingView } from './marketListingView';
 import { marketManager, type MarketSearchSource } from '@/storage/database/marketManager';
 
@@ -19,10 +19,11 @@ const TTL = 15 * 60_000;
 type Match = { id: string; similarityScore: number; support: number; bought: boolean; own: boolean };
 type Candidate = {
   match: Match; source: MarketSearchSource; copies: Match[]; global: Float32Array; fingerprint: string;
-  editions: Match[];
+  editions: Match[]; centerScore: number;
 };
 type Scan = {
   query: Awaited<ReturnType<typeof describeProductPhoto>>; photo: Buffer; after: string;
+  center?: Awaited<ReturnType<typeof describePrintCenter>>;
   scanned: number; complete: boolean; shortlist: Map<string, Candidate>;
   refined: Candidate[];
 };
@@ -58,6 +59,7 @@ async function shortlistCandidates(search: Search, scan: Scan, deadline: number)
   while (!scan.complete) {
     const limit = READ_BATCH - scan.scanned % READ_BATCH;
     const rows = await candidates(search, scan.after, limit);
+    if (scan.scanned + rows.length > RERANK_LIMIT) scan.center ??= await describePrintCenter(scan.photo);
     // Keep the cursor contiguous even when a cold download in the pair finishes last.
     for (let i = 0; i < rows.length; i += 2) {
       const pair = rows.slice(i, i + 2);
@@ -73,7 +75,8 @@ async function shortlistCandidates(search: Search, scan: Scan, deadline: number)
         search.results.push(match);
         // Identical descriptors share a slot, never the seller or purchase metadata.
         if (existing) existing.copies.push(match);
-        else scan.shortlist.set(fingerprint, { match, source, copies: [], editions: [], global, fingerprint });
+        else scan.shortlist.set(fingerprint, { match, source, copies: [], editions: [], global, fingerprint,
+          centerScore: scan.center ? scoreMarketGlobal([scan.center],global) : 0 });
       }
       if (performance.now() >= deadline) break;
     }
@@ -89,8 +92,8 @@ async function shortlistCandidates(search: Search, scan: Scan, deadline: number)
         editions.push(other.match);
         editions.sort(appearanceOrder);
         if (editions.length > 3) editions.pop();
-      }).slice(0, RERANK_LIMIT);
-      scan.shortlist = new Map(selected.map(row => [row.fingerprint, row]));
+      });
+      scan.shortlist = new Map(reservePrintDetails(selected,RERANK_LIMIT).slice(0,RERANK_LIMIT).map(row => [row.fingerprint, row]));
     }
     if (performance.now() >= deadline) return;
   }
@@ -99,7 +102,7 @@ async function shortlistCandidates(search: Search, scan: Scan, deadline: number)
 async function rankPrints(scan: Scan, local: boolean) {
   scan.refined.sort(candidateOrder);
   const diverse = scan.scanned > RERANK_LIMIT;
-  const ranked = diverse ? distinctFirst(scan.refined, MAX_PRINT_CANDIDATES) : scan.refined;
+  const ranked = diverse ? reservePrintDetails(distinctFirst(scan.refined, MAX_PRINT_CANDIDATES),MAX_PRINT_CANDIDATES) : scan.refined;
   const top = ranked.splice(0, MAX_PRINT_CANDIDATES);
   const prints: { candidate: Candidate; feature: Feature }[] = [];
   for (const candidate of top) {
@@ -118,7 +121,7 @@ async function rankPrints(scan: Scan, local: boolean) {
     }
     return extra;
   }
-  let center: Awaited<ReturnType<typeof describePrintCenter>> | undefined;
+  let center = scan.center;
   const scores = await verifyMarketPatterns(scan.photo, prints.map(candidate => candidate.feature.print), async i => {
     // A matching camera cutout can produce a few votes on an unrelated case photo.
     center ??= await describePrintCenter(scan.photo);
@@ -225,6 +228,7 @@ export async function beginMarketSearch(photo: Buffer, viewer: string | null, lo
   const search: Search = { id: randomUUID(), viewer, local, keyword, ready: false, startedAt: new Date(Math.floor(now / 1000) * 1000), expires: now + TTL, results: [] };
   sessions.set(search.id, search);
   try {
+    await refreshMarketGlobalIndex();
     search.scan = { photo, query: await describeProductPhoto(photo), after: '', scanned: 0,
       complete: false, shortlist: new Map(), refined: [] };
     search.ready = true;

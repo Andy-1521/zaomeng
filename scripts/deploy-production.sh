@@ -49,6 +49,13 @@ ssh_cmd "set -Eeuo pipefail
     exit 1
   fi"
 
+# The running release may predate the guard. Run this candidate's read-only
+# checks with the running app's environment before creating a release directory.
+echo "[deploy] production idle preflight"
+ssh_cmd "set -Eeuo pipefail
+  cd '${REMOTE_APP}'
+  node --input-type=module -" < "$LOCAL_ROOT/scripts/verification/release-idle.mjs"
+
 echo "[deploy] create remote release: ${REMOTE_RELEASE}"
 ssh_cmd "mkdir -p '$REMOTE_RELEASE'"
 
@@ -63,6 +70,7 @@ rsync -az --delete \
   --exclude ".env.local" \
   --exclude ".coze-logs/" \
   --exclude "public/uploads/" \
+  --exclude "/public/assets/review-local-fixture/" \
   --exclude "public/plugin-capture/" \
   --exclude "public/ai-generate/" \
   --exclude "public/material-editor/" \
@@ -95,6 +103,7 @@ ssh_cmd "set -Eeuo pipefail
   pnpm install --frozen-lockfile
   pnpm exec tsc --noEmit --pretty false --incremental false
   pnpm build
+  node scripts/verification/release-idle.mjs
   pnpm exec tsx scripts/verification/init-production-database.ts
   pnpm exec tsx scripts/verification/reuse-market-features.ts '${REMOTE_APP}'"
 

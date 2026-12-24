@@ -1,0 +1,36 @@
+.trigger, .identity, .chip {
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.identity { gap: 5px; }
+.trigger { border-radius: 6px; }
+.chip {
+  gap: 6px;
+  height: 24px;
+  padding: 0 6px 0 3px;
+  border-radius: 13px;
+  border: 1px solid var(--zm-border);
+  background: var(--zm-panel-soft);
+  color: #f3f2f7;
+  font-size: 11px;
+  line-height: 1.3;
+}
+.chip[data-compact="false"] { height: auto; min-height: 26px; gap: 6px; padding-block: 3px; font-size: 12px; white-space: normal; }
+.chip [data-role] { width: 11px; height: 11px; top: -3px; right: -4px; }
+.chip [data-role] svg { width: 8px; height: 8px; }
+.chip [aria-label="VIP"] > span { transform: scale(.76); transform-origin: right bottom; right: -4px; }
+.trigger .chip { padding-right: 4px; }
+.trigger .chip[data-vip="false"] { border-color: var(--zm-border-strong); background: var(--zm-violet); }
+.trigger:is([aria-expanded="true"], :enabled:hover) .chip { border-color: #9884bc; background: #393149; }
+.chevron { flex: none; margin-left: -3px; color: var(--zm-action); stroke-width: 2.25; }
+.trigger[aria-expanded="true"] .chevron { transform: rotate(180deg); }
+.role { flex: none; font-size: 11px; color: #b9b8c3; }
+.chip[data-vip="true"] > :first-child { margin-right: 2px; }
+@media (pointer: coarse), (max-width: 819px) {
+  .trigger { min-height: 36px; }
+}

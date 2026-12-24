@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { marketFeatureCacheName } from '../../src/lib/marketFeatureDirectory';
+import { marketFeatureCacheName, marketGlobalIndexName } from '../../src/lib/marketFeatureDirectory';
 import { reuseMarketFeatures } from './reuse-market-features';
 
 test('releases reuse only completed matching features and keep rollback replacements independent', async t => {
@@ -21,12 +21,15 @@ test('releases reuse only completed matching features and keep rollback replacem
   await writeFile(join(live, '.cache', 'market-image-features-v0', another), 'old');
   await writeFile(join(live, '.cache', 'market-preview.json'), 'private');
   await writeFile(join(source, key), 'current');
+  await writeFile(join(source, marketGlobalIndexName), 'snapshot');
+  await writeFile(join(source, marketGlobalIndexName + '.partial'), 'partial');
   await writeFile(join(source, key + '.tmp'), 'partial');
   await symlink(join(source, key), join(source, 'c'.repeat(64)));
   await mkdir(join(source, 'd'.repeat(64)));
   assert.equal(await reuseMarketFeatures(live, release), 1);
   assert.deepEqual(await readdir(join(release, '.cache')), [marketFeatureCacheName]);
-  assert.deepEqual(await readdir(target), [key]);
+  assert.deepEqual((await readdir(target)).sort(), [key, marketGlobalIndexName]);
+  assert.equal((await stat(join(source, marketGlobalIndexName))).ino, (await stat(join(target, marketGlobalIndexName))).ino);
   assert.equal((await stat(join(source, key))).ino, (await stat(join(target, key))).ino);
   await writeFile(join(target, key + '.tmp'), 'replacement');
   await rename(join(target, key + '.tmp'), join(target, key));

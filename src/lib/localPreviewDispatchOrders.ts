@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "fs/promises";
 import { join } from "path";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import type { BatchOrder, NormalizedDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
 import { adjustmentDelta, dispatchPricing, quoteDiamonds, type DiamondAdjustment, type DiamondBalance } from "./diamondWallet";
 import { canCancelPendingOrder, checkCancellationChange, DispatchCancellationError, type CancellationChange, type CancellationEntry } from "./dispatchCancellation";
@@ -10,6 +10,11 @@ import { DeliveryConflict, deliverySummary, nextDeliveryVersions, type DeliveryS
 import { listPreviewRevisionMessages } from "./localPreviewRevisionMessages";
 import { listLegacyDispatchPreviewTickets } from "./devPreviewSupportTickets";
 import { createDispatchClaimQueue } from "./dispatchClaimQueue";
+import { activeMaterialFields, isImageOnly, normalizeMaterialTemplate, type MaterialTemplate } from "./dispatchTemplates";
+import { isLocalDevPreviewWorkspace, readDevPreviewUsers } from "./devPreviewUser";
+import { automationArtistIds } from "./dispatchAutomationArtists";
+import { requestedHollow } from "./dispatchRevisionFinish";
+import { DispatchAutomationError } from "./dispatchAutomationError";
 
 export type PreviewDispatchOrder = NormalizedDispatchOrderInput & {
   id: string;
@@ -19,6 +24,7 @@ export type PreviewDispatchOrder = NormalizedDispatchOrderInput & {
   reviewerId?: string | null;
   cancellationHistory?: CancellationEntry[];
   reviewerClaimedAt?: string | null;
+  afterSalePreference?: { artistId: string; revision: string } | null;
   designerName: string | null;
   designerUserId: string | null;
   comparisonImageUrl: string | null;
@@ -26,19 +32,21 @@ export type PreviewDispatchOrder = NormalizedDispatchOrderInput & {
   deliveredAt: string | null;
   confirmedAt: string | null;
   artistReleases?: {requestId:string; artistId:string; artistName:string; reason:string; createdAt:string}[];
+  requirementsRevision?: string;
+  assignmentVersion?: number | null;
   createdAt: string;
   updatedAt: string | null;
 };
 
 function isAllowed(allow: boolean) {
-  return allow && process.cwd().startsWith("/Users/andy/Documents/zaomeng/");
+  return allow && isLocalPreviewRuntime();
 }
 
 function cachePath() {
   return join(process.cwd(), ".cache", "dispatch-orders-preview.json");
 }
 
-const LOCAL_PREVIEW_DEFAULT = process.env.NODE_ENV !== "production" || process.cwd().startsWith("/Users/andy/Documents/zaomeng/");
+const LOCAL_PREVIEW_DEFAULT = process.env.NODE_ENV !== "production" || isLocalPreviewRuntime();
 type Entry = { created_at?: string; userId: string; reference_id: string; kind: string; ordinary_delta: number; vip_delta: number; list_cents: number };
 type State = { orders: PreviewDispatchOrder[]; entries: Entry[]; versions: (DeliveryVersion & { orderId: string })[] };
 const runtime = globalThis as typeof globalThis & { localDispatchQueue?: ReturnType<typeof createDispatchClaimQueue> };
@@ -111,7 +119,29 @@ export function setPreviewBalance(userId: string, reference: string, change: Dia
 
 export function isLocalDispatchPreviewRequest(url: { hostname: string }) {
   return ["localhost", "127.0.0.1", "::1"].includes(url.hostname)
-    && process.cwd().startsWith("/Users/andy/Documents/zaomeng/");
+    && isLocalPreviewRuntime();
+}
+
+// The 5001 acceptance runner copies the worktree into a temporary directory.
+// Keep the preview guard strict while allowing that known local runtime path.
+function isLocalPreviewRuntime() {
+  const cwd = process.cwd();
+  return isLocalDevPreviewWorkspace() || /^\/(?:private\/)?tmp\/zm-orders\.[^/]+\/preview5001\./.test(cwd);
+}
+
+function previewRequirementsRevision(order: Pick<PreviewDispatchOrder, "id" | "note" | "hollow" | "material" | "customMaterial" | "materialTemplate">) {
+  return createHash("sha256").update(JSON.stringify({
+    id: order.id,
+    note: order.note,
+    hollow: order.hollow,
+    material: order.material,
+    customMaterial: order.customMaterial,
+    materialTemplate: order.materialTemplate ?? null,
+  })).digest("hex");
+}
+
+function currentRequirementsRevision(order: PreviewDispatchOrder) {
+  return order.requirementsRevision || previewRequirementsRevision(order);
 }
 
 export async function createPreviewDispatchOrder(userId: string, input: NormalizedDispatchOrderInput, expectedCents: number, requestId: string) {
@@ -137,6 +167,8 @@ function addPreviewOrder(state: State, userId: string, {input, expectedCents, re
     const existingCharge = state.entries.find(e => e.reference_id === requestId && e.kind === "dispatch" && e.userId === userId);
     if (existingCharge) {
       const existing = state.orders.find(order => order.orderNumber === "DP" + requestId && order.userId === userId)!;
+      if (isImageOnly(existing.materialTemplate) !== isImageOnly(input.materialTemplate))
+        throw new Error("请查看已提交的订单，交付格式已按首次提交保存");
       if (existing.allowMarketListing != null && existing.allowMarketListing !== input.allowMarketListing)
         throw new Error("请查看已提交的订单，上架选项已按首次提交保存");
       return existing;
@@ -148,9 +180,10 @@ function addPreviewOrder(state: State, userId: string, {input, expectedCents, re
     if (!quote.affordable) throw new Error("钻石余额不足，请前往充值中心");
     state.entries.push({ created_at: new Date().toISOString(), userId, reference_id: requestId, kind: "dispatch", ordinary_delta: -quote.ordinary, vip_delta: -quote.vip, list_cents: price.list });
     const now = new Date().toISOString();
+    const id = randomUUID();
     const order: PreviewDispatchOrder = {
       ...input,
-      id: randomUUID(),
+      id,
       orderNumber: "DP" + requestId,
       userId,
       status: "pending_assignment",
@@ -160,6 +193,8 @@ function addPreviewOrder(state: State, userId: string, {input, expectedCents, re
       sourceFileKey: null,
       deliveredAt: null,
       confirmedAt: null,
+      assignmentVersion: 0,
+      requirementsRevision: previewRequirementsRevision({ ...input, id }),
       createdAt: now,
       updatedAt: null,
     };
@@ -170,7 +205,185 @@ function addPreviewOrder(state: State, userId: string, {input, expectedCents, re
 export async function listPreviewDispatchOrders(userId?: string, allow = LOCAL_PREVIEW_DEFAULT, designer?: { userId: string; username: string }) {
   if (!isAllowed(allow)) return null;
   const { orders } = await readState();
-  return orders ? orders.filter((order) => (!userId || order.userId === userId) && (!designer || order.designerUserId === designer.userId || (!order.designerUserId && order.designerName === designer.username))) : null;
+  return orders ? orders.filter((order) => {
+    if (!order.requirementsRevision) order.requirementsRevision = currentRequirementsRevision(order);
+    return (!userId || order.userId === userId) && (!designer || order.designerUserId === designer.userId || (!order.designerUserId && order.designerName === designer.username));
+  }) : null;
+}
+
+export async function previewDispatchArtists(actorId: string) {
+  const users = await readDevPreviewUsers(true);
+  const automatic = new Set(automationArtistIds());
+  return users
+    .filter(user => user.isDesigner || user.id === actorId)
+    .sort((a, b) => Number(b.id === actorId) - Number(a.id === actorId) || a.username.localeCompare(b.username, "zh-CN"))
+    .map(user => ({
+      id: user.id,
+      name: user.username,
+      avatar: user.avatar || null,
+      isDesigner: user.isDesigner,
+      isReviewer: user.isReviewer,
+      isAdmin: user.isAdmin,
+      isVip: false,
+      isSelf: user.id === actorId,
+      isAutomation: user.id !== actorId && automatic.has(user.id),
+    }));
+}
+
+export function previewDispatchAssignmentMode(order: Pick<PreviewDispatchOrder, "status">, canPlanAfterSale: boolean) {
+  const afterSaleOnly = canPlanAfterSale && (order.status === "delivered" || order.status === "completed");
+  return {
+    afterSaleOnly,
+    canAssign: afterSaleOnly || order.status === "pending_assignment" || order.status === "in_progress",
+  };
+}
+
+export async function previewAfterSaleAssignmentIds(orders: PreviewDispatchOrder[]) {
+  if (!orders.length) return new Set<string>();
+  const [state, messages, supportTickets] = await Promise.all([
+    readState(), listPreviewRevisionMessages(), listLegacyDispatchPreviewTickets(),
+  ]);
+  const eligible = new Set<string>();
+  for (const order of orders) {
+    if (order.status === "completed") {
+      if (messages.some(message => message.orderId === order.id &&
+        (message.ticketState === "open" || message.ticketState === "working"))) eligible.add(order.id);
+      continue;
+    }
+    if (order.status !== "delivered") continue;
+    const conversation = messages.filter(message => message.orderId === order.id && !message.beforeDelivery);
+    const numbered = conversation.filter(message => message.ticketNo != null);
+    if (numbered.length) {
+      if (numbered.some(message => message.ticketState === "open" || message.ticketState === "working" || message.ticketState == null)) eligible.add(order.id);
+      continue;
+    }
+    const legacy = supportTickets.filter(ticket => ticket.userId === order.userId && ticket.relatedOrderNumber === order.orderNumber && ticket.pageUrl === "/dispatch");
+    const buyerMessages = conversation.filter(message => message.role === "buyer").length + legacy.length;
+    const latest = state.versions.filter(version => version.orderId === order.id).sort((a, b) => b.version - a.version)[0];
+    const revised = !!latest && latest.version > 0 && latest.buyerMessages === buyerMessages;
+    if ((conversation.length > 0 || legacy.length > 0) && !revised) eligible.add(order.id);
+  }
+  return eligible;
+}
+
+type PreviewAssignmentInput = {
+  orderId: string;
+  designerId: string;
+  expectedDesignerId: string | null;
+  expectedVersion: number | null;
+  expectedStatus: PreviewDispatchOrder["status"];
+  afterSaleRevision?: string | null;
+  claimReview?: boolean;
+};
+
+export function assignPreviewDispatchArtist(actor: DispatchActor, input: PreviewAssignmentInput) {
+  return mutate(async state => {
+    const order = state.orders.find(item => item.id === input.orderId);
+    if (!order) throw new DispatchAutomationError(404, "订单不存在");
+    if ((order.designerUserId ?? null) !== input.expectedDesignerId || order.status !== input.expectedStatus)
+      throw new DispatchAutomationError(409, "接单信息已变化，请刷新后重新选择");
+    if (input.expectedVersion !== null && input.expectedVersion !== (order.assignmentVersion ?? 0)) {
+      throw new DispatchAutomationError(409, "接单信息已变化，请刷新后重新选择");
+    }
+    if (input.claimReview) {
+      if (!actor.isReviewer || (order.reviewerId && order.reviewerId !== actor.id))
+        throw new DispatchAutomationError(403, "当前无法接手此订单的审核");
+    } else if (!actor.isAdmin && order.reviewerId !== actor.id) {
+      throw new DispatchAutomationError(403, order.reviewerId ? "订单已由其他审核员接手，当前仅可查看" : "请先接手审核");
+    }
+    const planAfterSale = input.afterSaleRevision !== undefined;
+    const canPlanAfterSale = (await previewAfterSaleAssignmentIds([order])).has(order.id);
+    if (planAfterSale) {
+      if (!canPlanAfterSale) throw new DispatchAutomationError(409, "当前订单没有可改派的售后任务");
+      if ((order.afterSalePreference?.revision ?? null) !== input.afterSaleRevision)
+        throw new DispatchAutomationError(409, "售后画师已变化，请刷新后重新选择");
+    } else if (order.afterSalePreference) {
+      throw new DispatchAutomationError(409, "当前订单正在指定售后画师，请刷新后重新选择");
+    }
+    const users = await readDevPreviewUsers(true);
+    const artist = users.find(user => user.id === input.designerId && (user.isDesigner || (user.isAdmin && user.id === actor.id)));
+    if (!artist || artist.id === order.userId) throw new DispatchAutomationError(400, "请选择有效的画师，买家不能接自己的订单");
+    if (input.claimReview) {
+      order.reviewerId = actor.id;
+      order.reviewerClaimedAt = new Date().toISOString();
+    }
+    if (planAfterSale) {
+      order.afterSalePreference = { artistId: artist.id, revision: randomUUID() };
+      order.updatedAt = new Date().toISOString();
+      return order;
+    }
+    if (artist.id === order.designerUserId) return order;
+    const now = new Date().toISOString();
+    Object.assign(order, {
+      designerUserId: artist.id,
+      designerName: artist.username,
+      status: ["pending_assignment", "in_progress"].includes(order.status) ? "in_progress" : order.status,
+      updatedAt: now,
+      assignmentVersion: (Number((order as PreviewDispatchOrder & { assignmentVersion?: number }).assignmentVersion) || 0) + 1,
+    });
+    return order;
+  });
+}
+
+type PreviewRequirementsInput = {
+  requestId: string;
+  revision: string;
+  note?: string;
+  hollow?: boolean;
+  materialTemplate?: { key: string; name: string };
+};
+
+export function updatePreviewDispatchRequirements(orderId: string, buyerId: string, body: unknown) {
+  return mutate(state => {
+    const input = body as Partial<PreviewRequirementsInput> | null;
+    if (!input || typeof input.requestId !== "string" || typeof input.revision !== "string" ||
+      (input.note !== undefined && typeof input.note !== "string") ||
+      (input.hollow !== undefined && typeof input.hollow !== "boolean")) {
+      throw new Error("请检查补充要求或重新选择模板");
+    }
+    const order = state.orders.find(item => item.id === orderId && item.userId === buyerId);
+    if (!order) throw new Error("找不到订单");
+    if (!order.requirementsRevision) order.requirementsRevision = currentRequirementsRevision(order);
+    if (order.deliveredAt || !["pending_assignment", "in_progress"].includes(order.status)) throw new Error("订单已变化，请核对最新要求");
+    const template = input.materialTemplate;
+    if (template) {
+      try {
+        normalizeMaterialTemplate("自定义", template, buyerId);
+      } catch {
+        throw new Error("请重新上传自己的 PSD 模板");
+      }
+      if (isImageOnly(order.materialTemplate)) throw new Error("本单仅交付成稿，不需要 PSD 模板");
+      if (order.materialTemplate && "key" in order.materialTemplate && order.materialTemplate.key === template.key) {
+        throw new Error("请选择新的 PSD 模板");
+      }
+    }
+    const next = createHash("sha256").update(JSON.stringify({
+      requestId: input.requestId,
+      revision: input.revision,
+      note: input.note,
+      hollow: input.hollow,
+      materialTemplate: template,
+    })).digest("hex");
+    if (order.requirementsRevision === next) return order;
+    if (order.requirementsRevision !== input.revision) throw new Error("订单已变化，请核对最新要求");
+    const note = input.note?.trim();
+    const requestedFinish = note ? requestedHollow(note) : undefined;
+    const changedHollow = input.hollow !== undefined && input.hollow !== order.hollow;
+    if (requestedFinish === "conflict" || (typeof requestedFinish === "boolean" && requestedFinish !== (input.hollow ?? order.hollow))) {
+      throw new Error("说明与工艺不一致，请核对实底或镂空选项");
+    }
+    if (!note && !changedHollow && !template) throw new Error("请补充说明或更改工艺");
+    const combined = note ? [order.note, `买家补充：${note}`].filter(Boolean).join("\n") : order.note;
+    if (combined && combined.length > 16000) throw new Error("累计说明过长，请联系接待人");
+    Object.assign(order, {
+      note: combined,
+      ...(input.hollow !== undefined && { hollow: input.hollow }),
+      ...(template && { materialTemplate: template, ...activeMaterialFields(order, template) }),
+      requirementsRevision: next,
+      updatedAt: new Date().toISOString(),
+    });
+    return order;
+  });
 }
 
 export async function updatePreviewDispatchOrder(

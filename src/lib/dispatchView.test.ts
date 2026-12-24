@@ -16,8 +16,8 @@ test("provides a separate view for orders claimed by the current designer", () =
   assert.equal(getDispatchView("accepted"), "accepted");
 });
 
-test("keeps the public hall copy independent from admin operations", () => {
-  assert.equal(DISPATCH_HALL_HINT, "公开派单，设计师可自行接单");
+test("does not offer self-claim when orders are assigned", () => {
+  assert.equal(DISPATCH_HALL_HINT, "制作订单由系统或人工指派");
 });
 
 test("uses one canonical route for the dispatch hall", () => {

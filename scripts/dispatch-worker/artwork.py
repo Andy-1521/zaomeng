@@ -1,7 +1,8 @@
 """Fixed image-processing pipeline; upstream models return pixels or validated data only."""
 import base64
-import fcntl
+import errno
 import getpass
+import importlib
 import io
 import json
 import math
@@ -9,12 +10,20 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
-from pathlib import Path
+from contextlib import contextmanager
+from functools import cached_property
+from pathlib import Path, PureWindowsPath
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 import httpx
 import numpy as np
-from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
+from PIL import Image, ImageChops, ImageOps, ImageStat, UnidentifiedImageError
 from psd_tools import PSDImage
 
 HERE = Path(__file__).resolve().parent
@@ -36,11 +45,39 @@ class PhotoshopUnavailable(Manual):
     """Host failure that cannot be fixed by changing the artwork."""
 
 
+class PhotoshopBusy(PhotoshopUnavailable):
+    """Open documents detected before any Photoshop edits took place."""
+
+
 class PlateSpaceLow(PhotoshopUnavailable):
     """The work volume has too little headroom for a Photoshop attempt."""
 
+    def __init__(self, message, code='disk'):
+        super().__init__(message)
+        self.code = code
+
+
+def check_windows_runtime_space():
+    # Codex uses the profile and temp volumes even when all artwork lives on D:.
+    seen = set()
+    for key, role, label in (('SYSTEMDRIVE','system','系统盘'), ('LOCALAPPDATA','profile','应用数据盘'),
+                             ('USERPROFILE','profile','用户目录盘'), ('TEMP','temp','临时盘'), ('TMP','temp','临时盘')):
+        drive = PureWindowsPath(os.environ.get(key, '')).drive.upper()
+        if not re.fullmatch('[A-Z]:', drive) or drive in seen:
+            continue
+        seen.add(drive)
+        try:
+            free = shutil.disk_usage(drive + '\\').free
+        except OSError:
+            raise PlateSpaceLow(f'无法检查 Windows {label}，请核对可用空间', 'runtime-unknown') from None
+        if free < 2 * 1024**3:
+            code = role + ('-full' if free < 1024**3 else '-low')
+            raise PlateSpaceLow(f'Windows {label} {drive} 仅余 {free / 1024**3:.1f} GiB，低于 2 GiB 保护线', code)
+
 
 def check_plate_space(work):
+    if os.name == 'nt' and os.environ.get('DISPATCH_DEV_TRIAL') == '1':
+        check_windows_runtime_space()
     free = shutil.disk_usage(work).free / (1024 ** 3)
     if free < MIN_PLATE_GIB:
         raise PlateSpaceLow(f'制作盘仅余 {free:.1f} GiB，低于 {MIN_PLATE_GIB} GiB 保护线，请释放空间并检查 Photoshop 暂存盘')
@@ -55,10 +92,149 @@ class ArtworkQuestion(Manual):
 
 
 def keychain(service):
+    if sys.platform == "win32":
+        try:
+            win32cred = importlib.import_module("win32cred")
+            pywintypes = importlib.import_module("pywintypes")
+        except ImportError as exc:
+            raise Manual("Windows 凭据读取需要 pywin32，请先安装后重试") from exc
+        try:
+            credential = win32cred.CredRead(service, win32cred.CRED_TYPE_GENERIC)
+        except pywintypes.error:
+            raise Manual("请在 Windows 凭据管理器中核对通用凭据 " + service) from None
+        secret = credential.get("CredentialBlob")
+        if isinstance(secret, bytes):
+            try:
+                # Credential Manager writes UTF-16LE; CredWrite also permits raw tokens.
+                secret = secret.decode("utf-16-le" if b"\0" in secret else "utf-8").rstrip("\0")
+            except UnicodeDecodeError:
+                raise Manual("Windows 凭据管理器中的凭据编码无效：" + service) from None
+        if not isinstance(secret, str) or not secret.strip() or not secret.isascii() or not secret.isprintable():
+            raise Manual("Windows 凭据管理器中的凭据无效：" + service)
+        return secret.strip()
+
     lookup = subprocess.run(["/usr/bin/security","find-generic-password","-a",os.environ.get("DISPATCH_KEYCHAIN_ACCOUNT",getpass.getuser()),"-s",service,"-w"], capture_output=True, timeout=12)
     if lookup.returncode or not lookup.stdout.strip():
         raise Manual("请解锁登录钥匙串并检查凭据 " + service)
     return lookup.stdout.decode().rstrip("\r\n")
+
+
+def _photoshop_com(jsx, *, active_only=False):
+    client = importlib.import_module('win32com.client')
+    if active_only and jsx is not None:
+        raise ValueError('等单检查不能执行制版')
+    # Only the initial version probe can launch Photoshop. It may have been
+    # closed while the worker was preparing a plate or waiting for the lock.
+    connect = client.GetActiveObject if active_only or jsx is not None else client.Dispatch
+    app = connect('Photoshop.Application')
+    count = app.Documents.Count
+    if type(count) is not int or count < 0:
+        raise PhotoshopUnavailable('无法确认 Photoshop 文档状态')
+    if count:
+        raise PhotoshopBusy('Photoshop 有打开的文档')
+    if jsx is None:
+        return str(app.Version)
+    app.DoJavaScriptFile(str(jsx))
+
+
+def _windows_photoshop(jsx=None, timeout=30, *, active_only=False):
+    # COM requires an initialized thread and can block on modal dialogs. Use a
+    # dedicated main thread in a bounded child, never terminate Photoshop itself.
+    command = [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), "--photoshop-com"]
+    if active_only:
+        if jsx is not None:
+            raise ValueError('等单检查不能执行制版')
+        command.append('--active-only')
+    elif jsx is not None:
+        command.append(str(jsx))
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=timeout,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.TimeoutExpired:
+        raise PhotoshopUnavailable("Photoshop 自动化超时，请检查弹窗及暂存盘后重试") from None
+    if result.returncode == 2:
+        raise PhotoshopUnavailable("Windows Photoshop 自动化需要 pywin32，请先安装后重试")
+    if result.returncode == 3 and result.stdout.strip() == b'ps-busy':
+        raise PhotoshopBusy('Photoshop 有打开的文档')
+    if result.returncode:
+        raise PhotoshopUnavailable("无法执行 Photoshop 自动化，请检查当前桌面会话、安装及弹窗")
+    return result.stdout.decode("utf-8").strip()
+
+
+def check_photoshop_idle(*, active_only=False):
+    if sys.platform == 'win32' and not _windows_photoshop(active_only=active_only):
+        raise PhotoshopUnavailable('无法确认 Photoshop 文档状态')
+
+
+def photoshop_version():
+    if sys.platform == "win32":
+        return _windows_photoshop()
+    if sys.platform == "darwin":
+        result = subprocess.run(
+            ["/usr/bin/osascript", "-e", 'tell application id "com.adobe.Photoshop" to get version'],
+            capture_output=True,
+            timeout=30,
+        )
+        if result.returncode:
+            raise Manual("无法访问 Photoshop，请核对安装及 macOS 自动化授权")
+        return result.stdout.decode(errors="replace").strip()
+    raise Manual("制作端仅支持 macOS 和 Windows Photoshop 自动化")
+
+
+def execute_photoshop_jsx(path, timeout=620):
+    jsx = Path(path).resolve()
+    if sys.platform == "win32":
+        _windows_photoshop(jsx, timeout)
+        return True
+    if sys.platform == "darwin":
+        script = 'on run argv\n set sourceScript to read (POSIX file (item 1 of argv)) as «class utf8»\n with timeout of 600 seconds\n tell application id "com.adobe.Photoshop" to do javascript sourceScript\n end timeout\nend run'
+        return subprocess.run(["/usr/bin/osascript", "-e", script, str(jsx)], capture_output=True, timeout=timeout).returncode == 0
+    raise Manual("制作端仅支持 macOS 和 Windows Photoshop 自动化")
+
+
+@contextmanager
+def photoshop_lock(path, on_wait=None):
+    lock_path = Path(path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with lock_path.open("a+b") as lock:
+        if sys.platform == "win32":
+            msvcrt = importlib.import_module("msvcrt")
+            # Windows byte-range locks are mandatory; don't read the locked byte.
+            if not os.fstat(lock.fileno()).st_size:
+                lock.write(b"\0")
+                lock.flush()
+            waiting = False
+            while True:
+                lock.seek(0)
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    if not waiting and on_wait:
+                        on_wait()
+                    waiting = True
+                    time.sleep(0.1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+            return
+
+        if fcntl is None:
+            raise Manual("当前系统缺少 Photoshop 跨进程锁支持")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if on_wait:
+                on_wait()
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def raster(path):
@@ -82,9 +258,18 @@ def thumb(im, limit=1152):
 
 
 class Models:
-    def __init__(self):
+    def __init__(self, *, runninghub_only=False):
         self.vision_key = keychain("visual-design.runninghub.api")
-        self.image_key = keychain("visual-design.niuyoude.image-api")
+        self.runninghub_only = runninghub_only
+        if not runninghub_only and os.environ.get('DISPATCH_DEV_TRIAL') != '1':
+            # Keep the normal startup check; the trial only requires its default provider.
+            self.image_key = keychain('visual-design.niuyoude.image-api')
+
+    @cached_property
+    def image_key(self):
+        if self.runninghub_only:
+            raise Manual('当前画师只允许使用 RunningHub 图像通道')
+        return keychain("visual-design.niuyoude.image-api")
 
     def vision(self, instruction, brief, images):
         content = [{"type":"text","text":json.dumps(brief,ensure_ascii=False)[:18000]}]
@@ -102,57 +287,124 @@ class Models:
             raise Manual("识图回执缺少有效方案，请重试或人工核对版位") from exc
 
     def nano_pro(self, refs, prompt, size, work, task_file):
-        api = "https://www.runninghub.ai/openapi/v2"
-        headers = {"Authorization": "Bearer " + self.vision_key}
         width, height = map(int, size.split("x"))
         ratios = [(1,1),(2,3),(3,2),(3,4),(4,3),(4,5),(5,4),(9,16),(16,9),(21,9)]
         a,b = min(ratios, key=lambda pair: abs(math.log((width/height)/(pair[0]/pair[1]))))
-        with httpx.Client(trust_env=False, timeout=90) as client:
-            if task_file.exists():
-                task = task_file.read_text().strip()
-            else:
-                urls = []
-                for image in refs:
-                    image.thumbnail((2048,2048), Image.Resampling.LANCZOS)
-                    buf = io.BytesIO()
-                    image.save(buf, "PNG")
-                    response = client.post(api+"/media/upload/binary", headers=headers,
-                                           files={"file": ("reference.png", buf.getvalue(), "image/png")})
+        return self._runninghub_single(refs, prompt, f'{a}:{b}', task_file, gpt=False)
+
+    def runninghub_gpt(self, refs, prompt, size, work, task_file):
+        # Match the website's color-extraction-fidelity route (psydoImageEdits.ts).
+        width, height = map(int, size.split('x'))
+        if min(width, height) <= 0:
+            raise Manual('临摹尺寸无效')
+        ratio = width / height
+        if ratio > 1.65:
+            aspect = '16:9'
+        elif ratio > 1.25:
+            aspect = '4:3'
+        elif ratio < 0.62:
+            aspect = '9:16'
+        elif ratio < 0.82:
+            aspect = '3:4'
+        else:
+            aspect = '1:1'
+        return self._runninghub_single(refs, prompt, aspect, task_file, gpt=True)
+
+    def _runninghub_single(self, refs, prompt, aspect, task_file, *, gpt):
+        api = 'https://www.runninghub.ai/openapi/v2'
+        route = '/rhart-image-g-2.5-official-token/sunburst/edit' if gpt else '/rhart-image-n-pro-official/edit'
+        headers = {'Authorization': 'Bearer ' + self.vision_key}
+        payload = {'prompt': prompt, 'aspectRatio': aspect, 'resolution': '2k'}
+        if gpt:
+            payload.update(quality='high', outputFormat='PNG')
+        try:
+            with httpx.Client(trust_env=False, timeout=90) as client:
+                if task_file.exists():
+                    task = task_file.read_text().strip()
+                    if not task:
+                        raise Manual('上次临摹提交结果未确认，请人工核对任务记录，已阻止重复提交')
+                else:
+                    urls = []
+                    for image in refs:
+                        upload = image.copy()
+                        upload.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+                        buf = io.BytesIO()
+                        upload.save(buf, 'PNG')
+                        response = client.post(api + '/media/upload/binary', headers=headers,
+                                               files={'file': ('reference.png', buf.getvalue(), 'image/png')})
+                        response.raise_for_status()
+                        url = response.json()['data']['download_url']
+                        if not isinstance(url, str) or not url.startswith('https://'):
+                            raise Manual('临摹参考图上传失败，请核对通道状态')
+                        urls.append(url)
+                    payload['imageUrls'] = urls
+                    # Reserve before the billable POST: a timeout may hide an accepted task.
+                    task_file.touch(exist_ok=False)
+                    response = client.post(api + route, headers=headers, json=payload)
+                    submission = response.json()
+                    task = str(submission.get('taskId') or '').strip()
+                    rejected = submission.get('errorCode') not in (None, '', '0', 0)
+                    if task:
+                        task_file.write_text(task)
+                        if rejected:
+                            raise Manual('临摹返回错误及任务号，已保留任务号，重试时先查询原任务')
+                    elif rejected:
+                        task_file.unlink()
+                        raise GenerationFailed('临摹任务被拒绝，未创建任务，请核对输入和图像额度')
+                    else:
+                        raise Manual('临摹未返回任务号，请人工核对任务记录，已阻止重复提交')
                     response.raise_for_status()
-                    urls.append(response.json()["data"]["download_url"])
-                response = client.post(api+"/rhart-image-n-pro-official/edit", headers=headers,
-                    json={"prompt":prompt, "imageUrls":urls, "aspectRatio":f"{a}:{b}", "resolution":"2k"})
-                response.raise_for_status()
-                task = response.json().get("taskId")
-                if not task:
-                    raise Manual("Nano Banana Pro 未返回任务号，请检查通道状态")
-                task_file.write_text(str(task))
-            deadline = time.monotonic()+600
-            while time.monotonic()<deadline:
-                response = client.post(api+"/query",headers=headers,json={"taskId":task})
-                response.raise_for_status()
-                data = response.json()
-                if data.get("status")=="SUCCESS":
-                    url = next((r["url"] for r in data.get("results",[]) if r.get("url")), None)
-                    if not url:
-                        raise Manual("Nano Banana Pro 任务完成但缺少回图")
-                    with client.stream("GET",url,follow_redirects=True) as download:
-                        download.raise_for_status()
-                        result = io.BytesIO()
-                        for chunk in download.iter_bytes():
-                            result.write(chunk)
-                            if result.tell()>80*1024*1024:
-                                raise Manual("Nano Banana Pro 回图超出大小限制")
-                    result.seek(0)
-                    with Image.open(result) as image:
-                        if image.width*image.height>MAX_PIXELS:
-                            raise Manual("Nano Banana Pro 回图像素超限")
-                        return image.convert("RGBA")
-                if data.get("status")=="FAILED":
-                    task_file.unlink(missing_ok=True)
-                    raise Manual("Nano Banana Pro 制作失败，请核对参考图后调整方案")
-                time.sleep(4)
-        raise Manual("Nano Banana Pro 仍在处理，重试时继续查询原任务")
+                deadline = time.monotonic() + 600
+                while time.monotonic() < deadline:
+                    response = client.post(api + '/query', headers=headers, json={'taskId': task})
+                    response.raise_for_status()
+                    data = response.json()
+                    if data.get('status') == 'SUCCESS':
+                        results = data.get('results') or []
+                        if not results or (gpt and len(results) != 1):
+                            raise Manual('临摹任务回图数量异常，请核对任务结果')
+                        url = next((item.get('url') for item in results if item.get('url')), None)
+                        if not url:
+                            raise Manual('临摹任务已完成但缺少回图')
+                        return self._runninghub_result(url, png_only=gpt)
+                    if data.get('status') == 'FAILED':
+                        if gpt:
+                            raise GenerationFailed('临摹任务已返回失败，本次没有回图')
+                        task_file.unlink(missing_ok=True)
+                        raise Manual('Nano Banana Pro 制作失败，请核对参考图后调整方案')
+                    if data.get('errorCode') not in (None, '', '0', 0):
+                        raise Manual('临摹查询异常，已保留任务号，重试时继续查询原任务')
+                    time.sleep(4)
+        except (httpx.HTTPError, httpx.InvalidURL, KeyError, TypeError, ValueError, AttributeError):
+            if task_file.exists():
+                if not task_file.stat().st_size:
+                    raise Manual('临摹提交结果未确认，请人工核对任务记录，已阻止重复提交') from None
+                raise Manual('临摹查询或下载异常，已保留任务号，重试时继续查询原任务') from None
+            raise Manual('临摹参考图上传失败，请核对通道状态') from None
+        raise Manual('临摹仍在处理，重试时继续查询原任务')
+
+    @staticmethod
+    def _runninghub_result(url, *, png_only):
+        target = httpx.URL(url)
+        if target.scheme != 'https' or not target.host or target.userinfo:
+            raise Manual('临摹回图地址无效，请核对任务结果')
+        # The storage host must not receive API headers or cookies.
+        with httpx.Client(trust_env=False, timeout=90) as client:
+            with client.stream('GET', url, follow_redirects=not png_only) as download:
+                download.raise_for_status()
+                result = io.BytesIO()
+                for chunk in download.iter_bytes():
+                    result.write(chunk)
+                    if result.tell() > 80 * 1024 * 1024:
+                        raise Manual('临摹回图超出大小限制')
+        result.seek(0)
+        try:
+            with Image.open(result, formats=('PNG',) if png_only else None) as image:
+                if image.width * image.height > MAX_PIXELS:
+                    raise Manual('临摹回图像素超限')
+                return image.convert('RGBA')
+        except (OSError, Image.DecompressionBombError):
+            raise Manual('临摹回图无法读取，请核对任务结果') from None
 
     def nano_banana_3(self, refs, prompt, size, work, task_file, mode="single", background="auto", thinking_level="medium"):
         if mode not in ("single", "layers"):
@@ -170,6 +422,8 @@ class Models:
         with httpx.Client(trust_env=False, timeout=90) as client:
             if task_file.exists():
                 task = task_file.read_text().strip()
+                if not task:
+                    raise Manual('上次临摹提交结果未确认，请核对任务记录，已阻止重复提交')
             else:
                 urls = []
                 for image in refs:
@@ -188,29 +442,31 @@ class Models:
                            "resolution": "2K", "background": "auto" if mode == "layers" else background,
                            "outputFormat": "png", "thinkingLevel": "high" if mode == "layers" else thinking_level,
                            "enableWebSearch": False, "enableImageSearch": False}
-                response = client.post(api+"/google/nano-banana-3/edit", headers=headers, json=payload)
-                response.raise_for_status()
-                submission = response.json()
+                task_file.touch(exist_ok=False)
+                try:
+                    response = client.post(api+"/google/nano-banana-3/edit", headers=headers, json=payload)
+                    submission = response.json()
+                    task = str(submission.get('taskId') or '').strip()
+                    if task:
+                        task_file.write_text(task)
+                    response.raise_for_status()
+                except (httpx.HTTPError, ValueError, AttributeError):
+                    raise Manual('本次提交状态待确认，请先核对任务记录，已阻止重复提交') from None
                 error_code = str(submission.get("errorCode") or "")
+                if error_code == '0':
+                    error_code = ''
                 if error_code:
-                    if submission.get('taskId'):
-                        task_file.write_text(str(submission['taskId']))
+                    if task:
                         raise Manual('Nano Banana 3 返回错误码及任务号，已保留任务号，重试时先查询原任务')
-                    error_message = str(submission.get("errorMessage") or "")[:180]
-                    print(
-                        f"[RunningHub] Nano Banana 3 task rejected before task creation: "
-                        f"errorCode={error_code} errorMessage={error_message!r}",
-                        flush=True,
-                    )
-                    details = f"（{error_message}）" if error_message else ""
+                    task_file.unlink()
+                    error_code = error_code if re.fullmatch(r'\d{1,8}', error_code) else '未知'
+                    details = '（NOT_ENOUGH_BALANCE）' if submission.get('errorMessage') == 'NOT_ENOUGH_BALANCE' else ''
                     raise GenerationFailed(
                         f"RunningHub 拒绝创建 Nano Banana 3 任务，错误码 {error_code}{details}。"
                         "未创建任务号，因此任务记录中不会出现本次请求。请按返回错误信息核对模型额度或联系 RunningHub 支持。"
                     )
-                task = submission.get("taskId")
                 if not task:
-                    raise Manual("Nano Banana 3 未返回任务号，请检查 RunningHub 通道")
-                task_file.write_text(str(task))
+                    raise Manual("Nano Banana 3 未返回任务号，请核对通道任务记录，已阻止重复提交")
 
             deadline = time.monotonic() + 900
             while time.monotonic() < deadline:
@@ -243,8 +499,10 @@ class Models:
                                 if image.format == 'JPEG' and (mode=='layers' or background=='transparent'):
                                     raise GenerationFailed('本次只收到 JPEG，无法保留透明或分层信息，请用已有素材处理或调整方案')
                                 rgba = ImageOps.exif_transpose(image).convert('RGBA')
-                                if mode=='single' and background=='transparent' and rgba.getchannel('A').getextrema()[0]==255:
-                                    raise GenerationFailed('本次透明临摹回图完全不透明，请单独提取印花或调整方案')
+                                low, high = rgba.getchannel('A').getextrema()
+                                if mode == 'single' and (high == 0 or (background == 'transparent' and low == 255)
+                                                         or (background == 'opaque' and low != 255)):
+                                    raise GenerationFailed('本次回图透明度与要求不符，请核对印花与底色')
                                 images.append(rgba)
                         except (UnidentifiedImageError, OSError) as exc:
                             raise Manual("Nano Banana 3 回图无法读取，请检查任务结果") from exc
@@ -278,7 +536,7 @@ class Models:
             output = work/f"generated-{n}.png"
             output.write_bytes(base64.b64decode(result["data"][0]["b64_json"],validate=True))
             img = raster(output)
-            (work/f"edit-{n}.json").write_text(json.dumps({"model":IMAGE_MODEL,"requestedSize":size,"actualSize":img.size,"prompt":prompt,"usage":result.get("usage")},ensure_ascii=False))
+            (work/f"edit-{n}.json").write_text(json.dumps({"model":IMAGE_MODEL,"requestedSize":size,"actualSize":img.size,"prompt":prompt,"usage":result.get("usage")},ensure_ascii=False), encoding="utf-8")
             return img
         except (ValueError, KeyError, IndexError) as exc:
             raise Manual("图像服务未返回可读取的生成结果，请重新出稿") from exc
@@ -448,7 +706,7 @@ def compare(work, original, effect, ink, hollow):
 def photoshop_failure(work):
     # Only return controlled descriptions. Photoshop diagnostics may contain local paths.
     try:
-        detail = (work / 'ps-error.txt').read_text(errors='replace').lower()
+        detail = (work / 'ps-error.txt').read_text(encoding='utf-8', errors='replace').lower()
         if re.search(r'暂存盘.{0,8}满|scratch disks? (?:is |are )?full', detail):
             return PhotoshopUnavailable('Photoshop 暂存盘已满，请保存工作并释放暂存空间，再按原要求重试制版')
         if '打开选项不正确' in detail or 'file-format module' in detail:
@@ -461,26 +719,47 @@ def photoshop_failure(work):
     return Manual('Photoshop 制版或重开失败，请检查自动化授权、文档模式及本地 ps-error.txt')
 
 
+def check_white_plate(source, reopened):
+    try:
+        with Image.open(source) as expected, Image.open(reopened) as actual:
+            if expected.size != actual.size or ImageChops.difference(expected.convert('L'), actual.convert('L')).getbbox():
+                raise Manual('PSD 重开白墨通道与制版白墨图不一致，请核对灰度、位置和同名通道')
+    except OSError as error:
+        raise Manual('无法读取 PSD 重开的白墨通道，请检查白墨导出') from error
+
+
+def photoshop_lock_path():
+    if sys.platform == 'win32':
+        folder = Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local')) / 'ZaomengDispatch'
+    else:
+        folder = Path.home() / 'Library/Application Support/ZaomengDispatch'
+    return folder / '.photoshop.lock'
+
+
 def photoshop(work, spec, progress=lambda stage: None, *, project_review=False):
     # All executable text comes from this checkout. The generated specification is a JSON literal.
+    spec = dict(spec, protectOpenDocuments=sys.platform == 'win32')
     jsx = work/"assemble.jsx"
-    jsx.write_text("var spec = "+json.dumps(spec,ensure_ascii=True)+";\n"+(HERE/"assemble.jsx").read_text())
-    script = 'on run argv\n set sourceScript to read (POSIX file (item 1 of argv)) as «class utf8»\n with timeout of 600 seconds\n tell application id "com.adobe.Photoshop" to do javascript sourceScript\n end timeout\nend run'
-    # All attempts and worker processes in this macOS login share one Photoshop instance.
-    lock_dir = Path.home() / "Library/Application Support/ZaomengDispatch"
-    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (lock_dir / ".photoshop.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            progress("photoshop_wait")
-            fcntl.flock(lock, fcntl.LOCK_EX)
+    jsx.write_text("var spec = "+json.dumps(spec,ensure_ascii=True)+";\n"+(HERE/"assemble.jsx").read_text(encoding="utf-8"),
+                   encoding="utf-8-sig" if sys.platform == "win32" else "utf-8")
+    with photoshop_lock(photoshop_lock_path(), on_wait=lambda: progress("photoshop_wait")):
         # A different order may have consumed the remaining space while we queued.
         if project_review:
             check_plate_space(work)
+        # An earlier attempt on the same work directory must not mask a failed run.
+        (work/"ps-ok").unlink(missing_ok=True)
+        (work/"ps-error.txt").unlink(missing_ok=True)
+        if spec.get('white'):
+            (work/'white-reopened.png').unlink(missing_ok=True)
+        busy = work/'ps-busy'
+        busy.unlink(missing_ok=True)
         progress("photoshop")
-        result = subprocess.run(["/usr/bin/osascript","-e",script,str(jsx)],capture_output=True,timeout=620)
-    if result.returncode or not (work/"ps-ok").exists():
+        completed = execute_photoshop_jsx(jsx, timeout=620)
+        if completed and spec['protectOpenDocuments'] and busy.is_file():
+            if (work/'ps-ok').exists() or (work/'ps-error.txt').exists() or busy.read_bytes() not in (b'busy', b'\xef\xbb\xbfbusy'):
+                raise PhotoshopUnavailable('Photoshop 制版状态不明确，请人工核查')
+            raise PhotoshopBusy('Photoshop 有打开的文档')
+    if not completed or not (work/"ps-ok").exists():
         raise photoshop_failure(work)
     p = PSDImage.open(work/"draft.psd")
     layers = [layer.name for layer in p.descendants()]
@@ -492,7 +771,12 @@ def photoshop(work, spec, progress=lambda stage: None, *, project_review=False):
         raise Manual("Photoshop 导出图片的尺寸与 PSD 不符")
     if not project_review and (not ink.getbbox() or max(ImageStat.Stat(effect.convert("RGB")).stddev)<2):
         raise Manual("重开效果为空白或尺寸不符，请核对 Photoshop 输出")
-    return ink,effect,{"width":p.width,"height":p.height,"ppi":float((work/"ps-ok").read_text().strip()),"colorMode":p.color_mode.name,"bitDepth":p.depth,"layers":layers,"photoshopReopened":True}
+    ppi = float((work/"ps-ok").read_text(encoding="utf-8-sig").strip())
+    checks = {"width":p.width,"height":p.height,"ppi":ppi,"colorMode":p.color_mode.name,"bitDepth":p.depth,"layers":layers,"photoshopReopened":True}
+    if spec.get('white'):
+        check_white_plate(spec['white'],work/'white-reopened.png')
+        checks['whiteInkVerified'] = True
+    return ink,effect,checks
 
 
 def produce(work, sources, attachments, template, previous, brief, lease, models=None, revision_images=()):
@@ -531,7 +815,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, models
     if isinstance(plan,dict) and isinstance(plan.get("panels"), list):
         if any(not isinstance(p,dict) or not isinstance(p.get("quad"),list) or len(p["quad"])!=8 for p in plan["panels"]):
             plan = models.vision(PLAN + " 上一次输出的 quad 数据格式错误。请重新从原照识别真实四角，每个角是独立的 x 和 y，展开为八个整数。",brief,labeled)
-    (work/"plan.json").write_text(json.dumps(plan,ensure_ascii=False,indent=2))
+    (work/"plan.json").write_text(json.dumps(plan,ensure_ascii=False,indent=2), encoding="utf-8")
     if not isinstance(plan,dict) or plan.get("manual"):
         raise Manual("人工核版：" + bounded_text(plan.get("manual") if isinstance(plan,dict) else "查看原图与模板"))
     if template_img:
@@ -565,7 +849,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, models
     if overlaps(plan):
         lease()
         plan = models.vision(PLAN + " 上次的版面坐标相互重叠。请重新辨别实物版面与 PSD 图层，同一壳背只建一个满版 panel，其边框和英文拆分为该 panel 内的 elements。", brief, labeled)
-        (work/"plan.json").write_text(json.dumps(plan,ensure_ascii=False,indent=2))
+        (work/"plan.json").write_text(json.dumps(plan,ensure_ascii=False,indent=2), encoding="utf-8")
     if previous_effect and previous_effect.size!=size:
         raise Manual("返修模板尺寸与上一版不同，请先人工核对刀模")
     hollow = brief.get("hollow") is True
@@ -607,7 +891,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, models
         record = {"panel":name,"model":IMAGE_MODEL,"requested":generation_size(w,h),"actual":list(generated.size)}
         receipt = work/f"edit-{i}.json"
         if receipt.exists():
-            usage = json.loads(receipt.read_text()).get("usage") or {}
+            usage = json.loads(receipt.read_text(encoding="utf-8")).get("usage") or {}
             record["inputTokens"] = usage.get("input_tokens",usage.get("prompt_tokens"))
             record["outputTokens"] = usage.get("output_tokens",usage.get("completion_tokens"))
         generation_records.append(record)
@@ -655,8 +939,21 @@ def produce(work, sources, attachments, template, previous, brief, lease, models
     except (Manual, httpx.HTTPError, ValueError, AttributeError):
         passed = False
         summary = "自动视觉复核暂未完成，请管理员对照原图、效果与内部对照核对后决定。"
-    (work/"review.json").write_text(json.dumps({"pass":passed,"summary":summary},ensure_ascii=False))
+    (work/"review.json").write_text(json.dumps({"pass":passed,"summary":summary},ensure_ascii=False), encoding="utf-8")
     checks.update(generation=generation_records,visualReview=summary,visualPassed=passed,requiresVisualAttention=not passed,
                   hollow=hollow,templateApplied=bool(template),notes=str(plan.get("notes",""))[:350])
-    (work/"checks.json").write_text(json.dumps(checks,ensure_ascii=False,indent=2))
+    (work/"checks.json").write_text(json.dumps(checks,ensure_ascii=False,indent=2), encoding="utf-8")
     return checks
+
+
+if __name__ == "__main__" and sys.platform == "win32" and sys.argv[1:2] == ["--photoshop-com"]:
+    try:
+        active_only = sys.argv[2:] == ['--active-only']
+        version = _photoshop_com(sys.argv[2] if len(sys.argv) > 2 and not active_only else None, active_only=active_only)
+        if version:
+            print(version)
+    except PhotoshopBusy:
+        print('ps-busy')
+        raise SystemExit(3)
+    except ImportError:
+        raise SystemExit(2)

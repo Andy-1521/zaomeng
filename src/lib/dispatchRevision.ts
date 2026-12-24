@@ -72,6 +72,8 @@ export function normalizeFeedbackAttachments(
   });
 }
 
+export const replyWaitOptions = [5, 10, 15, 30] as const;
+
 export function normalizeDispatchRevisionSubmission(
   value: unknown,
   userId: string,
@@ -94,10 +96,31 @@ export function normalizeDispatchRevisionSubmission(
   if (quotedTicket !== undefined && (typeof quotedTicket !== "number" || !Number.isSafeInteger(quotedTicket) || quotedTicket < 1 || body.newTicket)) throw new Error("引用工单无效");
   const resolvesTicket = body.resolvesTicket;
   if (resolvesTicket !== undefined && (typeof resolvesTicket !== "number" || !Number.isSafeInteger(resolvesTicket) || resolvesTicket < 1 || body.newTicket)) throw new Error("工单编号无效");
+  const buyerMessageId = body.buyerMessageId;
+  const resumeIntervention = body.resumeIntervention;
+  const {replyToMessageId,replyFactsRevision} = body;
+  if (replyToMessageId !== undefined || replyFactsRevision !== undefined) {
+    if (typeof replyToMessageId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(replyToMessageId) ||
+        typeof replyFactsRevision !== 'string' || !/^[a-f0-9]{64}$/.test(replyFactsRevision) ||
+        !description || !clientId || resumeIntervention !== undefined || buyerMessageId !== undefined ||
+        body.newTicket || resolvesTicket || body.waitMinutes !== undefined || body.jobVersion !== undefined)
+      throw new Error('请核对最新留言和订单状态，再单独发送拟答');
+  }
+  if (resumeIntervention !== undefined && (typeof resumeIntervention !== 'string' || !/^[a-zA-Z0-9_-]{1,36}$/.test(resumeIntervention) ||
+      !buyerMessageId || !description || !clientId || body.newTicket || resolvesTicket || body.waitMinutes !== undefined || body.jobVersion !== undefined))
+    throw new Error('请核对买家最新留言并填写回复，再解除暂停');
+  if (buyerMessageId !== undefined && ((!resolvesTicket && !resumeIntervention) || typeof buyerMessageId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(buyerMessageId)))
+    throw new Error('买家留言标识无效');
   const jobVersion = body.jobVersion;
-  if (jobVersion !== undefined && (!resolvesTicket || typeof jobVersion !== "number" || !Number.isSafeInteger(jobVersion) || jobVersion < 0))
+  const waitMinutes = body.waitMinutes;
+  if (waitMinutes !== undefined && (!replyWaitOptions.some(value=>value===waitMinutes) || !clientId || !description || jobVersion === undefined || resolvesTicket || quotedTicket || body.newTicket))
+    throw new Error('请填写要确认的问题，并选择等待时长');
+  if (jobVersion !== undefined && ((!resolvesTicket && !waitMinutes) || typeof jobVersion !== "number" || !Number.isSafeInteger(jobVersion) || jobVersion < 0))
     throw new Error("修稿任务版本无效");
   if ((body.newTicket || resolvesTicket) && !clientId) throw new Error("缺少工单提交标识");
   if (resolvesTicket && quotedTicket && resolvesTicket !== quotedTicket) throw new Error("解决说明需对应所引用的工单");
-  return { description, attachments, ...(typeof jobVersion === "number" ? {jobVersion} : {}), ...(typeof quotedTicket === "number" ? {quotedTicket} : {}), ...(body.newTicket === true ? {newTicket:true} : {}), ...(typeof resolvesTicket === "number" ? {resolvesTicket} : {}), ...(typeof clientId === "string" ? { clientId } : {}) };
+  return { description, attachments, ...(typeof buyerMessageId === 'string' ? {buyerMessageId} : {}),
+    ...(typeof replyToMessageId === 'string' && typeof replyFactsRevision === 'string' ? {replyToMessageId,replyFactsRevision} : {}),
+    ...(typeof resumeIntervention === 'string' ? {resumeIntervention} : {}),
+    ...(typeof waitMinutes === 'number' ? {waitMinutes} : {}), ...(typeof jobVersion === "number" ? {jobVersion} : {}), ...(typeof quotedTicket === "number" ? {quotedTicket} : {}), ...(body.newTicket === true ? {newTicket:true} : {}), ...(typeof resolvesTicket === "number" ? {resolvesTicket} : {}), ...(typeof clientId === "string" ? { clientId } : {}) };
 }

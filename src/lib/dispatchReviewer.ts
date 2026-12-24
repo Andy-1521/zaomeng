@@ -1,6 +1,8 @@
 import type { AccountProfile } from "./accountIdentity";
+import { cancellationPending } from './dispatchCancellation';
 import type { DispatchActor } from "./dispatchActor";
 import { deliveryIsoTime } from "./dispatchDeliveryHistory";
+import { activeMaterialFields, type MaterialTemplate } from './dispatchTemplates';
 
 export type ReviewerOrder = { reviewerId: string | null; reviewerClaimedAt: string | null };
 type Actor = Pick<DispatchActor,"id"|"isAdmin"|"isReviewer">;
@@ -21,8 +23,10 @@ export type ReviewOwnership = ReturnType<typeof reviewOwnership>;
 
 // Reviewer assignment is exposed only through the viewer-specific ownership projection.
 export function dispatchOrderFields<T extends {
-  sourceFileKey?: unknown; artistReleases?: unknown; reviewerId?: unknown; reviewerClaimedAt?: unknown; cancellationHistory?: unknown;
+  interventionMessageId?: string | null;
+  material: string; customMaterial: string | null; materialTemplate?: MaterialTemplate | null;
+  sourceFileKey?: unknown; artistReleases?: unknown; reviewerId?: unknown; reviewerClaimedAt?: unknown; cancellationHistory?: unknown; requirementsRevision?: unknown; afterSalePreference?:unknown; finishConfirmed?:boolean; resolvedTicketCount?:unknown; resolvedTicketNo?:unknown;
 }>(order: T) {
-  const { sourceFileKey, artistReleases, reviewerId, reviewerClaimedAt, cancellationHistory, ...fields } = order;
-  return { ...fields, hasSourceFile: Boolean(sourceFileKey) };
+  const { interventionMessageId, sourceFileKey, artistReleases, reviewerId, reviewerClaimedAt, cancellationHistory, requirementsRevision, afterSalePreference, finishConfirmed, resolvedTicketCount, resolvedTicketNo, ...fields } = order;
+  return { ...fields, ...((interventionMessageId || cancellationPending(cancellationHistory)) && {intervention:true}), ...activeMaterialFields(order), hasSourceFile: Boolean(sourceFileKey) };
 }

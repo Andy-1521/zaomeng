@@ -1,4 +1,4 @@
-"""Two-stage artwork regressions; all model, Photoshop and site calls are mocked."""
+"""Artwork review regressions; all model, Photoshop and site calls are mocked."""
 import hashlib
 import json
 import tempfile
@@ -12,7 +12,13 @@ from PIL import Image, PngImagePlugin
 import artwork
 import flat_check
 import project_artist as artist
+import project_files
 import worker
+
+
+def brief_updates(*replies):
+    changes = iter(replies)
+    return lambda: next(changes, None)
 
 
 class FlatWorkflow(unittest.TestCase):
@@ -27,6 +33,9 @@ class FlatWorkflow(unittest.TestCase):
         space = patch.object(artist, 'check_plate_space')
         self.space = space.start()
         self.addCleanup(space.stop)
+        idle = patch.object(artist, 'check_photoshop_idle')
+        self.idle = idle.start()
+        self.addCleanup(idle.stop)
 
     def flat_action(self):
         return {"action":"flat", "file":"flat.png", "passed":True, "summary":"逐区核对完成"}
@@ -35,7 +44,7 @@ class FlatWorkflow(unittest.TestCase):
         return dict(action, inspection={'result':'pass','subject':'左上红色主体的朝向与实拍一致',
                     'detail':'右侧红色边线连续，底部没有白缝'})
 
-    def produce(self, actions, stage="preview", updates=lambda: None, render=None, base=None, paint=None, template=None, **options):
+    def produce(self, actions, stage="preview", updates=lambda: None, render=None, base=None, paint=None, template=None, brief=None, workflow=None, **options):
         prompts = []
         self.images = []
         pending = iter(actions)
@@ -48,7 +57,7 @@ class FlatWorkflow(unittest.TestCase):
                 paint(directory)
             (directory / "action.json").write_text(json.dumps(next(pending)))
         with patch.object(artist, "configuration", return_value=(self.root,"codex")), \
-             patch.object(artist, "project_workflow", return_value=(None,0)), \
+             patch.object(artist, "project_workflow", return_value=(workflow,0)), \
              patch.object(artist, "invoke", side_effect=invoke), \
              patch.object(artist, "render", side_effect=render) as renderer, \
              patch.object(artist, "generate_for_order", return_value=(self.photo,False)) as generate:
@@ -56,8 +65,31 @@ class FlatWorkflow(unittest.TestCase):
             if base:
                 previous['previousEffectUrl'] = base
             result = artist.produce(self.work, [self.photo], [], template, previous,
-                                    {"flatStage":stage}, lambda: None, updates=updates, **options)
+                                    {"flatStage":stage, **(brief or {})}, lambda: None, updates=updates, **options)
         return result, renderer, generate, prompts
+
+    def test_flat_checks_record_workflow_and_use_the_local_python_without_trial_authorization(self):
+        version = hashlib.sha256(b'workflow-v2').hexdigest()
+        action = self.inspected(dict(self.flat_action(), observations=['左上红色边界形状与原照一致']))
+        def inspect(directory):
+            flat_check.prepare(directory, [[0,0,0,20,25,2,2,22,27]])
+        with patch.dict('os.environ', {'DISPATCH_SITE_URL':'https://zaomengai.icu', 'DISPATCH_DEV_TRIAL':'1'}):
+            checks, _, _, prompts = self.produce([action, action], workflow=version, paint=inspect)
+        self.assertEqual(checks['workflowVersion'], version[:16])
+        self.assertEqual(json.loads((self.work/'checks.json').read_bytes())['workflowVersion'], version[:16])
+        self.assertIn(artist.python_command(self.work/'design'/'flat_check.py'), prompts[0])
+        for prompt in prompts:
+            self.assertIn(artist.python_command(), prompt)
+            self.assertNotIn('开发端', prompt)
+            self.assertNotIn('用户已明确授权', prompt)
+
+    def test_development_origin_identifies_trial_without_bypassing_service(self):
+        action = dict(self.flat_action(), passed=False, reviewPoints=[{'text':'需要确认右上角'}])
+        with patch.dict('os.environ', {'DISPATCH_SITE_URL':'https://192.168.31.220:5002', 'DISPATCH_DEV_TRIAL':'1'}):
+            _, _, _, prompts = self.produce([action, self.inspected(action)])
+        self.assertIn('开发端', prompts[0])
+        self.assertNotIn('用户已明确授权', prompts[0])
+        self.assertIn('模型和 Photoshop 通过 action.json 调用', prompts[0])
 
     def test_revision_checks_each_region_and_ignores_hidden_pixels(self):
         old = Image.new('RGBA',(48,64),(0,0,0,0))
@@ -95,7 +127,7 @@ class FlatWorkflow(unittest.TestCase):
         d=self.work/'design'
         receipt=json.loads((d/'flat-check.json').read_text())
         inputs=receipt['order'],receipt['photos']
-        for filename in ('order.json','flat.png','flat-check.jpg'):
+        for filename in ('order.json','photo-0.png','flat.png','flat-check.jpg'):
             original=(d/filename).read_bytes()
             (d/filename).write_bytes(original+b'changed')
             self.assertIsNone(artist.initial_review(d,d/'flat.png',action,self.work,inputs))
@@ -110,10 +142,93 @@ class FlatWorkflow(unittest.TestCase):
     def test_first_draft_without_evidence_needs_attention_without_extra_generation(self):
         checks,_,generate,prompts=self.produce([self.flat_action(),self.inspected(self.flat_action())])
         self.assertFalse(checks['visualPassed'])
-        self.assertIn('首稿局部',checks['reviewPoints'][0]['text'])
+        self.assertEqual(checks['reviewPoints'][0]['text'],'首稿缺少有效的局部对照，请对照原照核对成稿细节。')
+        self.assertIn('flat_check.py',prompts[1])
+        self.assertNotIn('flat_check.py',checks['visualReview'])
         self.assertEqual(len(prompts),2)
         self.assertTrue(self.images[1])
         generate.assert_not_called()
+
+    def test_identical_first_draft_keeps_only_verified_observations_on_reinspection(self):
+        def paint(directory):
+            if len(self.images)==1:
+                flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        first = dict(self.flat_action(),observations=['两道红色弧线末端分开，没有粘连'])
+        checks,_,generate,prompts = self.produce([first,self.inspected(self.flat_action())],paint=paint)
+        self.assertTrue(checks['visualPassed'])
+        self.assertIn('两道红色弧线',checks['visualReview'])
+        self.assertIn('右侧红色边线',checks['visualReview'])
+        with Image.open(self.work/'comparison.jpg') as joined:
+            self.assertGreater(joined.height,1200)
+        self.assertEqual(len(prompts),2)
+        generate.assert_not_called()
+
+    def test_first_draft_observations_cannot_override_explicit_errors_or_new_files(self):
+        for change in ('blank','short','different-region','resaved','changed-photo','changed-board','changed-brief'):
+            with self.subTest(change=change):
+                self.work = self.root/change
+                self.work.mkdir()
+                first = dict(self.flat_action(),observations=['两道红色弧线末端分开，没有粘连'])
+                last = self.inspected(dict(self.flat_action(),summary='交稿前复审通过'))
+                if change in ('blank','short'):
+                    last['observations'] = [] if change=='blank' else ['通过']
+                def paint(directory):
+                    box = [0,0,0,20,25,2,2,22,27]
+                    if len(self.images)==1:
+                        flat_check.prepare(directory,[box])
+                    elif change=='different-region':
+                        box[1] = 2
+                        flat_check.prepare(directory,[box])
+                    elif change=='resaved':
+                        info = PngImagePlugin.PngInfo()
+                        info.add_text('revision','new')
+                        Image.open(self.photo).save(directory/'flat.png',pnginfo=info)
+                        flat_check.prepare(directory,[box])
+                    elif change=='changed-photo':
+                        Image.new('RGBA',(48,64),'blue').save(directory/'photo-0.png')
+                    elif change=='changed-board':
+                        (directory/'flat-check.jpg').write_bytes(b'corrupt')
+                actions = [first,last]
+                updates = brief_updates()
+                if change=='changed-brief':
+                    actions.insert(1,last)
+                    last['inspection']['buyer']=['右下角两个小字已去掉']
+                    updates = brief_updates(None,None,('去掉小字',[]))
+                checks,_,generate,prompts = self.produce(actions,paint=paint,updates=updates)
+                self.assertFalse(checks['visualPassed'])
+                self.assertTrue(checks['requiresVisualAttention'])
+                self.assertNotIn('两道红色弧线',checks['visualReview'])
+                self.assertTrue(checks['visualReview'].startswith('首稿缺少有效的局部对照'))
+                self.assertNotIn('flat_check.py',checks['reviewPoints'][0]['text'])
+                self.assertEqual(len(prompts),len(actions))
+                generate.assert_not_called()
+
+    def test_first_draft_never_reuses_the_previous_pass_or_notes_after_generation(self):
+        first = self.inspected(dict(self.flat_action(),observations=['两道红色弧线末端分开，没有粘连']))
+        def paint(directory):
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        checks,_,_,_ = self.produce([first,self.flat_action()],paint=paint)
+        self.assertFalse(checks['visualPassed'])
+        self.assertIn('目审未完成',checks['reviewPoints'][0]['text'])
+        self.work = self.root/'regenerated'
+        self.work.mkdir()
+        request = dict(action='generate',references=['photo-0.png'],size=[48,64],prompt='补缺角')
+        last = self.inspected(self.flat_action())
+        checks,_,generate,_ = self.produce([first,request,last,last],paint=paint)
+        self.assertFalse(checks['visualPassed'])
+        self.assertNotIn('两道红色弧线',checks['visualReview'])
+        generate.assert_called_once()
+
+    def test_first_draft_missing_proof_keeps_all_eight_questions_and_image_indexes(self):
+        def paint(directory):
+            Image.open(self.photo).save(directory/'question.png')
+        questions = [dict(text=f'核实第{i+1}处小字',file='question.png') for i in range(8)]
+        last = self.inspected(dict(self.flat_action(),passed=False,reviewPoints=questions))
+        checks,_,_,_ = self.produce([self.flat_action(),last],paint=paint)
+        self.assertFalse(checks['visualPassed'])
+        self.assertIn(artist.MISSING_LOCAL_PROOF,checks['visualReview'])
+        self.assertEqual([p['text'] for p in checks['reviewPoints']],[p['text'] for p in questions])
+        self.assertEqual([p['file'] for p in checks['reviewPoints']],[f'review-point-{i}.png' for i in range(8)])
 
     def test_changed_candidate_gets_fresh_image_even_if_it_claims_pass(self):
         def paint(directory):
@@ -152,7 +267,7 @@ class FlatWorkflow(unittest.TestCase):
         checks,_,generate,prompts=self.produce([action,fix,{'action':'generate','mode':'layers'},uncertain])
         self.assertIn('红色弧线',prompts[2])
         self.assertFalse(checks['visualPassed'])
-        self.assertEqual(checks['reviewPoints'],uncertain['reviewPoints'])
+        self.assertEqual(checks['reviewPoints'],[*uncertain['reviewPoints'],{'text':artist.MISSING_LOCAL_PROOF}])
         generate.assert_not_called()
 
     def test_generation_during_review_reattaches_even_an_unmodified_candidate(self):
@@ -179,7 +294,7 @@ class FlatWorkflow(unittest.TestCase):
             with patch.object(artist,'invoke',side_effect=invoke):
                 checks=artist.produce(self.work,[self.photo],[],None,{},{'flatStage':'preview'},lambda:None)
             self.assertFalse(checks['visualPassed'])
-            self.assertEqual(checks['reviewPoints'],pending['reviewPoints'])
+            self.assertEqual(checks['reviewPoints'],[*pending['reviewPoints'],{'text':artist.MISSING_LOCAL_PROOF}])
             model.return_value.nano_banana_3.assert_called_once()
 
     def test_inspection_notes_keep_complete_sentences_in_the_review_limit(self):
@@ -190,6 +305,79 @@ class FlatWorkflow(unittest.TestCase):
         self.assertLessEqual(len(text),650)
         self.assertTrue(text.startswith(note+detail))
         self.assertTrue(text.endswith(detail))
+
+    def test_long_buyer_notes_do_not_cut_a_sentence_or_hide_estimates(self):
+        action = self.inspected(dict(self.flat_action(),summary='纸卡下轮廓为推补。',buyerReview=['旧的备注核对']))
+        evidence = [f'第{i}处：原照文字与纹理已逐处对照。' for i in range(24)]
+        action['inspection']['buyer'] = evidence
+        result, _ = artist.inspection_result(action, {'note':'按标注恢复。'})
+        self.assertIn('纸卡下轮廓为推补。',result['summary'])
+        self.assertNotIn('第0处', result['summary'])
+        self.assertEqual(result['buyerReview'], evidence)
+        self.assertNotIn('。；',result['summary'])
+
+    def test_raw_buyer_review_is_not_evidence_or_a_report_field(self):
+        action = self.inspected(dict(self.flat_action(),buyerReview=['不应直接进入报告']))
+        brief = {'note':'保留红色字尾'}
+        for order in ({},brief):
+            result,_ = artist.inspection_result(action, order)
+            self.assertEqual(result['passed'],not order)
+            self.assertFalse(result.get('buyerReview'))
+        action['inspection']['buyer'] = ['右上红色字尾已按原照保留']
+        result,_ = artist.inspection_result(action,brief)
+        self.assertTrue(result['passed'])
+        self.assertIn('右上红色字尾',result['summary'])
+        self.assertFalse(result.get('buyerReview'))
+        self.assertEqual(action['buyerReview'],['不应直接进入报告'])
+
+    def test_invalid_or_oversize_evidence_never_truncates_to_a_pass(self):
+        action = self.inspected(dict(self.flat_action(),buyerReview=['伪造的逐项记录']))
+        for evidence in (['。'*20], ['已核对'*2], ['文字尾部按要求保留', 12],
+                         ['原稿左上角图案已逐处核对'+chr(0xd800)], ['右侧字尾已保留。'*800]):
+            action['inspection']['buyer'] = evidence
+            result,_ = artist.inspection_result(action,{'customTemplate':True})
+            self.assertFalse(result['passed'])
+            self.assertFalse(result.get('buyerReview'))
+            self.assertTrue(result['reviewPoints'])
+        self.assertIn('过长',result['reviewPoints'][0]['text'])
+
+    def test_valid_long_evidence_survives_psd_report_and_is_not_taken_from_finish(self):
+        lines = [f'文字组第{i}行的字尾与标注位置吻合。' for i in range(80)]
+        final = self.inspected(dict(action='finish',passed=True,summary='重开对照完成。',buyerReview=['未经核验']))
+        final['inspection']['buyer'] = lines
+        checks,_,_,_ = self.produce([{'action':'render'},final],stage='approved',render=self.mock_render(),brief={'note':'保留文字'})
+        self.assertTrue(checks['visualPassed'])
+        self.assertEqual(json.loads((self.work/'checks.json').read_bytes())['buyerReview'],lines)
+
+    def test_flat_review_keeps_long_evidence_separate_from_summary(self):
+        lines = ['原照右下角的绿色细线沿边缘连续，未抹掉。'*18, '最下面的两排文字保留原字形。']
+        action = self.inspected(dict(self.flat_action(),buyerReview='旧记录',observations=['左上红色边界形状与原照一致']))
+        action['inspection']['buyer'] = lines
+        def paint(directory):
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        checks,_,_,_ = self.produce([action]*2,brief={'note':'保留字形和细线'},paint=paint)
+        self.assertTrue(checks['visualPassed'])
+        self.assertEqual(json.loads((self.work/'checks.json').read_bytes())['buyerReview'],lines)
+        self.assertNotIn('绿色细线',checks['visualReview'])
+
+    def test_legacy_finish_does_not_import_raw_review(self):
+        final = dict(action='finish',passed=True,summary='旧版重开稿。',buyerReview=['未经复看的原始字段'])
+        checks,_,_,_ = self.produce([{'action':'render'},final],stage=None,render=self.mock_render())
+        self.assertTrue(checks['visualPassed'])
+        self.assertFalse(checks.get('buyerReview'))
+
+    def test_comparison_fits_detail_rows_without_a_blank_right_panel(self):
+        board = Image.new('RGB',(2850,1200),'red')
+        proof = Image.new('RGB',(960,864),'blue')
+        joined = artist.review_board(board, proof, revision=False)
+        self.assertEqual(joined.width,board.width)
+        self.assertEqual(joined.getpixel((2800,10)),(255,0,0))
+        self.assertEqual(joined.getpixel((2800,joined.height-10)),(0,0,255))
+        self.assertEqual(proof.size,(960,864))
+        tall = artist.review_board(board,Image.new('RGB',(1200,2560),'blue'),revision=True)
+        self.assertLessEqual(tall.height,3800)
+        self.assertEqual(tall.getpixel((1425,5)),(0,0,255))
+        self.assertEqual(tall.getpixel((1425,tall.height-5)),(255,0,0))
 
     def test_rejected_pixels_cannot_be_cleared_by_repeating_pass(self):
         def paint(directory):
@@ -215,10 +403,149 @@ class FlatWorkflow(unittest.TestCase):
         def paint(directory):
             flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
         action=self.inspected(dict(self.flat_action(),observations=['左上红色边界形状与原照一致']))
-        checks,_,_,prompts=self.produce([action]*3,paint=paint,updates=Mock(side_effect=[None,('补字',[]),None]))
+        action['inspection']['buyer'] = ['右上角缺字已按补充图补齐']
+        checks,_,_,prompts=self.produce([action]*3,paint=paint,updates=brief_updates(None,('补字',[])))
         self.assertEqual([bool(i) for i in self.images],[False,False,True])
         self.assertIn('补充要求',prompts[1])
         self.assertTrue(checks['visualPassed'])
+        self.assertIn('右上角缺字',checks['visualReview'])
+
+    def test_late_request_cancels_stale_generation_before_billing(self):
+        action=self.inspected(dict(self.flat_action(),observations=['左上红色边界形状与原照一致']))
+        action['inspection']['buyer'] = ['保留右侧原字，不再替换字形']
+        def paint(directory):
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        request={'action':'generate','references':['photo-0.png'],'size':[48,64],'prompt':'替换文字'}
+        updates=brief_updates(None,('买家补充：不要改字',[]))
+        checks,_,generate,prompts=self.produce([request,action,action],paint=paint,updates=updates)
+        generate.assert_not_called()
+        self.assertIn('补充要求',prompts[1])
+        self.assertTrue(checks['visualPassed'])
+        self.assertEqual(json.loads((self.work/'design/order.json').read_text())['brief']['revision'],'买家补充：不要改字')
+
+    def test_answer_during_design_discards_an_obsolete_question(self):
+        blocked = {'action':'blocked','reason':'右下小字是否保留','nextStep':'请买家确认'}
+        updates = brief_updates(None, ('去掉小字', []))
+        checks,_,generate,prompts = self.produce([blocked,self.flat_action(),self.flat_action()], updates=updates)
+        self.assertIn('补充要求',prompts[1])
+        self.assertTrue(checks['flatPreview'])
+        generate.assert_not_called()
+
+    def test_answer_during_generation_keeps_returned_image_in_prompt(self):
+        request = {'action':'generate','references':['photo-0.png'],'size':[48,64],'prompt':'补全文字'}
+        updates = brief_updates(None,None,('去掉小字', []))
+        checks,_,generate,prompts = self.produce([request,self.flat_action(),self.flat_action()], updates=updates)
+        self.assertIn('补充要求',prompts[1])
+        self.assertIn('generated-1.png',prompts[1])
+        generate.assert_called_once()
+        self.assertTrue(checks['flatPreview'])
+
+    def test_answer_during_issue_upload_refreshes_only_a_still_owned_preview(self):
+        for outcome in ('changed','confirmed','revoked','accepted'):
+            with self.subTest(outcome=outcome):
+                site = Mock(origin=urlsplit('https://example.test'))
+                site.fetch.return_value = self.photo
+                answers = []
+                events = []
+                def invoke(cli,project,directory,prompt,*unused):
+                    answers.append(prompt)
+                    Image.open(self.photo).save(directory/'flat.png')
+                    question = dict(action='blocked',reason='小字保留吗',nextStep='请确认',
+                                    images=[dict(name='小字',file='flat.png')])
+                    (directory/'action.json').write_text(json.dumps(question if len(answers)==1 else self.flat_action()))
+                def action(name,**values):
+                    events.append((name,values))
+                    if name=='brief':
+                        if site.upload.called and outcome=='revoked':
+                            raise self.gateway_error(409)
+                        if not site.upload.called:
+                            return dict(version=1,flatStage='preview')
+                        if outcome=='confirmed':
+                            note = '买家已确认工艺：要镂空'
+                            same = values.get('briefNoteHash') == hashlib.sha256(note.encode()).hexdigest()
+                            return dict(version=1,flatStage='preview',**({} if same else {'note':note}))
+                        return dict(version=2,note='去掉小字',attachments=[],flatStage='preview')
+                    if name=='fail' and outcome!='accepted':
+                        raise self.gateway_error(409)
+                    return dict(status='review',success=True)
+                site.action.side_effect = action
+                site.upload.return_value = 'comparison-key'
+                job = dict(jobId='job',lease='lease',version=1,flatStage='preview',revisionNote='待确认',
+                           order=dict(id='order',deliveryHours=24,sourceImageUrl='source',title='测试',material='透明',createdAt='2026-12-23'))
+                with patch.dict('os.environ',{'DISPATCH_CODEX_PROJECT':str(self.root)}), \
+                     patch.object(artist,'configuration',return_value=(self.root,'codex')), \
+                     patch.object(artist,'project_workflow',return_value=(None,0)), \
+                     patch.object(artist,'invoke',side_effect=invoke), \
+                     patch.object(artist,'generate_for_order') as generate:
+                    accepted = worker.run_job(site,job,self.root,scoped_trial=True)
+                failures = [data for name,data in events if name=='fail']
+                self.assertEqual(len(failures),1)
+                self.assertEqual(failures[0]['briefVersion'],1)
+                self.assertEqual(failures[0]['issue']['images'][0]['key'],'comparison-key')
+                self.assertEqual(accepted,outcome in ('changed','confirmed'))
+                self.assertEqual(failures[0]['briefNoteHash'],hashlib.sha256('待确认'.encode()).hexdigest())
+                self.assertEqual([v['version'] for n,v in events if n=='flat'],
+                                 [1 if outcome=='confirmed' else 2] if accepted else [])
+                if accepted:
+                    self.assertIn('补充要求',answers[1])
+                else:
+                    self.assertEqual(len(answers),1)
+                generate.assert_not_called()
+
+    def test_answer_during_final_inspection_requires_fresh_comparison(self):
+        action = self.inspected(dict(self.flat_action(), observations=['右侧两道弧线仍清晰']))
+        revised = dict(action, inspection=dict(action['inspection'],buyer=['右侧小字已去掉，弧线保留']))
+        def paint(directory):
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        def updates():
+            if len(self.images) == 2 and not (self.work/'updated-order.json').exists():
+                return '去掉小字', []
+        checks,_,generate,prompts = self.produce([action,action,revised,revised],paint=paint,updates=updates)
+        self.assertEqual([bool(image) for image in self.images],[False,True,False,True])
+        self.assertIn('补充要求',prompts[2])
+        self.assertIn('右侧小字已去掉',checks['visualReview'])
+        self.assertTrue(checks['visualPassed'])
+        generate.assert_not_called()
+
+    def test_answer_does_not_reset_failed_generation_guard(self):
+        request = dict(action='generate',references=['photo-0.png'],size=[48,64],prompt='修复遮挡笔画')
+        def invoke(cli,project,directory,*args):
+            (directory/'action.json').write_text(json.dumps(request))
+        with patch.object(artist,'Models') as provider, patch.object(artist,'invoke',side_effect=invoke), \
+             patch.object(artist,'configuration',return_value=(self.root,'codex')):
+            provider.return_value.nano_banana_3.side_effect = artist.GenerationFailed('生成失败')
+            with self.assertRaisesRegex(artist.Manual,'相同的失败生图方案'):
+                artist.produce(self.work,[self.photo],[],None,{},{'flatStage':'preview'},lambda:None,
+                               updates=brief_updates(None,None,('去掉小字', [])))
+            provider.return_value.nano_banana_3.assert_called_once()
+
+    def test_template_swap_previews_current_canvas_instead_of_forcing_irrelevant_diffs(self):
+        path = self.root/'custom.psd'
+        doc = artist.PSDImage.new('RGB',(60,70))
+        doc.create_pixel_layer(Image.new('RGBA',doc.size,'green'),name='Old sample')
+        doc.save(path)
+        action = self.inspected(dict(self.flat_action(),observations=['左上红色边界形状与原照一致']))
+        action['inspection']['buyer'] = ['按新模板 60 × 70 画布对位，旧插画待制版时移除']
+        def paint(directory):
+            if len(self.images)>1:
+                Image.new('RGBA',(60,70),'red').save(directory/'flat.png')
+                flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        checks,renderer,generate,prompts=self.produce([action]*3,base=self.photo,template=path,paint=paint,
+            brief=dict(customTemplate=True,templateChanged=True,revision='买家已更换 PSD 模板'))
+        self.assertIn('新模板',prompts[0])
+        self.assertIn('60 × 70',prompts[1])
+        self.assertEqual([bool(i) for i in self.images],[False,False,True])
+        self.assertTrue(checks['visualPassed'])
+        self.assertEqual((checks['width'],checks['height']),(60,70))
+        self.assertNotIn('revisionRegions',checks)
+        self.assertTrue((self.work/'design/previousEffectUrl.png').is_file())
+        renderer.assert_not_called()
+        generate.assert_not_called()
+
+    def test_template_swap_text_does_not_override_normal_revision_verification(self):
+        action = self.flat_action() | {'regions':[[0,0,10,10]]}
+        with self.assertRaisesRegex(artist.Manual,'返修对照未通过'):
+            self.produce([action]*5,base=self.photo,brief={'revision':'买家已更换 PSD 模板'})
 
     def test_psd_repeat_renders_are_bounded_and_leave_the_last_proof_pending(self):
         checks,renderer,_,_=self.produce([{'action':'render'}]*4,stage='approved',render=self.mock_render())
@@ -240,9 +567,10 @@ class FlatWorkflow(unittest.TestCase):
         self.assertFalse((self.work/'effect.png').exists())
 
     def test_layer_only_feedback_needs_explicit_review(self):
-        exception = self.flat_action() | {'unchangedReason':'只调整分组，保留原画面'}
+        exception = self.flat_action() | {'unchangedReason':'只调整分组，保留原画面','buyerReview':['未复看的原始字段']}
         checks,_,_,_ = self.produce([exception],base=self.photo)
         self.assertFalse(checks['visualPassed'])
+        self.assertFalse(checks.get('buyerReview'))
         self.assertIn('只调整分组',checks['reviewPoints'][0]['text'])
 
     def test_revision_proof_is_generated_before_asking_for_self_review(self):
@@ -390,6 +718,98 @@ class FlatWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(artist.Manual, "透明"):
             artist.submit_flat(self.work, directory, self.flat_action(), self.photo, {}, {"hollow":True}, [])
 
+    def test_solid_revision_rejects_old_or_partially_transparent_flat_even_with_exception(self):
+        directory = self.work/'design'
+        directory.mkdir()
+        for alpha in (0,254):
+            image = Image.new('RGBA',(48,64),'red')
+            image.putpixel((0,0),(0,0,0,alpha))
+            image.save(directory/'flat.png')
+            with self.assertRaisesRegex(artist.RevisionNeedsWork,'实底'):
+                artist.submit_flat(self.work,directory,dict(self.flat_action(),unchangedReason='沿用上一版'),
+                    self.photo,{'previousEffectUrl':directory/'flat.png'},dict(hollow=False,revisionHollow=False),[],set())
+        self.assertFalse((self.work/'effect.png').exists())
+        # A normal non-hollow order can still have irregular template edges.
+        artist.submit_flat(self.work,directory,self.flat_action(),self.photo,{},dict(hollow=False),[])
+
+    def test_solid_standard_and_image_only_drafts_cannot_lose_background(self):
+        directory = self.work/'design'
+        directory.mkdir()
+        image = Image.new('RGBA',(48,64),(255,0,0,0))
+        image.paste('red',(12,12,20,20))
+        image.save(directory/'flat.png')
+        for brief in [dict(material='通用'),dict(material='全屏图'),dict(imageOnly=True)]:
+            with self.assertRaisesRegex(artist.RevisionNeedsWork,'实底'):
+                artist.submit_flat(self.work,directory,self.flat_action(),self.photo,{},dict(brief,hollow=False),[])
+        artist.submit_flat(self.work,directory,self.flat_action(),self.photo,{},dict(hollow=False,customTemplate=True,material='通用'),[])
+
+    def test_full_canvas_solid_revision_preserves_review_and_requires_evidence(self):
+        base = self.root/'hollow.png'
+        old = Image.new('RGBA',(48,64),(0,0,0,0))
+        old.paste('red',(15,17,30,40))
+        old.save(base)
+        brief = dict(hollow=False,revisionHollow=False,material='透明壳',revision='不要镂空，补上底色')
+        action = self.inspected(dict(self.flat_action(),regions=[[0,0,48,64]]))
+        result,_ = artist.inspection_result(action,brief)
+        self.assertFalse(result['passed'])
+        action['inspection']['buyer'] = ['原图案分件保留，独立红底覆盖四角与图案边缘']
+        checks,renderer,generate,prompts = self.produce([dict(action,unchangedReason='未修改'),action,action],base=base,brief=brief)
+        self.assertEqual([bool(i) for i in self.images],[False,False,True])
+        self.assertIn('实底',prompts[0])
+        self.assertIn('全画布',prompts[0])
+        self.assertIn('artistChecks',prompts[2])
+        self.assertIn('unchangedReason',prompts[1])
+        self.assertIn('revisionHollow',prompts[2])
+        self.assertTrue(checks['visualPassed'])
+        self.assertEqual(checks['revisionRegions'],1)
+        self.assertIn('独立红底',checks['visualReview'])
+        self.assertNotIn('revisionException',checks)
+        self.assertTrue((self.work/'revision-check.jpg').is_file())
+        renderer.assert_not_called()
+        generate.assert_not_called()
+
+    def test_restored_hollow_rejects_solid_flat_and_unchanged_exception(self):
+        directory = self.work/'design'
+        directory.mkdir()
+        brief = dict(hollow=True,revisionHollow=True)
+        action = dict(self.flat_action(),unchangedReason='沿用上一版')
+        for color in ('red',(255,0,0,128)):
+            Image.new('RGBA',(48,64),color).save(directory/'flat.png')
+            with self.assertRaises(artist.RevisionNeedsWork):
+                artist.submit_flat(self.work,directory,action,self.photo,{'previousEffectUrl':self.photo},brief,[],set())
+        self.assertFalse((self.work/'effect.png').exists())
+
+    def test_solid_revision_refuses_stale_transparent_approval_before_render(self):
+        Image.new('RGBA',(48,64),(255,0,0,254)).save(self.photo)
+        with self.assertRaisesRegex(artist.Manual,'实底.*预审'):
+            self.produce([],stage='approved',brief=dict(hollow=False,revisionHollow=False))
+        self.assertEqual(self.images,[])
+
+    def test_solid_revision_requires_an_independently_switchable_base(self):
+        brief = dict(hollow=False,revisionHollow=False)
+        with self.assertRaisesRegex(artist.Manual, '独立底色'):
+            self.produce([{'action':'render'}]*3,stage='approved',brief=brief,render=self.mock_render())
+        self.assertFalse((self.work/'draft.psd').exists())
+
+    def test_solid_revision_checks_reopened_effect_and_hidden_base_ink(self):
+        brief = dict(hollow=False,revisionHollow=False)
+        def render(directory,attempt,action,*unused):
+            ink = Image.new('RGBA',(48,64),(255,0,0,128))
+            effect = ink.copy() if len(self.images)==1 else artist.raster(self.photo)
+            ink.save(attempt/'ink.png')
+            effect.save(attempt/'effect.png')
+            (attempt/'draft.psd').write_bytes(b'mock PSD')
+            return ink,effect,{'reopened':True}
+        final = self.inspected(dict(action='finish',passed=True,summary='重开已核对'))
+        final['inspection']['buyer'] = ['底色独立可关闭，开启后画布完全不透明']
+        checks,renderer,_,prompts = self.produce([{'action':'render'}]*2+[final],stage='approved',brief=brief,render=render)
+        self.assertIn('合成图仍有透明像素',prompts[1])
+        self.assertEqual(renderer.call_count,2)
+        self.assertTrue(checks['visualPassed'])
+        self.assertFalse(checks['hollow'])
+        self.assertEqual(artist.raster(self.work/'effect.png').getchannel('A').getextrema(),(255,255))
+        self.assertEqual(artist.raster(self.work/'ink.png').getchannel('A').getextrema(),(128,128))
+
     def test_pending_inferred_flat_requires_specific_review_points(self):
         directory = self.work / "design"
         directory.mkdir()
@@ -434,13 +854,274 @@ class FlatWorkflow(unittest.TestCase):
     def test_buyer_instructions_need_specific_evidence(self):
         action = self.inspected(self.flat_action())
         brief = {'note':'分两行签名，眼白要单独一层'}
-        for order,attachments in ((brief,[]),({'title':'附件'},[self.photo]),({'hollowDetails':'边缘留空'},[])):
+        for order,attachments in ((brief,[]),({'title':'附件'},[self.photo]),({'hollowDetails':'边缘留空'},[]),
+                                  ({'revision':'买家补充：字尾不要删掉'},[]),({'customTemplate':True},[])):
             result,_ = artist.inspection_result(action,order,attachments)
             self.assertFalse(result['passed'])
         action['inspection']['buyer'] = ['文字组分别放首行签名、次行签名','五官组眼白与瞳仁分开']
         result,_ = artist.inspection_result(action,brief)
         self.assertTrue(result['passed'])
         self.assertIn('首行签名',result['summary'])
+
+    def test_annotation_without_text_still_requires_review(self):
+        action = self.inspected(dict(self.flat_action(),observations=['左上红色边界形状与原照一致']))
+        def paint(directory):
+            flat_check.prepare(directory,[[0,0,0,20,25,2,2,22,27]])
+        checks,_,_,_=self.produce([action]*2,revision_images=[self.photo],paint=paint)
+        self.assertFalse(checks['visualPassed'])
+        self.assertIn('附件',checks['reviewPoints'][0]['text'])
+
+    def test_native_template_rejects_unidentified_old_art_but_accepts_rebuilt_fill(self):
+        template = self.work/'custom.psd'
+        output = self.work/'output.psd'
+        sample = Image.new('RGBA',(48,64),'red')
+        sample.paste('yellow',(4,12,22,26))
+        def build(path,art,old=False,group='Label'):
+            doc = artist.PSDImage.new('RGB',sample.size)
+            doc.create_pixel_layer(Image.new('RGBA',sample.size,'white'),name='Base')
+            item = doc.create_pixel_layer(art,name='Sample' if path==template else 'Lettering')
+            part = doc.create_group([item],name=group)
+            doc.create_group([part],name='Print')
+            if old:
+                doc.create_pixel_layer(sample,name='Hidden copy').visible=False
+            doc.save(path)
+            return artist.PSDImage.open(path)
+        build(template,sample)
+        redrawn = sample.copy()
+        redrawn.paste('blue',(3,12,26,35))
+        artist.check_native_template(build(output,redrawn),template)
+        with self.assertRaisesRegex(artist.Manual,'旧模板'):
+            artist.check_native_template(build(output,redrawn,old=True),template)
+        with self.assertRaisesRegex(artist.Manual,'分组'):
+            artist.check_native_template(build(output,redrawn,group='Loose'),template)
+        artist.write_template_layers(template,self.work)
+        tree = json.loads((self.work/'template-layers.json').read_text())
+        leaf = next(entry for entry in tree if entry['name']=='Sample')
+        self.assertEqual(leaf['path'],['Print','Label','Sample'])
+        self.assertFalse(leaf['mask'])
+
+    def test_native_rejects_hidden_template_art_after_rename_and_translation(self):
+        from psd_tools.constants import Tag
+        template, output = self.work/'custom.psd', self.work/'proof.psd'
+        sample = Image.new('RGBA',(20,16),'red')
+        sample.paste('yellow',(3,4,9,12))
+
+        def build(path, image, with_id, hide_group=False):
+            doc = artist.PSDImage.new('RGBA',(48,64))
+            original = path == template
+            item = doc.create_pixel_layer(image,name='Sample' if original else 'Renamed',
+                                          left=3 if original else 4,top=6)
+            if with_id:
+                item.tagged_blocks.set_data(Tag.LAYER_ID,42)
+            part = doc.create_group([item],name='Print')
+            if not original:
+                doc.create_pixel_layer(Image.new('RGBA',(28,19),'blue'),name='New artwork')
+                item.visible = hide_group
+                part.visible = not hide_group
+            doc.save(path)
+            return artist.PSDImage.open(path)
+
+        for with_id in (False,True):
+            build(template,sample,with_id)
+            for hide_group in (False,True):
+                draft = build(output,sample,with_id,hide_group)
+                with self.subTest(with_id=with_id,hide_group=hide_group), self.assertRaisesRegex(artist.Manual,'旧模板层'):
+                    artist.check_native_template(draft,template)
+        changed = sample.copy()
+        changed.paste('blue',(3,4,9,12))
+        draft = build(output,changed,True)
+        with patch.object(artist,'native_sample',wraps=artist.native_sample) as decode:
+            artist.check_native_template(draft,template)
+            self.assertEqual([call.args[0].name for call in decode.call_args_list],['Sample','Renamed'])
+
+    def test_native_flat_overlay_cannot_bury_solid_template_samples(self):
+        template, output = self.work/'custom.psd', self.work/'proof.psd'
+        size = (48,64)
+        doc = artist.PSDImage.new('RGB',size)
+        for i,color in enumerate(('red','yellow','green','blue')):
+            tile = doc.create_pixel_layer(Image.new('RGBA',(9,12),color),name='Sample',left=2+11*i,top=6)
+            doc.create_group([tile],name=f'Panel {i}')
+            tile.visible = True  # Refresh cached group bounds before saving the preview.
+        doc.save(template)
+        flat = Image.new('RGBA',size,'pink')
+        flat.paste('purple',(8,5,28,16))
+        for nested in (False,True):
+            doc = artist.PSDImage.open(template)
+            cover = doc.create_pixel_layer(flat,name='New art')
+            if nested:
+                doc.create_group([cover],name='Artwork')
+                cover.visible = True
+            doc.save(output)
+            reopened = artist.PSDImage.open(output)
+            self.assertEqual(reopened.topil().convert('RGB').tobytes(),flat.convert('RGB').tobytes())
+            with self.subTest(nested=nested), patch.object(artist,'photoshop') as ps:
+                with self.assertRaisesRegex(artist.Manual,'旧模板层'):
+                    artist.render(self.work,self.work,dict(action='proof_psd',file=output.name),template,False)
+                ps.assert_not_called()
+
+    def test_native_visible_fill_is_not_buried_by_backing_or_translucent_art(self):
+        template = self.work/'base.psd'
+        doc = artist.PSDImage.new('RGBA',(48,64))
+        item = doc.create_pixel_layer(Image.new('RGBA',doc.size,'pink'),name='Base')
+        doc.create_group([item],name='Print')
+        doc.save(template)
+        for case in ('alpha','below','opacity','hidden','mask','partial','changed'):
+            draft = artist.PSDImage.open(template)
+            image = Image.new('RGBA',(47,64) if case=='partial' else draft.size,'blue')
+            if case=='alpha':
+                image.putpixel((0,0),(0,0,255,254))
+            cover = draft.create_pixel_layer(image,name='Paint')
+            if case=='alpha':
+                self.assertEqual(cover.topil().getchannel('A').getextrema(),(254,255))
+            if case=='below':
+                draft.remove(cover)
+                draft.insert(0,cover)
+            if case=='opacity':
+                cover.opacity = 254
+            if case=='hidden':
+                cover.visible = False
+            if case=='changed':
+                draft[0][0].name = 'Other'
+            with self.subTest(case=case), patch.object(cover,'has_mask',return_value=case=='mask'):
+                artist.check_native_template(draft,template)
+
+    def test_multi_zone_template_rejects_flat_cover_after_all_old_layers_were_removed(self):
+        template,output = self.work/'zones.psd',self.work/'draft.psd'
+        doc = artist.PSDImage.new('RGB',(48,64))
+        for i,title in enumerate(['Art','Text']):
+            tile = doc.create_pixel_layer(Image.new('RGBA',(10,12),'blue'),name='Tile',left=18*i)
+            doc.create_group([tile],name=title)
+            tile.visible = True
+        doc.save(template)
+        plan = dict(action='render',size=[48,64],groups=[dict(templateGroupId=1,name='Art',
+                    origin=[0,0],layers=[dict(name='Artwork',file=self.photo.name,at=[0,0])])])
+        for backing in (True,False):
+            proof = artist.PSDImage.new('RGB',doc.size)
+            if backing:
+                proof.create_pixel_layer(Image.new('RGBA',doc.size,'white'),name='Background')
+            flat = proof.create_pixel_layer(Image.new('RGBA',doc.size,'red'),name='Artwork')
+            proof.create_group([flat],name='Art')
+            flat.visible = True
+            proof.save(output)
+            with self.subTest(backing=backing), self.assertRaisesRegex(artist.Manual,'多分区'):
+                artist.check_native_template(artist.PSDImage.open(output),template)
+        with patch.object(artist,'photoshop'), self.assertRaisesRegex(artist.Manual,'多分区'):
+            artist.render(self.root,self.work,plan,template,False)
+        # A hidden reference group is not an active print area.
+        doc[1].visible = False
+        doc.save(template)
+        artist.check_native_template(proof,template)
+        with patch.object(artist,'photoshop'):
+            artist.render(self.root,self.work,plan,template,False)
+
+    def test_transparent_guide_neither_adds_a_zone_nor_hides_a_flat_cover(self):
+        template = self.work/'zones.psd'
+        output = self.work/'draft.psd'
+
+        def build(path, guide):
+            doc = artist.PSDImage.new('RGBA',(48,64))
+            base = doc.create_pixel_layer(Image.new('RGBA',doc.size,'blue' if path==template else 'red'),name='Base')
+            doc.create_group([base],name='Artwork')
+            color = (255,255,255,0) if guide=='empty' else 'green'
+            marker = doc.create_pixel_layer(Image.new('RGBA',(5,5),color),name='Marker')
+            group = doc.create_group([marker],name='Guide')
+            if guide=='group':
+                group.opacity = 0
+            if guide=='layer':
+                marker.opacity = 0
+            marker.visible = True
+            doc.save(path)
+            return artist.PSDImage.open(path)
+
+        for mode in ('empty','group','layer'):
+            with self.subTest(mode=mode,case='single'):
+                self.assertFalse(artist.multiple_print_zones(build(template,mode)))
+                artist.check_native_template(build(output,mode),template)
+            with self.subTest(mode=mode,case='multi'):
+                self.assertTrue(artist.multiple_print_zones(build(template,'visible')))
+                with self.assertRaisesRegex(artist.Manual,'多分区'):
+                    artist.check_native_template(build(output,mode),template)
+
+    def test_native_hidden_solid_sample_requires_same_path_pixels_and_bounds(self):
+        template = self.work/'four-groups.psd'
+        output = self.work/'proof.psd'
+
+        def build(path, *, visible=True, group_visible=True, name='Sample', left=3, color='red', group='底色'):
+            doc = artist.PSDImage.new('RGBA',(48,64))
+            for title,fill in [(group,color),('镜头区','yellow'),('背片插画','blue'),('文字','black')]:
+                base = title == group
+                image = Image.new('RGBA',(20,16),fill)
+                item = doc.create_pixel_layer(image, name=name if base else 'Ink', left=left if base else 3, top=6)
+                part = doc.create_group([item])
+                part.name = title
+                if base:
+                    item.visible = visible
+                    part.visible = group_visible
+            doc.save(path)
+            return artist.PSDImage.open(path)
+
+        original = build(template)
+        self.assertTrue(all(layer.layer_id <= 0 for layer in original.descendants()))
+        for hidden in (dict(visible=False),dict(group_visible=False)):
+            with self.subTest(hidden=hidden), self.assertRaisesRegex(artist.Manual,'旧模板层'):
+                artist.check_native_template(build(output,**hidden),template)
+        for changes in (dict(visible=True), dict(name='White ink'), dict(group='白墨'), dict(left=4),
+                        dict(color='#fe0000'), dict(color=(255,0,0,128))):
+            with self.subTest(changes=changes):
+                artist.check_native_template(build(output,**{'visible':False,**changes}),template)
+        masked = build(output,visible=False)
+        masked[0][0].blend_mode = artist.BlendMode.MULTIPLY
+        artist.check_native_template(masked,template)
+        masked[0][0].blend_mode = artist.BlendMode.NORMAL
+        for item in (masked[0],masked[0][0]):
+            for method in ('has_mask','has_vector_mask','has_clip_layers','has_effects'):
+                with self.subTest(method=method,kind=item.kind), patch.object(item,method,return_value=True):
+                    artist.check_native_template(masked,template)
+        build(template,visible=False)
+        artist.check_native_template(build(output,visible=False),template)
+
+    def test_missing_template_ids_use_unique_paths_and_verify_reopened_layers(self):
+        from psd_tools.constants import Tag
+        def create(path, wrong_parent=False, duplicate=False, reverse=False, with_ids=False):
+            doc = artist.PSDImage.new('RGBA',(48,64))
+            titles = list(enumerate(['背片','镜头区']))
+            for index,title in reversed(titles) if reverse else titles:
+                leaf = doc.create_pixel_layer(Image.open(self.photo))
+                leaf.name = '图案'+str(index)
+                group = doc.create_group([leaf])
+                group.name = '插画'
+                doc.create_group([group]).name = '背片' if duplicate else ('错误' if wrong_parent else title)
+            if with_ids:
+                for i,layer in enumerate(doc.descendants(),100):
+                    layer.tagged_blocks.set_data(Tag.LAYER_ID,i)
+            doc.save(path)
+            return artist.PSDImage.open(path)
+
+        source, output = self.work/'template.psd', self.work/'proof.psd'
+        doc = create(source)
+        artist.write_template_layers(source,self.work)
+        tree = json.loads((self.work/'template-layers.json').read_text())
+        groups = [entry for entry in tree if entry['kind']=='group']
+        self.assertEqual(len({g['id'] for g in groups if g['id']>0}),4)
+        self.assertEqual([g['parent'] for g in groups if g['name']=='插画'],[groups[0]['id'],groups[2]['id']])
+        plan = [dict(templateGroupId=g['id'],name='插画',bg=None,layers=[dict(name='图案'+str(i))])
+                for i,g in enumerate(groups[1::2])]
+        retained = artist.template_targets(doc,list(reversed(plan)))
+        self.assertEqual([g['templateGroupPath'] for g in plan],[('背片','插画'),('镜头区','插画')])
+        for with_ids in (True,False):
+            create(output,with_ids=with_ids)
+            artist.check_replacement(output,dict(groups=plan),retained)
+            create(output,with_ids=with_ids,reverse=True)
+            with self.assertRaisesRegex(artist.Manual,'顺序'):
+                artist.check_replacement(output,dict(groups=plan),retained)
+        create(output,wrong_parent=True)
+        with self.assertRaisesRegex(artist.Manual,'分组路径'):
+            artist.check_replacement(output,dict(groups=plan),retained)
+        with self.assertRaisesRegex(artist.Manual,'路径'):
+            artist.template_targets(create(output,duplicate=True),plan)
+        for _ in range(2):
+            doc.create_group().name = '未使用的工艺参考'
+        self.assertEqual(artist.template_targets(doc,plan),retained)
 
     def test_grouped_template_rejects_unmapped_and_duplicate_ids(self):
         doc = artist.PSDImage.new('RGB',(48,64))
@@ -562,6 +1243,23 @@ class FlatWorkflow(unittest.TestCase):
         (assets/'part.png').unlink()
         self.assertIsNone(plan())
 
+    def test_standard_layout_accepts_one_complete_artwork_layer(self):
+        assets = self.work/'flat-assets'
+        assets.mkdir()
+        tree = json.dumps([dict(id=i,kind='group',name=n,parent=1) for i,n in enumerate(('本单制作','底色','图案元素'),1)])
+        for d in (assets,self.work):
+            (d/'template-layers.json').write_text(tree)
+        brief = dict(flatStage='approved',material='通用')
+        Image.new('RGBA',(48,64),'blue').save(assets/'base.png')
+        Image.new('RGBA',(48,64),'red').save(assets/'artwork.png')
+        layout = dict(size=[48,64],groups=[dict(templateGroupId=2,base='base.png'),
+                          dict(templateGroupId=3,layers=[dict(file='artwork.png',name='完整图案',at=[0,0])])])
+        (assets/'placement.json').write_text(json.dumps(layout))
+        with patch.object(artist,'template_format',return_value=('.psd',(48,64))):
+            result = artist.approved_placement(self.work,self.photo,brief)
+        self.assertEqual(result['action'],'render')
+        self.assertEqual(len(result['groups'][1]['layers']),1)
+
     def test_reused_layout_still_needs_visual_review_and_is_cancelled_on_feedback(self):
         with patch.object(artist,'template_format',return_value=('.psd',(48,64))), \
              patch.object(artist,'write_template_layers'), \
@@ -587,6 +1285,278 @@ class FlatWorkflow(unittest.TestCase):
         self.assertTrue(checks["visualPassed"])
         renderer.assert_called_once()
         generate.assert_not_called()
+
+    def combined_actions(self):
+        flat = self.inspected(dict(self.flat_action(), observations=['左上红色边界形状与原照一致']))
+        final = self.inspected(dict(action='finish', passed=True, summary='PSD 重开核对，印花分层正常'))
+        return [flat,flat,{'action':'render'},final]
+
+    def combined_produce(self, actions, *, hollow=False, mismatch=False, reopened=True, **options):
+        def inspect(directory):
+            if hollow:
+                with Image.open(directory/'flat.png') as image:
+                    image.putpixel((5,8),(0,0,0,0))
+                    image.save(directory/'flat.png')
+            flat_check.prepare(directory, [[0,0,0,20,25,2,2,22,27]])
+        def render(directory,attempt,action,*unused):
+            ink = artist.raster(directory/'flatReference.png')
+            if mismatch:
+                ink.putpixel((1,1),(255,255,255,255))
+            effect = Image.new('RGBA',ink.size,'blue') if hollow else ink.copy()
+            ink.save(attempt/'ink.png')
+            effect.save(attempt/'effect.png')
+            (attempt/'draft.psd').write_bytes(b'mocked PSD')
+            return ink,effect,{'photoshopReopened':reopened}
+        return self.produce(actions,brief={'singleReview':True,'hollow':hollow},render=render,paint=inspect,**options)
+
+    def test_combined_hollow_preserves_inspected_png_and_never_pretends_to_be_approved(self):
+        actions = self.combined_actions()
+        actions.insert(2,{'action':'generate'})
+        stages = []
+        checks,renderer,generate,prompts = self.combined_produce(actions,hollow=True,progress=stages.append)
+        self.assertIn('平面稿不单独送审',prompts[0])
+        self.assertIn('未经过人工审核',prompts[2])
+        self.assertIn('不得重新生图',prompts[3])
+        self.assertIn('layers',stages)
+        self.assertIn('verify',stages)
+        renderer.assert_called_once()
+        generate.assert_not_called()
+        self.assertNotIn('flatPreview',checks)
+        self.assertNotIn('flatStage',checks)
+        self.assertTrue(checks['singleReview'] and checks['visualPassed'] and checks['photoshopReopened'])
+        self.assertIn('左上红色边界',checks['flatVisualReview'])
+        self.assertIn('印花分层',checks['visualReview'])
+        self.assertEqual(json.loads((self.work/'design/order.json').read_bytes())['brief']['flatStage'],'preview')
+        self.assertEqual(artist.raster(self.work/'effect.png').getpixel((5,8))[3],0)
+        self.assertEqual(checks['flatSha256'],hashlib.sha256((self.work/'effect.png').read_bytes()).hexdigest())
+        self.assertTrue((self.work/'comparison.jpg').is_file() and (self.work/'draft.psd').is_file())
+
+    def test_combined_unresolved_flat_reports_question_instead_of_half_submission(self):
+        action = self.combined_actions()[0]
+        blocked = Mock(return_value=None)
+        with self.assertRaisesRegex(artwork.ArtworkQuestion,'画面自检未通过.*字形'):
+            self.combined_produce([action,dict(action,passed=False,reviewPoints=[{'text':'字形仍不明确'}])],on_blocked=blocked)
+        blocked.assert_called_once()
+        self.assertTrue(blocked.call_args.args[0].images)
+        self.assertFalse(any(self.work.glob('self-check-*.json')))
+        self.assertFalse((self.work/'draft.psd').exists())
+
+    def test_combined_failed_plate_reuses_lock_on_retry_even_after_another_failed_attempt(self):
+        actions = self.combined_actions()
+        with self.assertRaisesRegex(artist.Manual,'颜色差异'):
+            self.combined_produce(actions[:2]+[{'action':'render'}]*3,mismatch=True)
+        self.assertFalse((self.work/'draft.psd').exists())
+        self.work = self.root/'0123456789abcdef-retry1'
+        self.work.mkdir()
+        with self.assertRaisesRegex(artist.Manual,'缺少 Photoshop 重开'):
+            self.combined_produce(actions[2:],reopened=False)
+        self.work = self.root/'0123456789abcdef-retry2'
+        self.work.mkdir()
+        checks,renderer,generate,prompts = self.combined_produce([{'action':'generate'},*actions[2:]])
+        self.assertTrue(checks['singleReview'])
+        self.assertIn('未经过人工审核',prompts[0])
+        generate.assert_not_called()
+        renderer.assert_called_once()
+
+    def test_combined_failed_visual_plate_and_damaged_reference_cannot_release_or_regenerate(self):
+        actions = self.combined_actions()
+        actions[-1] = dict(actions[-1],passed=False,reviewPoints=[{'text':'图层需要进一步调整'}])
+        with self.assertRaisesRegex(artwork.ArtworkQuestion,'PSD 分层自检未通过'):
+            self.combined_produce(actions)
+        (self.work/'effect.png').write_bytes(b'broken')
+        self.work = self.root/'0123456789abcdef-retry'
+        self.work.mkdir()
+        with self.assertRaisesRegex(artist.Manual,'禁止重复生图'):
+            self.combined_produce([])
+
+    def test_combined_new_requirements_during_final_inspection_force_both_checks_again(self):
+        actions = self.combined_actions()
+        revised = self.combined_actions()
+        for action in (revised[0],revised[-1]):
+            action['inspection']['buyer'] = ['右上角红色边框已按要求与原图逐项对照']
+        def update():
+            if (self.work/'photoshop-3/draft.psd').is_file() and not (self.work/'updated-order.json').exists():
+                return '再看右上角边框',[]
+        checks,renderer,generate,prompts = self.combined_produce(actions[:3]+revised,updates=update)
+        self.assertEqual(renderer.call_count,2)
+        generate.assert_not_called()
+        self.assertIn('新要求须重新核图',prompts[3])
+        self.assertIn('右上角红色边框',checks['flatVisualReview'])
+        self.assertIn('右上角红色边框',checks['visualReview'])
+        self.assertEqual(len(list(self.work.glob('self-check-*.json'))),1)
+
+    def test_combined_retry_does_not_reuse_a_different_photo(self):
+        self.combined_produce(self.combined_actions())
+        self.work = self.root/'0123456789abcdef-different'
+        self.work.mkdir()
+        Image.new('RGBA',(48,64),'blue').save(self.photo)
+        _,_,_,prompts = self.combined_produce(self.combined_actions())
+        self.assertIn('平面稿不单独送审',prompts[0])
+
+    def test_combined_layers_only_requires_order_instruction_and_both_inspections(self):
+        actions = self.combined_actions()
+        actions[0]['unchangedReason'] = '保留上版画面，仅调整 PSD 分组'
+        actions[0]['inspection']['buyer'] = ['保留整幅图，红色主体独立分组待制版']
+        actions[-1]['inspection']['buyer'] = ['印花组内红色主体分件已能单独编辑']
+        def render(*args):
+            ink,effect,_ = self.mock_render()(*args)
+            ink = ink.copy()
+            ink.putpixel((0,0),(0,0,0,0))
+            ink.save(args[1]/'ink.png')
+            return ink,effect,{'photoshopReopened':True}
+        note = '画面保持不动，只调整 PSD 分组。'
+        brief = dict(singleReview=True,revisionHollow=False,revision='底色改红色\n'+note,roundRevisionNote=note)
+        checks,renderer,generate,prompts = self.produce(actions,brief=brief,base=self.photo,render=render)
+        self.assertEqual([bool(i) for i in self.images],[False,True,False,True])
+        self.assertIn('逐像素核对上版画面一致',prompts[1])
+        self.assertNotIn('不用 unchangedReason',prompts[1])
+        self.assertTrue(checks['layersOnlyRevision'] and checks['visualPassed'] and checks['photoshopReopened'])
+        self.assertFalse(checks['requiresVisualAttention'])
+        self.assertEqual(checks['revisionException'],actions[0]['unchangedReason'])
+        self.assertIn('红色主体独立分组待制版',checks['flatVisualReview'])
+        self.assertIn('红色主体分件已能单独编辑',checks['visualReview'])
+        self.assertNotIn('revisionRegions',checks)
+        renderer.assert_called_once()
+        generate.assert_not_called()
+
+    def test_combined_layers_only_discarded_on_supplement_or_annotation(self):
+        note = '画面保持不动，只调整 PSD 分组。'
+        action = dict(self.flat_action(),unchangedReason=note)
+        for i,options in enumerate([dict(updates=brief_updates(('更换底色\n'+note+'\n右上角文字去掉',[]))),
+                                    dict(revision_images=[self.photo])]):
+            self.work = self.root/f'0123456789abcdef-supplement{i}'
+            self.work.mkdir()
+            brief = dict(singleReview=True,revision='更换底色\n'+note,roundRevisionNote=note)
+            with self.subTest(case=i), self.assertRaisesRegex(artwork.ArtworkQuestion,'画面自检未通过'):
+                self.produce([action],brief=brief,base=self.photo,**options)
+            self.assertFalse(any(self.work.glob('self-check-*.json')))
+
+    def test_combined_layers_only_refuses_changed_pixels_size_alpha_and_missing_inspection(self):
+        brief = dict(singleReview=True,revision='只复核 PSD 分层，保留原画面')
+        action = dict(self.flat_action(),unchangedReason='上版画面不动，只复核分层')
+        directory = self.work/'files'
+        directory.mkdir()
+        before = self.root/'last.png'
+        old = Image.new('RGBA',(48,64),'red')
+        old.putpixel((0,0),(255,0,0,1))
+        old.save(before)
+        for size,pixel in [((48,64),(254,0,0,1)),((48,64),(255,0,0,0)),((47,64),(255,0,0,1))]:
+            image = Image.new('RGBA',size,'red')
+            image.putpixel((0,0),pixel)
+            image.save(directory/'flat.png')
+            for patch_action in (action,dict(self.flat_action(),regions=[[0,0,20,20]])):
+                with self.assertRaisesRegex(artist.RevisionNeedsWork,'必须与上版完全一致'):
+                    artist.submit_flat(self.work,directory,patch_action,self.photo,{'previousEffectUrl':before},brief,[],inspected=set())
+        with self.assertRaisesRegex(artwork.ArtworkQuestion,'画面自检未通过'):
+            self.produce([action,action],brief=brief,base=self.photo)
+        self.assertFalse(any(self.work.glob('self-check-*.json')))
+
+    def test_combined_layers_only_cannot_be_granted_by_artist_text_or_mixed_instructions(self):
+        instruction = '画面不变，仅调整 PSD 分组'
+        action = dict(self.flat_action(),unchangedReason=instruction)
+        for i,note in enumerate(['','仅调整分组','保留画面','修改右上角文字',
+                                 instruction+'，同时改掉错别字','去掉红色边线\n'+instruction]):
+            self.work = self.root/f'0123456789abcdef-deny{i}'
+            self.work.mkdir()
+            with self.subTest(note=note), self.assertRaisesRegex(artwork.ArtworkQuestion,'画面自检未通过'):
+                self.produce([action],base=self.photo,brief=dict(singleReview=True,revision=note))
+            self.assertFalse(any(self.work.glob('self-check-*.json')))
+
+    def test_combined_revision_preserves_changed_regions_and_verified_comparison(self):
+        base = self.root/'old.png'
+        old = Image.new('RGBA',(48,64),'red')
+        old.paste('yellow',(4,4,16,16))
+        old.paste('blue',(25,26,42,41))
+        old.save(base)
+        actions = self.combined_actions()
+        actions[0]['regions'] = [[4,4,16,16],[25,26,42,41]]
+        for action in (actions[0],actions[-1]):
+            action['inspection']['buyer'] = ['左上黄色块和右下蓝色块均已改为红色']
+        def render(*args):
+            ink,effect,_ = self.mock_render()(*args)
+            return ink,effect,{'photoshopReopened':True}
+        brief = dict(singleReview=True,revision='将左上和右下色块改成红色')
+        checks,_,_,_ = self.produce(actions,base=base,brief=brief,render=render)
+        self.assertEqual(checks['revisionRegions'],2)
+        self.assertNotIn('revisionException',checks)
+        self.assertNotIn('layersOnlyRevision',checks)
+        with Image.open(self.work/'comparison.jpg') as comparison, Image.open(self.work/'photoshop-3/comparison.jpg') as psd:
+            self.assertGreater(comparison.height,psd.height)
+
+    def test_combined_custom_psd_retry_keeps_buyer_note_and_one_final_review_in_local_history(self):
+        from thread_history import history
+        jobs = self.root/'jobs'
+        jobs.mkdir()
+        sample = Image.new('RGBA',(48,64),'red')
+        sample.paste('blue',(30,4,42,12))
+        sample.save(self.photo)
+        template = self.root/'buyer.psd'
+        doc = artist.PSDImage.new('RGB',sample.size)
+        old = doc.create_pixel_layer(Image.new('RGBA',sample.size,'yellow'),name='Old sample')
+        doc.create_group([old],name='Print')
+        doc.save(template)
+        order = dict(id='order',orderNumber='DP12345678',title='实底自定义模板',material='通用',deliveryHours=3,
+                     sourceImageUrl='source',createdAt='2026-12-24',hollow=False,note='右上蓝色方块单独一层，不要镂空',
+                     customTemplate=True,templateRequired=True,templateName='分组.psd')
+        job = dict(jobId='job',order=order,flatStage='preview',singleReview=True,templateUrl='template',revisionNote='按我的模板分组。 ')
+        site = Mock(origin=urlsplit('https://example.test'))
+        site.fetch.side_effect = lambda url,*args: template if url=='template' else self.photo
+        site.upload.side_effect = lambda kind,*args: 'submitted-'+kind
+        site.action.side_effect = lambda name,**kw: (dict(version=kw['version'],flatStage='preview',singleReview=True)
+                                                     if name=='brief' else dict(status='review',success=True))
+        flat,_,_,finish = self.combined_actions()
+        flat['inspection']['buyer'] = ['实底填满无镂空，右上方块按模板待拆层']
+        finish['inspection']['buyer'] = ['实底填满无镂空，右上蓝色方块已在 Print/Blue 独立可编辑']
+        proof = dict(action='proof_psd',file='native.psd')
+        actions = iter([flat,flat,proof,proof,finish])
+        prompts = []
+        def invoke(cli,project,directory,prompt,*args):
+            prompts.append(prompt)
+            action = next(actions)
+            if action is flat:
+                sample.save(directory/'flat.png')
+                flat_check.prepare(directory,[[0,0,0,20,25,0,0,20,25]])
+            if action is proof:
+                draft = artist.PSDImage.new('RGB',sample.size)
+                base = draft.create_pixel_layer(Image.new('RGBA',sample.size,'red'),name='Base')
+                spot = draft.create_pixel_layer(Image.new('RGBA',(12,8),'blue'),name='Blue',left=30,top=4)
+                draft.create_group([base,spot],name='Print')
+                draft.save(directory/'native.psd')
+            (directory/'action.json').write_text(json.dumps(action))
+        def reopen(folder,*args,**kwargs):
+            if len(prompts)==3:
+                raise artwork.PhotoshopUnavailable('测试中断：制版暂不可用')
+            reopened = artist.PSDImage.open(folder/'draft.psd')
+            effect = reopened.composite(ignore_preview=True).convert('RGBA')
+            effect.save(folder/'effect.png')
+            effect.save(folder/'ink.png')
+            return effect,effect,dict(photoshopReopened=True,layers=[layer.name for layer in reopened[0]])
+        with patch.dict('os.environ',{'DISPATCH_CODEX_PROJECT':str(self.root)}), \
+             patch.object(artist,'trial_snapshot',return_value=self.root/'snapshot'), \
+             patch.object(artist,'configuration',return_value=(self.root,'codex')), \
+             patch.object(artist,'project_workflow',return_value=(None,0)), \
+             patch.object(artist,'invoke',side_effect=invoke), patch.object(artist,'photoshop',side_effect=reopen), \
+             patch.object(artist,'generate_for_order') as generate:
+            for attempt,version in ((1,3),(2,5)):
+                task = dict(job,attempt=attempt,version=version,lease='lease-'+str(attempt))
+                ok = worker.run_job(site,task,jobs,record_trial=True,scoped_trial=True)
+                self.assertEqual(ok,attempt==2,prompts[-1][-490:])
+        generate.assert_not_called()
+        self.assertTrue(all('本单为合并送审' in prompt and '当前只做平面预审' not in prompt for prompt in prompts))
+        self.assertIn('恢复本单同一要求下的自检锁定稿',prompts[3])
+        self.assertEqual([call.args[0] for call in site.action.call_args_list if call.args[0] in ('fail','flat','submit')],['fail','submit'])
+        self.assertEqual([call.args[0] for call in site.upload.call_args_list],['effect','psd','comparison'])
+        payload = site.action.call_args.kwargs
+        self.assertEqual(payload['briefVersion'],5)
+        self.assertEqual(payload['briefNoteHash'],hashlib.sha256(job['revisionNote'].encode()).hexdigest())
+        self.assertEqual(payload['checks']['layers'],['Base','Blue'])
+        self.assertTrue(payload['checks']['templateApplied'])
+        self.assertEqual(payload['checks']['templateSha256'],hashlib.sha256(template.read_bytes()).hexdigest())
+        self.assertIn('实底填满无镂空',payload['checks']['flatVisualReview'])
+        self.assertIn('Print/Blue',payload['checks']['visualReview'])
+        rows = history(jobs,number=order['orderNumber'])
+        self.assertEqual([(r['attempt'],r['status'],r['flatStage']) for r in rows],[(2,'review',None),(1,'failed',None)])
+        self.assertNotIn(order['note'],json.dumps(rows,ensure_ascii=False))
 
     def staged_revision(self):
         old = self.root/'0123456789abcdef-previous'
@@ -707,9 +1677,75 @@ class FlatWorkflow(unittest.TestCase):
         renderer.assert_called_once()
         generate.assert_not_called()
 
+    def test_personal_documents_pause_before_copy_and_resume_same_plate_without_generation(self):
+        wait, progress = Mock(return_value=False), []
+        self.idle.side_effect = [artwork.PhotoshopBusy(), artwork.PhotoshopBusy(), None]
+        _, renderer, generate, prompts = self.produce([{'action':'render'}, {'action':'finish', 'passed':True,'summary':'完成'}],
+            stage='approved', render=self.mock_render(), wait=wait, progress=progress.append)
+        self.assertEqual(len(list(self.work.glob('photoshop-*'))), 1)
+        self.assertIn('photoshop_wait', progress)
+        self.assertEqual(wait.call_count, 2)
+        self.assertEqual([call.kwargs for call in self.idle.call_args_list], [{'active_only': True}] * 3)
+        self.assertEqual(len(prompts), 2)
+        renderer.assert_called_once()
+        generate.assert_not_called()
+
+    def test_user_quitting_photoshop_during_plate_wait_does_not_restart_it(self):
+        def probe(*, active_only):
+            self.assertTrue(active_only)
+            if self.idle.call_count == 1:
+                raise artwork.PhotoshopBusy()
+            raise artwork.PhotoshopUnavailable('已退出')
+        self.idle.side_effect = probe
+        wait = Mock(return_value=False)
+        with self.assertRaisesRegex(artwork.PhotoshopUnavailable, '已退出'):
+            self.produce([{'action':'render'}], stage='approved', wait=wait, render=AssertionError())
+        wait.assert_called_once_with(30)
+        self.assertFalse(list(self.work.glob('photoshop-*')))
+
+    def test_mid_probe_race_discards_only_unstarted_temporary_copies(self):
+        prior = self.work/'photoshop-0'
+        prior.mkdir()
+        (prior/'draft.psd').write_bytes(b'previous')
+        def prepare(directory, attempt, *args):
+            if attempt.name == 'photoshop-1':
+                (attempt/'order-template.psd').write_bytes(b'copy')
+                raise artwork.PhotoshopBusy()
+            return self.mock_render()(directory, attempt, *args)
+        def wait(seconds):
+            self.assertEqual(seconds, 30)
+            self.assertFalse((self.work/'photoshop-1').exists())
+            self.assertEqual((prior/'draft.psd').read_bytes(), b'previous')
+            return False
+        _, renderer, generate, prompts = self.produce([{'action':'render'}, {'action':'finish', 'passed':True,'summary':'完成'}],
+            stage='approved', render=prepare, wait=wait)
+        self.assertEqual(renderer.call_count, 2)
+        self.assertEqual(len(prompts), 2)
+        generate.assert_not_called()
+
+    def test_user_opens_photoshop_after_probe_and_buyer_updates_before_resume(self):
+        progress = []
+        updates = brief_updates(None, ('新要求', []))
+        with self.assertRaisesRegex(artist.Manual, '新稿待核对'):
+            self.produce([{'action':'render'}, {'action':'blocked','reason':'新稿待核对'}], stage='approved',
+                         progress=progress.append, updates=updates, wait=lambda _: False,
+                         render=artwork.PhotoshopBusy())
+        self.assertIn('photoshop_wait', progress)
+        self.assertFalse((self.work/'draft.psd').exists())
+        self.assertEqual(json.loads((self.work/'design/order.json').read_bytes())['brief']['revision'], '新要求')
+
+    def test_busy_is_bounded_but_an_ambiguous_automation_exit_is_not_replayed(self):
+        with patch.object(artist, 'PLATE_WAIT_SECONDS', 0), self.assertRaisesRegex(artwork.PhotoshopUnavailable,'等待超时'):
+            self.produce([{'action':'render'}],stage='approved',render=artwork.PhotoshopBusy(),wait=Mock(side_effect=AssertionError))
+        self.work = self.root/'0123456789abcdef-error'
+        self.work.mkdir()
+        with self.assertRaisesRegex(artwork.PhotoshopUnavailable, '自动化超时'):
+            self.produce([{'action':'render'}], stage='approved', render=artwork.PhotoshopUnavailable('自动化超时'),
+                         wait=Mock(side_effect=AssertionError))
+
     def test_new_feedback_cancels_waiting_plate(self):
         self.space.side_effect = artwork.PlateSpaceLow('空间不足')
-        updates = Mock(side_effect=[None,('新要求',[])])
+        updates = brief_updates(None,('新要求',[]))
         with self.assertRaisesRegex(artist.Manual,'新稿待核对'):
             self.produce([{'action':'render'},{'action':'blocked','reason':'新稿待核对'}],stage='approved',
                          updates=updates,wait=lambda _:False,render=AssertionError())
@@ -768,6 +1804,24 @@ class FlatWorkflow(unittest.TestCase):
         self.assertEqual(renderer.call_count,2)
         generate.assert_not_called()
 
+    def test_white_plate_checks_reopened_channel_not_just_input(self):
+        reference = self.work/'white.png'
+        output = self.work/'white-reopened.png'
+        mask = Image.linear_gradient('L')
+        mask.save(reference)
+        with self.assertRaisesRegex(artist.Manual,'白墨'):
+            artwork.check_white_plate(reference,output)
+        for bad in [mask.crop((0,0,128,128)),mask.transpose(Image.Transpose.FLIP_TOP_BOTTOM)]:
+            bad.save(output)
+            with self.assertRaisesRegex(artist.Manual,'白墨'):
+                artwork.check_white_plate(reference,output)
+        mask.save(output)
+        artwork.check_white_plate(reference,output)
+        mask.putpixel((45,64),63)
+        mask.save(output)
+        with self.assertRaisesRegex(artist.Manual,'白墨'):
+            artwork.check_white_plate(reference,output)
+
     def test_white_mask_gray_values_survive_without_converting_print_layers(self):
         directory = self.work/'design'
         directory.mkdir()
@@ -804,6 +1858,26 @@ class FlatWorkflow(unittest.TestCase):
             with self.assertRaises(artist.Manual):
                 artist.verify_approved_flat(self.photo, art)
 
+    def test_plate_review_reports_exact_small_rgb_deltas_without_allowing_them(self):
+        image = Image.new('RGBA', (8, 6), (35, 15, 11, 255))
+        image.putpixel((0, 0), (1, 2, 3, 0))
+        image.save(self.photo)
+        image.putpixel((0, 0), (4, 5, 6, 0))
+        image.putpixel((4, 3), (34, 15, 11, 255))
+        with self.assertRaises(artist.Manual) as err:
+            artist.verify_approved_flat(self.photo, image)
+        self.assertIn('1 个像素',str(err.exception))
+        self.assertIn('(4, 3) RGB (35, 15, 11) → (34, 15, 11)',str(err.exception))
+        self.assertIn('叠色',str(err.exception))
+        image.putpixel((6, 4), (0, 0, 0, 255))
+        with self.assertRaises(artist.Manual) as err:
+            artist.verify_approved_flat(self.photo, image)
+        self.assertIn('2 个像素',str(err.exception))
+        self.assertNotIn('叠色',str(err.exception))
+        image.putpixel((1, 1), (35, 15, 11, 254))
+        with self.assertRaisesRegex(artist.Manual, '透明度差异范围'):
+            artist.verify_approved_flat(self.photo, image)
+
     def test_large_effect_upload_keeps_original_png_bytes(self):
         large = self.root / "large.png"
         Image.new("RGBA",(2100,2100),"red").save(large,compress_level=0)
@@ -823,7 +1897,7 @@ class FlatWorkflow(unittest.TestCase):
         self.assertEqual(captured,{"filename":"large.png","mime":"image/png","digest":expected})
 
     def test_new_brief_during_psd_work_discards_verification_and_returns_flat(self):
-        updates = Mock(side_effect=[None,("修改镜头遮挡处",[]),None,None])
+        updates = brief_updates(None,("修改镜头遮挡处",[]))
         revised = self.flat_action() | {'regions':[[1,1,12,12]]}
         def paint(workdir):
             with Image.open(workdir/'flat.png') as image:
@@ -861,15 +1935,37 @@ class FlatWorkflow(unittest.TestCase):
         self.assertGreater(renew.call_count,3)
         self.assertLess(sum(c.args[0] for c in sleep.call_args_list)+8*renew.call_count,180)
 
-    def transport(self, stage, change_brief=False, previous_url=None, corrupt=False, custom=False):
+    def test_missing_project_in_scoped_psd_never_falls_back_to_an_image_workflow(self):
+        site = Mock()
+        job = {'jobId': 'job', 'lease': 'lease', 'flatStage': 'approved', 'order': {}}
+        with patch.dict('os.environ', {'DISPATCH_CODEX_PROJECT': ''}), patch.object(worker, 'produce') as fallback:
+            self.assertFalse(worker.run_job(site, job, self.root, scoped_trial=True))
+        fallback.assert_not_called()
+        site.fetch.assert_not_called()
+        site.upload.assert_not_called()
+        self.assertEqual(site.action.call_args.args, ('fail',))
+        self.assertIn('缺少画师项目配置', site.action.call_args.kwargs['reason'])
+
+    def transport(self, stage, change_brief=False, previous_url=None, corrupt=False, custom=False, revision_hollow=None, stale=False, template_changed=False,
+                  *, scoped_trial=False, brief_response=None, submit_status='review', expect_failure=False,
+                  brief_errors=(), revoke_after_read=False, combined=False, checks_override=None, revision=None):
         site = Mock()
         site.origin = urlsplit("https://example.test")
         events = []
+        errors = iter(brief_errors)
         def action(name, **values):
             events.append((name,values))
+            if name == 'renew' and revoke_after_read and any(action == 'brief' for action, _ in events):
+                raise self.gateway_error(409)
             if name == "brief":
+                if error := next(errors, None):
+                    raise error
+                if brief_response is not None:
+                    return brief_response
                 return {"version":2, "note":"补全镜头区", "attachments":[], "flatStage":"preview"}
-            return {"status":"flat_review" if name == "flat" else "review"}
+            if name in ('submit', 'flat'):
+                return {'status':submit_status, 'version':values.get('version', 0) + 1}
+            return {"status":"review"}
         site.action.side_effect = action
         def fetch(url, path, limit):
             path.write_bytes(b'corrupt' if corrupt and url=='flat' else self.photo.read_bytes())
@@ -879,9 +1975,17 @@ class FlatWorkflow(unittest.TestCase):
         job = {"jobId":"job", "lease":"lease", "version":1, "flatStage":stage,
                "order":{"id":"order", "deliveryHours":24, "sourceImageUrl":"source",
                         "title":"测试", "material":"透明", "createdAt":"2026-12-14"}}
+        if combined:
+            job.update(singleReview=True,revisionNote='本单不镂空。  ')
+        if revision:
+            job.update(revision)
+        if revision_hollow is not None:
+            job['order'].update(hollow=not revision_hollow if stale else revision_hollow,revisionHollow=revision_hollow)
+        if template_changed:
+            job['templateChanged'] = True
         if custom:
             job['templateUrl']='buyer-psd'
-            job['order'].update(customTemplate=True,templateName='四区定制.psd',note='眼白单独一层',
+            job['order'].update(customTemplate=True,templateName='四区定制.psd',note='眼白单独一层',hollowDetails='原底留空',
                                 hollowAttachments=[dict(url='mask')],noteAttachments=[dict(url='note')])
         if stage == "approved":
             job.update(flatReferenceUrl="flat", previousEffectUrl=previous_url, flatReferenceKey="original-effect",
@@ -889,8 +1993,7 @@ class FlatWorkflow(unittest.TestCase):
                        flatSha256=hashlib.sha256(self.photo.read_bytes()).hexdigest())
         seen = {}
         def produce(work, sources, attachments, template, previous, brief, lease, **options):
-            if custom:
-                seen.update(brief=brief,template=template.name,attachments=[p.name for p in attachments])
+            seen.update(brief=brief,work=work,template=template.name if template else None,attachments=[p.name for p in attachments])
             if previous_url:
                 seen['distinct'] = not previous['flatReference'].samefile(previous['previousEffectUrl'])
             if change_brief:
@@ -898,12 +2001,244 @@ class FlatWorkflow(unittest.TestCase):
                 seen["stage"] = brief["flatStage"]
             for name in ("effect.png","comparison.jpg","draft.psd"):
                 (work / name).write_bytes(b"mocked artifact")
+            if combined:
+                return dict(singleReview=True,visualPassed=True,photoshopReopened=True,templateApplied=bool(template),
+                            flatSha256=hashlib.sha256(b'mocked artifact').hexdigest()) | (checks_override or {})
             return {"flatPreview":brief["flatStage"] == "preview"}
         with patch.dict("os.environ", {"DISPATCH_CODEX_PROJECT":str(self.root)}), \
              patch.object(artist,"produce",side_effect=produce):
-            worker.run_job(site,job,self.root)
-        self.assertEqual(any(name == "fail" for name, _ in events), corrupt, events)
+            options = {'on_flat_review':lambda version: seen.update(reviewed=version),
+                       'on_requeued':lambda: seen.update(requeued=seen.get('requeued',0)+1)} if scoped_trial else {}
+            accepted = worker.run_job(site,job,self.root,scoped_trial=scoped_trial,**options)
+        failed = corrupt or stale or stage is None or expect_failure
+        self.assertEqual(any(name == "fail" for name, _ in events), failed, events)
+        self.assertIs(accepted, not failed and submit_status == 'review')
         return site, events, seen
+
+    def test_combined_transport_uploads_three_files_for_one_review_and_pins_the_exact_note(self):
+        site,events,seen = self.transport('preview',combined=True,scoped_trial=True)
+        self.assertTrue(seen['brief']['singleReview'])
+        self.assertNotIn('reviewed',seen)
+        self.assertEqual([event for event,_ in events if event in ('submit','flat')],['submit'])
+        payload = next(value for event,value in events if event=='submit')
+        self.assertEqual(payload['briefVersion'],1)
+        self.assertEqual(payload['briefNoteHash'],hashlib.sha256('本单不镂空。  '.encode()).hexdigest())
+        self.assertEqual(site.upload.call_count,3)
+        for name in ('effect','comparison','psd'):
+            self.assertEqual(payload[name+'Key'],'uploaded-'+name)
+
+    def test_combined_transport_uses_only_valid_current_round_and_hashes_entire_note(self):
+        current = '不改画面，仅复核 PSD 分组。'
+        history = '底色改成红色\n'+current
+        for note,attachments,expected in [(history,[],True),(history+'\n加描边',[],False),(history,[{'url':'annotation'}],False)]:
+            revision = dict(roundRevisionNote=current,revisionNote=note,revisionAttachments=attachments)
+            _,events,seen = self.transport('preview',combined=True,revision=revision)
+            self.assertEqual(seen['brief']['revision'],note)
+            self.assertEqual(artist.layers_only_revision(seen['brief']),expected)
+            payload = next(value for event,value in events if event=='submit')
+            self.assertEqual(payload['briefNoteHash'],hashlib.sha256(note.encode()).hexdigest())
+
+    def test_combined_transport_rejects_stage_drift_flat_only_missing_or_invalid_checks(self):
+        for changes in ({'flatPreview':True},{'photoshopReopened':False},{'visualPassed':False},{'requiresVisualAttention':True},
+                        {'flatSha256':'0'*64},{'singleReview':False}):
+            with self.subTest(changes=changes):
+                site,_,_ = self.transport('preview',combined=True,checks_override=changes,expect_failure=True)
+                site.upload.assert_not_called()
+        site,_,_ = self.transport('preview',combined=True,custom=True,checks_override={'templateApplied':False},expect_failure=True)
+        site.upload.assert_not_called()
+        for response in ({'flatStage':'preview','version':1},
+                         {'flatStage':'approved','version':1,'singleReview':True}):
+            site,_,_ = self.transport('preview',combined=True,brief_response=response,change_brief=True,expect_failure=True)
+            site.upload.assert_not_called()
+        site,_,seen = self.transport('approved',combined=True,expect_failure=True)
+        self.assertFalse(seen)
+        site.fetch.assert_not_called()
+
+    def test_combined_stale_receipt_is_not_a_review_or_a_flat_watch(self):
+        _,_,seen = self.transport('preview',combined=True,scoped_trial=True,submit_status='queued')
+        self.assertEqual(seen['requeued'],1)
+        self.assertNotIn('reviewed',seen)
+
+    @staticmethod
+    def gateway_error(status):
+        request = worker.httpx.Request('POST', 'https://example.test' + worker.ENDPOINT)
+        return worker.httpx.HTTPStatusError('gateway', request=request, response=worker.httpx.Response(status, request=request))
+
+    def test_brief_gateway_retry_renews_and_keeps_latest_buyer_reply(self):
+        errors = [self.gateway_error(status) for status in (502, 503, 504)]
+        with patch.object(worker.time, 'sleep') as sleep:
+            site, events, seen = self.transport('preview', change_brief=True, scoped_trial=True, brief_errors=errors)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4])
+        names = [n for n, _ in events]
+        start = names.index('brief')
+        self.assertEqual(names[start:start+7], ['brief', 'renew']*3 + ['brief'])
+        self.assertEqual(seen['update'], ('补全镜头区', []))
+        self.assertEqual([v['version'] for n,v in events if n == 'flat'], [2])
+        self.assertEqual(site.upload.call_count, 2)
+
+    def test_scoped_plate_read_recovers_without_accepting_a_changed_approval(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed), patch.object(worker.time, 'sleep'):
+                site, events, _ = self.transport('approved', scoped_trial=True, expect_failure=changed,
+                    brief_response={'flatStage':'approved', 'version':2 if changed else 1},
+                    brief_errors=[self.gateway_error(502)])
+                self.assertEqual([n for n, _ in events if n in ('brief', 'submit', 'fail')],
+                                 ['brief', 'brief', 'fail' if changed else 'submit'])
+                self.assertEqual(site.upload.call_count, int(not changed))
+
+    def test_brief_retry_is_bounded_and_requires_current_lease(self):
+        for errors, revoked, reads in [([self.gateway_error(502)]*4, False, 4),
+                                      ([worker.httpx.ReadError('offline')], True, 1),
+                                      ([worker.httpx.ConnectError('CERTIFICATE_VERIFY_FAILED')], False, 1),
+                                      *[([self.gateway_error(code)], False, 1) for code in (401, 403, 409)]]:
+            with self.subTest(error=errors[0], revoked=revoked), patch.object(worker.time, 'sleep'):
+                site, events, _ = self.transport('preview', change_brief=True, scoped_trial=True,
+                    expect_failure=True, brief_errors=errors, revoke_after_read=revoked)
+                self.assertEqual([n for n, _ in events if n in ('brief', 'fail')], ['brief']*reads + ['fail'])
+                site.upload.assert_not_called()
+
+    def test_image_only_keeps_flat_checks_and_archives_exactly_the_png(self):
+        site = Mock(origin=urlsplit('https://example.test'))
+        site.action.return_value = {'version':1, 'status':'review'}
+        site.fetch.return_value = self.photo
+        site.upload.side_effect = lambda kind,path,owner: 'uploaded-' + kind
+        job = {'jobId':'job','lease':'lease','version':1,'flatStage':'preview',
+               'order':{'id':'order','imageOnly':True,'title':'成稿单','material':'通用','createdAt':'2026-12-14',
+                        'deliveryHours':24,'sourceImageUrl':'source','hollow':True}}
+        sample = Image.new('RGBA',(48,64),'red')
+        sample.putpixel((0,0),(0,0,0,0))
+        sample.save(self.photo)
+        action = dict(self.flat_action(), observations=['左上红色边界形状与原照一致'])
+        actions = iter([action,self.inspected(action)])
+        def invoke(cli,project,directory,prompt,*args):
+            self.assertTrue(json.loads((directory/'order.json').read_text())['brief']['imageOnly'])
+            sample.save(directory/'flat.png')
+            flat_check.prepare(directory,[[0,0,0,20,25,0,0,20,25]])
+            (directory/'action.json').write_text(json.dumps(next(actions)))
+        with patch.dict('os.environ',{'DISPATCH_CODEX_PROJECT':str(self.root)}), \
+             patch.object(artist,'configuration',return_value=(self.root,'codex')), \
+             patch.object(artist,'project_workflow',return_value=(None,0)), \
+             patch.object(artist,'invoke',side_effect=invoke) as model, patch.object(artist,'render') as renderer:
+            worker.run_job(site,job,self.root)
+        renderer.assert_not_called()
+        self.assertEqual(model.call_count,2)
+        self.assertIn('买家只要高清成稿',model.call_args_list[0].args[3])
+        self.assertNotIn('先读 template-layers.json',model.call_args_list[0].args[3])
+        self.assertEqual([call.args[0] for call in site.upload.call_args_list],['effect','comparison'])
+        self.assertEqual(site.action.call_args.args[0],'flat')
+        self.assertTrue(site.action.call_args.kwargs['checks']['visualPassed'])
+        work = site.upload.call_args_list[0].args[1].parent
+        record = json.loads((work/'project-archive.json').read_text())
+        self.assertIsNone(record['psdKey'])
+        version = project_files.archive_version(self.root,work,record)
+        self.assertFalse(list(version.glob('*.psd')))
+        self.assertEqual(self.photo.read_bytes(),(version/'效果预览.png').read_bytes())
+
+    def test_archive_never_treats_an_older_automatic_draft_as_the_latest_manual_delivery(self):
+        site = Mock(origin=urlsplit('https://example.test'))
+        record = dict(site=site.origin.geturl(),project=str(self.root),job='job',owner='order',
+                      title='订单',material='通用',date='2026-12-20',imageOnly=True,effectKey='flat',psdKey=None)
+        (self.work/'design').mkdir()
+        for name in ('effect.png','comparison.jpg','checks.json'):
+            (self.work/name).write_bytes(b'old')
+        project_files.write_json(self.work/'project-archive.json',record)
+        old = dict(jobId='job',deliveryVersion=0,effectKey='flat',psdKey=None)
+        manual = dict(old,deliveryVersion=1,effectKey='manual')
+        folder = self.root/'视觉设计'/'手机壳交付'/'订单_通用'
+        def sync(*rows):
+            site.action.return_value = {'deliveries':rows}
+            project_files.sync_archives(site,self.root,self.root)
+        sync(old,manual)
+        self.assertFalse(folder.exists())
+        sync(old)
+        self.assertEqual((folder/'效果预览.png').read_bytes(),b'old')
+        (folder/'保留文件').write_text('保留')
+        sync(manual,old)
+        warning = folder/'注意-网站已交付更新版本.txt'
+        self.assertTrue(warning.is_file())
+        self.assertEqual((folder/'效果预览.png').read_bytes(),b'old')
+        self.assertEqual((folder/'.交付版本').read_text(),'0')
+        sync(manual,dict(old,deliveryVersion=2),old)
+        self.assertFalse(warning.exists())
+        self.assertEqual((folder/'.交付版本').read_text(),'2')
+        self.assertEqual((folder/'保留文件').read_text(),'保留')
+
+    def test_windows_directory_replacement_restores_previous_delivery_if_publish_fails(self):
+        target = self.root / "delivery"
+        staged = self.root / "delivery-staged"
+        target.mkdir()
+        staged.mkdir()
+        (target / "old.txt").write_text("old")
+        (staged / "new.txt").write_text("new")
+        replace = project_files.os.replace
+        calls = 0
+
+        def fail_publish_once(source, destination):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("simulated publish interruption")
+            return replace(source, destination)
+
+        with patch.object(project_files.os, "replace", side_effect=fail_publish_once):
+            with self.assertRaisesRegex(OSError, "simulated publish interruption"):
+                project_files.replace_directory_transactional(staged, target)
+        self.assertEqual((target / "old.txt").read_text(), "old")
+        self.assertFalse((target / "new.txt").exists())
+        self.assertFalse(staged.exists())
+
+    def test_windows_directory_replacement_reuses_existing_target_on_next_run(self):
+        target = self.root / "delivery"
+        staged = self.root / "delivery-staged"
+        target.mkdir()
+        staged.mkdir()
+        (target / "old.txt").write_text("old")
+        (staged / "new.txt").write_text("new")
+        project_files.replace_directory_transactional(staged, target)
+        self.assertFalse((target / "old.txt").exists())
+        self.assertEqual((target / "new.txt").read_text(), "new")
+        self.assertFalse(staged.exists())
+
+    def test_windows_delivery_recovers_owner_folder_after_interrupt(self):
+        target = project_files.owned_folder(self.root, 'style', 'first')
+        (target/'user.png').write_bytes(b'keep')
+        target.rename(project_files.delivery_backup(target))
+        with patch.object(project_files, 'WINDOWS', True):
+            self.assertNotEqual(project_files.owned_folder(self.root, 'style', 'second'), target)
+            self.assertEqual(project_files.owned_folder(self.root, 'style', 'first'), target)
+        self.assertEqual((target/'user.png').read_bytes(), b'keep')
+
+    def test_revision_mode_reaches_both_stages_and_archive_without_changing_ordinary_brief(self):
+        for mode in (False,True,None):
+            for stage in ('preview','approved'):
+                _,_,seen = self.transport(stage,revision_hollow=mode)
+                if mode is None:
+                    self.assertNotIn('revisionHollow',seen['brief'])
+                    continue
+                self.assertIs(seen['brief']['revisionHollow'],mode)
+                self.assertIs(seen['brief']['hollow'],mode)
+                if stage=='approved':
+                    record = json.loads((seen['work']/'project-archive.json').read_text())
+                    self.assertIs(record['hollow'],mode)
+                    self.assertIs(record['revisionHollow'],mode)
+
+    def test_solid_revision_removes_only_obsolete_hollow_requirements(self):
+        site,_,seen = self.transport('preview',custom=True,revision_hollow=False)
+        self.assertFalse(seen['brief']['hollowDetails'])
+        self.assertEqual(seen['brief']['note'],'眼白单独一层')
+        self.assertNotIn('mask',[call.args[0] for call in site.fetch.call_args_list])
+        self.assertEqual(seen['attachments'],['noteAttachments-0'])
+        _,_,restored = self.transport('preview',custom=True,revision_hollow=True)
+        self.assertEqual(restored['brief']['hollowDetails'],'原底留空')
+        self.assertEqual(restored['attachments'],['hollowAttachments-0','noteAttachments-0'])
+
+    def test_old_or_conflicting_revision_mode_never_starts_production(self):
+        for stage,stale in ((None,False),('preview',True)):
+            site,events,seen = self.transport(stage,revision_hollow=False,stale=stale)
+            self.assertIn('返修工艺',next(v['reason'] for n,v in events if n=='fail'))
+            site.fetch.assert_not_called()
+            site.upload.assert_not_called()
+            self.assertFalse(seen)
 
     def test_buyer_note_template_and_attachments_reach_both_stages(self):
         for stage in ('preview','approved'):
@@ -913,6 +2248,12 @@ class FlatWorkflow(unittest.TestCase):
             self.assertTrue(seen['brief']['customTemplate'])
             self.assertEqual(seen['brief']['templateName'],'四区定制.psd')
             self.assertEqual(seen['attachments'],['hollowAttachments-0','noteAttachments-0'])
+            self.assertNotIn('templateChanged',seen['brief'])
+        _,_,seen = self.transport('preview',custom=True,template_changed=True)
+        self.assertTrue(seen['brief']['templateChanged'])
+        site,events,seen = self.transport('preview',template_changed=True,stale=True)
+        self.assertIn('模板',next(v['reason'] for n,v in events if n=='fail'))
+        site.upload.assert_not_called()
 
     def test_identical_signed_effect_downloads_once_and_keeps_both_files(self):
         for url, urls in [('flat',['source','flat']), ('old',['source','old','flat'])]:
@@ -946,6 +2287,42 @@ class FlatWorkflow(unittest.TestCase):
         values = next(values for name, values in events if name == "flat")
         self.assertEqual(values["version"],2)
         self.assertFalse(any(name == "submit" for name,_ in events))
+
+    def test_scoped_plate_stops_before_new_work_or_upload_when_approval_changes(self):
+        for response in ({'version':2, 'flatStage':'approved', 'note':'补全镜头区', 'attachments':[]},
+                         {'version':1, 'flatStage':'preview'}, {'version':1}):
+            for during_work in (True, False):
+                with self.subTest(response=response, during_work=during_work):
+                    site,events,seen = self.transport('approved', change_brief=during_work, scoped_trial=True,
+                                                      brief_response=response, expect_failure=True)
+                    self.assertNotIn('update',seen)
+                    self.assertEqual(seen['brief']['flatStage'],'approved')
+                    self.assertIn('人工画面预审',next(values['reason'] for name,values in events if name=='fail'))
+                    site.upload.assert_not_called()
+                    self.assertFalse(any(name in ('flat','submit') for name,_ in events))
+
+    def test_scoped_plate_only_reports_success_for_review_receipt(self):
+        for status in ('review','queued','unknown'):
+            with self.subTest(status=status):
+                site,events,seen = self.transport('approved', scoped_trial=True, submit_status=status,
+                                               brief_response={'version':1, 'flatStage':'approved'})
+                self.assertEqual(seen.get('requeued',0),int(status=='queued'))
+                self.assertEqual([call.args[0] for call in site.upload.call_args_list],['psd'])
+                self.assertEqual([name for name,_ in events if name in ('flat','submit','fail')],['submit'])
+
+    def test_scoped_preview_still_accepts_updated_requirements(self):
+        _,events,seen = self.transport('preview', change_brief=True, scoped_trial=True)
+        self.assertEqual(seen['update'],('补全镜头区',[]))
+        self.assertEqual(next(values['version'] for name,values in events if name=='flat'),2)
+        self.assertEqual(seen['reviewed'],3)
+
+    def test_scoped_late_flat_does_not_claim_it_entered_review(self):
+        for status in ('queued','unknown'):
+            with self.subTest(status=status):
+                _,events,seen = self.transport('preview', scoped_trial=True, submit_status=status)
+                self.assertNotIn('reviewed',seen)
+                self.assertEqual(seen.get('requeued',0),int(status=='queued'))
+                self.assertEqual([name for name,_ in events if name in ('flat','submit','fail')],['flat'])
 
 
 if __name__ == "__main__":

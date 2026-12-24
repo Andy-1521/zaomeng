@@ -87,6 +87,24 @@ test("status filters count distinct visible orders across pages, including curre
     const mine = await list("buyer", "view=mine&group=review");
     assert.equal(mine.counts.all, 6);
     assert.equal(mine.counts.review, mine.data.length);
+
+    const revision = "a".repeat(64);
+    await pool.execute(`UPDATE dispatch_orders SET user_id='buyer', designer_user_id='admin', designer_name='admin',
+      requirements_revision=? WHERE id='working'`, [revision]);
+    async function working(user: string, view: string) {
+      const result = await list(user, `view=${view}&order=working`);
+      const order = result.data.find((row: {id: string}) => row.id === 'working');
+      assert.ok(order);
+      return order;
+    }
+    assert.equal((await working('admin', 'hall&status=delivered')).requirementsRevision, revision);
+    assert.equal((await working('admin', 'accepted')).requirementsRevision, revision);
+    assert.equal((await working('buyer', 'mine')).requirementsRevision, revision);
+    assert.equal('requirementsRevision' in await working('reviewer', 'hall&status=in_progress'), false);
+    await pool.query("UPDATE dispatch_orders SET designer_user_id='artist' WHERE id='working'");
+    assert.equal('requirementsRevision' in await working('admin', 'hall&status=in_progress'), false);
+    await pool.query("UPDATE dispatch_orders SET designer_user_id=NULL WHERE id='working'");
+    assert.equal((await working('admin', 'hall&status=in_progress')).requirementsRevision, revision);
   } finally {
     await (await getMysqlPool()).end();
     if (oldUrl === undefined) delete process.env.MYSQL_URL;

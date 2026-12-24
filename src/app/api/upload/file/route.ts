@@ -1,4 +1,6 @@
-import { MAX_DISPATCH_SOURCE_BYTES, MAX_DISPATCH_ATTACHMENT_BYTES, DISPATCH_SOURCE_FOLDER, DISPATCH_ATTACHMENT_FOLDER } from '@/lib/dispatchPublishImages';
+import { MAX_DISPATCH_SOURCE_BYTES, MAX_DISPATCH_ATTACHMENT_BYTES, DISPATCH_SOURCE_FOLDER, DISPATCH_ATTACHMENT_FOLDER, DISPATCH_COMPARISON_FOLDER, MAX_DISPATCH_COMPARISON_BYTES } from '@/lib/dispatchPublishImages';
+import { getDispatchActor } from '@/lib/dispatchActor';
+import { canDeliverDispatchOrders } from '@/lib/dispatchPermissions';
 import { randomUUID } from 'node:crypto';
 import { readDispatchPsd, ReviewInputError } from '@/lib/dispatchReviewFiles';
 import { getAliyunOSSDownloadUrl, getAliyunOSSUrl, uploadToAliyunOSS } from '@/lib/aliyunOSS';
@@ -12,6 +14,7 @@ import { isImageValidationError, MAX_UPLOAD_IMAGE_BYTES, validateUploadedImageBu
 
 const folderLimits = new Map([
   [DISPATCH_SOURCE_FOLDER, MAX_DISPATCH_SOURCE_BYTES],
+  [DISPATCH_COMPARISON_FOLDER, MAX_DISPATCH_COMPARISON_BYTES],
   [DISPATCH_ATTACHMENT_FOLDER, MAX_DISPATCH_ATTACHMENT_BYTES],
   [DISPATCH_REVISION_UPLOAD_FOLDER, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE],
 ]);
@@ -46,7 +49,11 @@ export async function POST(request: NextRequest) {
     // 解析FormData
     const formData = await request.formData();
     const file = formData.get('file') as File;
-    const folder = normalizeFolder((formData.get('folder') as string) || 'uploads');
+    const requested = formData.get('folder');
+    if (requested !== null && typeof requested !== 'string') throw new ReviewInputError('上传目录无效');
+    // 交付图仅存私有 OSS，不加入公共本地素材目录白名单。
+    const comparison = requested === DISPATCH_COMPARISON_FOLDER;
+    const folder = comparison ? requested : normalizeFolder(requested || 'uploads');
     const createMaterial = formData.get('createMaterial') === 'true';
     const materialFolderId = formData.get('materialFolderId') as string | null;
     const originalFileName = (formData.get('originalFileName') as string | null)?.trim();
@@ -57,6 +64,14 @@ export async function POST(request: NextRequest) {
         { success: false, message: '缺少文件' },
         { status: 400 }
       );
+    }
+
+    if (comparison) {
+      const actor = await getDispatchActor(request);
+      if (!actor || !canDeliverDispatchOrders(actor)) {
+        return NextResponse.json({ success: false, message: '只有画师可以上传交付效果图' }, { status: 403 });
+      }
+      if (createMaterial) throw new ReviewInputError('交付效果图不能同时加入图库');
     }
 
     if (folder === DISPATCH_REVISION_PSD_FOLDER) {
@@ -76,16 +91,16 @@ export async function POST(request: NextRequest) {
     console.log(`[文件上传] 开始上传: ${file.name}, 大小: ${file.size} bytes`);
 
     const buffer = Buffer.from(await file.arrayBuffer());
-    const imageInfo = await validateUploadedImageBuffer(buffer, { declaredContentType: file.type, maxBytes });
+    const imageInfo = await validateUploadedImageBuffer(buffer, { declaredContentType: file.type, maxBytes, dispatchEffect: comparison });
 
     // 生成文件名
     const timestamp = Date.now();
     const random = Math.floor(Math.random() * 10000);
     const extension = normalizeFileExtension(imageInfo.extension);
-    const fileName = `${folder}/${userId}/${timestamp}_${random}.${extension}`;
+    const fileName = `${folder}/${userId}/${comparison ? randomUUID() : `${timestamp}_${random}`}.${extension}`;
 
     console.log('[文件上传] 开始上传到阿里云OSS:', fileName);
-    const storageUrl = folder === 'dispatch-comparisons'
+    const storageUrl = comparison
       ? await getAliyunOSSUrl(await uploadToAliyunOSS(buffer, fileName, imageInfo.contentType, true), 1800)
       : await uploadToCozeStorage(buffer, fileName, imageInfo.contentType);
     console.log('[文件上传] 阿里云OSS上传成功:', storageUrl.substring(0, 80) + '...');

@@ -1,10 +1,27 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { describePrint, describePrintRegions, printMatchSupport, verifyMarketPatterns } from './marketPatternMatch';
 
 const photo = readFileSync('public/assets/market-hero/thumbs/dev-market-01.webp');
 type Print = Awaited<ReturnType<typeof describePrint>>;
+
+test('a single detector separates concurrent requests and restarts after an unexpected exit', async t => {
+  const sent = t.mock.method(Worker.prototype, 'postMessage');
+  const workers = () => new Set(sent.mock.calls.filter(({ arguments: [message] }) =>
+    message?.data instanceof Uint8Array && message.limit).map(call => call.this as Worker));
+  const [query, artwork] = await Promise.all([describePrint(photo, 'photo'), describePrint(photo, 'artwork')]);
+  assert.equal(workers().size, 1);
+  assert.equal(Math.max(query.width, query.height), 760);
+  assert.equal(Math.max(artwork.width, artwork.height), 440);
+  assert.ok(query.points.length > 640 && query.points.length <= 1800);
+  assert.ok(artwork.points.length > 0 && artwork.points.length <= 640);
+  const [worker] = workers();
+  await worker.terminate();
+  assert.deepEqual(await describePrint(photo, 'artwork'), artwork);
+  assert.equal(workers().size, 2);
+});
 
 // Spread exact descriptors across the image to control the number of geometric votes.
 function sample(print: Print, count: number): Print {
@@ -147,6 +164,5 @@ test('the event loop can run between matches within both full photo and crop pas
   const results = await verifyMarketPatterns(photo, Array<Print>(8).fill(tracked));
   assert.deepEqual(results, Array<number>(8).fill(8));
   assert.equal(observed.length, 16);
-  assert.ok(observed[7] > observed[0], 'the full photo pass should yield');
-  assert.ok(observed[15] > observed[8], 'the crop pass should yield');
+  assert.equal(new Set(observed).size, observed.length, 'each comparison should yield to the event loop');
 });

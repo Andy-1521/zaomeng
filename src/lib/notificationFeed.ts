@@ -1,7 +1,8 @@
 import type { AccountProfile } from "./accountIdentity";
-import { dispatchFailure } from './dispatchFailure';
+import { dispatchFailure, isWorkerInterruption } from './dispatchFailure';
 import { dispatchDraftLabel } from "./dispatchDraftLabel";
 import { dispatchReviewsHref } from "./dispatchView";
+import { dispatchDeadlineSpan } from './dispatchCardState';
 
 export type NotificationItem = {
   id: string;
@@ -25,7 +26,7 @@ export type NotificationItem = {
   artworkVersion?: number;
   pendingClaim?: boolean;
   reviewDelivery?: boolean;
-  chat?: { orderId: string; messageId: string };
+  chat?: { orderId: string; messageId: string; beforeDelivery?: boolean };
 };
 export type InboxItem = NotificationItem & { key: string; read: boolean };
 
@@ -42,7 +43,7 @@ export function artworkReviewNotification(job: {
   const failed = job.status === 'failed';
   const draft = job.round == null && job.fileVersion == null
     ? (job.isRevision ? '修改稿' : '稿件') : dispatchDraftLabel(job.round ?? null, job.fileVersion);
-  const question = failed && job.awaitingReply;
+  const question = failed && job.awaitingReply && !isWorkerInterruption(job.failureReason);
   const problem = dispatchFailure(job.failureReason,job.failureStage);
   const actionLabel = question ? '回复画师' : failed ? problem.label : job.flatStage === 'preview' ? '审核效果图' : job.flatStage === 'approved' ? '审核 PSD' : job.isRevision ? '复审修改稿' : '打开审稿';
   return {
@@ -75,8 +76,8 @@ export function deadlineLabel(item: Pick<NotificationItem,'actionable'|'deadline
   if (!item.actionable || !item.deadline) return '';
   const time = Date.parse(item.deadline);
   if (!Number.isFinite(time)) return '';
-  const minutes = Math.ceil(Math.abs(time - now) / 60000);
-  const span = minutes >= 60 ? `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ' ' + (minutes % 60) + ' 分' : ''}` : `${Math.max(1, minutes)} 分钟`;
+  const span = dispatchDeadlineSpan(time,now);
+  if (!span) return '刚到期';
   if (time <= now) return '已超时 ' + span;
   if (deadlineStage(item, now)) return '距交付 ' + span;
   return new Intl.DateTimeFormat('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit',hour12:false,timeZone:'Asia/Shanghai' }).format(time) + ' 前交付';

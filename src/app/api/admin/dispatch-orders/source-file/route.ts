@@ -2,12 +2,11 @@ import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { uploadToAliyunOSS } from "@/lib/aliyunOSS";
 import { getCookieUser, getCookieUserId } from "@/lib/serverAuth";
+import { readDispatchPsd, ReviewInputError } from "@/lib/dispatchReviewFiles";
 import { readDevPreviewUserById } from "@/lib/devPreviewUser";
 import { isLocalDispatchPreviewRequest, listPreviewDispatchOrders } from "@/lib/localPreviewDispatchOrders";
 import { dispatchOrderManager } from "@/storage/database/dispatchOrderManager";
 import { userManager } from "@/storage/database";
-
-const MAX_PSD_BYTES = 120 * 1024 * 1024;
 
 function isDatabaseUnavailable(error: unknown) {
   const message = [error instanceof Error ? error.message : "", error instanceof Error && error.cause instanceof Error ? error.cause.message : ""].join(" ");
@@ -50,17 +49,12 @@ export async function POST(request: NextRequest) {
     if (!(file instanceof File) || !file.name.toLowerCase().endsWith(".psd")) {
       return NextResponse.json({ success: false, message: "请上传 PSD 源文件" }, { status: 400 });
     }
-    if (file.size < 12 || file.size > MAX_PSD_BYTES) {
-      return NextResponse.json({ success: false, message: "PSD 文件需小于 120MB" }, { status: 400 });
-    }
-    const buffer = Buffer.from(await file.arrayBuffer());
-    if (buffer.toString("ascii", 0, 4) !== "8BPS" || buffer.readUInt16BE(4) !== 1) {
-      return NextResponse.json({ success: false, message: "PSD 文件格式无效" }, { status: 400 });
-    }
+    const buffer = await readDispatchPsd(file);
     const key = `dispatch-source/${userId}/${Date.now()}_${randomUUID()}.psd`;
     await uploadToAliyunOSS(buffer, key, "application/octet-stream");
     return NextResponse.json({ success: true, data: { key, name: file.name, size: file.size } });
   } catch (error) {
+    if (error instanceof ReviewInputError) return NextResponse.json({ success: false, message: error.message }, { status: error.status });
     console.error("[Dispatch] 上传源文件失败", error);
     return NextResponse.json({ success: false, message: "源文件上传失败，请稍后重试" }, { status: 500 });
   }

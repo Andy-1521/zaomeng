@@ -16,6 +16,7 @@ const preparedTemplates = originalTemplates.map(original => {
 });
 // Keep existing order IDs intact. New orders reuse the prepared PSD objects and guides.
 export const orderFormats = ["通用", "全屏图"] as const;
+export const formatLabel = (value: string) => value === '全屏图' ? '全屏图（菲林壳）' : value === '通用' ? '非全屏图' : value;
 const formatTemplates = orderFormats.map(material => {
   const source = material === "通用" ? "自定义" : "菲林壳";
   const preset = preparedTemplates.find(item => !item.archived && item.material === source)!;
@@ -29,7 +30,28 @@ export const dispatchMaterials = [...standardTemplates.keys()];
 export function standardMaterialTemplate(material: string) {
   return standardTemplates.get(material);
 }
-export type MaterialTemplate = { id: string } | { key: string; name: string } | { none: true };
+// `none` is a legacy order without a template, not a waiver of PSD delivery.
+export type MaterialTemplate = { id: string } | { key: string; name: string } | { none: true } | { imageOnly: true };
+type OrderMaterial = { material: string; customMaterial: string | null; materialTemplate?: MaterialTemplate | null };
+
+// Format orders use these two columns for the PSD choice. Older orders used
+// them for the actual case material, which a template change must not erase.
+export function activeMaterialFields(order: OrderMaterial, selection = order.materialTemplate) {
+  const {material, customMaterial, materialTemplate} = order;
+  const fileLabel = material === '自定义' && (!customMaterial || /\.psd$/i.test(customMaterial) ||
+    (materialTemplate && 'key' in materialTemplate && customMaterial === materialTemplate.name.slice(0,60)));
+  if (selection && 'key' in selection && (fileLabel || orderFormats.some(value => value === material))) {
+    return {material:'自定义', customMaterial:selection.name};
+  }
+  return {material, customMaterial};
+}
+
+export function isImageOnly(selection?: MaterialTemplate | null): selection is { imageOnly: true } {
+  return !!selection && 'imageOnly' in selection && selection.imageOnly === true;
+}
+export function requiresInitialPsdPair(selection?: MaterialTemplate | null) {
+  return !!selection && ('id' in selection || 'key' in selection);
+}
 export function orderTemplatePreset(material: string, selection?: MaterialTemplate | null) {
   if (selection) {
     if ("id" in selection) return caseTemplates.find(item => item.material === material && item.id === selection.id);
@@ -39,6 +61,12 @@ export function orderTemplatePreset(material: string, selection?: MaterialTempla
   if (material === "自定义" || material === "透明壳") return undefined;
   return caseTemplates.find(item => !item.guide && !item.archived && item.material === material);
 }
+export function reviewTemplate(material: string, template: MaterialTemplate | null) {
+  if (template && 'key' in template) return { kind: 'custom', key: template.key } as const;
+  const preset = orderTemplatePreset(material, template);
+  if (preset?.object.endsWith('.psd')) return { kind: 'preset', key: 'dispatch-templates/catalog/' + preset.object } as const;
+  return null;
+}
 export const maxTemplateBytes = 120 * 1024 * 1024;
 
 export function normalizeMaterialTemplate(material: string, input: unknown, userId?: string): MaterialTemplate | null {
@@ -47,6 +75,10 @@ export function normalizeMaterialTemplate(material: string, input: unknown, user
     return match ? { id: match.id } : null;
   }
   if (typeof input === "object") {
+    if ("imageOnly" in input) {
+      if (input.imageOnly === true && Object.keys(input).length === 1 && orderFormats.some(format => format === material)) return { imageOnly: true };
+      throw new Error("请重新选择交付格式");
+    }
     if ("none" in input) {
       if (input.none === true && Object.keys(input).length === 1) return { none: true };
       throw new Error("无效的模板选择");

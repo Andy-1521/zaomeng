@@ -10,6 +10,7 @@ import mysql from 'mysql2/promise';
 import nextServer, { NextRequest } from 'next/server';
 import { PATCH } from '@/app/api/market/listings/route';
 import { marketFeatureKey, readMarketFeature } from '@/lib/marketSearchFeatures';
+import { marketGlobalIndexName } from '@/lib/marketFeatureDirectory';
 import { createAuthCookieValue } from '@/lib/serverAuth';
 import { warmMarketFeatures } from '../../../scripts/verification/warm-market-features';
 import { getMysqlPool } from './client';
@@ -79,12 +80,15 @@ test('approved listings warm the exact post-review search source after respondin
       VALUES ?`, [records]);
     assert.deepEqual(await warmMarketFeatures(), { scanned: 67, reused: 64, generated: 2, failed: 1 });
     assert.deepEqual(await warmMarketFeatures(), { scanned: 67, reused: 66, generated: 0, failed: 1 });
-    assert.equal((await readdir(cache)).length, 3);
+    const entries = await readdir(cache);
+    assert.equal(entries.length, 3);
+    assert.ok(!entries.includes(marketGlobalIndexName));
 
     await pool.query("UPDATE market_items SET status='delisted' WHERE id='unavailable'");
     const { stdout } = await promisify(execFile)(process.execPath,
       ['--import', 'tsx', 'scripts/verification/warm-market-features.ts'], { timeout: 30_000 });
     assert.deepEqual(JSON.parse(stdout.trim().split('\n').at(-1)!), { scanned: 66, reused: 66, generated: 0, failed: 0 });
+    assert.ok((await readdir(cache)).includes(marketGlobalIndexName));
   } finally {
     if (process.env.MYSQL_URL !== previous.MYSQL_URL) await (await getMysqlPool()).end();
     await root.query('DROP DATABASE IF EXISTS ' + db);

@@ -1,23 +1,56 @@
 import { and, asc, inArray, desc, eq, getTableColumns, isNull, or, sql } from "drizzle-orm";
 import type { DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
+import { dispatchBounds, type DispatchFilters } from "@/lib/dispatchOrderFilters";
+import { canReviewDispatchOrders, dispatchDeliveryAccess, type DispatchTask } from "@/lib/dispatchPermissions";
 import { MAX_DISPATCH_SOURCE_IMAGES, MAX_DISPATCH_ATTACHMENT_BYTES } from "@/lib/dispatchPublishImages";
 import { randomUUID } from "crypto";
 import { queueReceivedDelivery } from "./dispatchMarketSubmission";
 import { dispatchPricing } from "@/lib/diamondWallet";
-import { canCancelPendingOrder, checkCancellationChange, DispatchCancellationError, type CancellationChange, type CancellationEntry } from "@/lib/dispatchCancellation";
+import { canCancelPendingOrder, cancellationPending, checkCancellationChange, DispatchCancellationError, type CancellationChange, type CancellationEntry } from "@/lib/dispatchCancellation";
+import { dispatchHeld } from './dispatchHolds';
+import { currentQuestionSql, latestDeliveryAtSql, pendingTicketReplyAt } from './dispatchTicketReplies';
 import type { DispatchActor } from "@/lib/dispatchActor";
 import { postDiamonds, payDiamonds, walletBalance } from "./diamondWallet";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import { getDb, getMysqlPool } from "./client";
-import { dispatchDeliveryVersions, dispatchOrders } from "./shared/schema";
+import { dispatchDeliveryVersions, dispatchOrders, dispatchRevisionMessages, users } from "./shared/schema";
 import type { DispatchOrder } from "./shared/schema";
-import { automationJobs } from "./shared/dispatchAutomationSchema";
+import { afterSaleWork, automationApprovals, automationDrafts, automationJobs } from "./shared/dispatchAutomationSchema";
 import { DeliveryConflict, deliverySummary, nextDeliveryVersions, type DeliverySubmission, type DeliveryVersion } from "@/lib/dispatchDeliveryHistory";
 import { getDispatchClaimError } from "@/lib/dispatchClaim";
 
-import { dispatchMaterials, normalizeMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import { dispatchMaterials, isImageOnly, normalizeMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
 export const DISPATCH_MATERIALS = dispatchMaterials;
 export const DISPATCH_DELIVERY_HOURS = [24, 9, 3] as const;
+
+// The selected draft may precede the approval. Use the same archive for the order and ticket views.
+export async function deliveryArchive(db: Pick<Awaited<ReturnType<typeof getDb>>, 'select'>,
+  orders: Pick<DispatchOrder, 'id' | 'userId'>[], actor?: DispatchActor) {
+  const staffOrders = new Set(orders.filter(order => actor && canReviewDispatchOrders(actor) && order.userId !== actor.id).map(order => order.id));
+  const rows = await db.select({ ...getTableColumns(dispatchDeliveryVersions),
+    ticketNo: sql<number | null>`(SELECT MAX(m.ticket_no) FROM dispatch_revision_messages m
+      WHERE m.order_id=${dispatchDeliveryVersions.orderId} AND m.ticket_delivery=${dispatchDeliveryVersions.version}
+      AND m.ticket_state='resolved' AND m.before_delivery=FALSE)`,
+    revisionHollow: sql`JSON_EXTRACT(${automationDrafts.checks}, '$.revisionHollow') = TRUE`.mapWith(dispatchOrders.hollow),
+    reviewed: automationApprovals.version, source: automationDrafts.source,
+    submitter: {name:users.username,avatar:users.avatar,isDesigner:users.isDesigner,isReviewer:users.isReviewer,isAdmin:users.isAdmin,
+      isVip:sql`users.vip_cents > 0`.mapWith(value => Number(value) > 0)},
+  }).from(dispatchDeliveryVersions)
+    .leftJoin(automationApprovals, and(eq(automationApprovals.orderId, dispatchDeliveryVersions.orderId),
+      eq(automationApprovals.deliveryVersion, dispatchDeliveryVersions.version)))
+    .leftJoin(automationJobs, eq(automationJobs.orderId, automationApprovals.orderId))
+    .leftJoin(automationDrafts, and(eq(automationDrafts.jobId, automationJobs.id), eq(automationDrafts.effectKey, automationApprovals.effectKey),
+      eq(automationDrafts.version, sql`COALESCE(${automationApprovals.selectedVersion}, ${automationApprovals.version})`)))
+    .leftJoin(users,eq(users.id,automationDrafts.submittedById))
+    .where(inArray(dispatchDeliveryVersions.orderId, orders.map(order => order.id))).orderBy(asc(dispatchDeliveryVersions.version));
+  return rows.map(({reviewed,source,submitter,...row}) => {
+    const staff = staffOrders.has(row.orderId);
+    const handEdited = source === 'replacement';
+    return {...row, designerName: reviewed === null ? row.designerName : null,
+      ...(staff && handEdited && {handEdited:true}),
+      ...(staff && submitter?.name && (!handEdited || actor?.isAdmin) && {submittedBy:submitter})};
+  });
+}
 export type DispatchStatus = "pending_assignment" | "in_progress" | "delivered" | "completed" | "cancelled";
 
 export type DispatchAttachment = { name: string; url: string; size: number };
@@ -128,7 +161,76 @@ const needsRevision = sql`IF(${numberedTickets},${outstandingTickets},(${hasChat
 export const inAfterSale = sql<number>`((${dispatchOrders.status} = 'delivered' AND ${needsRevision})
   OR (${dispatchOrders.status} = 'completed' AND ${outstandingTickets}))`;
 
-type OrderScope = { keyword?: string; userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all" };
+// One job is reused across deliveries. Only its latest brief on the current delivery can have an active ticket.
+export async function activeRevisionJobs(db: Pick<Awaited<ReturnType<typeof getDb>>, 'select'>, ids: string[], lock = false) {
+  if (!ids.length) return [];
+  const j = automationJobs, w = afterSaleWork, m = dispatchRevisionMessages;
+  const query = db.select({
+    id:j.id, orderId:j.orderId, version:j.version, status:j.status, mode:j.mode, productionArtistId:j.productionArtistId,
+    round:j.round, updatedAt:j.updatedAt, error:lock ? j.error : sql<null>`NULL`, issue:lock ? j.issue : sql<null>`NULL`,
+    ticketNo:m.ticketNo, workVersion:w.jobVersion, workerStage:j.workerStage, workerProgressAt:j.workerProgressAt,
+    staffDraft:sql`${j.status} = 'review' AND EXISTS (SELECT 1 FROM dispatch_automation_drafts d
+      WHERE d.job_id = ${j.id} AND d.review_version = ${j.version} AND d.source = 'replacement')`.mapWith(Boolean),
+    manualStarted:sql`${j.workerProgressAt} IS NOT NULL`.mapWith(Boolean),
+    liveLease:sql`${j.lease} IS NOT NULL AND ${j.leaseExpiresAt} > UTC_TIMESTAMP(3)
+      AND ${j.updatedAt} > UTC_TIMESTAMP(3) - INTERVAL 90 SECOND`.mapWith(Boolean),
+    reviewCount:sql`IF(${m.ticketNo} IS NULL, 0, (SELECT COUNT(*) FROM dispatch_automation_drafts d
+      WHERE d.job_id=${j.id} AND d.review_version BETWEEN ${w.jobVersion} AND ${j.version}
+      AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(d.checks_json, '$.supersededBeforeReview')), 'false') <> 'true'))`.mapWith(Number),
+  }).from(j).leftJoin(w, and(eq(w.orderId,j.orderId), eq(w.jobId,j.id),
+    eq(w.deliveryVersion,sql`COALESCE((SELECT MAX(v.version) FROM dispatch_delivery_versions v WHERE v.order_id=${j.orderId}),0)`),
+    eq(w.jobVersion,sql`(SELECT MAX(b.job_version) FROM dispatch_after_sale_work b
+      WHERE b.order_id=${j.orderId} AND b.delivery_version=${w.deliveryVersion})`),
+    sql`${w.jobVersion} <= ${j.version}`))
+    .leftJoin(m,and(eq(m.orderId,j.orderId),eq(m.ticketNo,w.ticketNo),eq(m.ticketState,'working'),eq(m.beforeDelivery,false)))
+    .where(and(inArray(j.orderId,ids),inArray(j.status,['queued','processing','review','failed'])));
+  return lock ? await query.for('update') : await query;
+}
+
+type OrderScope = {
+  keyword?: string; userId?: string; designerUserId?: string; designerName?: string; status?: DispatchStatus | "all";
+  filters?: DispatchFilters; desk?: Pick<DispatchActor, 'id' | 'isAdmin'>;
+};
+
+// Use the order-wide timestamps for ordinary chat, then check for parallel tickets.
+const pendingReply = sql`GREATEST(
+  COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=dispatch_orders.id
+    AND m.sender_role='buyer' AND COALESCE(m.ticket_state,'open')='open'
+    AND ${sql.raw(currentQuestionSql('dispatch_orders'))}
+    AND (m.client_id IS NULL OR m.client_id NOT LIKE 'requirements:%')
+    AND m.before_delivery=(dispatch_orders.status='in_progress')), '1970-01-01'),
+  COALESCE((SELECT MAX(t.created_at) FROM support_tickets t WHERE t.page_url='/dispatch'
+    AND t.user_id=dispatch_orders.user_id AND t.related_order_number=dispatch_orders.order_number
+    AND (dispatch_orders.confirmed_at IS NULL OR t.created_at>dispatch_orders.confirmed_at)
+    AND t.status IN ('pending','processing')), '1970-01-01')
+) > GREATEST(
+  COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=dispatch_orders.id
+    AND (m.sender_role<>'buyer' OR m.ticket_state IN ('working','resolved'))), '1970-01-01'),
+  COALESCE((SELECT MAX(COALESCE(t.handled_at,t.updated_at,t.created_at)) FROM support_tickets t WHERE t.page_url='/dispatch'
+    AND t.user_id=dispatch_orders.user_id AND t.related_order_number=dispatch_orders.order_number
+    AND COALESCE(t.admin_note,'')<>''), '1970-01-01'),
+  COALESCE((SELECT MAX(w.created_at) FROM dispatch_after_sale_work w WHERE w.order_id=dispatch_orders.id), '1970-01-01'),
+  ${sql.raw(latestDeliveryAtSql('dispatch_orders'))}
+) OR (dispatch_orders.status IN ('delivered','completed') AND ${sql.raw(pendingTicketReplyAt('dispatch_orders'))} IS NOT NULL)`;
+
+function taskPredicates(staff: NonNullable<OrderScope['desk']>, { reviewJobJoined = false } = {}) {
+  const visible = sql`(${staff.isAdmin} OR dispatch_orders.reviewer_id IS NULL OR dispatch_orders.reviewer_id=${staff.id})`;
+  const active = sql`dispatch_orders.status IN ('in_progress','delivered','completed') AND ${visible}`;
+  const ready = sql`dispatch_automation_jobs.status='review' AND
+    (dispatch_automation_jobs.reply_until IS NULL OR dispatch_automation_jobs.reply_until<=UTC_TIMESTAMP(3))`;
+  const review = reviewJobJoined ? ready : sql`EXISTS (SELECT 1 FROM dispatch_automation_jobs
+    WHERE dispatch_automation_jobs.order_id=dispatch_orders.id AND ${ready})`;
+  return {
+    artwork: sql`${active} AND NOT ${dispatchHeld} AND ${review}`,
+    intervention: sql`${active} AND (${dispatchHeld} OR EXISTS (SELECT 1 FROM dispatch_automation_jobs j WHERE j.order_id=dispatch_orders.id
+      AND (j.status='failed' OR (j.status='processing' AND j.lease_round>=3 AND j.lease_expires_at<=UTC_TIMESTAMP(3)))))`,
+    reply: sql`${active} AND NOT ${dispatchHeld} AND dispatch_orders.user_id<>${staff.id} AND (${pendingReply})`,
+    // Archive a resolved ticket even when a later ticket is still open.
+    resolved: sql`dispatch_orders.status IN ('delivered','completed') AND ${visible} AND
+      EXISTS (SELECT 1 FROM dispatch_revision_messages m
+        WHERE m.order_id=dispatch_orders.id AND m.ticket_no IS NOT NULL AND m.before_delivery=FALSE AND m.ticket_state='resolved')`,
+  };
+}
 
 function scopeFilters(options: OrderScope) {
   const filters = [];
@@ -139,6 +241,24 @@ function scopeFilters(options: OrderScope) {
       : eq(dispatchOrders.designerUserId, options.designerUserId));
   }
   if (options.status && options.status !== "all") filters.push(eq(dispatchOrders.status, options.status));
+  const query = options.filters?.q;
+  if (query) {
+    // Buyer searches must never be an oracle for a third party's account name.
+    const content = sql`(LOCATE(${query}, ${dispatchOrders.orderNumber}) OR LOCATE(${query}, ${dispatchOrders.title}))`;
+    filters.push(!options.desk ? content : sql`(${content} OR LOCATE(${query}, ${dispatchOrders.designerName})
+      OR EXISTS (SELECT 1 FROM users u WHERE u.id=dispatch_orders.user_id AND LOCATE(${query},u.username))
+      OR EXISTS (SELECT 1 FROM users u WHERE u.id=dispatch_orders.designer_user_id AND LOCATE(${query},u.username))
+      OR EXISTS (SELECT 1 FROM dispatch_automation_jobs j JOIN users artist ON artist.id=j.production_artist_id
+        WHERE j.order_id=dispatch_orders.id AND LOCATE(${query},artist.username)))`);
+  }
+  const range = options.filters && dispatchBounds(options.filters);
+  if (range) {
+    // Created timestamps use the DB session zone; delivery writes use UTC wall time.
+    const utc = (value: number) => new Date(value).toISOString().slice(0,19).replace('T',' ');
+    filters.push(options.filters?.by === 'delivery'
+      ? sql`${dispatchOrders.deliveredAt} >= ${utc(range.start)} AND ${dispatchOrders.deliveredAt} < ${utc(range.end)}`
+      : sql`${dispatchOrders.createdAt} >= FROM_UNIXTIME(${range.start / 1000}) AND ${dispatchOrders.createdAt} < FROM_UNIXTIME(${range.end / 1000})`);
+  }
   if (options.keyword) {
     const pattern = `%${options.keyword}%`;
     filters.push(sql`(${dispatchOrders.orderNumber} LIKE ${pattern} OR ${dispatchOrders.title} LIKE ${pattern}
@@ -156,6 +276,8 @@ const orderFields = {
   ...getTableColumns(dispatchOrders),
   createdAt: sql`UNIX_TIMESTAMP(${dispatchOrders.createdAt})`.mapWith(epoch => new Date(Number(epoch) * 1000).toISOString()),
 };
+
+type ListedOrder = DispatchOrder & {resolvedTicketCount?: number; resolvedTicketNo?: number | null};
 
 async function insertPaidOrder(connection: PoolConnection, userId: string, id: string, orderNumber: string, input: NormalizedDispatchOrderInput, expectedCents: number) {
   const price = dispatchPricing(input.deliveryHours, input.allowMarketListing);
@@ -207,9 +329,12 @@ export class DispatchOrderManager {
       await connection.beginTransaction();
       await walletBalance(userId, connection);
       const [existing] = await connection.execute<RowDataPacket[]>(
-        'SELECT id, user_id, allow_market_listing FROM dispatch_orders WHERE order_number = ? FOR UPDATE', [orderNumber]);
+        'SELECT id, user_id, allow_market_listing, material_template FROM dispatch_orders WHERE order_number = ? FOR UPDATE', [orderNumber]);
       if (existing.length) {
         if (existing[0].user_id !== userId) throw new Error('请重新提交');
+        const template = existing[0].material_template;
+        if (isImageOnly(typeof template === 'string' ? JSON.parse(template) : template) !== isImageOnly(input.materialTemplate))
+          throw new Error('请查看已提交的订单，交付格式已按首次提交保存');
         if (existing[0].allow_market_listing !== null && Boolean(existing[0].allow_market_listing) !== input.allowMarketListing)
           throw new Error('请查看已提交的订单，上架选项已按首次提交保存');
         id = existing[0].id;
@@ -245,9 +370,17 @@ export class DispatchOrderManager {
         checkCancellationChange(order,history,actors[0],change);
         history.push({action:change.action,reason:change.reason,actorId,at:new Date().toISOString()});
         await connection.execute('UPDATE dispatch_orders SET cancellation_history=?,updated_at=UTC_TIMESTAMP() WHERE id=?',[JSON.stringify(history),id]);
+        if (change.action === 'request') {
+          // Revoke only a running lease. A rejection can reuse the current flat,
+          // and must never retry an unrelated failure or erase a pending review.
+          await connection.execute(`UPDATE dispatch_automation_jobs SET status='queued',version=version+1,
+            lease=NULL,lease_expires_at=NULL,lease_round=0,worker_stage=NULL,worker_progress_at=NULL,updated_at=UTC_TIMESTAMP(3)
+            WHERE order_id=? AND production_mode='automation' AND status='processing'`,[id]);
+        }
         if (change.action === 'request' || change.action === 'reject') { await connection.commit(); return 0; }
         await connection.execute(`UPDATE dispatch_automation_jobs SET status='closed',version=version+1,production_artist_id=NULL,
-          lease=NULL,lease_expires_at=NULL,worker_stage=NULL,worker_progress_at=NULL,updated_at=UTC_TIMESTAMP(3) WHERE order_id=?`,[id]);
+          question_id=NULL,reply_until=NULL,lease=NULL,lease_expires_at=NULL,worker_stage=NULL,worker_progress_at=NULL,
+          updated_at=UTC_TIMESTAMP(3) WHERE order_id=?`,[id]);
       } else if (!canCancelPendingOrder(order)) { await connection.commit(); return 0; }
       const [charges] = await connection.execute<RowDataPacket[]>(
         "SELECT ordinary_delta,vip_delta,list_cents FROM diamond_entries WHERE user_id=? AND kind='dispatch' AND reference_id IN (?,?)",
@@ -257,7 +390,7 @@ export class DispatchOrderManager {
       const ordinary = -Number(charge?.ordinary_delta ?? 0);
       const vip = -Number(charge?.vip_delta ?? 0);
       if (ordinary || vip) await postDiamonds(connection, userId, order.orderNumber, "dispatch-refund", ordinary, vip, Number(charge.list_cents));
-      await connection.execute("UPDATE dispatch_orders SET status='cancelled',updated_at=UTC_TIMESTAMP() WHERE id=?", [id]);
+      await connection.execute("UPDATE dispatch_orders SET status='cancelled',intervention_message_id=NULL,updated_at=UTC_TIMESTAMP() WHERE id=?", [id]);
       await connection.commit();
       return ordinary + vip;
     } catch (error) {
@@ -274,25 +407,70 @@ export class DispatchOrderManager {
 
   async statusCounts(scope: OrderScope) {
     const db = await getDb();
+    const tasks = scope.desk && taskPredicates(scope.desk);
     const category = sql<DispatchStatus | "aftersale">`CASE WHEN ${inAfterSale}
       THEN 'aftersale' ELSE ${dispatchOrders.status} END`.as("category");
-    return db.select({ category, total: sql<number>`COUNT(*)`.mapWith(Number) }).from(dispatchOrders)
+    return db.select({ category, total: sql<number>`COUNT(*)`.mapWith(Number), ...(tasks && {
+      artwork: sql<number>`SUM(IF(${tasks.artwork},1,0))`.mapWith(Number),
+      intervention: sql<number>`SUM(IF(${tasks.intervention},1,0))`.mapWith(Number),
+      reply: sql<number>`SUM(IF(${tasks.reply},1,0))`.mapWith(Number),
+      resolved: sql<number>`SUM(IF(${tasks.resolved},1,0))`.mapWith(Number),
+    }) }).from(dispatchOrders)
       .where(and(...scopeFilters(scope))).groupBy(sql`category`);
   }
 
-  async list(options: OrderScope & { limit?: number; recentUpdates?: boolean; group?: DispatchOrderGroup; offset?: number } = {}) {
+  async list(options: OrderScope & { limit?: number; recentUpdates?: boolean; group?: DispatchOrderGroup; task?: DispatchTask; offset?: number } = {}): Promise<ListedOrder[]> {
     const db = await getDb();
     const filters = scopeFilters(options);
+    if (options.task) {
+      if (!options.desk) throw new Error('需要审稿权限');
+      filters.push(taskPredicates(options.desk, { reviewJobJoined: options.task === 'artwork' })[options.task]);
+    }
     if (options.group === "cancelled") filters.push(eq(dispatchOrders.status, "cancelled"));
     if (options.group === "completed") filters.push(eq(dispatchOrders.status, "completed"), sql`NOT ${outstandingTickets}`);
     if (options.group === "processing") filters.push(or(eq(dispatchOrders.status, "in_progress"), eq(dispatchOrders.status, "pending_assignment"))!);
     if (options.group === "review") filters.push(eq(dispatchOrders.status,"delivered"), sql`NOT ${needsRevision}`);
     if (options.group === "aftersale") filters.push(inAfterSale);
     if (options.recentUpdates) filters.push(sql`${dispatchOrders.status} <> 'pending_assignment'`);
+    const limit = Math.max(1, Math.min(200, options.limit || 80)), offset = options.offset || 0;
+    if (options.task === 'resolved') {
+      // Pick one ticket per visible order before paginating. Ticket numbers record creation, not resolution.
+      const resolvedAt = sql`COALESCE(v.delivered_at, MAX(reply.created_at), ticket.created_at)`;
+      const recent = db.$with('resolved_tickets').as(db.select({
+        orderId: sql<string>`ticket.order_id`.as('order_id'),
+        ticketNo: sql<number>`ticket.ticket_no`.mapWith(Number).as('ticket_no'),
+        total: sql<number>`COUNT(*) OVER (PARTITION BY ticket.order_id)`.mapWith(Number).as('total'),
+        rank: sql<number>`ROW_NUMBER() OVER (PARTITION BY ticket.order_id ORDER BY ${resolvedAt} DESC, ticket.ticket_no DESC)`.as('ticket_rank'),
+        at: resolvedAt.as('resolved_at'),
+      }).from(dispatchOrders)
+        .innerJoin(sql`dispatch_revision_messages ticket`,sql`ticket.order_id=dispatch_orders.id AND ticket.ticket_no IS NOT NULL
+          AND ticket.before_delivery=FALSE AND ticket.ticket_state='resolved'`)
+        .leftJoin(sql`dispatch_delivery_versions v`,sql`v.order_id=ticket.order_id AND v.version=ticket.ticket_delivery AND v.version>0`)
+        .leftJoin(sql`dispatch_revision_messages reply`,sql`reply.order_id=ticket.order_id AND reply.resolves_ticket=ticket.ticket_no AND reply.before_delivery=FALSE`)
+        .where(and(...filters)).groupBy(sql`ticket.order_id, ticket.ticket_no, ticket.created_at, v.delivered_at`));
+      return db.with(recent).select({...orderFields, resolvedTicketCount:recent.total, resolvedTicketNo:recent.ticketNo})
+        .from(dispatchOrders).innerJoin(recent,and(eq(recent.orderId,dispatchOrders.id),eq(recent.rank,1)))
+        .orderBy(desc(recent.at),desc(dispatchOrders.createdAt),desc(dispatchOrders.id)).limit(limit).offset(offset);
+    }
+    if (options.task === 'artwork') {
+      // Preserve the arrival slots of revisions. Only first deliveries have a deadline;
+      // match their deadline rank to the corresponding arrival slot before pagination.
+      const timed = sql`${dispatchOrders.status} = 'in_progress'`;
+      const arrival = sql`${automationJobs.updatedAt}, ${dispatchOrders.id} DESC`;
+      const deadline = sql`UNIX_TIMESTAMP(${dispatchOrders.createdAt}) + ${dispatchOrders.deliveryHours} * 3600`;
+      const queue = db.$with('review_queue').as(db.select({
+        id: dispatchOrders.id, updatedAt: automationJobs.updatedAt, timed: timed.as('timed'),
+        slot: sql`ROW_NUMBER() OVER (PARTITION BY ${timed} ORDER BY ${arrival})`.as('arrival_rank'),
+        priority: sql`ROW_NUMBER() OVER (PARTITION BY ${timed} ORDER BY IF(${timed}, ${deadline}, NULL), ${arrival})`.as('priority_rank'),
+      }).from(dispatchOrders).innerJoin(automationJobs,eq(automationJobs.orderId,dispatchOrders.id)).where(and(...filters)));
+      return db.with(queue).select(orderFields).from(dispatchOrders).innerJoin(queue,eq(queue.id,dispatchOrders.id))
+        .innerJoin(sql`review_queue AS slot`, sql`slot.timed = review_queue.timed AND slot.arrival_rank = review_queue.priority_rank`)
+        .orderBy(sql`slot.updated_at, slot.id DESC`).limit(limit).offset(offset);
+    }
     const query = db.select(orderFields).from(dispatchOrders);
+    const sort = options.recentUpdates ? desc(sql`COALESCE(${dispatchOrders.updatedAt},${dispatchOrders.createdAt})`) : desc(dispatchOrders.createdAt);
     return (filters.length ? query.where(and(...filters)) : query)
-      .orderBy(options.recentUpdates ? desc(sql`COALESCE(${dispatchOrders.updatedAt},${dispatchOrders.createdAt})`) : desc(dispatchOrders.createdAt), desc(dispatchOrders.id))
-      .limit(Math.max(1, Math.min(200, options.limit || 80))).offset(options.offset || 0);
+      .orderBy(sort, desc(dispatchOrders.id)).limit(limit).offset(offset);
   }
 
   async deliverySources(id: string) {
@@ -307,13 +485,14 @@ export class DispatchOrderManager {
       .from(dispatchDeliveryVersions).where(eq(dispatchDeliveryVersions.orderId, id));
   }
 
-  async deliverySummaries(orders: DispatchOrder[]) {
+  async deliverySummaries(orders: DispatchOrder[], actor?: DispatchActor) {
     const result = new Map<string, ReturnType<typeof deliverySummary> & {hasOpenTickets?:boolean; hasOrderConversation:boolean}>();
     if (!orders.length) return result;
     const ids = orders.map(order => order.id);
+    const readable = new Set(orders.filter(order => actor && dispatchDeliveryAccess(order,actor)).map(order => order.id));
     const db = await getDb();
     const [versions, counts] = await Promise.all([
-      db.select().from(dispatchDeliveryVersions).where(inArray(dispatchDeliveryVersions.orderId, ids)).orderBy(asc(dispatchDeliveryVersions.version)),
+      deliveryArchive(db,orders,actor),
       db.select({ id: dispatchOrders.id, count: buyerMessages, open:outstandingTickets, numbered:numberedTickets,
         conversation:sql<number>`EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id = dispatch_orders.id AND m.before_delivery = TRUE)` }).from(dispatchOrders).where(inArray(dispatchOrders.id, ids)),
     ]);
@@ -321,7 +500,7 @@ export class DispatchOrderManager {
     const byOrder = new Map<string, DeliveryVersion[]>();
     for (const row of versions) {
       const history = byOrder.get(row.orderId) ?? [];
-      history.push(row);
+      history.push(readable.has(row.orderId) ? row : {...row,ticketNo:null});
       byOrder.set(row.orderId, history);
     }
     for (const order of orders) {
@@ -338,6 +517,7 @@ export class DispatchOrderManager {
     return db.transaction(async tx => {
       const [order] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id)).for("update");
       if (!order) return null;
+      if (order.interventionMessageId || cancellationPending(order.cancellationHistory)) throw new DeliveryConflict('订单已暂停，请先联系接待人');
       const [automation] = await tx.select({ id: automationJobs.id }).from(automationJobs)
         .where(eq(automationJobs.orderId, id)).limit(1);
       if (automation) throw new DeliveryConflict("修稿文件须先提交审核，再由审核人交付");
@@ -345,6 +525,8 @@ export class DispatchOrderManager {
       const [count] = await tx.select({ total: buyerMessages }).from(dispatchOrders).where(eq(dispatchOrders.id, id));
       const added = nextDeliveryVersions(order, history, { id: designerId, username: designerName }, submission, Number(count.total));
       if (!added.length) return order;
+      if ((submission.requirementsRevision ?? '0') !== order.requirementsRevision)
+        throw new DeliveryConflict('买家已更新要求，请刷新订单并重新核对文件');
       if (order.status !== "in_progress") throw new DeliveryConflict("售后修稿须由接待人提交内部工单，审核通过后交付");
       await tx.insert(dispatchDeliveryVersions).values(added.map(version => ({
         ...version, orderId: id, deliveredAt: version.deliveredAt?.replace("T", " ").replace("Z", "") ?? null,
@@ -365,7 +547,7 @@ export class DispatchOrderManager {
       const [order] = await tx.select().from(dispatchOrders).where(and(
         eq(dispatchOrders.id, id), eq(dispatchOrders.userId, userId), eq(dispatchOrders.status, "delivered"),
       )).for("update");
-      if (!order) return null;
+      if (!order || order.interventionMessageId) return null;
       const [latest] = await tx.select({ version: dispatchDeliveryVersions.version, designerId: dispatchDeliveryVersions.designerId }).from(dispatchDeliveryVersions)
         .where(eq(dispatchDeliveryVersions.orderId, id)).orderBy(desc(dispatchDeliveryVersions.version)).limit(1);
       if ((latest?.version ?? 0) !== deliveryVersion) return null;

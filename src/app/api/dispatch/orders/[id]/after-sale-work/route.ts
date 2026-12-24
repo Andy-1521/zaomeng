@@ -6,7 +6,7 @@ import {reviewError,reviewJson} from "@/lib/dispatchReviewApi";
 import {signReviewScreenshot,uploadReviewFile,ReviewInputError,validReviewKey} from "@/lib/dispatchReviewFiles";
 import {getAliyunOSSUrl,getAliyunOSSDownloadUrl,refreshAliyunOSSUrlFromUrl} from "@/lib/aliyunOSS";
 import {isPsdName, MAX_DISPATCH_REVISION_ATTACHMENTS, MAX_DISPATCH_REVISION_PSD_SIZE, MAX_DISPATCH_REVISION_ATTACHMENT_SIZE} from "@/lib/dispatchRevision";
-import {submissionIdentity,workActor,workFile,versionField} from "./form";
+import {buyerMessageField,submissionIdentity,workActor,workFile,workTicket,versionField} from "./form";
 
 type Context={params:Promise<{id:string}>};
 export async function GET(request:NextRequest,ctx:Context) {
@@ -38,18 +38,20 @@ export async function POST(request:NextRequest,ctx:Context) {
       const psd = item instanceof File && isPsdName(item.name);
       return workFile(item, (psd ? MAX_DISPATCH_REVISION_PSD_SIZE : MAX_DISPATCH_REVISION_ATTACHMENT_SIZE) / 1024 / 1024, psd ? "PSD" : "截图");
     });
-    const ticketNo=data.has("ticketNo") ? z.coerce.number().int().positive().parse(data.get("ticketNo")) : undefined;
+    const ticket=workTicket(data);
     const target=z.enum(["automation"]).optional().parse(data.get("target") ?? undefined);
+    const afterSaleRevision=z.string().uuid().optional().parse(data.get("afterSaleRevision") ?? undefined);
     const automation=target ? {jobVersion:data.get("jobVersion")==="" ? null : versionField.parse(data.get("jobVersion"))} : undefined;
-    const brief=ticketNo ? JSON.stringify([ticketNo,note]) : note;
+    const brief=ticket ? JSON.stringify([ticket.ticketNo,note]) : note;
     const reminder = data.has("artistCheck") || data.has("checkArtistId") ? {
       artistCheck:z.enum(artistCheckIds).parse(data.get("artistCheck")),
       checkArtistId:z.string().min(1).max(36).parse(data.get("checkArtistId")),
     } : undefined;
     const workBrief=automation ? JSON.stringify([target,automation.jobVersion,brief]) : brief;
-    const identity=await submissionIdentity(data,version,reminder ? JSON.stringify(["artist-check",reminder,workBrief]) : workBrief,files);
+    const briefWithAssignment=afterSaleRevision ? JSON.stringify([afterSaleRevision,workBrief]) : workBrief;
+    const identity=await submissionIdentity(data,version,reminder ? JSON.stringify(["artist-check",reminder,briefWithAssignment]) : briefWithAssignment,files);
     const result=await requestAfterSaleWork((await ctx.params).id,actor,version,note,identity,jobId=>Promise.all(files.map(async f=>({
-      name:f.name.slice(0,255) || "修稿标注",size:f.size,key:await uploadReviewFile(jobId,"annotation",f)}))),ticketNo,undefined,automation,reminder);
+      name:f.name.slice(0,255) || "修稿标注",size:f.size,key:await uploadReviewFile(jobId,"annotation",f)}))),ticket,undefined,automation,reminder,afterSaleRevision);
     return reviewJson({success:true,...result});
   } catch(e) {return reviewError(e);}
 }
@@ -58,7 +60,8 @@ export async function PATCH(request:NextRequest,ctx:Context) {
   try {
     const actor=await workActor(request);
     const expected=z.object({deliveryVersion:z.number().int().nonnegative(),jobVersion:z.number().int().nonnegative(),
-      ticketNo:z.number().int().positive().nullable()}).parse(await request.json());
+      ticketNo:z.number().int().positive().nullable(),buyerMessageId:buyerMessageField,
+      additionalNote:z.string().trim().max(2000).optional()}).parse(await request.json());
     const result=await handoffQueuedAfterSaleWork((await ctx.params).id,actor,expected);
     return reviewJson({success:true,...result});
   } catch(e) {return reviewError(e);}

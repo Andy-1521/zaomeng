@@ -1,13 +1,20 @@
 import { createHash } from "node:crypto";
+import type { AccountProfile } from './accountIdentity';
 import { isDispatchTransitionAllowed } from "./dispatchTransitions";
+import { isImageOnly, requiresInitialPsdPair, type MaterialTemplate } from "./dispatchTemplates";
 
 export type DeliveryOrder = {
+  materialTemplate?: MaterialTemplate | null;
+  hollow?: boolean;
   status: string; designerUserId: string | null; designerName: string | null;
   comparisonImageUrl: string | null; sourceFileKey: string | null; deliveredAt: string | null;
 };
 type Designer = { id: string; username: string };
-export type DeliverySubmission = { comparisonImageUrl: string | null; sourceFileKey: string | null; clientId?: string };
-export type DeliveryVersion = {
+export type DeliverySubmission = { comparisonImageUrl: string | null; sourceFileKey: string | null; clientId?: string; requirementsRevision?: string };
+export type DeliveryCredit = { submittedBy?: AccountProfile; handEdited?: boolean };
+export type DeliveryVersion = DeliveryCredit & {
+  ticketNo?: number | null;
+  revisionHollow?: boolean | null;
   version: number; comparisonImageUrl: string | null; sourceFileKey: string | null; deliveredAt: string | null;
   designerId: string | null; designerName: string | null; buyerMessages: number; clientId: string | null; fingerprint: string | null;
 };
@@ -20,6 +27,11 @@ export function previousDelivery(order: DeliveryOrder): DeliveryVersion {
 
 export function nextDeliveryVersions(order: DeliveryOrder, history: DeliveryVersion[], designer: Designer, submission: DeliverySubmission, buyerMessages: number): DeliveryVersion[] {
   if (!isDispatchTransitionAllowed(order, { status: order.status, designer })) throw new DeliveryConflict("只有接单画师可以交付");
+  const imageOnly = isImageOnly(order.materialTemplate);
+  if (imageOnly && (!submission.comparisonImageUrl || submission.sourceFileKey)) throw new DeliveryConflict("本单只交付成稿，请仅上传效果图");
+  if (order.status === 'in_progress' && requiresInitialPsdPair(order.materialTemplate) && (!submission.comparisonImageUrl || !submission.sourceFileKey)) {
+    throw new DeliveryConflict("本单首次交付请同时上传效果图和分层 PSD");
+  }
   const fingerprint = createHash("sha256").update(JSON.stringify([submission.comparisonImageUrl, submission.sourceFileKey])).digest("hex");
   const clientId = submission.clientId ?? fingerprint;
   const existing = history.find(v => v.clientId === clientId && v.designerId === designer.id);
@@ -35,7 +47,7 @@ export function nextDeliveryVersions(order: DeliveryOrder, history: DeliveryVers
   const version = {
     version: history.length + baseline.length,
     comparisonImageUrl: submission.comparisonImageUrl ?? order.comparisonImageUrl,
-    sourceFileKey: submission.sourceFileKey ?? order.sourceFileKey,
+    sourceFileKey: imageOnly ? null : submission.sourceFileKey ?? order.sourceFileKey,
     deliveredAt: new Date().toISOString(), designerId: designer.id, designerName: designer.username, buyerMessages, clientId, fingerprint,
   };
   return [...baseline, version];
@@ -54,6 +66,10 @@ export function deliverySummary(order: DeliveryOrder, history: DeliveryVersion[]
   return {
     revisionCount: latest?.version ?? 0,
     revisionAwaitingReview: !!latest && latest.version > 0 && order.status === "delivered" && latest.buyerMessages === buyerMessages,
-    deliveryVersions: versions.map(({ version, comparisonImageUrl, deliveredAt, sourceFileKey }) => ({ version, hasSourceFile: Boolean(sourceFileKey), comparisonImageUrl: comparisonImageUrl ?? null, deliveredAt: deliveryIsoTime(deliveredAt) })),
+    deliveryVersions: versions.map(({ version, ticketNo, comparisonImageUrl, deliveredAt, sourceFileKey, revisionHollow, submittedBy, handEdited }) => ({
+      ...(submittedBy && {submittedBy}), ...(handEdited && {handEdited}),
+      version, ...(ticketNo && {ticketNo}), hollow: revisionHollow ?? order.hollow, hasSourceFile: Boolean(sourceFileKey),
+      comparisonImageUrl: comparisonImageUrl ?? null, deliveredAt: deliveryIsoTime(deliveredAt),
+    })),
   };
 }

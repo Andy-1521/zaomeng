@@ -3,7 +3,7 @@ import { transactionManager } from '@/storage/database';
 import { reconcileProcessingTransactions } from '@/lib/reconcileProcessingTransactions';
 import { getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
 import { getCookieUserId } from '@/lib/serverAuth';
-import { readDevPreviewUserById } from '@/lib/devPreviewUser';
+import { isLocalDevPreviewHost, readDevPreviewUserById } from '@/lib/devPreviewUser';
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : '未知错误';
@@ -210,7 +210,7 @@ export async function GET(request: NextRequest) {
     console.error('[API/Transactions] 请求失败:', errorMessage);
     const cookieUserId = getCookieUserId(request);
     const previewUser = cookieUserId
-      ? await readDevPreviewUserById(cookieUserId)
+      ? await readDevPreviewUserById(cookieUserId, isLocalDevPreviewHost(request.nextUrl.hostname))
       : null;
 
     if (previewUser?.id === cookieUserId) {

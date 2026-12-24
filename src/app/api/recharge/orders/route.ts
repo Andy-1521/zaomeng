@@ -18,6 +18,7 @@ import {
   type ZPayCreatePaymentPayload,
 } from '@/lib/recharge';
 import { toUserFacingErrorMessage } from '@/lib/userFacingError';
+import { isLocalDevPreviewHost } from '@/lib/devPreviewUser';
 
 const MIN_RECHARGE_AMOUNT = 1;
 const MAX_RECHARGE_AMOUNT = 5000;
@@ -108,10 +109,7 @@ function isDatabaseUnavailable(error: unknown) {
 }
 
 function isLocalRechargePreviewRequest(request: NextRequest) {
-  const hostname = request.nextUrl.hostname;
-  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
-  return isLocalHost && isLocalWorkspace;
+  return isLocalDevPreviewHost(request.nextUrl.hostname);
 }
 
 async function buildQrImageUrl(payload: string) {

@@ -6,7 +6,6 @@ import { useRouter } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
 import MarketIcon from "@/components/MarketIcon";
 import { LoaderCircle, PenTool } from "lucide-react";
-import type { WorkspacePath } from "@/lib/workspaceNavigation";
 
 type SidebarTabType = "market" | "material-library" | "dispatch";
 
@@ -21,7 +20,7 @@ export default function Sidebar({ activeTab }: SidebarProps) {
   const pending = usePendingPath();
   const tabs: Array<{
     id: SidebarTabType;
-    href: WorkspacePath;
+    href: string;
     name: string;
     icon: React.ReactNode;
   }> = [
@@ -54,7 +53,7 @@ export default function Sidebar({ activeTab }: SidebarProps) {
     {
       id: "dispatch",
       href: "/dispatch",
-      name: "临摹图需",
+      name: "临摹画图",
       icon: <PenTool aria-hidden="true" className="size-5" />,
     },
   ];
@@ -64,8 +63,15 @@ export default function Sidebar({ activeTab }: SidebarProps) {
       {tabs.map((tab) => {
         const active = activeTab === tab.id;
         const login = tab.id !== "market" && !isLoading && !workspaceIdentity;
-        const href = login ? `/login?next=${tab.href}` : tab.href;
+        const href = login ? `/login?next=${encodeURIComponent(tab.href)}` : tab.href;
         const busy = pending === href;
+        const className = `
+          relative flex h-12 max-w-32 flex-1 flex-col items-center justify-center gap-1 whitespace-nowrap rounded-lg transition-colors active:bg-white/20 aria-busy:bg-white/15 aria-busy:text-white sm:h-auto sm:w-14 sm:flex-none sm:gap-2 sm:rounded-2xl sm:py-3
+          ${active
+            ? "bg-white/10 text-white sm:bg-white/20 sm:backdrop-blur-xl"
+            : "text-white/60 hover:bg-white/10 hover:text-white hover:backdrop-blur-md"}
+        `;
+        const label = <span className="text-xs font-medium">{tab.name}</span>;
         return <Link
           key={tab.id}
           href={href}
@@ -83,17 +89,10 @@ export default function Sidebar({ activeTab }: SidebarProps) {
             }
             navigate(active ? window.location.href : href);
           }}
-          className={`
-            relative flex h-12 max-w-32 flex-1 flex-col items-center justify-center gap-1 whitespace-nowrap rounded-lg transition-colors active:bg-white/20 aria-busy:bg-white/15 aria-busy:text-white sm:h-auto sm:w-14 sm:flex-none sm:gap-2 sm:rounded-2xl sm:py-3
-            ${
-              active
-                ? "bg-white/10 text-white sm:bg-white/20 sm:backdrop-blur-xl"
-                : "text-white/60 hover:bg-white/10 hover:text-white hover:backdrop-blur-md"
-            }
-          `}
+          className={className}
         >
           {busy ? <LoaderCircle aria-hidden className="size-5 animate-spin motion-reduce:animate-none" /> : tab.icon}
-          <span className="text-xs font-medium">{tab.name}</span>
+          {label}
         </Link>;
       })}
     </nav>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import fs, { link, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import fs, { link, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,11 @@ import { test, type TestContext } from 'node:test';
 import { deserialize, serialize } from 'node:v8';
 import sharp from 'sharp';
 import { describeArtworkTone, describeProductPhoto, distinctFirst, scoreSmoothPrint } from './marketImageSimilarity';
-import { backfillMarketTone, marketFeatureKey, readMarketFeature, readMarketGlobal, type Feature } from './marketSearchFeatures';
+import {
+  backfillMarketTone, buildMarketGlobalIndex, marketFeatureKey, readMarketFeature, readMarketGlobal,
+  refreshMarketGlobalIndex, type Feature,
+} from './marketSearchFeatures';
+import { marketGlobalIndexName } from './marketFeatureDirectory';
 
 test('near copies cannot crowd out other designs or drop listing IDs', () => {
   function vector(axis: number) {
@@ -96,6 +100,167 @@ test('offline colour backfill preserves legacy descriptors and hard-linked rollb
   assert.deepEqual(updated.print,feature.print);
   assert.deepEqual(await readFile(backup),original);
   assert.equal(await backfillMarketTone(item,updated),false);
+});
+
+test('compact index skips full reads and rejects replaced or removed descriptors', async t => {
+  const dir = await cacheDir(t);
+  const rows = ['stable','changed','removed'].map(updatedAt => ({ id:updatedAt, updatedAt }));
+  const keys = rows.map(marketFeatureKey);
+  const feature: Feature = {
+    appearance: { global:new Float32Array(384).fill(0.125), regions:Array.from({length:16},()=>new Float32Array(384)) },
+    print: { width:10, height:10, columns:64, descriptors:new Float32Array(64), points:[{x:1,y:2}] },
+  };
+  const raw = serialize(feature);
+  for (const key of keys) await writeFile(path.join(dir,key), raw);
+  assert.equal(await buildMarketGlobalIndex(keys), 3);
+  feature.print.descriptors[0] = 1;
+  const updated = serialize(feature);
+  await writeFile(path.join(dir,'tmp'), updated);
+  await rename(path.join(dir,'tmp'),path.join(dir,keys[1]));
+  await rm(path.join(dir,keys[2]));
+  const original = fs.readFile;
+  const reads: string[] = [];
+  const mock = t.mock.method(fs,'readFile', async (file:string) => {
+    reads.push(path.basename(file));
+    return original(file);
+  });
+  syncBuiltinESMExports();
+  try {
+    const [a,b] = await Promise.all([readMarketGlobal(rows[0],true),readMarketGlobal(rows[0],true)]);
+    assert.deepEqual(a,{global:feature.appearance.global,fingerprint:sha256(raw),cold:false});
+    assert.deepEqual(a,b);
+    assert.deepEqual(reads,[marketGlobalIndexName]);
+    assert.equal((await readMarketGlobal(rows[1],true)).fingerprint,sha256(updated));
+    assert.equal((await readMarketGlobal(rows[2],true)).global,null);
+    assert.deepEqual((await readMarketFeature(rows[0],true)).feature, deserialize(raw));
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('a damaged index cannot alter ranking or prevent reading a legacy descriptor', async t => {
+  const dir = await cacheDir(t);
+  const row = { id:'valid', updatedAt:'valid' };
+  const key = marketFeatureKey(row);
+  const raw = serialize({
+    appearance: { global:new Float32Array(384), regions:Array.from({length:16},()=>new Float32Array(384)) },
+    print: { width:10, height:10, columns:64, descriptors:new Float32Array(0), points:[] },
+  });
+  await writeFile(path.join(dir,key),raw);
+  assert.equal(await buildMarketGlobalIndex([key]),1);
+  const index = path.join(dir,marketGlobalIndexName);
+  const bytes = await readFile(index);
+  bytes[bytes.length - 10] ^= 1;
+  await writeFile(index,bytes);
+  assert.equal((await readMarketGlobal(row,true)).fingerprint,sha256(raw));
+});
+
+function descriptor(value: number) {
+  return serialize({
+    appearance: { global: new Float32Array(384).fill(value), regions: Array.from({ length: 16 }, () => new Float32Array(384)) },
+    print: { width: 10, height: 10, columns: 64, descriptors: new Float32Array(0), points: [] },
+  } satisfies Feature);
+}
+
+test('an incomplete build keeps the previous complete index intact', async t => {
+  const dir = await cacheDir(t);
+  const [a, b] = ['a', 'b'].map(id => marketFeatureKey({ id, updatedAt: id }));
+  const index = path.join(dir, marketGlobalIndexName);
+  await writeFile(path.join(dir, a), descriptor(0));
+  assert.equal(await buildMarketGlobalIndex([a]), 1);
+  const original = await readFile(index);
+  await writeFile(path.join(dir, a), descriptor(1));
+  assert.equal(await buildMarketGlobalIndex([a, b]), 0);
+  await writeFile(path.join(dir, b), serialize({ appearance: {} }));
+  assert.equal(await buildMarketGlobalIndex([a, b]), 0);
+  assert.equal(await buildMarketGlobalIndex([]), 0);
+  assert.deepEqual(await readFile(index), original);
+});
+
+test('new searches pick up a late, damaged then repaired index without repeated hot reads', async t => {
+  const dir = await cacheDir(t);
+  const row = { id: 'late', updatedAt: 'late' };
+  const key = marketFeatureKey(row), file = path.join(dir, key), index = path.join(dir, marketGlobalIndexName);
+  const updated = descriptor(1);
+  await writeFile(file, updated);
+  await buildMarketGlobalIndex([key]);
+  await rename(file, file + '.ready');
+  await rename(index, index + '.ready');
+  await writeFile(file, descriptor(0));
+  await refreshMarketGlobalIndex();
+  assert.equal((await readMarketGlobal(row, true)).global?.[0], 0);
+  await rename(file + '.ready', file);
+  await rename(index + '.ready', index);
+  const reads: string[] = [];
+  const original = fs.readFile;
+  const mock = t.mock.method(fs, 'readFile', async (name: string) => {
+    reads.push(path.basename(name));
+    return original(name);
+  });
+  syncBuiltinESMExports();
+  try {
+    await Promise.all([refreshMarketGlobalIndex(), refreshMarketGlobalIndex()]);
+    assert.equal((await readMarketGlobal(row, true)).fingerprint, sha256(updated));
+    await refreshMarketGlobalIndex();
+    assert.equal((await readMarketGlobal(row, true)).global?.[0], 1);
+    assert.deepEqual(reads, [marketGlobalIndexName]);
+    assert.equal((await readMarketFeature(row, true)).feature?.appearance.global[0], 1);
+    await rename(index, index + '.backup');
+    await writeFile(index, 'broken');
+    await refreshMarketGlobalIndex();
+    assert.equal((await readMarketGlobal(row, true)).global?.[0], 1);
+    await rename(index + '.backup', index);
+    await refreshMarketGlobalIndex();
+    assert.equal((await readMarketGlobal(row, true)).global?.[0], 1);
+    assert.deepEqual(reads, [marketGlobalIndexName, key, marketGlobalIndexName, key, marketGlobalIndexName]);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('an in-flight descriptor read cannot overwrite a newer snapshot or its full feature', async t => {
+  const dir = await cacheDir(t);
+  const row = { id: 'changed', updatedAt: 'same' };
+  const key = marketFeatureKey(row), file = path.join(dir, key);
+  await writeFile(file, descriptor(0));
+  await buildMarketGlobalIndex([key]);
+  await refreshMarketGlobalIndex();
+  assert.equal((await readMarketGlobal(row, true)).global?.[0], 0);
+  let started!: () => void, release!: () => void;
+  const reading = new Promise<void>(resolve => { started = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const original = fs.readFile;
+  let delayed = false;
+  const mock = t.mock.method(fs, 'readFile', async (name: string) => {
+    const raw = await original(name);
+    if (name === file && !delayed) {
+      delayed = true;
+      started();
+      await gate;
+    }
+    return raw;
+  });
+  syncBuiltinESMExports();
+  try {
+    const pending = readMarketFeature(row, true);
+    await reading;
+    await writeFile(file + '.new', descriptor(1));
+    await rename(file + '.new', file);
+    assert.equal(await buildMarketGlobalIndex([key]), 1);
+    await refreshMarketGlobalIndex();
+    const current = await readMarketFeature(row, true);
+    assert.equal(current.feature?.appearance.global[0], 1);
+    release();
+    assert.equal((await pending).feature, current.feature);
+    assert.equal((await readMarketFeature(row, true)).feature, current.feature);
+    assert.equal((await readMarketGlobal(row, true)).global?.[0], 1);
+  } finally {
+    release();
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('legacy disk entries populate both caches, and small vectors outlive full-feature eviction', async t => {

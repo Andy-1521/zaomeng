@@ -1,3 +1,5 @@
+import { dispatchTasks, type DispatchTask } from './dispatchPermissions';
+
 export const dispatchGroupLabels = {
   all: "全部",
   processing: "处理中",
@@ -29,11 +31,16 @@ export function getDispatchGroup(status: string, hasAfterSale: boolean, revision
 
 type OrderCategory = "pending_assignment" | "in_progress" | "delivered" | "aftersale" | "completed" | "cancelled";
 
-export function getDispatchCounts(rows: { category: OrderCategory; total: number }[]) {
-  const counts = { all: 0, pending_assignment: 0, in_progress: 0, delivered: 0, aftersale: 0, completed: 0, cancelled: 0, processing: 0, review: 0 };
-  for (const { category, total } of rows) {
-    counts[category] += total;
-    counts.all += total;
+type CountRow = { category: OrderCategory; total: number } & Partial<Record<DispatchTask, number>>;
+
+export function getDispatchCounts(rows: CountRow[]) {
+  const counts = { all: 0, pending_assignment: 0, in_progress: 0, delivered: 0, aftersale: 0, completed: 0, cancelled: 0, processing: 0, review: 0,
+    artwork: 0, reply: 0, intervention: 0, resolved: 0 };
+  for (const row of rows) {
+    counts[row.category] += row.total;
+    counts.all += row.total;
+    // Reviewer tasks can overlap, e.g. a returned proof and a new buyer question.
+    for (const task of dispatchTasks) counts[task] += row[task] ?? 0;
   }
   counts.processing = counts.pending_assignment + counts.in_progress;
   counts.review = counts.delivered;

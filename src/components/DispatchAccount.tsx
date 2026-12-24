@@ -1,16 +1,25 @@
 "use client";
 
+import { ChevronDown, UserRound } from "lucide-react";
 import { AccountAvatar, AccountName } from "./AccountIdentity";
 import type { AccountProfile } from "@/lib/accountIdentity";
 import badge from "./VipAvatarBadge.module.css";
+import styles from "./DispatchAccount.module.css";
 
 export type DispatchProfile = AccountProfile;
 
-export default function DispatchAccount({ profile, compact = true }: { profile: DispatchProfile; compact?: boolean }) {
-  return <span title={profile.name} data-vip={!!profile.isVip}
-    className={"inline-flex min-w-0 max-w-full items-center gap-2 align-middle " + (compact
-      ? badge.account + " rounded-2xl border border-white/10 bg-white/[.06] py-1 pl-1.5 pr-2 text-xs" : "py-1 text-sm")}>
-    <AccountAvatar account={profile} size={compact ? 24 : 30}/>
-    <AccountName name={profile.name}/>
+export default function DispatchAccount({ profile, compact = true, identityLabel, expandable = false }: {
+  profile: DispatchProfile | null; compact?: boolean; identityLabel?: string; expandable?: boolean;
+}) {
+  const name = profile ? profile.name?.trim() || "未命名" : "待指派";
+  const vip = profile?.isVip ?? (profile?.vipCents ?? 0) > 0;
+  const chip = <span title={expandable ? undefined : name} data-vip={vip} data-compact={compact} className={`${badge.account} ${styles.chip}`}>
+    {profile ? <AccountAvatar account={profile} size={compact ? 16 : 18}/> : <UserRound aria-hidden size={compact ? 14 : 15} className="shrink-0"/>}
+    <AccountName name={name} singleLine={compact}/>
+    {expandable && <ChevronDown aria-hidden className={styles.chevron} size={14}/>}
   </span>;
+  return identityLabel ? <span className={styles.identity}>
+    <span className={styles.role}>{identityLabel}</span>
+    {chip}
+  </span> : chip;
 }

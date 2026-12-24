@@ -13,11 +13,14 @@ import vipStyles from "@/components/VipAvatarBadge.module.css";
 import { AccountAvatar, AccountName } from "@/components/AccountIdentity";
 import DiamondAmount from "@/components/DiamondAmount";
 import NotificationBell from "@/components/NotificationBell";
+import type { DispatchView } from '@/lib/dispatchView';
 import FeedbackProblemPanel from "@/components/FeedbackProblemPanel";
+import { canAccessDispatchView, canReviewDispatchOrders } from '@/lib/dispatchPermissions';
 
 interface NavbarProps {
   showUserMenu?: boolean;
   alertHost?: HTMLElement | null;
+  alertView?: DispatchView;
   onHome?: () => void;
 }
 
@@ -43,7 +46,7 @@ function scheduleIdleTask(callback: () => void, timeout = 900) {
   };
 }
 
-export default function Navbar({ showUserMenu = true, alertHost, onHome }: NavbarProps) {
+export default function Navbar({ showUserMenu = true, alertHost, alertView, onHome }: NavbarProps) {
   const router = useRouter();
   const pathname = usePathname();
   const { user, logout } = useUser();
@@ -60,6 +63,12 @@ export default function Navbar({ showUserMenu = true, alertHost, onHome }: Navba
   const [loggingOut, setLoggingOut] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const accountButton = useRef<HTMLButtonElement | null>(null);
+  const orderLinks = user && alertView ? (["hall", "accepted", "mine"] as const)
+    .filter(view => view !== alertView && canAccessDispatchView(user, view))
+    .map(view => ({ href: `/dispatch?view=${view}`, label: {
+      hall: canReviewDispatchOrders(user) ? "审核工作台" : "接单大厅", accepted: "我接的单", mine: "我的派单",
+    }[view] })) : [{ href: "/dispatch", label: "临摹画图" }];
 
   const compareVersions = (left: string, right: string) => {
     const leftParts = left.split(".").map((part) => Number(part) || 0);
@@ -162,18 +171,27 @@ export default function Navbar({ showUserMenu = true, alertHost, onHome }: Navba
 
   useEffect(() => {
     if (!accountMenuOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
+    const handlePointerDown = (event: PointerEvent) => {
       if (!accountMenuRef.current?.contains(event.target as Node)) setAccountMenuOpen(false);
     };
-    document.addEventListener("mousedown", handlePointerDown);
-    return () => document.removeEventListener("mousedown", handlePointerDown);
-  }, [accountMenuOpen]);
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !alertView) return;
+      setAccountMenuOpen(false);
+      accountButton.current?.focus({preventScroll:true});
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [accountMenuOpen, alertView]);
 
   return (
     <>
-      <nav className="fixed inset-x-0 top-0 z-[120] border-b border-white/[0.08] bg-[#030b14]/82 px-3 py-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-2xl sm:px-6 sm:py-2">
-        <div className="mx-auto flex max-w-[92vw] items-center justify-between gap-2 2xl:max-w-[1780px]">
-          <div className="flex min-w-0 items-center gap-2">
+      <nav className={alertView ? 'fixed inset-x-0 top-0 z-[120] border-b border-white/10 bg-[#1e1e21] px-2 sm:px-6' : "fixed inset-x-0 top-0 z-[120] border-b border-white/[0.08] bg-[#030b14]/82 px-3 py-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.22)] backdrop-blur-2xl sm:px-6 sm:py-2"}>
+        <div className={alertView ? 'mx-auto flex h-[51px] max-w-[1780px] items-center justify-between gap-1 sm:h-[61px]' : "mx-auto flex max-w-[92vw] items-center justify-between gap-2 2xl:max-w-[1780px]"}>
+          <div className="flex min-w-0 items-center gap-1 sm:gap-2">
           <NextLink
             href={logoPath}
             prefetch={false}
@@ -201,12 +219,12 @@ export default function Navbar({ showUserMenu = true, alertHost, onHome }: Navba
               height={32}
               className="h-7 w-7 rounded-lg border border-purple-500/30 object-cover"
             />
-            <h1 className="whitespace-nowrap bg-gradient-to-r from-purple-400 to-blue-400 bg-clip-text text-lg font-bold text-transparent transition-all group-hover:from-purple-300 group-hover:to-blue-300 sm:text-xl">
+            <h1 className={alertView ? 'whitespace-nowrap text-base font-bold text-white' : "whitespace-nowrap bg-gradient-to-r from-purple-400 to-blue-400 bg-clip-text text-lg font-bold text-transparent transition-all group-hover:from-purple-300 group-hover:to-blue-300 sm:text-xl"}>
               造梦AI
             </h1>
           </NextLink>
 
-            <div className="group/plugin relative">
+            {!alertView && <div className="group/plugin relative">
             <Link href="/plugin" prefetch={false} onPointerEnter={() => router.prefetch('/plugin')} onFocus={() => router.prefetch('/plugin')}
               aria-label={`浏览器插件，${pluginStatus}`} aria-describedby="navbar-plugin-tip"
               className="relative grid h-8 w-8 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white">
@@ -219,7 +237,7 @@ export default function Navbar({ showUserMenu = true, alertHost, onHome }: Navba
                   <p>{pluginNeedsUpdate ? "点击更新插件，获取最新版采图功能。" : pluginReady ? "右键网页图片，即可保存到造梦图库。" : "点击查看安装步骤，连接后即可右键采图。"}</p>
                 </div>
               </div>
-            </div>
+            </div>}
           </div>
 
           {/* 右侧用户菜单 */}
@@ -256,11 +274,16 @@ export default function Navbar({ showUserMenu = true, alertHost, onHome }: Navba
           )}
 
           {user && (
-            <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
-              <NotificationBell alertHost={alertHost} key={user.id} onOpen={() => setAccountMenuOpen(false)} />
+            <div className="flex shrink-0 items-center gap-1 sm:gap-3">
+              <NotificationBell alertHost={alertHost} alertView={alertView} key={user.id} onOpen={() => setAccountMenuOpen(false)} />
 
-              {showUserMenu && <div ref={accountMenuRef} className={`group relative ${accountMenuOpen ? "account-menu-open" : ""}`}>
+              {/* The review dialog can close under the pointer directly over this trigger. */}
+              {showUserMenu && <div ref={accountMenuRef} className={alertView ? 'relative' : 'group relative'}
+                onBlur={event => {
+                  if (alertView && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setAccountMenuOpen(false);
+                }}>
                 <Button
+                  ref={accountButton}
                   type="button"
                   onClick={() => setAccountMenuOpen((current) => !current)}
                   aria-label={(user.vipCents ?? 0) > 0 ? "打开个人菜单，VIP 用户" : "打开个人菜单"}
@@ -270,12 +293,12 @@ export default function Navbar({ showUserMenu = true, alertHost, onHome }: Navba
                   className={`${vipStyles.account} flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] p-0.5 backdrop-blur-md transition-all hover:border-white/18 hover:bg-white/[0.12] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200/60 sm:gap-3 sm:py-0.5 sm:pl-0.5 sm:pr-3`}
                 >
                   <AccountAvatar account={user} size={32}/>
-                  <span className="hidden max-w-[225px] text-sm font-medium text-white/85 sm:inline-flex">
+                  <span className={`hidden text-sm font-medium text-white/85 sm:inline-flex ${alertView ? 'max-w-28' : 'max-w-[225px]'}`}>
                     <AccountName name={user.username} singleLine/>
                   </span>
-                  <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className="mr-1 hidden h-3.5 w-3.5 text-white/38 transition-transform group-hover:rotate-180 group-focus-within:rotate-180 sm:block"><path d="m5 7.5 5 5 5-5" /></svg>
+                  <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className={`mr-1 hidden h-3.5 w-3.5 text-white/38 transition-transform group-hover:rotate-180 group-focus-within:rotate-180 sm:block ${accountMenuOpen ? 'rotate-180' : ''}`}><path d="m5 7.5 5 5 5-5" /></svg>
                 </Button>
-                <div className={`fixed right-2 top-[52px] z-[145] w-[min(calc(100vw-16px),320px)] transition duration-150 sm:absolute sm:right-0 sm:top-full sm:w-[min(90vw,320px)] sm:pt-2 ${accountMenuOpen ? "visible opacity-100" : "invisible opacity-0"} sm:group-hover:visible sm:group-hover:opacity-100 sm:group-focus-within:visible sm:group-focus-within:opacity-100`}>
+                <div className={`fixed right-2 top-[52px] z-[145] w-[min(calc(100vw-16px),320px)] transition duration-150 sm:absolute sm:right-0 sm:top-full sm:w-[min(90vw,320px)] sm:pt-2 ${accountMenuOpen ? "visible opacity-100" : "invisible opacity-0"} ${!accountMenuOpen && alertView ? 'pointer-events-none' : ''} sm:group-hover:visible sm:group-hover:opacity-100 sm:group-focus-within:visible sm:group-focus-within:opacity-100`}>
                   <div role="menu" aria-label="个人菜单" className="max-h-[min(76vh,560px)] overflow-y-auto rounded-[1.25rem] border border-white/[0.12] bg-[#07111d]/96 text-white shadow-[0_22px_64px_rgba(0,0,0,0.45)] backdrop-blur-2xl">
                     <div className="border-b border-white/10 px-4 py-3">
                       <div className="flex items-center justify-between gap-2">
@@ -306,7 +329,8 @@ export default function Navbar({ showUserMenu = true, alertHost, onHome }: Navba
                           items: [
                             { href: "/profile", label: "个人信息" },
                             { href: "/profile/security", label: "安全中心" },
-                            { href: "/dispatch", label: "临摹图需" },
+                            ...orderLinks,
+                            ...(alertView ? [{ href: '/plugin', label: '浏览器插件' }] : []),
                           ],
                         },
                         {
@@ -356,7 +380,7 @@ export default function Navbar({ showUserMenu = true, alertHost, onHome }: Navba
           )}
         </div>
       </nav>
-      <div className="h-[52px] sm:h-[57px]" aria-hidden="true" />
+      <div className={alertView ? 'h-[52px] sm:h-[62px]' : 'h-[52px] sm:h-[57px]'} aria-hidden="true" />
       {user ? <FeedbackProblemPanel showTrigger={false} open={feedbackOpen} onOpenChange={setFeedbackOpen} /> : null}
     </>
   );
