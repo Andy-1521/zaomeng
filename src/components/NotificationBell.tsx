@@ -1,6 +1,7 @@
 'use client';
 
 import { AccountIdentity } from "@/components/AccountIdentity";
+import DispatchPushSettings from '@/components/DispatchPushSettings';
 import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState } from 'react';
@@ -156,8 +157,9 @@ export default function NotificationBell({ onOpen, alertHost, alertView }: { onO
       <UnreadBadge count={unread.length} className="absolute -right-1 -top-1 ring-2 ring-[#101722]" />
     </Button>
     {alertHost ? createPortal(alertCard, alertHost) : alertHost === undefined && alertCard}
-    {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
+    {open && <section aria-label="通知中心" className={getNotificationPanelClassName() + ' flex max-h-[calc(100dvh-76px)] flex-col'}>
       <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><Button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</Button></header>
+      {user && (Number(user.isAdmin) === 1 || Number(user.isReviewer) === 1) && <DispatchPushSettings key={user.id} accountId={user.id} />}
       <div role="group" aria-label="通知来源" className="mt-2 grid grid-cols-6 gap-1 border-b border-white/10 px-3 py-2">{channels.map(c => {
         const count = c === '全部' ? items.length : items.filter(item => channel(item) === c).length;
         return <Button key={c} type="button" aria-label={`${c} ${count}`} aria-pressed={source===c} onClick={()=>setSource(c)}
@@ -166,7 +168,7 @@ export default function NotificationBell({ onOpen, alertHost, alertView }: { onO
         </Button>;
       })}</div>
       {warning && <div role="status" className="flex justify-between px-4 py-2 text-xs text-amber-200">{warning}<Button onClick={() => void refresh()}>重试</Button></div>}
-      <div className="max-h-[min(62dvh,470px)] overflow-y-auto overscroll-contain px-3 pb-2">
+      <div className="min-h-0 max-h-[min(62dvh,470px)] overflow-y-auto overscroll-contain px-3 pb-2">
         {!visible.length && (!warning || !loaded) && <p className="p-8 text-center text-sm text-white/55">{!loaded ? '正在加载通知…' : source === '全部' ? '暂无通知' : `暂无${source}通知`}</p>}
         {sections.map(section => {
           const rows = visible.filter(group => group.section === section.key);

@@ -43,7 +43,7 @@ type Event = {
   createdAt: string;
 };
 
-function notification(event: Event): NotificationItem {
+export function dispatchChatNotification(event: Event): NotificationItem {
   return {
     id: "dispatch-chat-" + event.id,
     kind: "dispatch", alertType: "chat",
@@ -87,7 +87,7 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
       if (ticket.userId !== actor.id) append(order, "buyer", "legacy-" + ticket.id, "ticket-" + ticket.id, ticket.description, ticket.createdAt);
       if (ticket.adminNote?.trim() && ticket.handledBy !== actor.id) append(order, "admin", "legacy-reply-" + ticket.id, "note-" + ticket.id, ticket.adminNote, ticket.handledAt || ticket.updatedAt || ticket.createdAt);
     }
-    const sorted = sortFeed(events.map(notification));
+    const sorted = sortFeed(events.map(dispatchChatNotification));
     return sorted;
   }
 
@@ -126,5 +126,5 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
       ${unreadOnly ? "" : "OR id IN (SELECT id FROM recent)"}
     ORDER BY createdAt DESC, id`,
     [actor.id, actor.id, allReviewers, Boolean(actor.isAdmin || actor.isReviewer), actor.id, ...(orderId ? [orderId] : []), actor.id, actor.id, actor.isAdmin, actor.id, actor.id, actor.id]);
-  return rows.map(row => notification({ ...row, createdAt: new Date(row.createdAt).toISOString() }));
+  return rows.map(row => dispatchChatNotification({ ...row, createdAt: new Date(row.createdAt).toISOString() }));
 }

@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import "./globals.css";
-import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 import { GlobalEventHandler } from "@/components/GlobalEventHandler";
 import { triggerInitialization } from "@/lib/app-init";
 import { DispatchChatUnreadProvider } from "@/lib/useDispatchChatUnread";
@@ -18,8 +17,10 @@ export const metadata: Metadata = {
     ? { other: { 'baidu-site-verification': process.env.BAIDU_SITE_VERIFICATION } }
     : undefined,
   icons: {
-    icon: "/assets/32.png", // 指向你上传的favicon文件路径
+    icon: "/assets/32.png",
+    apple: { url: "/assets/zaomeng-180.png", sizes: "180x180", type: "image/png" },
   },
+  appleWebApp: { capable: true, title: "造梦AI" },
 };
 
 export default function RootLayout({
@@ -32,7 +33,6 @@ export default function RootLayout({
       <body className="antialiased">
         <UserProvider>
           <GlobalEventHandler />
-          <ServiceWorkerRegister />
           <PageNavigation>
             <DispatchChatUnreadProvider>{children}</DispatchChatUnreadProvider>
           </PageNavigation>

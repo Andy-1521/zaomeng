@@ -1,0 +1,199 @@
+// Run from a built project. Serve only the static shell; never contact an app server or a push provider.
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { extname, join } from 'node:path';
+import { chromium, expect } from '@playwright/test';
+
+const out = await mkdtemp(join(tmpdir(), 'zaomeng-push-ui-'));
+const html = await readFile('.next/server/app/dispatch.html');
+const manifest = JSON.parse(await readFile('.next/server/app/manifest.webmanifest.body', 'utf8'));
+assert.equal(manifest.display, 'standalone');
+assert.equal(manifest.start_url, '/dispatch?view=hall');
+const types = { '.js':'text/javascript', '.css':'text/css', '.png':'image/png', '.woff2':'font/woff2' };
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const image = url.searchParams.get('url');
+  const path = url.pathname === '/_next/image' && ['/assets/32.png','/points-icon.png'].includes(image) ? image : url.pathname;
+  if (req.method === 'GET' && path === '/dispatch') return res.writeHead(200, { 'Content-Type':'text/html; charset=utf-8' }).end(html);
+  if (req.method === 'GET' && path === '/manifest.webmanifest') return res.writeHead(200, { 'Content-Type':'application/manifest+json' }).end(JSON.stringify(manifest));
+  if (req.method === 'GET' && (/^\/(?:_next\/static|assets|images)\//.test(path) || path === '/points-icon.png') && types[extname(path)]) {
+    const file = path.startsWith('/_next/') ? path.replace('/_next/', '.next/') : 'public' + path;
+    const bytes = await readFile(file).catch(() => null);
+    if (bytes) return res.writeHead(200, { 'Content-Type':types[extname(path)] }).end(bytes);
+  }
+  res.writeHead(404).end();
+});
+
+function mockPush(iphone) {
+  const store = sessionStorage;
+  if (iphone) Object.defineProperty(navigator, 'standalone', { get: () => store.installed === 'yes' });
+  window.Notification = {
+    get permission() { return store.permission || 'default'; },
+    async requestPermission() {
+      if (!navigator.userActivation.isActive) throw Error('Permission request outside the button handler');
+      store.prompts = Number(store.prompts || 0) + 1;
+      return store.permission = store.answer || 'granted';
+    },
+  };
+  const current = () => !store.pushKey ? null : {
+    options: { applicationServerKey: Uint8Array.from(atob(store.pushKey), c => c.charCodeAt(0)).buffer },
+    toJSON: () => ({ endpoint:'https://test.invalid/device', keys:{ p256dh:'test', auth:'test' } }),
+    async unsubscribe() { delete store.pushKey; return true; },
+  };
+  const registration = {
+    active: { scriptURL: location.origin + '/dispatch-push.js' },
+    pushManager: {
+      getSubscription: async () => current(),
+      async subscribe(options) {
+        if (!options.userVisibleOnly || store.permission !== 'granted') throw Error('Missing permission');
+        store.pushKey = btoa(String.fromCharCode(...options.applicationServerKey));
+        return current();
+      },
+    },
+  };
+  Object.defineProperty(navigator, 'serviceWorker', { value: {
+    getRegistration: async () => store.registered ? registration : undefined,
+    async register(path, options) {
+      if (path !== '/dispatch-push.js' || options.scope !== '/') throw Error('Wrong worker');
+      store.registered = 'yes';
+      return registration;
+    },
+    ready: Promise.resolve(registration),
+  } });
+}
+
+let browser;
+try {
+  await new Promise((resolve,reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch();
+  for (const width of [1280, 390]) {
+    const iphone = width === 390;
+    const context = await browser.newContext({ viewport:{ width, height:844 }, serviceWorkers:'block',
+      ...(iphone && { userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' }) });
+    await context.addInitScript(mockPush, iphone);
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [], calls = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const user = { id:'reviewer', username:'审核员', isReviewer:iphone, isAdmin:!iphone };
+    const pending = { id:'review', key:'review', actionable:true, read:false, kind:'admin-artwork',
+      title:'麻将实底', actionLabel:'打开审稿', href:'/dispatch?view=hall', description:'初稿已就绪，等待审稿。' };
+    let enabled = true, subscribed = false, refuse = false, taken = false;
+    let publicKey = Buffer.alloc(65, 251).toString('base64url');
+    await context.route('**/*', async route => {
+      const request = route.request(), url = new URL(request.url());
+      if (url.origin !== origin) return route.abort();
+      if (!url.pathname.startsWith('/api/')) return route.continue();
+      const ok = json => route.fulfill({ json:{success:true, ...json} });
+      if (url.pathname === '/api/user/profile' || url.pathname === '/api/auth/refresh') return ok({ data:user });
+      if (url.pathname === '/api/notifications') return ok({ data:{ userId:user.id, items:user.id === 'buyer' ? [] : [pending], partial:false } });
+      if (url.pathname === '/api/admin/dispatch-orders/auto-claim') return ok({ enabled:false });
+      if (url.pathname !== '/api/notifications/push') return ok({ data:[], items:[], records:[], stats:{} });
+      if (request.method() === 'GET') {
+        calls.push('config');
+        return ok(enabled ? { enabled, publicKey, accountId:user.id } : { enabled });
+      }
+      const { action, accountId, subscription } = request.postDataJSON();
+      if (request.method() !== 'POST' || accountId !== user.id || subscription?.endpoint !== 'https://test.invalid/device') errors.push('invalid push request');
+      calls.push(action);
+      if (taken || refuse) return route.fulfill({ status:taken ? 409 : 503, json:{success:false,message:'测试发送失败'} });
+      if (action === 'subscribe') subscribed = true;
+      if (action === 'unsubscribe') subscribed = false;
+      return ok({ subscribed });
+    });
+    const center = page.getByRole('region',{name:'通知中心'});
+    const toggle = center.getByRole('switch',{name:'本机待办推送'});
+    const test = center.getByRole('button',{name:'10 秒后测试'});
+    const snapshot = async name => {
+      assert.ok(await center.evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        return rect.left >= 0 && rect.right <= innerWidth + 1 && rect.bottom <= innerHeight && node.scrollWidth <= node.clientWidth + 1;
+      }));
+      await expect.poll(() => page.locator('nav img:visible').evaluateAll(images => images.filter(i => !i.complete || !i.naturalWidth).map(i => i.src))).toEqual([]);
+      await page.screenshot({path:join(out,`${width}-${name}.png`)});
+    };
+    const open = async (reload = true) => {
+      if (reload) await page.reload();
+      await page.getByRole('button',{name:/^通知(?:，|$)/}).click();
+      await expect(center).toBeVisible();
+    };
+    await page.goto(origin + manifest.start_url);
+    await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/manifest.webmanifest');
+    await open(false);
+    if (iphone) {
+      await expect(center).toContainText('添加到主屏幕');
+      await expect(toggle).toBeDisabled();
+      await snapshot('safari');
+      await page.evaluate(() => { sessionStorage.installed = 'yes'; });
+      await open();
+    }
+    await expect(toggle).toBeEnabled();
+    assert.equal(await page.evaluate(() => sessionStorage.prompts || sessionStorage.registered), undefined);
+    await page.evaluate(() => { sessionStorage.answer = 'default'; });
+    await toggle.click();
+    await expect(center).toContainText('未允许通知');
+    await page.evaluate(() => { sessionStorage.answer = 'denied'; });
+    await center.getByRole('button',{name:'重新检查'}).click();
+    await toggle.click();
+    await expect(center).toContainText('通知权限已关闭');
+    await open();
+    await expect(toggle).toBeDisabled();
+    assert.equal(await page.evaluate(() => sessionStorage.registered), undefined);
+    assert.ok(calls.every(call => call === 'config'));
+    await page.evaluate(() => { sessionStorage.answer = 'granted'; delete sessionStorage.permission; });
+    await open();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await open();
+    await expect(toggle).toBeChecked();
+    assert.equal(calls.at(-1), 'status');
+    refuse = true;
+    await test.click();
+    await expect(center).toContainText('测试发送失败');
+    await expect(center).not.toContainText('已排队');
+    refuse = false;
+    await center.getByRole('button',{name:'重新检查'}).click();
+    await test.click();
+    await expect(center).toContainText('测试已排队');
+    await expect(test).toBeDisabled();
+    await snapshot('queued');
+    taken = true;
+    await open();
+    await expect(center).toContainText('账号或订阅已变化');
+    await expect(toggle).toBeDisabled();
+    taken = false;
+    publicKey = Buffer.alloc(65, 4).toString('base64url');
+    await open();
+    await expect(center).toContainText('订阅已失效');
+    await expect(test).toHaveCount(0);
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    assert.equal(await page.evaluate(() => sessionStorage.pushKey), undefined);
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    assert.deepEqual(calls.filter(c => !['status','config'].includes(c)), ['subscribe','test','test','unsubscribe','subscribe','unsubscribe']);
+    enabled = false;
+    await open();
+    await expect.poll(() => calls.at(-1)).toBe('config');
+    await expect(toggle).toHaveCount(0);
+    const previous = calls.length;
+    Object.assign(user, { id:'buyer', isReviewer:false, isAdmin:false });
+    enabled = true;
+    await page.goto(origin+'/dispatch?view=mine');
+    await open(false);
+    await snapshot('buyer');
+    await expect(toggle).toHaveCount(0);
+    assert.equal(calls.length, previous);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+  console.log('PASS desktop + 390px dispatch push UI (mock APIs, permission and subscription), screenshots:', out);
+} finally {
+  await browser?.close();
+  server.close();
+}

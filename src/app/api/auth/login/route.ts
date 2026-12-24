@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { userManager } from '@/storage/database';
 import { AUTH_COOKIE_NAME, buildAuthCookieUser, createAuthCookieValue, getAuthCookieOptions } from '@/lib/serverAuth';
 import { isLocalDevPreviewHost, readDevPreviewUserByEmail } from '@/lib/devPreviewUser';
+import { detachPushDevice } from '@/storage/database/dispatchPushDevices';
 
 
 function isLocalPreviewRequest(request: NextRequest) {
@@ -58,6 +59,7 @@ export async function POST(request: NextRequest) {
           preview: true,
         });
         response.cookies.set(AUTH_COOKIE_NAME, createAuthCookieValue(authUser), getAuthCookieOptions(request));
+        await detachPushDevice(request, response, authUser.id);
         console.log('[API] 本地预览登录成功，已设置安全登录态 Cookie，userId:', authUser.id);
         return response;
       }
@@ -80,6 +82,7 @@ export async function POST(request: NextRequest) {
 
     // 使用Next.js标准方法设置cookie
     response.cookies.set(AUTH_COOKIE_NAME, userData, getAuthCookieOptions(request));
+    await detachPushDevice(request, response, authUser.id);
 
     console.log('[API] 登录成功，已设置安全登录态 Cookie，userId:', authUser.id);
 
@@ -102,6 +105,7 @@ export async function POST(request: NextRequest) {
       });
 
       response.cookies.set(AUTH_COOKIE_NAME, userData, getAuthCookieOptions(request));
+      await detachPushDevice(request, response, authUser.id);
       console.log('[API] 本地预览登录成功，已设置安全登录态 Cookie，userId:', authUser.id);
       return response;
     }

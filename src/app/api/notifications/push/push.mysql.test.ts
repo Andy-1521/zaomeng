@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import test from 'node:test';
+import mysql from 'mysql2/promise';
+import { NextRequest } from 'next/server';
+import { generateRequestDetails, generateVAPIDKeys } from 'web-push';
+import { pushConfig, pushDeviceCookie, subscriptionSchema, type PushPayload } from '@/lib/dispatchPush';
+import { createAuthCookieValue } from '@/lib/serverAuth';
+import { getMysqlPool } from '@/storage/database/client';
+import { dispatchPushTick } from '@/storage/database/dispatchPushWorker';
+import { initializeDatabase } from '@/storage/database/init-db';
+import { POST as logout } from '../../auth/logout/route';
+import { GET, POST } from './route';
+
+const origin = 'https://preview.example.org';
+const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
+const subscription = {
+  endpoint: 'https://web.push.apple.com/example',
+  keys: { p256dh: generateVAPIDKeys().publicKey, auth: randomBytes(16).toString('base64url') },
+};
+
+test('only supported HTTPS push destinations and properly formed device keys are accepted', () => {
+  assert.ok(subscriptionSchema.safeParse(subscription).success);
+  for (const endpoint of ['http://web.push.apple.com/test', 'https://example.org/', 'https://web.push.apple.com:444/test']) {
+    assert.ok(!subscriptionSchema.safeParse({ ...subscription, endpoint }).success);
+  }
+  assert.ok(!subscriptionSchema.safeParse({ ...subscription, keys: { ...subscription.keys, p256dh: 'a'.repeat(87) } }).success);
+  const options = { vapidDetails: { ...generateVAPIDKeys(), subject: origin } };
+  const request = generateRequestDetails(subscription, '推送测试', options);
+  assert.equal(request.headers['Content-Encoding'], 'aes128gcm');
+  assert.ok(!request.body?.includes('推送测试'));
+});
+
+test('staff push lifecycle and delivery with an isolated database and a recording transport', { skip: !socketPath }, async t => {
+  assert.ok(socketPath && socketPath.startsWith('/'));
+  const root = await mysql.createConnection({ socketPath, user: 'root' });
+  const name = 'dispatch_push_' + randomUUID().replaceAll('-', '');
+  const env = { ...process.env };
+  const keys = generateVAPIDKeys();
+  const sent: PushPayload[] = [];
+  let device: string | undefined;
+  function req(action?: string, user = 'admin', from = origin) {
+    const request = new NextRequest(origin + '/api/notifications/push', {
+      headers: { origin: from, host: 'preview.example.org', 'content-type': 'application/json' },
+      method: action ? 'POST' : 'GET', body: action ? JSON.stringify({ accountId: user, action, subscription }) : undefined,
+    });
+    if (user) request.cookies.set('user', createAuthCookieValue({ id: user }));
+    if (device) request.cookies.set(pushDeviceCookie, device);
+    return request;
+  }
+  try {
+    await root.query('CREATE DATABASE ' + name);
+    process.env.MYSQL_URL = `mysql://root@localhost/${name}?socketPath=${encodeURIComponent(socketPath)}`;
+    await initializeDatabase();
+    const db = await getMysqlPool();
+    await db.query(`INSERT INTO users(id,username,password,is_admin,is_reviewer) VALUES
+      ('admin','审核员甲','x',1,0),('other','审核员乙','x',0,1),('buyer','买家','x',0,0)`);
+    delete process.env.DISPATCH_PUSH_ORIGIN;
+    assert.equal((await (await GET(req())).json()).enabled, false);
+    Object.assign(process.env, { DISPATCH_PUSH_ORIGIN: origin, DISPATCH_PUSH_SUBJECT: origin,
+      DISPATCH_PUSH_PUBLIC_KEY: keys.publicKey, DISPATCH_PUSH_PRIVATE_KEY: keys.privateKey });
+    const config = pushConfig();
+    assert.ok(config);
+    const tick = (code = 201) => dispatchPushTick(config, async (_, sub, payload) => {
+      assert.deepEqual(sub, subscription); sent.push(payload); return code;
+    });
+    const due = () => db.query('UPDATE dispatch_push_devices SET retry_ms=0');
+    await t.test('server role, origin and device ownership are enforced', async () => {
+      assert.equal((await GET(req(undefined, ''))).status, 401);
+      assert.equal((await GET(req(undefined, 'buyer'))).status, 403);
+      assert.deepEqual(await (await GET(req())).json(), { success: true, enabled: true, accountId: 'admin', publicKey: keys.publicKey });
+      assert.equal((await POST(req('subscribe', 'admin', 'https://other.example.org'))).status, 403);
+      assert.equal((await POST(req('subscribe', 'buyer'))).status, 403);
+      const response = await POST(req('subscribe'));
+      assert.equal(response.status, 200);
+      device = response.cookies.get(pushDeviceCookie)?.value;
+      assert.ok(device);
+      assert.equal((await POST(req('subscribe', 'other'))).status, 409);
+      assert.equal((await POST(req('unsubscribe', 'other'))).status, 409);
+      assert.equal((await (await POST(req('status'))).json()).subscribed, true);
+    });
+    await t.test('test notices are delayed and scoped, and simultaneous ticks send only once', async () => {
+      assert.equal((await POST(req('test'))).status, 202);
+      assert.equal((await POST(req('test'))).status, 429);
+      await tick(); assert.equal(sent.length, 0);
+      await db.query('UPDATE dispatch_push_devices SET test_ms=?', [Date.now()-1]);
+      await Promise.all([tick(), tick()]);
+      assert.deepEqual(sent.map(p => p.tag), ['dispatch-test']);
+    });
+    await t.test('no historical backlog, one private notice per new event, no resend after acceptance', async () => {
+      // dispatch_orders.created_at uses the server's TIMESTAMP clock, with second precision.
+      await db.query('UPDATE dispatch_push_devices SET since_ms=since_ms-2000');
+      await db.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,created_at)
+        VALUES ('old','DP1','buyer','旧单','test','测试',24,'pending_assignment','2025-01-01'),
+          ('fresh','DP2','buyer','请勿显示','test','测试',3,'pending_assignment',DEFAULT)`);
+      await due(); await Promise.all([tick(),tick()]); await due(); await tick();
+      assert.equal(sent.length, 2);
+      assert.equal(sent[1].title, '新订单待指派');
+      assert.equal(sent[1].href, '/dispatch?view=hall&order=fresh');
+      assert.ok(!JSON.stringify(sent).includes('请勿显示'));
+    });
+    await t.test('temporary rejection backs off, expired subscriptions are removed', async () => {
+      await db.query("UPDATE dispatch_orders SET created_at=CURRENT_TIMESTAMP WHERE id='old'");
+      await due(); await tick(503); await tick(); assert.equal(sent.length, 3);
+      await due(); await tick(410);
+      assert.equal((await (await POST(req('status'))).json()).subscribed, false);
+    });
+    await t.test('explicit disable, sign-out and loss of permission stop pending delivery', async () => {
+      for (const action of ['unsubscribe','logout','demote']) {
+        const response = await POST(req('subscribe'));
+        device = response.cookies.get(pushDeviceCookie)?.value;
+        assert.ok(device);
+        assert.equal((await POST(req('test'))).status, 202);
+        if (action === 'unsubscribe') await POST(req('unsubscribe'));
+        if (action === 'logout') await logout(req());
+        if (action === 'demote') await db.query("UPDATE users SET is_admin=0 WHERE id='admin'");
+        await tick();
+        const [rows] = await db.query<mysql.RowDataPacket[]>('SELECT id FROM dispatch_push_devices');
+        assert.equal(rows.length, 0);
+      }
+      assert.equal(sent.length, 4);
+    });
+  } finally {
+    await (await getMysqlPool()).end();
+    await root.query('DROP DATABASE IF EXISTS ' + name);
+    await root.end();
+    process.env = env;
+  }
+});

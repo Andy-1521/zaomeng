@@ -4,10 +4,37 @@ import { notificationHeld, pendingCancellationSql } from './dispatchHolds';
 import { currentQuestionSql, latestDeliveryAtSql, pendingTicketReplyAt } from './dispatchTicketReplies';
 import { dispatchDraftLabel } from '@/lib/dispatchDraftLabel';
 import { dispatchReviewsHref } from '@/lib/dispatchView';
+import { dispatchTimestamp } from '@/lib/dispatchCardState';
 import { artworkReviewNotification, type NotificationItem } from '@/lib/notificationFeed';
 
 // Project only inbox fields. The artwork manifest, audit checks, PSD keys and marked screenshots stay in the review API.
 type Staff = {id:string; isAdmin:boolean};
+
+export function orderDeadline(createdAt: string | Date, hours: number) {
+  const start = createdAt instanceof Date ? createdAt.getTime() : dispatchTimestamp(createdAt);
+  return Number.isFinite(start) && hours > 0 ? new Date(start + hours * 3600000).toISOString() : undefined;
+}
+
+type Pending = { id: string; title: string; createdAt: string; deliveryHours: number };
+
+export function pendingAssignmentNotification(order: Pending): NotificationItem {
+  return {
+    id: 'dispatch-claim-' + order.id, kind: 'dispatch', pendingClaim: true, orderId: order.id, orderTitle: order.title,
+    title: '新订单待指派', status: '待接单', description: '要求 ' + order.deliveryHours + ' 小时内交付',
+    actionLabel: '指派画师', actionable: true, tone: 'warning', createdAt: order.createdAt,
+    alertType: 'new-claim', deadline: orderDeadline(order.createdAt, order.deliveryHours),
+    href: '/dispatch?view=hall&order=' + encodeURIComponent(order.id),
+  };
+}
+
+export async function listPendingAssignments(userId: string) {
+  const [rows] = await (await getMysqlPool()).query<(RowDataPacket & Omit<Pending,'createdAt'> & {createdEpoch:number})[]>(
+    `SELECT id, title, UNIX_TIMESTAMP(created_at) AS createdEpoch, delivery_hours AS deliveryHours FROM dispatch_orders
+     WHERE status = 'pending_assignment' AND user_id <> ? ORDER BY created_at DESC`, [userId]);
+  return rows.map(({createdEpoch, ...order}) => pendingAssignmentNotification({
+    ...order, createdAt: new Date(Number(createdEpoch) * 1000).toISOString(),
+  }));
+}
 
 export async function listCancellationRequests(staff:Staff):Promise<NotificationItem[]> {
   const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(`
