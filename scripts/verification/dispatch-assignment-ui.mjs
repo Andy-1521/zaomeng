@@ -54,6 +54,9 @@ async function capture(browser, width) {
   let writes = 0;
   const plans = [];
   let autoClaim = true;
+  let owner = 'legacy';
+  let station = null;
+  const handoffs = [];
   let actor = admin;
   let expectedArtist;
   let claims = 0;
@@ -73,10 +76,18 @@ async function capture(browser, width) {
     if (p === '/api/notifications') return json({success:true,data:{userId:actor.id,items:[]}});
     if (p === '/api/admin/dispatch-orders/auto-claim' && ['GET','PATCH'].includes(method)) {
       if (method === 'PATCH') {
-        assert.deepEqual(req.postDataJSON(),{enabled:!autoClaim});
+        const input = req.postDataJSON();
+        if ('owner' in input) {
+          assert.deepEqual(input,{owner:input.owner,previous:owner});
+          assert.ok(owner === 'paused' ? ['windows','legacy'].includes(input.owner) : input.owner === 'paused');
+          owner = input.owner;
+          handoffs.push(owner);
+          return json({owner});
+        }
+        assert.deepEqual(input,{enabled:!autoClaim});
         autoClaim = !autoClaim;
       }
-      return json({enabled:autoClaim});
+      return json({enabled:autoClaim,activity:{owner,station,ordinaryPollAgeMs:1000,trialPollAgeMs:null,leaseRemainingMs:null}});
     }
     if (p === '/api/admin/dispatch-orders' && method === 'PATCH') {
       if (order.afterSaleOnly) {
@@ -200,6 +211,33 @@ async function capture(browser, width) {
     await expect(auto).not.toBeChecked();
     await auto.click();
     await expect(auto).toBeChecked();
+    const control = page.getByRole('group',{name:'取单端'});
+    await expect(control).toHaveCount(0);
+    const refreshStation = () => page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    station = {platform:'windows',state:'review',capacity:10,active:0,ageMs:1000};
+    await refreshStation();
+    await expect(control).toContainText('取单端：原画师');
+    await expect(page.getByText('暂停取单：订单或费用待核对')).toBeVisible();
+    const stop = control.getByRole('button',{name:'停止取单'});
+    const resume = control.getByRole('button',{name:'Windows 接管'});
+    await expect(resume).toHaveCount(0);
+    page.once('dialog',dialog=>dialog.accept());
+    await stop.click();
+    await expect(resume).toBeDisabled();
+    station = {...station,state:'ready'};
+    await refreshStation();
+    await expect(resume).toBeEnabled();
+    await expect(page.getByText(/Windows 画师在线 · 待命/)).toBeVisible();
+    page.once('dialog',dialog=>dialog.dismiss());
+    await resume.click();
+    assert.deepEqual(handoffs,['paused']);
+    page.once('dialog',dialog=>dialog.accept());
+    await resume.click();
+    await expect(control).toContainText('取单端：Windows 画师');
+    await page.reload();
+    await expect(control).toContainText('取单端：Windows 画师');
+    await expect(auto).toBeChecked();
+    assert.deepEqual(handoffs,['paused','windows']);
     await expect(page.locator('[data-toast-type]')).toHaveCount(0);
     await mine.click();
     const manualArtist = menu.getByRole('menuitem',{name:/画师小白/});

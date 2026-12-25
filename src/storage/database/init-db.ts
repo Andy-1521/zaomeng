@@ -95,6 +95,12 @@ export async function initializeWorkerProgress() {
   await ensureColumn('dispatch_automation_jobs', 'single_review', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN single_review BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn('dispatch_automation_settings', 'worker_poll_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN worker_poll_at DATETIME(3) NULL');
   await ensureColumn('dispatch_automation_settings', 'trial_poll_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN trial_poll_at DATETIME(3) NULL');
+  await ensureColumn('dispatch_automation_settings', 'station_json', 'ALTER TABLE dispatch_automation_settings ADD COLUMN station_json JSON NULL');
+  await ensureColumn('dispatch_automation_settings', 'station_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN station_at DATETIME(3) NULL');
+  await ensureColumn('dispatch_automation_settings', 'station_issue', 'ALTER TABLE dispatch_automation_settings ADD COLUMN station_issue VARCHAR(16) NULL');
+  await ensureColumn('dispatch_automation_settings', 'station_issue_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN station_issue_at DATETIME(3) NULL');
+  await ensureColumn('dispatch_automation_settings', 'station_owner', "ALTER TABLE dispatch_automation_settings ADD COLUMN station_owner VARCHAR(8) NOT NULL DEFAULT 'legacy'");
+  await ensureColumn('dispatch_automation_settings', 'station_paused_from', 'ALTER TABLE dispatch_automation_settings ADD COLUMN station_paused_from VARCHAR(8) NULL');
   await ensureColumn('dispatch_automation_jobs', 'worker_stage', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN worker_stage VARCHAR(20) NULL');
   await ensureColumn('dispatch_automation_jobs', 'worker_progress_at', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN worker_progress_at DATETIME(3) NULL');
   await ensureColumn('dispatch_automation_jobs', 'question_id', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN question_id VARCHAR(36) NULL');
@@ -530,6 +536,8 @@ export async function initializeDatabase() {
       end_hour INT NOT NULL DEFAULT 0, capacity INT NOT NULL DEFAULT 1,
       urgent_9h BOOLEAN NOT NULL DEFAULT FALSE, urgent_3h BOOLEAN NOT NULL DEFAULT FALSE,
       worker_poll_at DATETIME(3) NULL, trial_poll_at DATETIME(3) NULL,
+      station_json JSON NULL, station_at DATETIME(3) NULL, station_issue VARCHAR(16) NULL, station_issue_at DATETIME(3) NULL,
+      station_owner VARCHAR(8) NOT NULL DEFAULT 'legacy', station_paused_from VARCHAR(8) NULL,
       updated_by VARCHAR(36) NULL, updated_at DATETIME(3) NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);

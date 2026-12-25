@@ -33,6 +33,10 @@ test('worker rejects ambiguous claims and refuses scoped work outside the local 
   assert.equal((await request({ action: 'claim', jobId })).status, 400);
   assert.equal((await request({ action: 'claim', singleReview:true })).status, 400);
   assert.equal((await request({ action: 'claim', twoStage:true, singleReview:'yes' })).status, 400);
+  assert.equal((await request({ action: 'claim', station:'windows', twoStage:true })).status, 400);
+  assert.equal((await request({ action: 'claim', station:'legacy', twoStage:true, singleReview:true })).status, 400);
+  assert.equal((await request({ ...target, station:'windows' })).status, 400);
+  assert.equal((await request({ action:'claimTrial', station:'windows' })).status, 400);
   assert.equal((await request({ action: 'claim' }, origin, undefined, '?orderNumber=DPtest')).status, 400);
   assert.equal(globalClaim.mock.callCount(), 0);
   const scopedClaim = t.mock.method(jobs, 'claimOrder', async () => null);
@@ -53,7 +57,10 @@ test('worker rejects ambiguous claims and refuses scoped work outside the local 
   assert.equal(scopedClaim.mock.callCount(), 0);
   assert.equal((await request({action: 'claim', slots: 2, twoStage: true})).status, 200);
   assert.equal((await request({action: 'claim', slots: 2, twoStage: true, singleReview: true})).status, 200);
-  assert.deepEqual(globalClaim.mock.calls.map(call => call.arguments), [[2, true, false], [2, true, true]]);
+  assert.equal((await request({action: 'claim', slots: 2, twoStage: true, singleReview: true, station:'windows'})).status, 200);
+  assert.deepEqual(globalClaim.mock.calls.map(call => call.arguments), [
+    [2, true, false, undefined], [2, true, true, undefined], [2, true, true, 'windows'],
+  ]);
   t.mock.method(process, 'cwd', () => '/tmp/zm-orders.test/preview5001.test');
   for (const scope of [{}, {jobId}, {jobId, approvedOnly: true}, {jobId, approvedOnly:true, expectedFlatVersion:2}, {jobId, singleReview:true}]) {
     assert.equal((await request({...target, ...scope})).status, 200);
@@ -63,7 +70,7 @@ test('worker rejects ambiguous claims and refuses scoped work outside the local 
     [target.orderNumber, true, jobId, undefined, false], [target.orderNumber, true, jobId, 2, false],
     [target.orderNumber, undefined, jobId, undefined, true],
   ]);
-  assert.equal(globalClaim.mock.callCount(), 2);
+  assert.equal(globalClaim.mock.callCount(), 3);
 });
 
 test('a claim that did not return a lease must not fail or repeat a possibly running job', async t => {
@@ -109,6 +116,23 @@ test('scoped claims lease only the exact eligible development order without poll
     };
     assert.equal(await claim(), null); // Buyer edit window.
     await db.query("UPDATE dispatch_orders SET created_at=NOW() - INTERVAL 4 MINUTE WHERE id='target'");
+    await t.test('standby and paused workers neither claim nor expire jobs nor refresh the ordinary poll', async () => {
+      const legacy = { action: 'claim', slots: 1, twoStage: true, singleReview: true };
+      const windows = { ...legacy, station: 'windows' };
+      for (const [owner, blocked] of [['legacy', [windows]], ['paused', [legacy, windows, target]], ['windows', [legacy, target]]] as const) {
+        await db.query('UPDATE dispatch_automation_settings SET station_owner=?', [owner]);
+        for (const body of blocked) {
+          const response = await request(body);
+          assert.equal(response.status, 200);
+          assert.deepEqual(await response.json(), { job: null });
+        }
+        const [[snapshot]] = await db.query<mysql.RowDataPacket[]>(`SELECT worker_poll_at,trial_poll_at,
+          (SELECT COUNT(*) FROM dispatch_automation_jobs) AS jobs,
+          (SELECT status FROM dispatch_automation_jobs WHERE id='stale-job') AS stale FROM dispatch_automation_settings WHERE id=1`);
+        assert.deepEqual(snapshot, { worker_poll_at: null, trial_poll_at: null, jobs: 1, stale: 'processing' });
+      }
+      await db.query("UPDATE dispatch_automation_settings SET station_owner='legacy'");
+    });
     await db.query('UPDATE dispatch_automation_settings SET enabled=0');
     assert.equal(await claim(), null);
     await db.query('UPDATE dispatch_automation_settings SET enabled=1');

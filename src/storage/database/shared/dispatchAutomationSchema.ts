@@ -1,5 +1,6 @@
 import { boolean, datetime, index, int, json, mysqlTable, primaryKey, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 import type { ArtistCheckId } from "@/lib/dispatchArtistChecks";
+import type { StationActivity } from "@/lib/dispatchAutoClaimStatus";
 import type { WorkerStage } from "@/lib/dispatchWorkerStage";
 import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 
@@ -19,6 +20,12 @@ export const automationSettings = mysqlTable("dispatch_automation_settings", {
   urgent3: boolean("urgent_3h").default(false).notNull(),
   lastPollAt: datetime("worker_poll_at", {mode: "string", fsp: 3}),
   trialPollAt: datetime("trial_poll_at", {mode: "string", fsp: 3}),
+  stationOwner: varchar('station_owner', { length: 8 }).$type<'legacy'|'paused'|'windows'>().default('legacy').notNull(),
+  pausedFrom: varchar('station_paused_from', { length: 8 }).$type<'legacy'|'windows'>(),
+  station: json("station_json").$type<Omit<StationActivity, 'ageMs' | 'lastIssue'>>(),
+  stationAt: datetime("station_at", {mode: "string", fsp: 3}),
+  stationIssue: varchar("station_issue", {length: 16}).$type<NonNullable<StationActivity['lastIssue']>['state']>(),
+  stationIssueAt: datetime("station_issue_at", {mode: "string", fsp: 3}),
   updatedBy: varchar("updated_by", { length: 36 }),
   updatedAt: datetime("updated_at", { mode: "string", fsp: 3 }),
 });

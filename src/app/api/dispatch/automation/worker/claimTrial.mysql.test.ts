@@ -12,6 +12,7 @@ const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
 const origin = 'http://localhost:5001';
 const buyerId = randomUUID();
 const trial = { action: 'claimTrial' };
+const report = { action: 'station', scope: 'trial', platform: 'windows', state: 'ready', active: 0, capacity: 1 };
 
 function configure() {
   Object.assign(process.env, {
@@ -36,6 +37,13 @@ test('trial scope is local, server-owned, authenticated and never falls through 
   const queue = t.mock.method(dispatchAutomation, 'claim', async () => null);
   const pinned = t.mock.method(dispatchAutomation, 'claimOrder', async () => null);
   t.mock.method(process, 'cwd', () => '/tmp/zm-orders.test/preview5001.test');
+  assert.equal((await request(report,origin,'invalid')).status,401);
+  assert.equal((await request(report,origin,undefined,'?scope=trial')).status,400);
+  for (const extra of [{scope:'ordinary'}, {scope:null}, {trial:true}, {buyerId}, {until:Date.now()}]) {
+    assert.equal((await request({...report,...extra})).status,400);
+  }
+  assert.equal((await request({...trial,scope:'trial'})).status,400);
+  assert.equal((await request({action:'claim',scope:'trial'})).status,400);
   assert.equal((await request(trial, origin, 'invalid')).status, 401);
   for (const extra of [{ slots: 1 }, { buyerId }, { limit: 5 }, { twoStage: true }, { singleReview: true }, { orderNumber: 'DPtest' }]) {
     assert.equal((await request({ ...trial, ...extra })).status, 400);
@@ -43,6 +51,7 @@ test('trial scope is local, server-owned, authenticated and never falls through 
   assert.equal((await request(trial, origin, undefined, '?limit=5')).status, 400);
   for (const host of ['http://localhost:5002', 'https://example.invalid:5001']) {
     assert.equal((await request(trial, host)).status, 403);
+    assert.equal((await request(report, host)).status, 403);
   }
   for (const key of ['DISPATCH_SINGLE_REVIEW', 'DISPATCH_TRIAL_FROM', 'DISPATCH_TRIAL_UNTIL', 'DISPATCH_TRIAL_BUYER_ID', 'DISPATCH_TRIAL_LIMIT']) {
     delete process.env[key];
@@ -54,6 +63,7 @@ test('trial scope is local, server-owned, authenticated and never falls through 
   configure();
   t.mock.method(process, 'cwd', () => '/home/ubuntu/zaomeng');
   assert.equal((await request()).status, 403);
+  assert.equal((await request(report)).status, 403);
   assert.equal(queue.mock.callCount(), 0);
   assert.equal(pinned.mock.callCount(), 0);
 });
@@ -98,6 +108,26 @@ test('trial leases only private new buyer orders, serially and within a durable 
     await db.query('UPDATE dispatch_automation_settings SET enabled=1,worker_poll_at=NULL,trial_poll_at=NULL');
     const poll = async () => (await db.query<mysql.RowDataPacket[]>(`SELECT worker_poll_at,trial_poll_at IS NOT NULL AS trial
       FROM dispatch_automation_settings WHERE id=1`))[0][0];
+    await t.test('trial heartbeat reports the window, never the buyer or a lease, and cannot extend it', async () => {
+      const send = async (expected:boolean) => {
+        const response = await request(report);
+        assert.equal(response.status,200);
+        assert.deepEqual(await response.json(), { success:true, trial:expected });
+        assert.deepEqual(await poll(), {worker_poll_at:null,trial:0});
+      };
+      await send(true);
+      const [[saved]] = await db.query<mysql.RowDataPacket[]>(`SELECT station_json,station_owner,station_at IS NOT NULL AS stamped
+        FROM dispatch_automation_settings WHERE id=1`);
+      assert.deepEqual(saved, { station_json: { scope:'trial',platform:'windows',state:'ready',active:0,capacity:1 },
+        station_owner:'legacy',stamped:1 });
+      process.env.DISPATCH_TRIAL_UNTIL = new Date(Date.now()-1).toISOString();
+      await send(false);
+      delete process.env.DISPATCH_TRIAL_FROM;
+      await send(false);
+      configure();
+      const ordinary = await request({...report,scope:undefined});
+      assert.deepEqual(await ordinary.json(), {success:true});
+    });
     process.env.DISPATCH_TRIAL_UNTIL = new Date(Date.now() - 1).toISOString();
     assert.equal((await request()).status,403);
     assert.deepEqual(await poll(), {worker_poll_at:null,trial:0});

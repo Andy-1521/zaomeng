@@ -285,15 +285,15 @@ export function productionQuestion(question: {text:string; attachments:unknown[]
 }
 
 class DispatchAutomation {
-  private async expireUnresponsiveJobs() {
-    const db = await getDb();
+  private async expireUnresponsiveJobs(tx?: Transaction) {
+    const db = tx ?? await getDb();
     await db.update(jobs).set({ status: "failed", error: "制作端连续三次失联，请检查连接后重试",
       version: sql`${jobs.version} + 1`, lease: null, leaseExpiresAt: null, updatedAt: now })
       .where(and(eq(jobs.status, "processing"), leaseExpired, sql`${jobs.leaseRound} >= 3`));
   }
 
-  async claim(slots = 1, twoStage = false, singleReview = false) {
-    return (await this.claimEligible(slots, twoStage, singleReview))?.job ?? null;
+  async claim(slots = 1, twoStage = false, singleReview = false, station?: 'windows') {
+    return (await this.claimEligible(slots, twoStage, singleReview, undefined, station))?.job ?? null;
   }
 
   async claimTrial() {
@@ -320,7 +320,8 @@ class DispatchAutomation {
   }
 
   private async claimEligible(slots: number, twoStage: boolean, singleReview: boolean, scope?:
-    { orderNumber: string; approvedOnly?: true; jobId?: string; expectedFlatVersion?:number } | { trial: DispatchTrial }) {
+    { orderNumber: string; approvedOnly?: true; jobId?: string; expectedFlatVersion?:number } | { trial: DispatchTrial },
+    station?: 'windows') {
     const target = scope && 'orderNumber' in scope ? scope : undefined;
     const trial = scope && 'trial' in scope ? scope.trial : undefined;
     if (singleReview && (!twoStage || target?.approvedOnly)) throw new DispatchAutomationError(400, '接单流程参数不一致');
@@ -328,15 +329,18 @@ class DispatchAutomation {
     if (!Number.isInteger(slots) || slots < 1 || slots > maxProductionSlots) throw new DispatchAutomationError(400, "制作并发数无效");
     const designerIds = automationArtistIds();
     const db = await getDb();
-    if (!scope) await this.expireUnresponsiveJobs();
     return db.transaction(async tx => {
-      // Only a general poll reports availability to the whole queue.
+      // Serialize the owner change and lease grant on the same row. A standby
+      // process must not refresh queue availability or expire another host's job.
+      const [policy] = await tx.select({enabled:automationSettings.enabled, owner:automationSettings.stationOwner})
+        .from(automationSettings).where(eq(automationSettings.id,1)).for('update');
+      if (!policy) throw new DispatchAutomationError(503, '自动接单设置不可用');
+      if (policy.owner !== (station ?? 'legacy')) return null;
       if (!scope) {
+        await this.expireUnresponsiveJobs(tx);
         const [heartbeat] = await tx.update(automationSettings).set({lastPollAt:now}).where(eq(automationSettings.id,1));
         if (!heartbeat.affectedRows) throw new DispatchAutomationError(503, "制作队列尚未初始化");
       }
-      const [policy] = await tx.select({enabled:automationSettings.enabled}).from(automationSettings).where(eq(automationSettings.id,1)).for("update");
-      if (!policy) throw new DispatchAutomationError(503, "自动接单设置不可用");
       const trialOrders = trial ? and(eq(orders.userId,trial.buyerId),
         sql`UNIX_TIMESTAMP(${orders.createdAt}) * 1000 >= ${trial.from} AND UNIX_TIMESTAMP(${orders.createdAt}) * 1000 < ${trial.until}`) : undefined;
       if (trial) {

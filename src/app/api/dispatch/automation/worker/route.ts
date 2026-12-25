@@ -4,18 +4,22 @@ import { maxProductionSlots } from "@/lib/dispatchAutomationArtists";
 import { workerStages } from "@/lib/dispatchWorkerStage";
 import { z } from "zod";
 import { dispatchAutomation } from "@/storage/database/dispatchAutomation";
+import { recordStation, stationReport } from "@/storage/database/dispatchStation";
 import { activeMaterialFields, isImageOnly, orderTemplatePreset } from "@/lib/dispatchTemplates";
 import { assertAliyunOSSObjectExists, getAliyunOSSKeyFromUrl, getAliyunOSSUrl, getDispatchComparisonKey, refreshAliyunOSSUrlsInValue } from "@/lib/aliyunOSS";
 import { isWorkerAuthorized, signReviewScreenshot, ReviewInputError, uploadReviewFile, validReviewKey } from "@/lib/dispatchReviewFiles";
 import { reviewJson, reviewError } from "@/lib/dispatchReviewApi";
+import { readDispatchTrial } from "@/lib/dispatchTrial";
 import { isLocalDispatchPreviewRequest } from "@/lib/localPreviewDispatchOrders";
 
 export const runtime = "nodejs";
 const identity = z.object({ jobId: z.uuid(), lease: z.string().min(16).max(256) });
 const briefNoteHash = z.string().regex(/^[a-f0-9]{64}$/).optional();
 const schema = z.discriminatedUnion("action", [
+  stationReport,
   z.strictObject({ action: z.literal("claim"), slots: z.number().int().min(1).max(maxProductionSlots).optional(),
-    twoStage: z.boolean().optional(), singleReview: z.boolean().optional() })
+    twoStage: z.boolean().optional(), singleReview: z.boolean().optional(), station: z.literal('windows').optional() })
+    .refine(input => !input.station || input.singleReview === true)
     .refine(input => !input.singleReview || input.twoStage === true),
   z.strictObject({ action: z.literal("claimTrial") }),
   z.strictObject({ action: z.literal("claimOrder"), orderNumber: z.string().regex(/^DP[A-Za-z0-9_-]{1,48}$/),
@@ -66,6 +70,14 @@ export async function POST(request: NextRequest) {
       return reviewJson({ key: await uploadReviewFile(jobId, kind, data.get("file")) });
     }
     const input = schema.parse(await request.json());
+    if (input.action === "station") {
+      if (request.nextUrl.search) return reviewJson({ message: "制作端状态仅允许在请求正文中传递" }, 400);
+      if (input.scope === "trial" && (request.nextUrl.port !== "5001" || !isLocalDispatchPreviewRequest(request.nextUrl))) {
+        return reviewJson({ message: "试单画师状态仅限本机开发站" }, 403);
+      }
+      await recordStation(input);
+      return reviewJson(input.scope === "trial" ? { success: true, trial: !!readDispatchTrial() } : { success: true });
+    }
     if (input.action === "archivedDeliveries") {
       return reviewJson({ deliveries: await dispatchAutomation.archivedDeliveries(input.jobIds) });
     }
@@ -77,7 +89,7 @@ export async function POST(request: NextRequest) {
       const trial = input.action === "claimTrial" ? {trial:true} : {};
       const result = input.action === "claimTrial" ? await dispatchAutomation.claimTrial() : {job: input.action === "claimOrder"
         ? await dispatchAutomation.claimOrder(input.orderNumber, input.approvedOnly, input.jobId, input.expectedFlatVersion, input.singleReview === true)
-        : await dispatchAutomation.claim(input.slots, input.twoStage === true, input.singleReview === true)};
+        : await dispatchAutomation.claim(input.slots, input.twoStage === true, input.singleReview === true, input.station)};
       const { job } = result;
       if (!job) return reviewJson({ ...trial, ...result });
       const { order } = job;

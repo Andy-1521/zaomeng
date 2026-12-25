@@ -2,10 +2,12 @@
 
 import Button from "@/components/ui/Button";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { describeAutoClaimActivity, type AutoClaimActivity } from "@/lib/dispatchAutoClaimStatus";
+import { describeAutoClaimActivity, type AutoClaimActivity, type ClaimOwner } from "@/lib/dispatchAutoClaimStatus";
 import { showToast } from "@/lib/toast";
 
 const endpoint = "/api/admin/dispatch-orders/auto-claim";
+const ownerNames = { legacy: '原画师', windows: 'Windows 画师', paused: '已停领' };
+const actionStyle = 'min-h-8 whitespace-nowrap text-sky-200 underline underline-offset-4 disabled:text-white/55 disabled:no-underline';
 
 export default function DispatchAutoClaimSwitch() {
   const [enabled,setEnabled] = useState<boolean | null>(null);
@@ -49,38 +51,91 @@ export default function DispatchAutoClaimSwitch() {
     };
   },[refresh,invalidateReads]);
 
-  async function toggle() {
-    if (writing.current || enabled === null) return;
+  const status = !failed && sample ? describeAutoClaimActivity(sample.activity, now - sample.startedAt) : null;
+  const station = status?.station;
+  const control = status?.control;
+
+  async function save(input: { enabled: boolean } | { owner: ClaimOwner; previous: ClaimOwner }) {
+    if (writing.current) return;
     writing.current = true;
     invalidateReads();
     setBusy(true);
     try {
-      const res = await fetch(endpoint,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!enabled})});
+      const res = await fetch(endpoint,{method:"PATCH",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(input),signal:AbortSignal.timeout(12_000)});
       const data = await res.json();
-      if (!res.ok || typeof data.enabled !== "boolean") throw Error(data.message || "保存失败");
-      setEnabled(data.enabled);
-      showToast(data.enabled ? "已开启自动接单" : "已暂停接新单，已接订单继续制作","success");
-    } catch (e) {
+      if (!res.ok) {
+        showToast(data.message || "保存失败，请重新核对接单设置","error");
+        setFailed(true);
+        return;
+      }
+      if ('owner' in input) {
+        if (data.owner !== input.owner) throw Error();
+        showToast(input.owner === 'paused' ? '已停止取单，在制订单继续处理' : `取单端已设为${ownerNames[input.owner]}`, 'success');
+      } else {
+        if (data.enabled !== input.enabled) throw Error();
+        setEnabled(data.enabled);
+        showToast(data.enabled ? "已开启自动接单" : "已暂停接新单，已接订单继续制作","success");
+      }
+    } catch {
       setFailed(true);
-      showToast(e instanceof Error ? e.message : "自动接单设置保存失败","error");
-    } finally { writing.current=false; setBusy(false); }
+      showToast("保存结果未知，请核对接单设置","error");
+    } finally {
+      writing.current=false;
+      if ('owner' in input) {
+        setSample(undefined);
+        await refresh();
+      }
+      setBusy(false);
+    }
   }
-  const status = !failed && sample && describeAutoClaimActivity(sample.activity, now - sample.startedAt);
+
+  function changeOwner(owner: ClaimOwner) {
+    if (!control || writing.current || !sample) return;
+    const previous = control.owner;
+    const prompt = owner === 'paused' ? `确认停止${ownerNames[previous]}取单？在制订单继续处理。` :
+      `确认由${ownerNames[owner]}接管制作队列？取单后可能产生生图费用。`;
+    if (!window.confirm(`${prompt}\n自动接新单设置不变。`)) return;
+    // The confirmation may have been left open past the last heartbeat.
+    const current = describeAutoClaimActivity(sample.activity, Date.now() - sample.startedAt)?.control;
+    if (!current || (owner === 'windows' && !current.windowsReady)) {
+      showToast('取单端状态已过期，请刷新后确认', 'error');
+      void refresh();
+      return;
+    }
+    void save({owner,previous});
+  }
   return <>
     {failed ? <Button type="button" className="text-xs text-amber-200 underline" onClick={refresh}>重新读取接单设置</Button> :
       <Button type="button" role="switch" aria-label="自动接单" aria-checked={enabled === true} disabled={enabled === null || busy}
-        title="控制新订单的自动接取；已接订单继续制作" onClick={toggle}
+        title="控制新订单的自动接取；不改变取单端" onClick={()=>void save({enabled:!enabled})}
         className="inline-flex h-8 shrink-0 items-center gap-2 rounded-full border border-white/15 px-3 text-xs text-white/85 disabled:opacity-55">
         <span aria-hidden="true" className={'inline-flex h-4 w-7 items-center rounded-full p-0.5 ' + (enabled ? 'justify-end bg-emerald-500/80' : 'bg-white/20')}>
           <span className="h-3 w-3 rounded-full bg-white" />
         </span>{enabled === null ? "读取接单设置…" : enabled ? "自动接单已开" : "自动接单已关"}
       </Button>}
-    <div role="group" aria-label="取单状态" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/65 tabular-nums max-[1239px]:order-1 max-[1239px]:basis-full">
+    <div role="group" aria-label="取单状态" className="order-1 flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/65 tabular-nums">
       {status ? <>
+        {control && <div role="group" aria-label="取单端" className="flex flex-wrap items-center gap-x-3 text-white/85">
+          <span className="whitespace-nowrap">取单端：{ownerNames[control.owner]}</span>
+          {control.owner === 'paused' ? <>
+            <Button type="button" className={actionStyle} disabled={busy} onClick={()=>changeOwner('legacy')}>原画师接管</Button>
+            <Button type="button" className={actionStyle} disabled={busy || !control.windowsReady}
+              title={control.windowsReady ? undefined : '等待 Windows 画师在线、自检通过且空闲'}
+              onClick={()=>changeOwner('windows')}>Windows 接管</Button>
+          </> : <Button type="button" className={actionStyle} disabled={busy} onClick={()=>changeOwner('paused')}>停止取单</Button>}
+        </div>}
+        {station && <>
+          <span className={station.warning ? 'text-amber-200' : station.load ? 'text-emerald-300' : 'text-white/80'}>
+            {station.label}{control?.windowsReady && control.owner !== 'windows' && ' · 待命'}{station.load && ` · ${station.load}`}
+          </span>
+          {station.detail && <span className="text-amber-200">{station.detail}</span>}
+          {station.history && <span>{station.history}</span>}
+        </>}
         <span className="whitespace-nowrap">普通：{status.ordinary}</span>
         <span className="whitespace-nowrap">试单：{status.trial}</span>
         {status.leased && <span className="whitespace-nowrap text-sky-200"
-          title="按网站的有效自动制作租约判断，包含普通单和试单，不代表已出图或已完成">有自动单在制</span>}
+          title="按网站的有效自动制作租约判断，包含普通单和试单，不代表已出图或已完成">全站有自动单在制</span>}
       </> : "取单状态未知"}
     </div>
   </>;
