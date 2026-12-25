@@ -129,7 +129,7 @@ def codex_launch_config(cli, project, directory, *, probe=False):
                '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false',
                '-c', 'features.computer_use=false', '-c', 'features.browser_use=false',
                '-c', 'model_reasoning_effort="high"']
-    if sys.platform == 'win32' and development_trial():
+    if sys.platform == 'win32':
         # The legacy elevated runtime requires broad read access. Keep the restricted profile.
         options.extend(['-c', 'windows.sandbox="mxc"'])
 
@@ -327,7 +327,7 @@ def check_codex_launch(cli, project, jobs):
             raise Manual('画师启动配置无效，请核对命令行版本') from None
         if result.returncode:
             raise Manual('画师启动配置无效，请核对命令行版本')
-        if sys.platform != 'win32' or not development_trial():
+        if sys.platform != 'win32':
             return
         mxc_failure = False
         try:
@@ -499,17 +499,22 @@ def restore_flat_assets(work, directory, reference):
     return digest
 
 
+def visible_difference(approved, candidate):
+    # Photoshop may change RGB under zero alpha. Keep partially visible pixels exact.
+    diff = ImageChops.difference(approved, candidate)
+    transparent = ImageChops.lighter(approved.getchannel('A'), candidate.getchannel('A')).point(lambda a: 255 if a == 0 else 0)
+    diff.paste((0, 0, 0, 0), (0, 0, *diff.size), transparent)
+    return diff
+
+
 def verify_approved_flat(reference, ink, *, internal=False):
     label = '内部锁定' if internal else '已确认'
     with Image.open(reference) as image:
         approved = image.convert('RGBA')
     candidate = ink.convert('RGBA')
     if approved.size == candidate.size:
-        diff = ImageChops.difference(approved, candidate)
+        diff = visible_difference(approved, candidate)
         if not diff.getchannel('A').getbbox():
-            # Photoshop can replace RGB under zero alpha. Keep every partially visible pixel exact.
-            transparent = approved.getchannel('A').point(lambda a: 255 if a == 0 else 0)
-            diff.paste((0, 0, 0, 0), (0, 0, *diff.size), transparent)
             box = diff.getbbox(alpha_only=False)
             if not box:
                 return
@@ -775,7 +780,74 @@ def review_board(board, proof, *, revision):
     return sheet
 
 
-def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None, checked_digest=None, review_inputs=None, rejected=None, template_canvas=None, attachments=(), workflow=None, evidence=None):
+REPLY_REMINDER = '请对照最新回复核查现有稿件，仅修改不符合的部分；有歧义请标注给审核员。'
+PENDING_REMINDER = '买家尚未回复，先按现有订单资料制作，未确定处交由审稿人核对。'
+QUESTION_ATTACHMENT = '提问附件仅在沟通中可见，无法定位时请标明待核，不要猜测位置。'
+
+
+def reply_edits(reply):
+    # Only the buyer's answer inside the site envelope (or the latest direct
+    # note) may authorize edits. A cancellation can follow the quoted clause.
+    lines = [s.strip() for s in reply.splitlines() if s.strip()]
+    if not lines or lines[-1].startswith(('接待人确认：','待确认：','买家尚未回复','提问附件仅')):
+        return []
+    # The site adds the reminder only to the first answer. A follow-up can
+    # span several lines; an earlier, completed exchange is not part of it.
+    wrapped = lines[-1] == REPLY_REMINDER
+    body = lines[:-1] if wrapped else lines
+    note = '' if wrapped else lines[-1]
+    for i in range(len(body)-1,-1,-1):
+        if body[i] == REPLY_REMINDER or body[i].startswith(('接待人确认：','待确认：')):
+            break
+        if body[i].startswith('买家回复：'):
+            note = '\n'.join(body[i:]).removeprefix('买家回复：')
+            break
+    if re.search(r'[?？]|是否|能否|要不要|吗|假如|如果|取消|撤回|撤销|收回|作废|算了|当我没说',note):
+        return []
+    edits = []
+    for clause in re.split(r'[，,。；;！!\n]',note):
+        if re.fullmatch(r'\s*(?:其他|其它|其余|剩下)(?:的|部分)?(?:都)?(?:不改了|按原稿继续)\s*',clause):
+            continue
+        if (re.search(r'不改了|按原稿继续|还是按原稿',clause) or
+                re.fullmatch(r'\s*(?:请|还是|先|都|全部|全图|整张)*(?:别改了|不要了|保持原样|维持原样)[吧了]?\s*',clause)):
+            return []
+        if re.search(r'不(?:用|要|必|需|能|改|换|允许|可|准|得|是|想|希望|同意|应)|'
+                     r'没(?:有)?(?:要求|说|让|想|要|同意)|别(?!的)|勿|禁止|无需',clause):
+            continue
+        if re.search(r'改[为成回]|换[为成回]|替换|删除|去掉|移除|补上|补齐|加上|移到|移至|调[为成]|放大|缩小',clause):
+            edits.append(clause.strip())
+    return edits
+
+
+def check_reply_draft(work, flat, action, reply):
+    old = raster(work/'question-draft.png')
+    if old.size != flat.size:
+        raise RevisionNeedsWork('提问稿画布已改变，请复用原尺寸')
+    edits = reply_edits(reply)
+    delta = visible_difference(old,flat)
+    if not delta.getbbox(alpha_only=False):
+        if edits:
+            raise RevisionNeedsWork('最新回复要求局部调整，但提问稿未修改。请核对要求；已符合或无法判断时用 blocked 交人工确认')
+        return None, '续作与提问稿逐像素一致。'
+    quote = action.get('replyChange')
+    if not isinstance(quote,str) or not 3 <= len(quote.strip()) <= 160 or quote.strip() not in edits:
+        raise RevisionNeedsWork('提问稿有变化。仅确认时复用 questionDraft.png；确需局部修改时用 replyChange 完整引用最新回复中的修改指令，填写 regions。无法核对请反馈疑点')
+    proof, subtle = revision_proof(old,flat,action)
+    if subtle:
+        raise RevisionNeedsWork('提问稿第 '+'、'.join(subtle)+' 处变化极小，不能据此确认已落实要求，请用 blocked 交人工核对，不要扩大改动')
+    # A broad redraw needs clarification, not a single box covering the entire print.
+    if sum((r-x)*(b-y) for x,y,r,b in action['regions']) > flat.width*flat.height//2:
+        raise RevisionNeedsWork('提问稿局部修改范围过大，请框紧实际改动；确需大范围重画时先反馈疑点')
+    for box in action['regions']:
+        delta.paste((0,0,0,0),box)
+    outside = delta.getbbox(alpha_only=False)
+    if outside:
+        raise RevisionNeedsWork(f'提问稿标注外也有变化，范围 {outside}，请还原无关改动')
+    proof.save(work/'reply-check.jpg',quality=95,subsampling=0)
+    return proof, '提问稿局部修改依据：'+quote.strip()+'；框外逐像素一致。'
+
+
+def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None, checked_digest=None, review_inputs=None, rejected=None, template_canvas=None, attachments=(), workflow=None, evidence=None, question=None):
     path = local_file(directory, action.get("file"), 120*1024*1024, ("png",))
     with Image.open(path) as image:
         if image.format != "PNG" or image.width*image.height > MAX_PIXELS:
@@ -791,6 +863,10 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
     review = None
     warning = ''
     outside = None
+    reply_proof = None
+    if question:
+        reply_proof, note = check_reply_draft(work,flat,action,question['reply'])
+        action = dict(action,summary=review_text(note,str(action['summary'])))
     if not before and brief.get('flatStage')=='preview':
         if evidence is None:
             evidence = {}
@@ -800,6 +876,9 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
             action={**action,'summary':review_text(str(action['summary']),'局部对照：'+observations)}
         elif review_inputs:
             warning = MISSING_LOCAL_PROOF
+        if reply_proof:
+            proof = review_board(proof,reply_proof,revision=True) if proof else reply_proof
+            warning += ' 附图含提问稿、修改稿和差异，请核对回复是否确实要求这些变化。'
     subtle = []
     reason = action.get('unchangedReason')
     exception = reason.strip()[:96] if before and isinstance(reason,str) else ''
@@ -838,7 +917,8 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
     if inspected is not None and checked_digest is None and (not exception or layers_only):
         # A new crop of the same first draft does not change the artwork. Revision boxes define the requested edits.
         visible = (flat.size,hashlib.sha256(flat.convert('RGBa').tobytes()).digest())
-        signature = (visible,tuple(map(tuple,action['regions'])) if before and not layers_only else None)
+        signature = (visible,tuple(map(tuple,action['regions'])) if (before and not layers_only) or reply_proof else None,
+                     action['replyChange'] if reply_proof else None)
         if signature not in inspected:
             inspection_image(work, board.copy(), proof)
             inspected.clear()
@@ -895,6 +975,8 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
                       "内部平面自检 · 未送审" if brief.get('singleReview') else "平面预审 · 未制作 PSD · 等待审核员确认画面"))
     if workflow:
         checks['workflowVersion'] = workflow[:16]
+    if question:
+        checks['questionDraftSha256'] = question['digest']
     if proof and before:
         checks['revisionRegions'] = len(action['regions'])
         if checked_digest:
@@ -982,47 +1064,136 @@ class TemporaryConnectionFailure(Exception):
         self.stage = stage
 
 
-def restore_artwork_inputs(work, directory, files):
+def reply_delta(before, after):
+    if not isinstance(before,str) or not isinstance(after,str):
+        return None
+    prefix = before+'\n' if before else ''
+    if after.startswith(prefix):
+        return after[len(prefix):].strip() or None
+    # dispatchRequirements.withoutPendingQuestion removes one complete timeout
+    # block before appending the answer. Other instructions must survive intact.
+    kept, marker, body = ('\n'+after).rpartition('\n接待人确认：')
+    question, buyer, answer = body.partition('\n买家回复：')
+    if not marker or not question or not buyer or not answer.endswith('\n'+REPLY_REMINDER):
+        return None
+    if not answer.removesuffix('\n'+REPLY_REMINDER).strip():
+        return None
+    for text in (question, question.removesuffix('\n'+QUESTION_ATTACHMENT)):
+        left, found, right = ('\n'+before+'\n').rpartition('\n待确认：'+text+'\n'+PENDING_REMINDER+'\n')
+        if found and (left+'\n'+right)[:-1] == kept:
+            return '接待人确认：'+body
+
+
+def question_reply(attempt, previous, current):
+    # An answer may reuse image assets, not the old visual check or production decision.
+    if not isinstance(previous, dict) or not isinstance(current, dict):
+        return None
+    old, new = previous.get('brief'), current.get('brief')
+    if (not isinstance(old, dict) or not isinstance(new, dict) or new.get('singleReview') is not True
+            or new.get('flatStage') != 'preview' or new.get('imageOnly')):
+        return None
+    # Reminders from other reviews are not a change to this order's artwork.
+    if dict(previous, brief=dict(old, revision='',artistChecks=None)) != dict(current, brief=dict(new, revision='',artistChecks=None)):
+        return None
+    reply = reply_delta(old.get('revision',''), new.get('revision'))
+    if not reply:
+        return None
+    try:
+        summary = json.loads(local_file(attempt, 'trial-summary.json', 4096, ('json',)).read_bytes())
+    except (Manual, OSError, ValueError, RecursionError):
+        return None
+    if not (isinstance(summary, dict) and bool(new.get('orderNumber'))
+            and summary.get('orderNumber') == new['orderNumber'] and summary.get('status') == 'question'
+            and summary.get('stage') == 'codex' and summary.get('failureType') == 'ArtworkQuestion'):
+        return None
+    rank = tuple(n if type(n) is int and 0 <= n < 2**31 else -1
+                 for n in (summary.get('briefVersion'),summary.get('attempt')))
+    return rank, reply
+
+
+def question_draft(attempt, work, directory, reply, brief):
+    try:
+        record = json.loads(local_file(attempt,'checks.json',1024*1024,('json',)).read_bytes())
+        if (record['flatPreview'] is not True or record['visualPassed'] is not False
+                or not record['reviewPoints'] or record['hollow'] is not bool(brief.get('hollow'))):
+            raise ValueError('not a questioned preview')
+        source = local_file(attempt,'effect.png',120*1024*1024,('png',))
+        draft = work/'question-draft.png'
+        shutil.copyfile(source,draft)
+        digest = hashlib.sha256(draft.read_bytes()).hexdigest()
+        if digest != record['flatSha256']:
+            raise ValueError('changed draft')
+        publish_to_design(draft,directory,'questionDraft.png')
+        return dict(digest=digest,reply=reply)
+    except (KeyError,TypeError,OSError,ValueError,RecursionError,Manual) as exc:
+        raise Manual('提问稿或核稿记录校验失败，请核对原稿，禁止重复生图') from exc
+
+
+def restore_artwork_inputs(work, directory, files, *, question=None):
     prefix = work.name.partition("-")[0]
     if not re.fullmatch(r"[0-9a-f]{16}", prefix):
         return
     sources = {n for entry in files.values() for n in (entry if isinstance(entry,list) else [entry])}
+    current = json.loads((directory/'order.json').read_bytes())
     attempts = sorted(work.parent.glob(prefix+"-*"),key=lambda p:p.stat().st_mtime_ns,reverse=True)
+    # A failed retry of the answer must not hide the original question behind a newer sketch.
+    seek_question = (question is not None and current['brief'].get('singleReview') is True
+                     and current['brief'].get('revision') and not any(k in files for k in ('previousEffectUrl','flatReference')))
+    fallback = None
+    latest = None
     for attempt in attempts:
         old = attempt/"design"
         if attempt == work or attempt.is_symlink() or old.is_symlink() or (old/'order.json').is_symlink() or not (old/"order.json").is_file():
             continue
         try:
-            same_order = json.loads((old/'order.json').read_bytes()) == json.loads((directory/'order.json').read_bytes())
-        except (OSError, ValueError):
+            previous = json.loads((old/'order.json').read_bytes())
+        except (OSError, ValueError, RecursionError):
             continue
-        if not same_order:
+        same_order = previous == current
+        answer = question_reply(attempt, previous, current) if not same_order else None
+        if not same_order and not answer:
             continue
-        images = [f for f in old.glob("*.png") if f.name not in sources and not f.is_symlink() and f.is_file()]
-        if not images or any((old/n).is_symlink() or not (old/n).is_file() or not filecmp.cmp(old/n,directory/n,shallow=False) for n in sources):
+        if any((old/n).is_symlink() or not (old/n).is_file() or not filecmp.cmp(old/n,directory/n,shallow=False) for n in sources):
             continue
-        target = directory/"recovered"
-        if target.exists() or target.is_symlink():
-            return
-        target.mkdir(mode=0o700)
-        for f in images:
-            shutil.copyfile(f,target/f.name)
-        # A partial flat can be inspected with its layer positions, never its old action.
-        for name in ('placement.json', 'layout.json', 'elements.json'):
-            try:
-                data = local_file(old, name, 65536, ('json',)).read_bytes()
-                layout = json.loads(data)
-            except (Manual, OSError, ValueError, RecursionError):
-                continue
-            if (isinstance(layout, dict) and 'action' not in layout
-                    and isinstance(layout.get('size'), list) and isinstance(layout.get('groups'), list)):
-                (target/name).write_bytes(data)
-        if (attempt/"status.txt").is_file() and not (attempt/'status.txt').is_symlink():
-            reason = (attempt/"status.txt").read_text(encoding='utf-8-sig')[:1200]
-            (target/"last-review.txt").write_text(reason, encoding='utf-8')
-            if reason.startswith(('Codex ', '制作服务并发已满')) and '60 分钟上限' in reason:
-                return old
+        images = [f for f in old.glob('*.png') if f.name not in sources and f.name != 'questionDraft.png'
+                  and not f.is_symlink() and f.is_file()]
+        # Skip sketch-only turns, but never fall back when the newest recorded
+        # draft is damaged. Directory timestamps only break ties between leases.
+        if seek_question and answer and any(os.path.lexists(attempt/name) for name in ('checks.json','effect.png')):
+            rank, reply = answer
+            if latest is None or rank > latest[0]:
+                latest = rank, reply, attempt, images
+        if images and fallback is None:
+            fallback = attempt, images, same_order
+            if not seek_question:
+                break
+    if latest:
+        _, reply, attempt, images = latest
+        question.update(question_draft(attempt,work,directory,reply,current['brief']))
+        fallback = attempt, images, False
+    target = directory/'recovered'
+    if not fallback or target.exists() or target.is_symlink():
         return
+    attempt, images, same_order = fallback
+    old = attempt/'design'
+    target.mkdir(mode=0o700)
+    for f in images:
+        shutil.copyfile(f,target/f.name)
+    # A partial flat can be inspected with its layer positions, never its old action.
+    for name in ('placement.json', 'layout.json', 'elements.json'):
+        try:
+            data = local_file(old, name, 65536, ('json',)).read_bytes()
+            layout = json.loads(data)
+        except (Manual, OSError, ValueError, RecursionError):
+            continue
+        if (isinstance(layout, dict) and 'action' not in layout
+                and isinstance(layout.get('size'), list) and isinstance(layout.get('groups'), list)):
+            (target/name).write_bytes(data)
+    if same_order and (attempt/'status.txt').is_file() and not (attempt/'status.txt').is_symlink():
+        reason = (attempt/'status.txt').read_text(encoding='utf-8-sig')[:1200]
+        (target/'last-review.txt').write_text(reason, encoding='utf-8')
+        if reason.startswith(('Codex ', '制作服务并发已满')) and '60 分钟上限' in reason:
+            return old
 
 
 def invoke(cli, project, directory, prompt, work, step, lease, progress, stage, session_file, image=None):
@@ -1806,6 +1977,47 @@ def recover_render(work, directory, files, brief, workflow, modified):
         return None
 
 
+def windows_billing_pending(jobs, job_id=None):
+    """Check all jobs at startup, or one job outside its own live generation."""
+    try:
+        if job_id is None:
+            with os.scandir(jobs) as entries:
+                return any(entry.name.lower().startswith('billing-review-') for entry in entries)
+        prefix = hashlib.sha256(str(job_id).encode()).hexdigest()[:16]
+        try:
+            (Path(jobs) / f'billing-review-{prefix}.json').lstat()
+        except FileNotFoundError:
+            return not Path(jobs).is_dir()
+        return True
+    except OSError:
+        return True
+
+
+class _WindowsBilling:
+    """One durable reservation per job across prompts, providers and lease attempts."""
+    def __init__(self, work, prefix, key, model):
+        if not re.fullmatch('[a-f0-9]{16}', prefix):
+            raise Manual('无法确认本单工作目录，请核对制作记录')
+        self.path = work.parent / f'billing-review-{prefix}.json'
+        self.record = dict(work=work.name, request=key, model=model, at=int(time.time()))
+        self.reserved = False
+
+    def reserve(self):
+        try:
+            with self.path.open('x', encoding='ascii') as stream:
+                json.dump(self.record, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except FileExistsError:
+            raise Manual('本单已有未确认的生图费用，请核对上游任务和账单，未重复提交') from None
+        self.reserved = True
+
+    def finish(self):
+        if self.reserved:
+            self.path.unlink()
+            self.reserved = False
+
+
 def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_MODEL,
                        mode="single", background="auto", thinking_level="medium", failed_requests=None):
     if model not in (IMAGE_MODEL, "nano-banana-pro", "nano-banana-3"):
@@ -1833,22 +2045,41 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
     key = digest(request)
     receipt_name = "paid-" + key + ".json"
     prefix = work.name.partition("-")[0]
+    billing = None
+    if (sys.platform == 'win32' and os.environ.get('DISPATCH_CODEX_PROJECT') and
+            channel is None and not development_trial()):
+        billing = _WindowsBilling(work, prefix, key, model)
+        if billing.path.exists():
+            raise Manual('本单已有未确认的生图费用，请核对上游任务和账单，未重复提交')
     candidates = [work]
     if re.fullmatch(r"[0-9a-f]{16}", prefix):
         candidates.extend(d for d in work.parent.glob(prefix + "-*") if d != work and not d.is_symlink())
     for folder in candidates:
         receipt = folder / receipt_name
         if receipt.is_file():
-            record = json.loads(receipt.read_bytes())
-            filenames = record.get("files") or ["generated-" + str(int(record["step"])) + ".png"]
-            expected = record.get("sha256")
-            expected_hashes = expected if isinstance(expected, list) else [expected]
-            results = [folder / name for name in filenames]
-            if len(results) == len(expected_hashes) and all(
-                path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == checksum
-                for path, checksum in zip(results, expected_hashes)
-            ):
-                return (results if mode == "layers" else results[0]), True
+            try:
+                record = json.loads(receipt.read_bytes())
+                filenames = record.get("files") or ["generated-" + str(int(record["step"])) + ".png"]
+                expected = record.get("sha256")
+                expected_hashes = expected if isinstance(expected, list) else [expected]
+                if billing:
+                    n = record['step']
+                    names = ([f'generated-{n}-layer-{i}.png' for i in range(len(expected_hashes))]
+                             if mode == 'layers' else [f'generated-{n}.png'])
+                    if type(n) is not int or n < 1 or not 1 <= len(names) <= 6 or filenames != names:
+                        raise ValueError('回图文件名不符')
+                results = [folder / name for name in filenames]
+                if len(results) == len(expected_hashes) and all(
+                    path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == checksum
+                    for path, checksum in zip(results, expected_hashes)
+                ):
+                    return (results if mode == "layers" else results[0]), True
+            except (OSError, ValueError, KeyError, AttributeError, TypeError, OverflowError, RecursionError):
+                if not billing:
+                    raise
+            if billing:
+                billing.reserve()
+                raise Manual('本单已有付费回执但回图校验失败，请核对本机文件和账单，未重复提交')
     if failed_requests is not None and key in failed_requests:
         raise Manual("本单已经尝试过相同的失败生图方案，请核对参考图或改用现有素材")
     pending = work / ('pending-' + request_id + '.txt')
@@ -1861,6 +2092,7 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
     refs = [raster(path) for path in references]
     task_name = "rh-task-" + key + ".txt"
     task_file = next((folder/task_name for folder in candidates if (folder/task_name).is_file()), work/task_name)
+    options = {'billing': billing} if billing else {}
     try:
         if channel and channel != 'runninghub':
             images = [image_channels.edit(model, refs, prompt, size, background, thinking_level, pending)]
@@ -1868,17 +2100,24 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
             images = [Models(runninghub_only=True).runninghub_gpt(refs, prompt, size, work, task_file)]
             image_channels.validate_alpha(images[0], background)
         elif model == 'nano-banana-pro':
-            images = [Models().nano_pro(refs, prompt, size, work, task_file)]
+            images = [Models(**options).nano_pro(refs, prompt, size, work, task_file)]
             if channel:
                 image_channels.validate_alpha(images[0], background)
         elif model == 'nano-banana-3':
-            models = Models()
+            models = Models(**options)
             images = models.nano_banana_3(refs, prompt, size, work, task_file, mode, background, thinking_level)
         else:
-            images = [Models().edit(refs, prompt, size, work, step)]
+            images = [Models(**options).edit(refs, prompt, size, work, step)]
     except GenerationFailed:
+        if billing and billing.reserved:
+            # Successful RH tasks may still return unusable images. Do not spend again.
+            raise Manual('生图未返回可用稿，费用尚未确认，请核对上游任务和账单') from None
         if failed_requests is not None:
             failed_requests.add(key)
+        raise
+    except Exception:
+        if billing and billing.reserved:
+            raise Manual('生图结果未确认，请核对上游任务和账单，已阻止自动重试') from None
         raise
     if mode == "layers":
         results = [work / f"generated-{step}-layer-{index}.png" for index in range(len(images))]
@@ -1893,7 +2132,12 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
         record.update(channel=channel, model=actual, requestedSize=size, actualSizes=[im.size for im in images])
     with tempfile.NamedTemporaryFile(mode="w", dir=work, delete=False) as temp:
         json.dump(record, temp)
+        if billing:
+            temp.flush()
+            os.fsync(temp.fileno())
     os.replace(temp.name, work / receipt_name)
+    if billing:
+        billing.finish()
     if channel and channel != 'runninghub':
         pending.unlink(missing_ok=True)
     return (results if mode == "layers" else results[0]), False
@@ -1915,7 +2159,7 @@ def self_check_key(session_file, brief, sources, attachments, annotations, templ
     return 'self-check-' + hashlib.sha256(json.dumps(inputs,sort_keys=True).encode()).hexdigest() + '.json'
 
 
-def resume_self_check(work, key):
+def resume_self_check(work, key, question_digest=None):
     prefix = work.name.partition('-')[0]
     if not re.fullmatch('[a-f0-9]{16}',prefix):
         return None
@@ -1929,6 +2173,9 @@ def resume_self_check(work, key):
         checks = marker['checks']
         if checks['visualPassed'] is not True or checks['flatPreview'] is not True or checks['reviewPoints']:
             raise ValueError('invalid self-check')
+        # Older locks have no record of what was compared. Do not stage their artwork.
+        if question_digest and checks.get('questionDraftSha256') != question_digest:
+            return None
         for name, expected in (('effect.png',checks['flatSha256']),('comparison.jpg',marker['comparisonSha256'])):
             source = local_file(prior,name,120*1024*1024,('png','jpg'))
             shutil.copyfile(source,work/name)
@@ -2011,9 +2258,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     generations = []
     last_generation = ''
     evidence = {}
+    question = {}
     def submit_candidate(action, **options):
         return submit_flat(work,directory,action,sources[0],previous,brief,generations,
-                           template_canvas=template_canvas,attachments=attachments or files['annotation'],workflow=workflow,evidence=evidence,**options)
+                           template_canvas=template_canvas,attachments=attachments or files['annotation'],workflow=workflow,
+                           evidence=evidence,question=question,**options)
 
     revision = None if single_review or brief.get('templateChanged') else checked_revision(work,directory,files,brief)
     if revision:
@@ -2024,12 +2273,12 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         return submit_candidate(action,checked_digest=digest)
     prior_design = None
     if brief.get('flatStage') == 'preview':
-        prior_design = restore_artwork_inputs(work,directory,files)
+        prior_design = restore_artwork_inputs(work,directory,files,question=question)
     locked = None
     if single_review:
         annotations = list(revision_images)
         key = self_check_key(session_file,brief,sources,attachments,annotations,template,previous)
-        locked = resume_self_check(work,key)
+        locked = resume_self_check(work,key,question.get('digest'))
         if locked:
             generations.extend(locked['generation'])
             publish_to_design(work/'effect.png',directory,'flatReference.png')
@@ -2061,7 +2310,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     stage = 'layers' if locked or brief.get('flatStage') == 'approved' else 'codex'
     state="请以当前目录的 order.json 和输入文件为准，重新核对项目当前流程、模板和本轮要求。此前会话里的文件路径属于历史轮次。"
     if (directory/'recovered').is_dir():
-        state += (' recovered/ 是同一要求下中断前的 PNG 草稿和可用的分件位置清单。先看 flat.png 和 placement.json（如有），'
+        state += (' recovered/ 是本单先前中断前或提问时留下的 PNG 草稿和分件位置清单，仅供参考。以最新要求为准，先看 flat.png 和 placement.json（如有），'
                   '对照实拍核对图案和文字，检查各分件复合是否一致。沿用核实过的部分，只补缺失和错误。'
                   '将使用的分件及更新后的清单放入本轮根目录，核稿后重新提交 action.json。')
     if locked:
@@ -2115,7 +2364,14 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 brief['flatStage'] = 'preview'
                 stage = 'codex'
                 state += flat_instructions('preview', directory, single_review=single_review)
+            prior_note = brief.get('revision','')
             brief["revision"], images = update
+            if question and (images or brief['revision'] != prior_note):
+                reply = reply_delta(prior_note,brief['revision']) if not images else None
+                if reply:
+                    question['reply'] = reply
+                else:
+                    question.clear()
             if single_review:
                 brief.pop('roundRevisionNote',None)
                 if images:
@@ -2195,6 +2451,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     prompt += '全幅换底时用全画布 regions=[[0,0,宽,高]] 核对前后差异，不用 unchangedReason；局部返修仍按实际范围标注。'
             if review_image:
                 prompt += '\n' + inspection_prompt(stage=='verify',single_review=single_review)
+            if question and phase == 'preview':
+                prompt += ('\n本次为提问稿续作，覆盖常规生图提示，禁止 generate。先看 questionDraft.png 和当前目录或 recovered/ 中的已有分件。'
+                           '只确认估写时，原样复制 questionDraft.png 为 flat.png，复用分件，重跑 flat_check.py 并逐项复看。'
+                           '仅最新回复明确要求改图时可局部改动，flat 动作的 replyChange 原文摘录完整修改分句（3 至 160 字，如“左上字改为蓝色”，不带末尾标点），'
+                           'regions 框紧相应位置，合计不超过半幅。框外逐像素保持不变。明确改图时不可原样交回；已符合、需重绘或无法判断时用 blocked 说明。')
             if layers_only:
                 prompt += ('\n本轮明确保持画面不变，仅复核或修改 PSD 分层，优先于常规画面返修要求。禁止生图。'
                            '复用上一版效果图，平面复看用 unchangedReason 说明依据，不填 regions。'
@@ -2238,6 +2499,12 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             pending_update = updates()
             if pending_update:
                 continue
+        if question and phase == 'preview' and kind == 'generate':
+            phase_corrections += 1
+            if phase_corrections > 2:
+                raise Manual('提问稿续作不允许重复生图，请核对本轮回复')
+            state = '提问稿续作不重新生图，请复用 questionDraft.png 和分件。'
+            continue
         if phase == 'preview' and kind == 'flat':
             try:
                 candidate = submit_candidate(action,inspected=inspected,review_inputs=review_inputs,rejected=rejected)
@@ -2261,7 +2528,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 state = str(error)+' 使用原单要求和当前分件。无误则保留文件与坐标原样，补写本次 inspection 再提交 flat。'
                 if evidence.get('problem'):
                     state += evidence['problem'] + '请用最新订单和当前成稿运行 flat_check.py，核对同部位并补齐 observations。'
-                state += ' 本轮文件和返修坐标：'+json.dumps({k:action[k] for k in ('file','regions') if k in action},ensure_ascii=False)[:640]
+                state += ' 本轮文件和返修坐标：'+json.dumps({k:action[k] for k in ('file','regions','replyChange') if k in action},ensure_ascii=False)[:640]
                 continue
             except RevisionNeedsWork as error:
                 inspected.clear()
@@ -2278,6 +2545,13 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 problem = self_check_question(work,'画面',candidate['reviewPoints'])
                 pending_update = on_blocked(problem) if on_blocked else None
                 if pending_update:
+                    # A stale question can receive its answer before the lease ends.
+                    # Preserve this checked draft before the next turn can replace it.
+                    note, images = pending_update
+                    if not reference and not question and not images:
+                        reply = reply_delta(brief.get('revision',''),note)
+                        if reply:
+                            question.update(question_draft(work,work,directory,reply,brief))
                     continue
                 raise problem
             locked = candidate
@@ -2287,8 +2561,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             state = '内部平面自检已完成。请直接根据 flatReference.png 拆层并提交 render 或 proof_psd，无需等待人工确认。'
             continue
         if kind=="blocked":
-            question = str(action.get('reason','')) + str(action.get('nextStep',''))
-            if phase == 'preview' and not review_rounds and not reconstruction_prompted and re.search('遮挡|遮住|挡住|缺失|残缺|裁掉|补图|补拍|看不清|模糊|反光|清晰.*照',question):
+            issue_text = str(action.get('reason','')) + str(action.get('nextStep',''))
+            if phase == 'preview' and not question and not review_rounds and not reconstruction_prompted and re.search('遮挡|遮住|挡住|缺失|残缺|裁掉|补图|补拍|看不清|模糊|反光|清晰.*照',issue_text):
                 reconstruction_prompted = True
                 state = '不要仅因遮挡或模糊停止。本单允许先推测补绘，复用同图元素或局部临摹生成，提交标明推测位置的平面候选稿。关键文字无法判断则单独标出。确实尝试后仍无法出可审稿，再具体说明原因。' + flat_instructions('preview', directory, single_review=single_review)
                 continue
@@ -2478,7 +2752,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                         continue
                     raise problem
                 checks.update(singleReview=True,flatSha256=locked['flatSha256'],flatVisualReview=locked['visualReview'])
-                for name in ('revisionRegions','resumedRevision','layersOnlyRevision','revisionException'):
+                for name in ('revisionRegions','resumedRevision','layersOnlyRevision','revisionException','questionDraftSha256'):
                     if name in locked:
                         checks[name] = locked[name]
             # The worker-owned flat includes the original alpha and crop evidence;

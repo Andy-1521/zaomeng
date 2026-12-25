@@ -76,7 +76,7 @@ def check_windows_runtime_space():
 
 
 def check_plate_space(work):
-    if os.name == 'nt' and os.environ.get('DISPATCH_DEV_TRIAL') == '1':
+    if sys.platform == 'win32':
         check_windows_runtime_space()
     free = shutil.disk_usage(work).free / (1024 ** 3)
     if free < MIN_PLATE_GIB:
@@ -258,7 +258,8 @@ def thumb(im, limit=1152):
 
 
 class Models:
-    def __init__(self, *, runninghub_only=False):
+    def __init__(self, *, runninghub_only=False, billing=None):
+        self.billing = billing
         self.vision_key = keychain("visual-design.runninghub.api")
         self.runninghub_only = runninghub_only
         if not runninghub_only and os.environ.get('DISPATCH_DEV_TRIAL') != '1':
@@ -320,6 +321,8 @@ class Models:
         try:
             with httpx.Client(trust_env=False, timeout=90) as client:
                 if task_file.exists():
+                    if self.billing:
+                        self.billing.reserve()
                     task = task_file.read_text().strip()
                     if not task:
                         raise Manual('上次临摹提交结果未确认，请人工核对任务记录，已阻止重复提交')
@@ -339,6 +342,8 @@ class Models:
                         urls.append(url)
                     payload['imageUrls'] = urls
                     # Reserve before the billable POST: a timeout may hide an accepted task.
+                    if self.billing:
+                        self.billing.reserve()
                     task_file.touch(exist_ok=False)
                     response = client.post(api + route, headers=headers, json=payload)
                     submission = response.json()
@@ -349,7 +354,11 @@ class Models:
                         if rejected:
                             raise Manual('临摹返回错误及任务号，已保留任务号，重试时先查询原任务')
                     elif rejected:
+                        if self.billing:
+                            response.raise_for_status()
                         task_file.unlink()
+                        if self.billing:
+                            self.billing.finish()
                         raise GenerationFailed('临摹任务被拒绝，未创建任务，请核对输入和图像额度')
                     else:
                         raise Manual('临摹未返回任务号，请人工核对任务记录，已阻止重复提交')
@@ -371,6 +380,8 @@ class Models:
                         if gpt:
                             raise GenerationFailed('临摹任务已返回失败，本次没有回图')
                         task_file.unlink(missing_ok=True)
+                        if self.billing:
+                            self.billing.finish()
                         raise Manual('Nano Banana Pro 制作失败，请核对参考图后调整方案')
                     if data.get('errorCode') not in (None, '', '0', 0):
                         raise Manual('临摹查询异常，已保留任务号，重试时继续查询原任务')
@@ -421,6 +432,8 @@ class Models:
         a,b = min(ratios, key=lambda pair: abs(math.log((width/height)/(pair[0]/pair[1]))))
         with httpx.Client(trust_env=False, timeout=90) as client:
             if task_file.exists():
+                if self.billing:
+                    self.billing.reserve()
                 task = task_file.read_text().strip()
                 if not task:
                     raise Manual('上次临摹提交结果未确认，请核对任务记录，已阻止重复提交')
@@ -442,6 +455,8 @@ class Models:
                            "resolution": "2K", "background": "auto" if mode == "layers" else background,
                            "outputFormat": "png", "thinkingLevel": "high" if mode == "layers" else thinking_level,
                            "enableWebSearch": False, "enableImageSearch": False}
+                if self.billing:
+                    self.billing.reserve()
                 task_file.touch(exist_ok=False)
                 try:
                     response = client.post(api+"/google/nano-banana-3/edit", headers=headers, json=payload)
@@ -459,6 +474,8 @@ class Models:
                     if task:
                         raise Manual('Nano Banana 3 返回错误码及任务号，已保留任务号，重试时先查询原任务')
                     task_file.unlink()
+                    if self.billing:
+                        self.billing.finish()
                     error_code = error_code if re.fullmatch(r'\d{1,8}', error_code) else '未知'
                     details = '（NOT_ENOUGH_BALANCE）' if submission.get('errorMessage') == 'NOT_ENOUGH_BALANCE' else ''
                     raise GenerationFailed(
@@ -514,6 +531,8 @@ class Models:
                     return images
                 if data.get("status") == "FAILED":
                     task_file.replace(task_file.with_suffix(".failed-" + str(int(time.time())) + ".txt"))
+                    if self.billing:
+                        self.billing.finish()
                     raise GenerationFailed(f"Nano Banana 3 任务 {task} 已返回失败，本次没有回图")
                 time.sleep(4)
         raise Manual("Nano Banana 3 仍在处理，重试时继续查询原任务")
@@ -528,8 +547,12 @@ class Models:
             files.append(("image" if len(refs)==1 else "image[]",(f"input-{i}.png",buf.getvalue(),"image/png")))
         payload = {"model":IMAGE_MODEL,"prompt":prompt,"n":"1","quality":"high","response_format":"b64_json","size":size}
         with httpx.Client(trust_env=False,timeout=600) as client:
+            if self.billing:
+                self.billing.reserve()
             res = client.post("https://niuyoude.com/v1/images/edits",headers={"Authorization":"Bearer "+self.image_key},data=payload,files=files)
         if res.status_code != 200:
+            if self.billing and res.status_code in (400, 401, 403, 404, 413, 415, 422, 429):
+                self.billing.finish()
             raise Manual(f"图像编辑服务 HTTP {res.status_code}，请检查图像额度或输入参考后重试")
         try:
             result = res.json()

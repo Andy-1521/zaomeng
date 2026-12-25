@@ -1,16 +1,20 @@
 """Desktop dispatch queue consumer. Only the site owns claim selection and job state."""
 import argparse
 import concurrent.futures
+from contextlib import nullcontext
 import hashlib
 import http.client
 import ipaddress
 import json
+import locale
 import os
+import re
 import shutil
 import signal
 import socket
 import subprocess
 import ssl
+import sys
 import tempfile
 import time
 import threading
@@ -21,6 +25,7 @@ import httpx
 
 from PIL import Image, ImageOps
 
+import artwork
 from project_files import sync_archives, write_json
 from artwork import ArtworkQuestion, Manual, Models, keychain, produce
 
@@ -127,7 +132,7 @@ class Site:
 
     def action(self, action, **values):
         response = self.client.post(ENDPOINT, json={"action": action, **values},
-                                    timeout=8 if action == "renew" else self.client.timeout)
+                                    timeout=8 if action in ('renew', 'station') else self.client.timeout)
         response.raise_for_status()
         return response.json()
 
@@ -201,7 +206,8 @@ def stop_before_production(site, job, reason):
     return isinstance(receipt, dict) and receipt.get('success') is True
 
 
-def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_review=None, on_requeued=None):
+def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_review=None, on_requeued=None,
+            on_settled=None):
     """None distinguishes an unconfirmed pre-production stop from a known failure."""
     ownership = {"jobId": job["jobId"], "lease": job["lease"]}
     label = hashlib.sha256(str(job["jobId"]).encode()).hexdigest()[:16]
@@ -210,6 +216,8 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
     except OSError:
         reason = '制作端无法创建工作目录，本轮未开始制作，请检查本机磁盘空间和目录权限'
         confirmed = stop_before_production(site, job, reason)
+        if confirmed and on_settled:
+            on_settled()
         print(f'{label} {reason}' + ('' if confirmed else '；报停结果未确认，请核对网站'), flush=True)
         return False if confirmed else None
     done = threading.Event()
@@ -303,7 +311,9 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
             if lost.is_set():
                 return
             try:
-                site.action('fail', **ownership, reason=failure_reason(exc, stage), **details)
+                receipt = site.action('fail', **ownership, reason=failure_reason(exc, stage), **details)
+                if on_settled and isinstance(receipt, dict) and receipt.get('success') is True:
+                    on_settled()
                 return
             except httpx.TransportError:
                 if attempt < 2:
@@ -496,6 +506,8 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         if flat:
             result = site.action('flat', **ownership, **keys, checks=checks, version=brief_version)
             remember(result.get('status'))
+            if on_settled and result.get('status') not in ('review', 'queued'):
+                return False
             if scoped_trial and result.get('status') != 'review':
                 if result.get('status') == 'queued' and on_requeued:
                     on_requeued()
@@ -508,6 +520,10 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         result = site.action("submit", **ownership, **keys, checks=checks, **({"briefVersion":brief_version} if brief_version is not None else {}),
                              **(preview_note_identity() if single_review else {}))
         remember(result.get('status'))
+        if on_settled:
+            if result.get('status') not in ('review', 'queued'):
+                return False
+            on_settled()
         if (plate_only or single_review) and result.get('status') != 'review':
             # A late supplement can atomically requeue this job and release its lease.
             if result.get('status') == 'queued' and on_requeued:
@@ -532,42 +548,134 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         done.set()
 
 
-def main():
+def check_windows_project(origin, root):
+    if origin.rstrip('/') not in ('https://zaomengai.icu', 'http://localhost:5001', 'http://127.0.0.1:5001'):
+        raise Manual('Windows 常驻画师只支持正式站或本机开发站，不能使用试单桥')
+    if any(key in os.environ for key in ('DISPATCH_DEV_TRIAL', 'DISPATCH_IMAGE_CHANNELS', 'DISPATCH_LAN_CA_FILE')):
+        raise Manual('普通队列不能继承开发试单配置')
+    if not all(re.fullmatch(r'[a-z0-9.-]+', host) for host in os.environ.get('DISPATCH_ASSET_HOSTS', '').split(',')):
+        raise Manual('请配置当前站点的素材下载域名')
+    project = Path(os.environ['DISPATCH_CODEX_PROJECT']).expanduser().resolve()
+    # Archive sync writes into the project. It must never mutate a verified trial snapshot.
+    for path in (project, root, Path(__file__).resolve()):
+        if any(re.fullmatch(r'dev-[a-f0-9]{64}', part, re.I) for part in path.parts):
+            raise Manual('普通队列需要独立项目、程序和工作目录，不能使用开发快照')
+    if root == project or project in root.parents or root in project.parents:
+        raise Manual('制作工作目录与项目目录不能互相包含')
+    if locale.getpreferredencoding(False).lower() != 'utf-8':
+        raise Manual('请用 -X utf8 启动 Windows 画师')
+
+
+def job_succeeded(future):
+    try:
+        result = future.result()
+    except Exception as exc:
+        print(f'制作线程异常：{type(exc).__name__}，请核对网站及本机记录，不要重复启动', flush=True)
+        return False
+    if result is None:
+        print('制作结果未确认，请核对网站及本机记录', flush=True)
+    return result is True
+
+
+def main(argv=None, *, managed=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="最多领取一个任务并在完成后退出")
     parser.add_argument("--doctor", action="store_true", help="核对本机凭据及 Photoshop，不领取订单")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     os.umask(0o077)
     capacity = int(os.environ.get("DISPATCH_CONCURRENCY", "1"))
     if not 1 <= capacity <= MAX_PRODUCTION_SLOTS:
         raise ValueError(f"并发数须为 1 到 {MAX_PRODUCTION_SLOTS}")
     root = default_work_dir()
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     origin = os.environ["DISPATCH_SITE_URL"]
-    credential = 'zaomeng.dispatch.worker.dev' if private_site(urlsplit(origin).hostname) else 'zaomeng.dispatch.worker'
+    windows_project = sys.platform == 'win32' and bool(os.environ.get('DISPATCH_CODEX_PROJECT'))
+    if managed and (not windows_project or args.once or args.doctor):
+        raise Manual('常驻运行仅支持 Windows 项目画师')
+    if windows_project:
+        check_windows_project(origin, root)
+        if not managed and not args.doctor and origin.rstrip('/') == 'https://zaomengai.icu' and os.name == 'nt':
+            raise Manual('Windows 正式画师须使用已启用的独立常驻入口，不能冒用原画师取单')
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    host = urlsplit(origin).hostname
+    local = private_site(host) or host in ('localhost', '127.0.0.1', '::1')
+    credential = 'zaomeng.dispatch.worker.dev' if local else 'zaomeng.dispatch.worker'
     token = os.environ.get("DISPATCH_WORKER_TOKEN") or keychain(credential)
     site = Site(origin, token, filter(None, os.environ.get("DISPATCH_ASSET_HOSTS","").split(",")))
+
+    def already_running():
+        raise Manual('此工作目录的 Windows 画师已在运行，未启动第二个实例')
+
+    try:
+        guard = artwork.photoshop_lock(root / '.queue.lock', on_wait=already_running) if windows_project else nullcontext()
+        with guard:
+            if managed:
+                from windows_station import Station
+                station = Station(site, root, capacity, STOP)
+                with station.running():
+                    return run_queue(site, root, capacity, args, windows_project, station)
+            if windows_project and not args.doctor:
+                from windows_station import require_clear
+                require_clear(root)
+                if (root / 'stop').exists():
+                    raise Manual('此画师已停用，未领取订单')
+            return run_queue(site, root, capacity, args, windows_project)
+    finally:
+        site.client.close()
+
+
+def run_queue(site, root, capacity, args, windows_project, station=None):
+    if station:
+        signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+        signal.signal(signal.SIGINT, lambda *_: STOP.set())
+    if windows_project:
+        from trial_doctor import inspect_station
+        while True:
+            if station and station.stopping():
+                return 0
+            if station and (station.hold or not station.online()):
+                STOP.wait(10)
+                continue
+            try:
+                artwork.check_plate_space(root)
+                Models()
+                # Validate the restricted CLI and an actual Photoshop round trip before polling.
+                if not inspect_station(root, {} if args.doctor else None, defer_busy=bool(station)):
+                    raise Manual('Windows 制作环境自检未通过，未领取订单')
+                break
+            except (Manual, OSError) as exc:
+                if not station:
+                    raise
+                station.report('disk' if isinstance(exc, (artwork.PlateSpaceLow, OSError)) else
+                               'photoshop' if isinstance(exc, artwork.PhotoshopUnavailable) else 'check')
+                print('启动检查未通过，稍后重查：' + type(exc).__name__, flush=True)
+                STOP.wait(60)
     if os.environ.get("DISPATCH_CODEX_PROJECT"):
         from project_artist import configuration
         project, _ = configuration()
         print(f"制作方式：Codex 项目 · {project.name} · 同时制作 {capacity} 单", flush=True)
     else:
         Models()
-    from artwork import photoshop_version
-    version = photoshop_version()
+    version = '' if windows_project else ' ' + artwork.photoshop_version()
     if args.doctor:
-        if os.environ.get('DISPATCH_CODEX_PROJECT'):
+        if os.environ.get('DISPATCH_CODEX_PROJECT') and not windows_project:
             Models()
-        site.client.close()
-        print(f"本机凭据可读取，Photoshop {version} 可连接；未验证远端授权或领取订单")
+        print(f'本机凭据可读取，Photoshop{version} 可连接；未验证远端授权或领取订单')
         return 0
-    signal.signal(signal.SIGTERM, lambda *_: STOP.set())
-    signal.signal(signal.SIGINT, lambda *_: STOP.set())
+    if not station:
+        signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+        signal.signal(signal.SIGINT, lambda *_: STOP.set())
     with concurrent.futures.ThreadPoolExecutor(max_workers=capacity) as pool:
         active = set()
         next_archive = 0
         connected = False
+        paused = None
         while not STOP.is_set():
+            if station:
+                if station.stopping():
+                    break
+                if station.hold or not station.online():
+                    STOP.wait(10)
+                    continue
             if os.environ.get("DISPATCH_CODEX_PROJECT") and time.monotonic() >= next_archive:
                 try:
                     sync_archives(site,root,project)
@@ -576,17 +684,45 @@ def main():
                 next_archive = time.monotonic() + 45
             active = {f for f in active if not f.done()}
             if len(active) < capacity:
+                if windows_project:
+                    try:
+                        artwork.check_plate_space(root)
+                        artwork.check_photoshop_idle(active_only=True)
+                    except (artwork.PhotoshopUnavailable, OSError) as exc:
+                        if station:
+                            station.report('disk' if isinstance(exc, (artwork.PlateSpaceLow, OSError)) else 'photoshop')
+                        reason = str(exc) if isinstance(exc, artwork.PhotoshopUnavailable) else '无法检查制作盘'
+                        if paused != reason:
+                            print(f'暂不接单：{reason}', flush=True)
+                            paused = reason
+                        if args.once:
+                            return 1
+                        STOP.wait(20)
+                        continue
+                    if paused:
+                        connected, paused = False, None
+                if STOP.is_set():
+                    break
                 try:
                     project_worker = bool(os.environ.get('DISPATCH_CODEX_PROJECT'))
-                    job = site.action("claim", slots=capacity, twoStage=project_worker,
-                                      **({'singleReview':True} if project_worker else {})).get("job")
+                    options = dict(slots=capacity, twoStage=project_worker)
+                    if project_worker:
+                        options['singleReview'] = True
+                    if station:
+                        job, marker = station.claim(**options)
+                    else:
+                        job = site.action('claim', **options).get('job')
                     if not connected:
                         print("制作队列已连接：" + ("已领取" if job else "暂无待领任务"), flush=True)
                         connected = True
                     if job:
-                        active.add(pool.submit(run_job, site, job, root))
-                        if not args.once:
-                            continue
+                        future = (pool.submit(station.make, run_job, job, marker) if station else
+                                  pool.submit(run_job, site, job, root))
+                        if args.once:
+                            return 0 if job_succeeded(future) else 1
+                        future.add_done_callback(job_succeeded)
+                        active.add(future)
+                        continue
                 except (httpx.HTTPError, ValueError) as exc:
                     connected = False
                     status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None

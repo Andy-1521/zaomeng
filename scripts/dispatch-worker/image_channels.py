@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import ssl
 import subprocess
 import sys
 import time
@@ -321,6 +322,8 @@ def _catalog_issue(error):
     if isinstance(error, httpx.TimeoutException):
         return 'timeout'
     if isinstance(error, httpx.ConnectError):
+        if isinstance(error.__cause__, ssl.SSLError) or 'CERTIFICATE' in str(error).upper():
+            return 'transport'
         return 'connect'
     if isinstance(error, httpx.HTTPError):
         return 'transport'

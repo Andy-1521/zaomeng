@@ -1,6 +1,8 @@
 """Artwork review regressions; all model, Photoshop and site calls are mocked."""
 import hashlib
 import json
+import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -711,6 +713,42 @@ class FlatWorkflow(unittest.TestCase):
         renderer.assert_not_called()
         generate.assert_not_called()
 
+    def test_reply_recovers_question_draft_without_reusing_its_decision(self):
+        prior = self.root/'0123456789abcdef-question'
+        directory = prior/'design'
+        directory.mkdir(parents=True)
+        Image.open(self.photo).save(directory/'photo-0.png')
+        Image.new('RGBA', (48,64), 'yellow').save(directory/'flat.png')
+        Image.new('RGBA', (12,12), 'green').save(directory/'part.png')
+        (directory/'placement.json').write_text('{"size":[48,64],"groups":[]}')
+        (directory/'action.json').write_text('{"action":"flat","passed":false}')
+        (directory/'flat-check.json').write_text('{}')
+        number = 'DP01234567-0123-4123-8123-012345678901'
+        brief = dict(orderNumber=number, flatStage='preview', singleReview=True, hollow=False)
+        files = dict(photo=['photo-0.png'], attachment=[], annotation=[])
+        (directory/'order.json').write_text(json.dumps(dict(brief=brief, inputs=files)))
+        (prior/'trial-summary.json').write_text(json.dumps(dict(orderNumber=number,
+            status='question', stage='codex', failureType='ArtworkQuestion')))
+        dest = self.work/'design'
+        dest.mkdir()
+        (dest/'photo-0.png').write_bytes((directory/'photo-0.png').read_bytes())
+        for index, changes in enumerate(({'hollow':True}, {'templateChanged':True}, {'orderNumber':'DPother'})):
+            with self.subTest(changes=changes):
+                revised = dict(brief, revision='Accept the wording', **changes)
+                (dest/'order.json').write_text(json.dumps(dict(brief=revised, inputs=files)))
+                self.assertIsNone(artist.restore_artwork_inputs(self.work, dest, files))
+                self.assertFalse((dest/'recovered').exists())
+        revised = dict(brief, revision='Accept the wording')
+        (dest/'order.json').write_text(json.dumps(dict(brief=revised, inputs=files)))
+        (dest/'photo-0.png').write_bytes(b'changed source')
+        self.assertIsNone(artist.restore_artwork_inputs(self.work, dest, files))
+        self.assertFalse((dest/'recovered').exists())
+        (dest/'photo-0.png').write_bytes((directory/'photo-0.png').read_bytes())
+        self.assertIsNone(artist.restore_artwork_inputs(self.work, dest, files))
+        recovered = dest/'recovered'
+        self.assertEqual({p.name for p in recovered.iterdir()}, {'flat.png','part.png','placement.json'})
+        self.assertEqual((recovered/'flat.png').read_bytes(), (directory/'flat.png').read_bytes())
+
     def test_hollow_preview_requires_actual_transparency(self):
         directory = self.work / "design"
         directory.mkdir()
@@ -874,11 +912,12 @@ class FlatWorkflow(unittest.TestCase):
     def test_native_template_rejects_unidentified_old_art_but_accepts_rebuilt_fill(self):
         template = self.work/'custom.psd'
         output = self.work/'output.psd'
-        sample = Image.new('RGBA',(48,64),'red')
+        # Some psd-tools versions import RGBA into RGB documents with a user mask.
+        sample = Image.new('RGB',(48,64),'red')
         sample.paste('yellow',(4,12,22,26))
         def build(path,art,old=False,group='Label'):
             doc = artist.PSDImage.new('RGB',sample.size)
-            doc.create_pixel_layer(Image.new('RGBA',sample.size,'white'),name='Base')
+            doc.create_pixel_layer(Image.new('RGB',sample.size,'white'),name='Base')
             item = doc.create_pixel_layer(art,name='Sample' if path==template else 'Lettering')
             part = doc.create_group([item],name=group)
             doc.create_group([part],name='Print')
@@ -939,11 +978,11 @@ class FlatWorkflow(unittest.TestCase):
         size = (48,64)
         doc = artist.PSDImage.new('RGB',size)
         for i,color in enumerate(('red','yellow','green','blue')):
-            tile = doc.create_pixel_layer(Image.new('RGBA',(9,12),color),name='Sample',left=2+11*i,top=6)
+            tile = doc.create_pixel_layer(Image.new('RGB',(9,12),color),name='Sample',left=2+11*i,top=6)
             doc.create_group([tile],name=f'Panel {i}')
             tile.visible = True  # Refresh cached group bounds before saving the preview.
         doc.save(template)
-        flat = Image.new('RGBA',size,'pink')
+        flat = Image.new('RGB',size,'pink')
         flat.paste('purple',(8,5,28,16))
         for nested in (False,True):
             doc = artist.PSDImage.open(template)
@@ -989,7 +1028,7 @@ class FlatWorkflow(unittest.TestCase):
         template,output = self.work/'zones.psd',self.work/'draft.psd'
         doc = artist.PSDImage.new('RGB',(48,64))
         for i,title in enumerate(['Art','Text']):
-            tile = doc.create_pixel_layer(Image.new('RGBA',(10,12),'blue'),name='Tile',left=18*i)
+            tile = doc.create_pixel_layer(Image.new('RGB',(10,12),'blue'),name='Tile',left=18*i)
             doc.create_group([tile],name=title)
             tile.visible = True
         doc.save(template)
@@ -998,8 +1037,8 @@ class FlatWorkflow(unittest.TestCase):
         for backing in (True,False):
             proof = artist.PSDImage.new('RGB',doc.size)
             if backing:
-                proof.create_pixel_layer(Image.new('RGBA',doc.size,'white'),name='Background')
-            flat = proof.create_pixel_layer(Image.new('RGBA',doc.size,'red'),name='Artwork')
+                proof.create_pixel_layer(Image.new('RGB',doc.size,'white'),name='Background')
+            flat = proof.create_pixel_layer(Image.new('RGB',doc.size,'red'),name='Artwork')
             proof.create_group([flat],name='Art')
             flat.visible = True
             proof.save(output)
@@ -1291,8 +1330,10 @@ class FlatWorkflow(unittest.TestCase):
         final = self.inspected(dict(action='finish', passed=True, summary='PSD 重开核对，印花分层正常'))
         return [flat,flat,{'action':'render'},final]
 
-    def combined_produce(self, actions, *, hollow=False, mismatch=False, reopened=True, **options):
+    def combined_produce(self, actions, *, hollow=False, mismatch=False, reopened=True, order=None, paint=None, **options):
         def inspect(directory):
+            if paint:
+                paint(directory)
             if hollow:
                 with Image.open(directory/'flat.png') as image:
                     image.putpixel((5,8),(0,0,0,0))
@@ -1307,7 +1348,280 @@ class FlatWorkflow(unittest.TestCase):
             effect.save(attempt/'effect.png')
             (attempt/'draft.psd').write_bytes(b'mocked PSD')
             return ink,effect,{'photoshopReopened':reopened}
-        return self.produce(actions,brief={'singleReview':True,'hollow':hollow},render=render,paint=inspect,**options)
+        return self.produce(actions,brief={'singleReview':True,'hollow':hollow,**(order or {})},render=render,paint=inspect,**options)
+
+    def questioned_preview(self):
+        number = 'DP01234567-0123-4123-8123-012345678901'
+        flat = self.combined_actions()[0]
+        with self.assertRaises(artwork.ArtworkQuestion):
+            self.combined_produce([flat,dict(flat,passed=False,reviewPoints=[{'text':'请确认下方估写的文字'}])],
+                                  order=dict(orderNumber=number,revision=''))
+        prior = self.work
+        (prior/'trial-summary.json').write_text(json.dumps(dict(orderNumber=number,
+            status='question', stage='codex', failureType='ArtworkQuestion')))
+        self.work = self.root/'0123456789abcdef-answer'
+        self.work.mkdir()
+        actions = self.combined_actions()
+        for action in (actions[0],actions[-1]):
+            action['inspection']['buyer'] = ['已核对下方文字及未改动的红色底图']
+        return prior, actions, dict(orderNumber=number, revision='确认估写，按原图继续')
+
+    def test_answer_rechecks_original_without_regeneration_or_old_approval(self):
+        prior, actions, order = self.questioned_preview()
+        checks,renderer,generate,prompts = self.combined_produce([{'action':'generate'},*actions],order=order)
+        generate.assert_not_called()
+        renderer.assert_called_once()
+        self.assertIn('提问稿', prompts[0])
+        self.assertIn('逐像素', checks['flatVisualReview'])
+        self.assertEqual(checks['flatSha256'], hashlib.sha256((prior/'effect.png').read_bytes()).hexdigest())
+        self.assertEqual(checks['questionDraftSha256'],checks['flatSha256'])
+        self.assertNotIn('flatStage',checks)
+        self.assertTrue((self.work/'flat-check.jpg').is_file())
+        self.assertTrue(self.images[2])
+
+    def test_same_lease_answer_during_question_upload_rechecks_the_just_inspected_draft(self):
+        flat = self.combined_actions()[0]
+        question = dict(flat,passed=False,reviewPoints=[{'text':'请确认左上估写的文字'}])
+        revised = self.combined_actions()
+        for action in (revised[0],revised[-1]):
+            action['inspection']['buyer'] = ['左上估写文字和原有位置均保留不动']
+        before = '待确认：文字保留吗？\n'+artist.PENDING_REMINDER
+        after = '接待人确认：文字保留吗？\n买家回复：确认估写\n'+artist.REPLY_REMINDER
+        blocked = Mock(return_value=(after,[]))
+        generate = dict(action='generate',references=['photo-0.png'],size=[48,64],prompt='整图重绘')
+        def paint(directory):
+            if (self.work/'updated-order.json').exists() and not (directory/'once').exists():
+                (directory/'once').touch()
+            elif (directory/'once').exists() and not (directory/'redrawn').exists():
+                (directory/'redrawn').touch()
+                Image.new('RGBA',(48,64),'yellow').save(directory/'flat.png')
+        checks,renderer,model,prompts = self.combined_produce(
+            [flat,question,generate,revised[0],*revised],order={'revision':before},on_blocked=blocked,paint=paint)
+        blocked.assert_called_once()
+        model.assert_not_called()
+        renderer.assert_called_once()
+        self.assertIn('questionDraft.png',prompts[2])
+        self.assertIn('提问稿有变化',prompts[4])
+        self.assertEqual(checks['questionDraftSha256'],checks['flatSha256'])
+        self.assertEqual((self.work/'question-draft.png').read_bytes(),(self.work/'effect.png').read_bytes())
+        self.assertTrue(self.images[5])
+
+    def test_same_lease_new_reference_or_replaced_brief_is_not_a_text_confirmation(self):
+        for label,note,images in [('image','原要求\n按新图', [self.photo]), ('replace','新要求',[])]:
+            with self.subTest(label=label):
+                self.work = self.root/f'0123456789abcdef-{label}'
+                self.work.mkdir()
+                flat = self.combined_actions()[0]
+                question = dict(flat,passed=False,reviewPoints=[{'text':'请确认下方文字'}])
+                revised = self.combined_actions()
+                for action in (revised[0],revised[-1]):
+                    action['inspection']['buyer'] = ['已对照新要求核对下方文字及位置']
+                checks,_,_,prompts = self.combined_produce([flat,question,*revised],order={'revision':'原要求'},
+                    on_blocked=Mock(return_value=(note,images)))
+                self.assertNotIn('questionDraftSha256',checks)
+                self.assertNotIn('questionDraft.png',prompts[2])
+                self.assertFalse((self.work/'question-draft.png').exists())
+
+    def test_answer_does_not_accept_unexplained_redraw_or_mutated_working_reference_on_retry(self):
+        prior, actions, order = self.questioned_preview()
+        def redraw(directory):
+            for path in (directory/'flat.png', directory/'recovered/flat.png'):
+                Image.new('RGBA',(48,64),'yellow').save(path)
+        for i, extra in enumerate(({}, {'regions':[[0,0,48,64]],'replyChange':order['revision']})):
+            with self.subTest(retry=i), self.assertRaisesRegex(artist.Manual,'提问稿'):
+                self.combined_produce([dict(actions[0],**extra)]*5,order=order,paint=redraw)
+            self.assertFalse(any(self.work.glob('self-check-*.json')))
+            self.assertFalse((self.work/'draft.psd').exists())
+            self.work = self.root/f'0123456789abcdef-retry{i}'
+            self.work.mkdir()
+        (prior/'effect.png').write_bytes(b'broken')
+        with self.assertRaisesRegex(artist.Manual,'提问稿'):
+            self.combined_produce([],order=order)
+
+    def test_answer_local_change_needs_explanation_fresh_comparison_and_exact_outside_pixels(self):
+        _, actions, order = self.questioned_preview()
+        order['revision'] = '左上字改为蓝色，其他不动'
+        edits = {'regions':[[2,2,8,8]],'replyChange':'左上字改为蓝色'}
+        def paint(directory):
+            flat = artist.raster(directory/'flat.png')
+            flat.paste('blue',(2,2,8,8))
+            if not next(keep):
+                flat.putpixel((47,63),(254,0,0,255))
+            flat.save(directory/'flat.png')
+        keep = iter([True,False,True,True,True,True])
+        changed = dict(actions[0],**edits)
+        checks,renderer,generate,prompts = self.combined_produce(
+            [actions[0],changed,changed,changed,*actions[2:]],order=order,paint=paint)
+        self.assertIn('replyChange',prompts[1])
+        self.assertIn('标注外',prompts[2])
+        self.assertIn(edits['replyChange'],checks['flatVisualReview'])
+        self.assertNotEqual(checks['questionDraftSha256'],checks['flatSha256'])
+        self.assertTrue((self.work/'reply-check.jpg').is_file())
+        self.assertTrue((self.work/'flat-check.jpg').is_file())
+        renderer.assert_called_once()
+        generate.assert_not_called()
+
+    def test_answer_edit_cannot_quote_confirmation_question_negation_or_a_previous_reply(self):
+        self.photo.replace(self.work/'question-draft.png')
+        changed = artist.raster(self.work/'question-draft.png')
+        changed.paste('blue',(2,2,8,8))
+        instruction = '左上字改为蓝色'
+        for reply,quote in [('确认估写，按原图继续','确认'), ('确认估写，按原图继续','确认估写'),
+                            ('不用把左上字改为蓝色',instruction), ('不要改为蓝色','不要改为蓝色'),
+                            ('请别删除红心','请别删除红心'), ('请勿移除红心','请勿移除红心'),
+                            (instruction+'，算了，还是不改了',instruction),
+                            (instruction+'。撤回上面的要求，按原稿继续',instruction),
+                            ('如果可以，'+instruction+'，可以吗？',instruction),
+                            ('左上字改为蓝色吗？',instruction), ('左上字改为黄色',instruction),
+                            ('接待人确认：左上字改为蓝色\n买家回复：原样保留',instruction),
+                            ('待确认：左上字改为蓝色\n买家尚未回复，先按现有订单资料制作',instruction),
+                            (instruction+'\n买家回复：不用改了',instruction)]:
+            with self.subTest(reply=reply), self.assertRaisesRegex(artist.RevisionNeedsWork,'replyChange'):
+                artist.check_reply_draft(self.work,changed,dict(replyChange=quote,regions=[[2,2,8,8]]),reply)
+        reply = '接待人确认：是否要更换文字？\n买家回复：左上字改为蓝色，其他不动\n请对照最新回复核查现有稿件，仅修改不符合的部分；有歧义请标注给审核员。'
+        proof,_ = artist.check_reply_draft(self.work,changed,dict(replyChange=instruction,regions=[[2,2,8,8]]),reply)
+        self.assertIsNotNone(proof)
+
+    def test_answer_prohibition_or_retraction_never_requires_or_allows_a_change(self):
+        self.photo.replace(self.work/'question-draft.png')
+        old = artist.raster(self.work/'question-draft.png')
+        changed = old.copy()
+        changed.paste('blue',(2,2,8,8))
+        edit = '左上字改为蓝色'
+        for reply in ('不允许删除红心','不可以删除红心','我没有要求删除文字','不想换成蓝色',
+                      '不是要删除红心','请不要删除红心',edit+'，还是保持原样',
+                      edit+'。收回前面的要求',edit+'\n还是别改了',edit+'，不要了'):
+            with self.subTest(reply=reply):
+                self.assertIsNone(artist.check_reply_draft(self.work,old,{},reply)[0])
+                quote = edit if reply.startswith(edit) else reply
+                with self.assertRaises(artist.RevisionNeedsWork):
+                    artist.check_reply_draft(self.work,changed,dict(replyChange=quote,regions=[[2,2,8,8]]),reply)
+
+    def test_answer_follow_up_reads_the_whole_latest_buyer_message_only(self):
+        self.photo.replace(self.work/'question-draft.png')
+        old = artist.raster(self.work/'question-draft.png')
+        changed = old.copy()
+        changed.paste('blue',(2,2,8,8))
+        edit = '左上字改为蓝色'
+        previous = '接待人确认：颜色如何？\n买家回复：删除红心\n'+artist.REPLY_REMINDER+'\n'
+        for prefix in ('', previous, '买家回复：删除红心\n'):
+            with self.subTest(prefix=prefix):
+                note = prefix+'买家回复：'+edit+'\n其他保持原样'
+                with self.assertRaisesRegex(artist.RevisionNeedsWork,'未修改'):
+                    artist.check_reply_draft(self.work,old,{},note)
+                proof,_ = artist.check_reply_draft(self.work,changed,dict(replyChange=edit,regions=[[2,2,8,8]]),note)
+                self.assertIsNotNone(proof)
+                with self.assertRaisesRegex(artist.RevisionNeedsWork,'replyChange'):
+                    artist.check_reply_draft(self.work,changed,dict(replyChange='删除红心',regions=[[2,2,8,8]]),note)
+                self.assertEqual(artist.reply_edits(note+'\n撤销刚才的要求'),[])
+        self.assertEqual(artist.reply_edits(previous+'原样保留'),[])
+        self.assertEqual(artist.reply_edits(previous+edit),[edit])
+        self.assertEqual(artist.reply_edits('买家回复：'+edit+'\n背景保持原样'),[edit])
+        self.assertEqual(artist.reply_edits('买家回复：'+edit+'\n不允许删除红心'),[edit])
+        self.assertEqual(artist.reply_edits('接待人确认：'+edit+'\n'+artist.REPLY_REMINDER),[])
+
+    def test_answer_explicit_correction_cannot_pass_unchanged_or_with_a_token_pixel(self):
+        self.photo.replace(self.work/'question-draft.png')
+        flat = artist.raster(self.work/'question-draft.png')
+        edit = '左上字改为蓝色'
+        action = dict(replyChange=edit,regions=[[2,2,8,8]])
+        for note in (edit+'，其他不动',edit+'，其他不改了',edit+'，其余按原稿继续',
+                     '接待人确认：哪一处？\n买家回复：'+edit+'\n其余不动\n请对照最新回复核查现有稿件，仅修改不符合的部分；有歧义请标注给审核员。'):
+            with self.subTest(note=note), self.assertRaisesRegex(artist.RevisionNeedsWork,'未修改'):
+                artist.check_reply_draft(self.work,flat,{},note)
+        for note in ('请别删除红心',edit+'，算了，不改了','接待人确认：'+edit+'\n买家回复：保留原图'):
+            self.assertIsNone(artist.check_reply_draft(self.work,flat,{},note)[0])
+        flat.putpixel((2,2),(0,0,255,255))
+        with self.assertRaisesRegex(artist.RevisionNeedsWork,'人工'):
+            artist.check_reply_draft(self.work,flat,action,edit)
+
+    def test_answer_late_replacement_preserves_draft_and_only_matches_the_same_question(self):
+        prior, actions, order = self.questioned_preview()
+        context = '\n提问附件仅在沟通中可见，无法定位时请标明待核，不要猜测位置。'
+        pending = '待确认：要删除红心吗？'+context+'\n买家尚未回复，先按现有订单资料制作，未确定处交由审稿人核对。'
+        answered = '接待人确认：要删除红心吗？'+context+'\n买家回复：按原稿继续\n请对照最新回复核查现有稿件，仅修改不符合的部分；有歧义请标注给审核员。'
+        before = '保留文字\n'+pending+'\n实底'
+        after = '保留文字\n实底\n'+answered
+        record = prior/'design/order.json'
+        data = json.loads(record.read_bytes())
+        data['brief']['revision'] = before
+        record.write_text(json.dumps(data))
+        checks,_,generate,_ = self.combined_produce(actions,order=dict(order,revision=after))
+        self.assertEqual(checks['questionDraftSha256'],checks['flatSha256'])
+        generate.assert_not_called()
+        self.assertEqual(artist.reply_delta(before.replace(context,''),after),answered)
+        for unrelated in (after.replace('红心','文字'),after.replace('实底','镂空'),after.replace('保留文字\n','')):
+            self.assertIsNone(artist.reply_delta(before,unrelated))
+        self.work = self.root/'0123456789abcdef-late'
+        self.work.mkdir()
+        checks,_,generate,_ = self.combined_produce(actions,order=dict(order,revision=before+'\n核对位置'),
+            updates=brief_updates((after.replace('实底\n','实底\n核对位置\n'),[])))
+        self.assertEqual(checks['questionDraftSha256'],checks['flatSha256'])
+        generate.assert_not_called()
+
+    def test_answer_newest_question_uses_brief_version_then_attempt_not_directory_time(self):
+        prior, actions, order = self.questioned_preview()
+        record = json.loads((prior/'trial-summary.json').read_bytes())
+        (prior/'trial-summary.json').write_text(json.dumps(dict(record,briefVersion=4,attempt=2)))
+        for version,attempt in ((3,3),(4,1)):
+            older = self.root/f'0123456789abcdef-old{version}'
+            shutil.copytree(prior,older)
+            (older/'trial-summary.json').write_text(json.dumps(dict(record,briefVersion=version,attempt=attempt)))
+            (older/'effect.png').write_bytes(b'older')
+        os.utime(prior,(100,100))
+        checks,_,generate,_ = self.combined_produce(actions,order=order)
+        self.assertEqual(checks['questionDraftSha256'],checks['flatSha256'])
+        generate.assert_not_called()
+
+    def test_answer_ignores_hidden_rgb_but_not_low_alpha_or_one_level_visible_change(self):
+        original = Image.new('RGBA',(48,64),(0,0,0,0))
+        original.putpixel((0,0),(255,0,0,1))
+        original.save(self.work/'question-draft.png')
+        candidate = original.copy()
+        candidate.putpixel((1,0),(255,255,255,0))
+        self.assertIsNone(artist.check_reply_draft(self.work,candidate,{},'确认')[0])
+        for pixel in ((254,0,0,1),(255,0,0,0)):
+            candidate.putpixel((0,0),pixel)
+            with self.assertRaises(artist.RevisionNeedsWork):
+                artist.check_reply_draft(self.work,candidate,{},'确认')
+
+    def test_answer_same_note_update_does_not_drop_the_original(self):
+        _,actions,order = self.questioned_preview()
+        checks,_,generate,_ = self.combined_produce(actions,order=order,updates=brief_updates((order['revision'],[])))
+        self.assertEqual(checks['questionDraftSha256'],checks['flatSha256'])
+        generate.assert_not_called()
+
+    def test_answer_later_sketch_and_changed_artist_reminders_do_not_hide_the_original(self):
+        prior,actions,order = self.questioned_preview()
+        middle = self.root/'0123456789abcdef-middle'
+        design = middle/'design'
+        design.mkdir(parents=True)
+        earlier = json.loads((prior/'design/order.json').read_bytes())
+        earlier['brief'].update(revision='左上字改为蓝色',artistChecks=['新提醒'])
+        (design/'order.json').write_text(json.dumps(earlier))
+        (middle/'trial-summary.json').write_bytes((prior/'trial-summary.json').read_bytes())
+        (design/'photo-0.png').write_bytes((prior/'design/photo-0.png').read_bytes())
+        Image.new('RGBA',(48,64),'blue').save(design/'flat.png')
+        order.update(artistChecks=['新提醒'],revision='左上字改为蓝色\n按原稿继续')
+        checks,_,generate,_ = self.combined_produce(actions,order=order)
+        self.assertEqual(checks['questionDraftSha256'],checks['flatSha256'])
+        self.assertEqual((self.work/'design/recovered/flat.png').read_bytes(),(prior/'effect.png').read_bytes())
+        generate.assert_not_called()
+
+    def test_answer_pre_guard_lock_requires_new_flat_review(self):
+        _,actions,order = self.questioned_preview()
+        self.combined_produce(actions,order=order)
+        lock, = self.work.glob('self-check-*.json')
+        data = json.loads(lock.read_bytes())
+        del data['checks']['questionDraftSha256']
+        lock.write_text(json.dumps(data))
+        self.work = self.root/'0123456789abcdef-retry'
+        self.work.mkdir()
+        checks,_,generate,prompts = self.combined_produce(actions,order=order)
+        self.assertEqual(checks['questionDraftSha256'],checks['flatSha256'])
+        self.assertIn('提问稿续作',prompts[0])
+        self.assertEqual(len(prompts),4)
+        generate.assert_not_called()
 
     def test_combined_hollow_preserves_inspected_png_and_never_pretends_to_be_approved(self):
         actions = self.combined_actions()
