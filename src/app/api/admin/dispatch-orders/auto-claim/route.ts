@@ -1,17 +1,29 @@
 import type { NextRequest } from "next/server";
+import type { RowDataPacket } from "mysql2/promise";
 import { z } from "zod";
 import { eq, sql } from "drizzle-orm";
 import { getDispatchActor } from "@/lib/dispatchActor";
 import { reviewError, reviewJson } from "@/lib/dispatchReviewApi";
-import { getDb } from "@/storage/database/client";
+import { getDb, getMysqlPool } from "@/storage/database/client";
 import { automationSettings } from "@/storage/database/shared/dispatchAutomationSchema";
 
 export async function GET(request: NextRequest) {
   try {
     if (!(await getDispatchActor(request))?.isAdmin) return reviewJson({message:"仅管理员可查看接单设置"},403);
-    const [row] = await (await getDb()).select({enabled:automationSettings.enabled})
-      .from(automationSettings).where(eq(automationSettings.id,1));
-    return row ? reviewJson(row) : reviewJson({message:"自动接单设置未初始化"},503);
+    // Read the singleton as stored: before migration, a missing trial column is unknown, not a NULL poll.
+    const [[row]] = await (await getMysqlPool()).query<RowDataPacket[]>(`
+      SELECT s.*, UTC_TIMESTAMP(3) AS observed_at,
+        (SELECT MAX(lease_expires_at) FROM dispatch_automation_jobs
+         WHERE status='processing' AND production_mode='automation' AND lease <> ''
+           AND lease_expires_at > UTC_TIMESTAMP(3)) AS active_until
+      FROM dispatch_automation_settings s WHERE id=1`);
+    if (!row) return reviewJson({message:"自动接单设置未初始化"},503);
+    const age = (date?: Date | null) => date == null ? date : row.observed_at.getTime() - date.getTime();
+    return reviewJson({enabled: Boolean(row.enabled), activity: {
+      ordinaryPollAgeMs: age(row.worker_poll_at),
+      trialPollAgeMs: age(row.trial_poll_at),
+      leaseRemainingMs: row.active_until ? row.active_until.getTime() - row.observed_at.getTime() : null,
+    }});
   } catch (error) { return reviewError(error); }
 }
 

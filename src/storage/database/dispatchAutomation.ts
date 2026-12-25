@@ -11,6 +11,7 @@ import { createHash, randomInt, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, exists, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import { artistCheckIds, artistCheckInstructions, type ArtistCheckId } from "@/lib/dispatchArtistChecks";
 import { automationArtistIds, maxProductionSlots } from "@/lib/dispatchAutomationArtists";
+import { readDispatchTrial, type DispatchTrial } from "@/lib/dispatchTrial";
 import { caseTemplates, isImageOnly, requiresInitialPsdPair } from "@/lib/dispatchTemplates";
 import { getDispatchDesignerName } from "@/lib/dispatchDesignerAccount";
 import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHistory";
@@ -141,6 +142,7 @@ const readyQueued = and(eq(jobs.status, "queued"), or(isNull(jobs.replyUntil), s
 const reclaimable = or(readyQueued, and(eq(jobs.status, "processing"), leaseExpired,
   sql`${jobs.leaseRound} < 3`));
 const conflict = () => new DispatchAutomationError(409, "任务状态或版本已更新，请刷新后重试");
+const trialUnavailable = () => new DispatchAutomationError(403, '开发试单未启用或不在有效期内');
 
 // Internal scheduling estimates only. Reserve one ten-minute lease per remaining stage.
 const stageSeconds = 10 * 60;
@@ -291,7 +293,13 @@ class DispatchAutomation {
   }
 
   async claim(slots = 1, twoStage = false, singleReview = false) {
-    return this.claimEligible(slots, twoStage, singleReview);
+    return (await this.claimEligible(slots, twoStage, singleReview))?.job ?? null;
+  }
+
+  async claimTrial() {
+    const trial = readDispatchTrial();
+    if (!trial) throw trialUnavailable();
+    return (await this.claimEligible(1, true, true, { trial })) ?? { job: null };
   }
 
   async claimOrder(orderNumber: string, approvedOnly?: true, jobId?: string, expectedFlatVersion?: number, singleReview = false) {
@@ -308,24 +316,38 @@ class DispatchAutomation {
       if (current.status !== 'queued' || current.version !== expectedFlatVersion + 1 ||
           current.checks?.flatStage !== 'approved' || current.checks.flatVersion !== expectedFlatVersion) throw conflict();
     }
-    return this.claimEligible(1, true, singleReview, { orderNumber, approvedOnly, jobId, expectedFlatVersion });
+    return (await this.claimEligible(1, true, singleReview, { orderNumber, approvedOnly, jobId, expectedFlatVersion }))?.job ?? null;
   }
 
-  private async claimEligible(slots: number, twoStage: boolean, singleReview: boolean, target?: { orderNumber: string; approvedOnly?: true; jobId?: string; expectedFlatVersion?:number }) {
+  private async claimEligible(slots: number, twoStage: boolean, singleReview: boolean, scope?:
+    { orderNumber: string; approvedOnly?: true; jobId?: string; expectedFlatVersion?:number } | { trial: DispatchTrial }) {
+    const target = scope && 'orderNumber' in scope ? scope : undefined;
+    const trial = scope && 'trial' in scope ? scope.trial : undefined;
     if (singleReview && (!twoStage || target?.approvedOnly)) throw new DispatchAutomationError(400, '接单流程参数不一致');
     const enableSingleReview = process.env.DISPATCH_SINGLE_REVIEW === '1';
     if (!Number.isInteger(slots) || slots < 1 || slots > maxProductionSlots) throw new DispatchAutomationError(400, "制作并发数无效");
     const designerIds = automationArtistIds();
     const db = await getDb();
-    if (!target) await this.expireUnresponsiveJobs();
+    if (!scope) await this.expireUnresponsiveJobs();
     return db.transaction(async tx => {
-      // Both paths lock the policy row, but only a queue poll reports worker availability.
-      if (!target) {
+      // Only a general poll reports availability to the whole queue.
+      if (!scope) {
         const [heartbeat] = await tx.update(automationSettings).set({lastPollAt:now}).where(eq(automationSettings.id,1));
         if (!heartbeat.affectedRows) throw new DispatchAutomationError(503, "制作队列尚未初始化");
       }
-      const [policy] = await tx.select().from(automationSettings).where(eq(automationSettings.id,1)).for("update");
+      const [policy] = await tx.select({enabled:automationSettings.enabled}).from(automationSettings).where(eq(automationSettings.id,1)).for("update");
       if (!policy) throw new DispatchAutomationError(503, "自动接单设置不可用");
+      const trialOrders = trial ? and(eq(orders.userId,trial.buyerId),
+        sql`UNIX_TIMESTAMP(${orders.createdAt}) * 1000 >= ${trial.from} AND UNIX_TIMESTAMP(${orders.createdAt}) * 1000 < ${trial.until}`) : undefined;
+      if (trial) {
+        // The locked policy serializes claims. Count even closed and failed jobs, regardless of later order edits.
+        const used = await tx.select({id:jobs.id}).from(orders).innerJoin(jobs,eq(jobs.orderId,orders.id))
+          .where(trialOrders).limit(trial.limit);
+        if (Date.now() >= trial.until) throw trialUnavailable();
+        if (used.length >= trial.limit) return { job:null, exhausted:true };
+        await tx.update(automationSettings).set({trialPollAt:now}).where(eq(automationSettings.id,1));
+        if (!policy.enabled) return null;
+      }
       if (!designerIds.length) throw new DispatchAutomationError(503, "自动接单画师尚未配置");
       const artists = await tx.select({ id: users.id }).from(users)
         .where(and(inArray(users.id, designerIds), eq(users.isActive, true), eq(users.isDesigner, true)));
@@ -367,12 +389,15 @@ class DispatchAutomation {
           CONCAT('^dispatch-templates/users/', ${orders.userId}, '/[a-f0-9-]{36}[.]psd$')`),
         sql`${orders.createdAt} <= CURRENT_TIMESTAMP - INTERVAL 3 MINUTE`,
         sql`UNIX_TIMESTAMP(${orders.createdAt}) + ${orders.deliveryHours} * 3600 >= UNIX_TIMESTAMP()`);
-      const [order] = await tx.select().from(orders).where(and(sql`NOT ${dispatchHeld}`,target && eq(orders.orderNumber, target.orderNumber),
-        policy.enabled && !target?.approvedOnly && pinnedJob === undefined ? or(assigned,unassigned) : assigned))
+      const eligibleOrders = trial ? and(unassigned, trialOrders, eq(orders.allowMarketListing,false),
+        sql`NOT EXISTS (SELECT 1 FROM ${jobs} WHERE ${jobs.orderId} = ${orders.id})`)
+        : policy.enabled && !target?.approvedOnly && pinnedJob === undefined ? or(assigned,unassigned) : assigned;
+      const [order] = await tx.select().from(orders).where(and(sql`NOT ${dispatchHeld}`,target && eq(orders.orderNumber, target.orderNumber), eligibleOrders))
         .orderBy(...(target ? [] : generalQueuePriority),asc(orders.deliveryHours),asc(orders.createdAt),asc(orders.id))
         .limit(1).for("update",{skipLocked:true});
       // MySQL's default collation may also match a different case.
       if (!order || (target && order.orderNumber !== target.orderNumber)) return null;
+      if (trial && (order.userId !== trial.buyerId || order.status !== 'pending_assignment')) return null;
       // The queue scan is only a snapshot. Lock the selected account after the order and job.
       const lockArtist = async (id: string | null) => {
         if (!id || id === order.userId || !availableIds.includes(id)) return null;
@@ -416,6 +441,7 @@ class DispatchAutomation {
         const [locked] = await tx.select({job:jobs,firstAssignment:firstAssignment.mapWith(Boolean)})
           .from(jobs).where(eq(jobs.orderId, order.id)).for("update");
         const previous = locked?.job;
+        if (trial && previous) return null;
         const useSingleReview = previous?.singleReview || (enableSingleReview && (!previous || locked.firstAssignment) && !isImageOnly(order.materialTemplate));
         if (useSingleReview && !singleReview) return null;
         if (previous && previous.status !== "closed") {
@@ -463,8 +489,10 @@ class DispatchAutomation {
         baseVersion = work?.version;
       }
       const previous = await revisionBaseFiles(tx, order, job, baseVersion);
-      return { jobId: job.id, order: {...order, ...productionFinish(order,job.checks)}, artistChecks, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
-        roundRevisionNote:(await roundRevision(tx,job))?.note,
+      const roundRevisionNote = (await roundRevision(tx,job))?.note;
+      if (trial && Date.now() >= trial.until) throw trialUnavailable();
+      return { job: { jobId: job.id, order: {...order, ...productionFinish(order,job.checks)}, artistChecks, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
+        roundRevisionNote,
         singleReview:job.singleReview || undefined,
         templateChanged:job.checks?.templateChanged === true && job.checks.flatStage === 'preview',
         flatStage:job.checks?.flatStage === "approved" ? "approved" as const : job.checks?.flatStage === "preview" ? "preview" as const : undefined,
@@ -472,7 +500,7 @@ class DispatchAutomation {
         flatComparisonKey:job.checks?.flatStage === "approved" ? job.checks.flatComparison as string : null,
         flatVersion:job.checks?.flatStage === "approved" ? job.checks.flatVersion as number : null,
         flatSha256:job.checks?.flatStage === "approved" ? job.checks.flatSha256 as string | undefined : undefined,
-        revisionAttachments: job.revisionAttachments ?? [], ...previous };
+        revisionAttachments: job.revisionAttachments ?? [], ...previous } };
     }, { isolationLevel: "read committed" });
   }
 

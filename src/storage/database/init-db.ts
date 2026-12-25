@@ -94,6 +94,7 @@ export async function initializeReviewConversation() {
 export async function initializeWorkerProgress() {
   await ensureColumn('dispatch_automation_jobs', 'single_review', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN single_review BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn('dispatch_automation_settings', 'worker_poll_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN worker_poll_at DATETIME(3) NULL');
+  await ensureColumn('dispatch_automation_settings', 'trial_poll_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN trial_poll_at DATETIME(3) NULL');
   await ensureColumn('dispatch_automation_jobs', 'worker_stage', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN worker_stage VARCHAR(20) NULL');
   await ensureColumn('dispatch_automation_jobs', 'worker_progress_at', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN worker_progress_at DATETIME(3) NULL');
   await ensureColumn('dispatch_automation_jobs', 'question_id', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN question_id VARCHAR(36) NULL');
@@ -528,6 +529,7 @@ export async function initializeDatabase() {
       id INT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE, start_hour INT NOT NULL DEFAULT 0,
       end_hour INT NOT NULL DEFAULT 0, capacity INT NOT NULL DEFAULT 1,
       urgent_9h BOOLEAN NOT NULL DEFAULT FALSE, urgent_3h BOOLEAN NOT NULL DEFAULT FALSE,
+      worker_poll_at DATETIME(3) NULL, trial_poll_at DATETIME(3) NULL,
       updated_by VARCHAR(36) NULL, updated_at DATETIME(3) NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);

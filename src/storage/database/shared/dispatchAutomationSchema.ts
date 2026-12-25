@@ -18,6 +18,7 @@ export const automationSettings = mysqlTable("dispatch_automation_settings", {
   urgent9: boolean("urgent_9h").default(false).notNull(),
   urgent3: boolean("urgent_3h").default(false).notNull(),
   lastPollAt: datetime("worker_poll_at", {mode: "string", fsp: 3}),
+  trialPollAt: datetime("trial_poll_at", {mode: "string", fsp: 3}),
   updatedBy: varchar("updated_by", { length: 36 }),
   updatedAt: datetime("updated_at", { mode: "string", fsp: 3 }),
 });

@@ -17,6 +17,7 @@ const schema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("claim"), slots: z.number().int().min(1).max(maxProductionSlots).optional(),
     twoStage: z.boolean().optional(), singleReview: z.boolean().optional() })
     .refine(input => !input.singleReview || input.twoStage === true),
+  z.strictObject({ action: z.literal("claimTrial") }),
   z.strictObject({ action: z.literal("claimOrder"), orderNumber: z.string().regex(/^DP[A-Za-z0-9_-]{1,48}$/),
     approvedOnly: z.literal(true).optional(), jobId: z.uuid().optional(), expectedFlatVersion: z.number().int().positive().optional(),
     singleReview: z.boolean().optional() })
@@ -68,15 +69,17 @@ export async function POST(request: NextRequest) {
     if (input.action === "archivedDeliveries") {
       return reviewJson({ deliveries: await dispatchAutomation.archivedDeliveries(input.jobIds) });
     }
-    if (input.action === "claim" || input.action === "claimOrder") {
+    if (input.action === "claim" || input.action === "claimOrder" || input.action === "claimTrial") {
       if (request.nextUrl.search) return reviewJson({ message: "接单参数仅允许在请求正文中传递" }, 400);
-      if (input.action === "claimOrder" && (request.nextUrl.port !== "5001" || !isLocalDispatchPreviewRequest(request.nextUrl))) {
-        return reviewJson({ message: "指定订单制作仅限本机开发站" }, 403);
+      if (input.action !== "claim" && (request.nextUrl.port !== "5001" || !isLocalDispatchPreviewRequest(request.nextUrl))) {
+        return reviewJson({ message: "限定范围制作仅限本机开发站" }, 403);
       }
-      const job = input.action === "claimOrder"
+      const trial = input.action === "claimTrial" ? {trial:true} : {};
+      const result = input.action === "claimTrial" ? await dispatchAutomation.claimTrial() : {job: input.action === "claimOrder"
         ? await dispatchAutomation.claimOrder(input.orderNumber, input.approvedOnly, input.jobId, input.expectedFlatVersion, input.singleReview === true)
-        : await dispatchAutomation.claim(input.slots, input.twoStage === true, input.singleReview === true);
-      if (!job) return reviewJson({ job: null });
+        : await dispatchAutomation.claim(input.slots, input.twoStage === true, input.singleReview === true)};
+      const { job } = result;
+      if (!job) return reviewJson({ ...trial, ...result });
       const { order } = job;
       let files;
       try {
@@ -88,7 +91,7 @@ export async function POST(request: NextRequest) {
         return reviewJson({ message }, 503);
       }
       const { template, preset, templateKey, sources, attachments, templateUrl, previousEffectUrl, previousPsdUrl, flatReferenceUrl } = files;
-      return reviewJson({ job: { jobId: job.jobId, lease: job.lease, attempt: job.attempt, version: job.version,
+      return reviewJson({ ...trial, job: { jobId: job.jobId, lease: job.lease, attempt: job.attempt, version: job.version,
         singleReview:job.singleReview,
         flatStage:job.flatStage,flatReferenceKey:job.flatReferenceKey,flatReferenceUrl,templateChanged:job.templateChanged,
         flatComparisonKey:job.flatComparisonKey,flatVersion:job.flatVersion,flatSha256:job.flatSha256,
