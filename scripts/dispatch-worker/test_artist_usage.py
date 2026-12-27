@@ -1,6 +1,7 @@
 """Offline checks for lease-scoped usage; no provider, Photoshop or website calls."""
 import base64
 import concurrent.futures
+import hashlib
 import json
 import tempfile
 import unittest
@@ -206,3 +207,97 @@ class Usage(unittest.TestCase):
                 self.assertTrue(any(c.args[0] == 'renew' and c.kwargs.get('usage') == sent for c in site.action.call_args_list))
                 self.assertNotIn('usage', site.action.call_args.kwargs.get('checks', {}))
                 self.assertTrue(all('usage' not in c.args[2] for c in site.upload.call_args_list))
+
+    def test_large_generation_history_keeps_billing_evidence_and_fits_terminal_requests(self):
+        details = []
+        for i in range(320):
+            identity = str(i % 160).encode()
+            details.append(dict(model='nano-banana-3', mode='single', requested='1024x1536', actual=[[16,24]],
+                                reused=i >= 160, requestSha256=hashlib.sha256(identity).hexdigest(),
+                                imageSha256=hashlib.sha256(b'img' + identity).hexdigest()))
+
+        def api_size(checks):
+            return len(json.dumps(checks, ensure_ascii=False, separators=(',', ':')).encode('utf-16-le')) // 2
+
+        for terminal in ('flat', 'submit'):
+            site = Mock(origin=urlsplit('https://example.test'))
+            site.upload.return_value = 'key'
+            job = {'jobId': terminal, 'lease': 'lease', 'flatStage': 'preview', 'version': 1,
+                   'singleReview': terminal == 'submit',
+                   'order': {'deliveryHours': 24, 'sourceImageUrl': 'image', 'imageOnly': terminal == 'flat',
+                             'id': 'id', 'material': 'test', 'title': 'fixture', 'createdAt': '2026-12-27', 'hollow': False}}
+            calls = []
+
+            def api(action, **kwargs):
+                if action == terminal:
+                    calls.append(kwargs)
+                    if api_size(kwargs['checks']) > 32_000:
+                        return {'success': False, 'status': 'rejected'}
+                return {'success': True, 'status': 'review'}
+
+            def produce(work, *args, **kwargs):
+                effect = b'checked effect'
+                (work / 'effect.png').write_bytes(effect)
+                (work / 'draft.psd').write_bytes(b'draft')
+                (work / 'comparison.jpg').write_bytes(b'comparison')
+                artist_usage.record_turn(kwargs['session_file'], None, 'thread', tokens(5))
+                for detail in details:
+                    artist_usage.record_image('google', {'usage':{'cost_usd': 0.01}}, reused=detail['reused'])
+                checks = dict(generation=details, flatPreview=terminal == 'flat', singleReview=terminal == 'submit',
+                              visualPassed=True, photoshopReopened=True, flatSha256=hashlib.sha256(effect).hexdigest(),
+                              reviewPoints=[dict(text='核对图案', file='point.jpg')])
+                (work / 'checks.json').write_text(json.dumps(checks), encoding='utf-8')
+                return checks
+
+            site.action.side_effect = api
+            settled = Mock()
+            with self.subTest(action=terminal), patch.dict('os.environ', {'DISPATCH_CODEX_PROJECT':str(self.root)}), \
+                 patch.object(project_artist, 'produce', side_effect=produce) as artist:
+                self.assertTrue(worker.run_job(site, job, self.root, on_settled=settled))
+                artist.assert_called_once()
+                work = artist.call_args.args[0]
+                self.assertEqual(len(calls), 1)
+                sent = calls[0]
+                self.assertLessEqual(api_size(sent['checks']), 32_000)
+                self.assertEqual(sent['checks']['generation']['total'], len(details))
+                self.assertEqual(sent['checks']['generation']['paid'], 160)
+                self.assertEqual(sent['checks']['generation']['reused'], 160)
+                self.assertEqual(sent['checks']['reviewPoints'], [dict(text='核对图案', key='key')])
+                self.assertEqual(sent['usage']['imageCostMicros'], 1_600_000)
+                self.assertEqual(sent['usage']['inputTokens'], 500)
+                local = json.loads((work / 'checks.json').read_bytes())
+                self.assertGreater(api_size(local), 32_000)
+                self.assertEqual(local['generation'], details)
+                self.assertEqual(local['reviewPoints'], [dict(text='核对图案', file='point.jpg')])
+
+    def test_checks_too_large_even_without_generation_fail_before_upload(self):
+        site = Mock(origin=urlsplit('https://example.test'))
+        site.action.return_value = {'success': True}
+        job = {'jobId':'oversize', 'lease':'lease', 'order': {'deliveryHours':24, 'sourceImageUrl':'image',
+               'id':'id', 'material':'test', 'title':'fixture', 'createdAt':'2026-12-27', 'hollow':False}}
+        checks = {'generation': [], 'visualReview': '\U00020000' * 16_000}
+        with patch.dict('os.environ', {'DISPATCH_CODEX_PROJECT':str(self.root)}), \
+             patch.object(project_artist, 'produce', return_value=checks) as artist:
+            self.assertFalse(worker.run_job(site, job, self.root))
+        artist.assert_called_once()
+        site.upload.assert_not_called()
+        self.assertEqual(site.action.call_args.args[0], 'fail')
+        self.assertIn('网站上限', site.action.call_args.kwargs['reason'])
+        self.assertFalse(any(c.args[0] in ('flat', 'submit') for c in site.action.call_args_list))
+
+    def test_unconfirmed_submission_does_not_settle_or_replay(self):
+        for terminal in ('flat', 'submit'):
+            site = Mock(origin=urlsplit('https://example.test'))
+            site.upload.return_value = 'key'
+            site.action.side_effect = lambda action, **_: ({'status':'review', 'success':action != terminal})
+            job = {'jobId':terminal, 'lease':'lease', 'flatStage':'preview',
+                   'order':{'deliveryHours':24, 'sourceImageUrl':'image', 'imageOnly':terminal == 'flat',
+                            'id':'id', 'material':'test', 'title':'fixture', 'createdAt':'2026-12-27', 'hollow':False}}
+            settled = Mock()
+            with self.subTest(action=terminal), patch.dict('os.environ', {'DISPATCH_CODEX_PROJECT':str(self.root)}), \
+                 patch.object(project_artist, 'produce', return_value={'flatPreview':terminal == 'flat'}) as artist:
+                self.assertFalse(worker.run_job(site, job, self.root, on_settled=settled))
+            artist.assert_called_once()
+            settled.assert_not_called()
+            self.assertEqual([c.args[0] for c in site.action.call_args_list
+                              if c.args[0] in ('flat', 'submit', 'fail')], [terminal])

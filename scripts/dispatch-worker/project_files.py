@@ -1,4 +1,5 @@
 """Keep working versions and approved print files in the artwork project's own layout."""
+from collections import Counter
 import ctypes
 import datetime
 import hashlib
@@ -20,6 +21,30 @@ def write_json(path, value):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
         json.dump(value, handle, ensure_ascii=False)
     os.replace(handle.name, path)
+
+
+def submission_checks(checks, paid=None):
+    def compact(data):
+        return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+
+    def fits(data):
+        # The worker API measures JSON.stringify(...).length in UTF-16 code units.
+        return len(compact(data).encode('utf-16-le')) <= 2 * 32_000
+
+    if fits(checks):
+        return checks
+    from artwork import Manual
+    details = checks.get('generation')
+    if isinstance(details, list) and details:
+        if paid is None:
+            paid = sum(item.get('reused') is not True for item in details)
+        summary = dict(total=len(details), paid=paid, reused=len(details) - paid,
+                       byModel=dict(Counter(item['model'] for item in details)),
+                       sha256=hashlib.sha256(compact(details).encode('utf-8')).hexdigest())
+        reduced = dict(checks, generation=summary)
+        if fits(reduced):
+            return reduced
+    raise Manual('汇总后自检记录仍超过网站上限，请核对本机记录，未提交')
 
 
 def style_name(value):

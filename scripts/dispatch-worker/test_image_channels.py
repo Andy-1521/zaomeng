@@ -12,9 +12,43 @@ from unittest.mock import Mock, patch
 import httpx
 from PIL import Image
 
+import artist_usage
 import artwork
 import image_channels as routes
 import project_artist
+
+
+class ImageReceiptTests(unittest.TestCase):
+    def test_conflicting_or_unpriced_receipts_keep_tokens_without_reporting_usd(self):
+        cases = (
+            ({'cost_usd': 0.17, 'currency': 'CNY'}, {}),
+            ({'cost_usd': 0.17, 'currency': 'USD', 'cost_currency': 'EUR'}, {}),
+            ({'cost_usd': 0.17}, {'cost_usd': 0.20}),
+            ({'cost_usd': 0.17}, {'total_cost_usd': 0.20}),
+            ({'cost_usd': 0.17}, {'cost': 0.17, 'currency': 'CNY'}),
+            ({'cost': 0.17}, {'currency': 'USD'}),
+        )
+        for usage, metadata in cases:
+            with self.subTest(usage=usage, metadata=metadata):
+                receipt = {}
+                routes._usage_receipt(receipt, {'usage': {'input_tokens': 21, **usage},
+                                               'usageMetadata': {'candidatesTokenCount': 34, **metadata}})
+                self.assertEqual(receipt['usage']['input_tokens'], 21)
+                self.assertEqual(receipt['usage']['candidatesTokenCount'], 34)
+                self.assertIsNone(artist_usage._usd(receipt['usage']))
+
+    def test_consistent_usd_amount_in_either_receipt_format(self):
+        cases = (
+            ({'cost_usd': 0.17}, {}, 170_000),
+            ({}, {'total_cost': 0.17, 'currency': 'usd'}, 170_000),
+            ({'cost_usd': 0.17}, {'total_cost': 0.17, 'cost_currency': 'USD'}, 170_000),
+            ({'total_cost_usd': 0}, {}, 0),
+        )
+        for usage, metadata, micros in cases:
+            with self.subTest(usage=usage, metadata=metadata):
+                receipt = {}
+                routes._usage_receipt(receipt, {'usage': usage, 'usageMetadata': metadata})
+                self.assertEqual(artist_usage._usd(receipt['usage']), micros)
 
 
 class WindowsPairTests(unittest.TestCase):

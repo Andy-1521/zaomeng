@@ -535,26 +535,32 @@ def _usage_receipt(record, data):
         if (isinstance(value, str) and re.fullmatch(r'(?:models/)?[a-zA-Z0-9_:.\-]{1,128}', value)
                 and not value.lower().split('/')[-1].startswith('sk-')):
             record[name] = value
-    usage, prices = {}, []
+    usage, price, amounts = {}, {}, []
+    price_fields = ('cost_usd', 'total_cost_usd', 'cost', 'total_cost')
+    price_unconfirmed = False
     for source in (data.get('usage'), data.get('usageMetadata')):
         if not isinstance(source, dict):
             continue
-        price = {}
+        # Keep unitless cost or quota as local evidence, but do not report it as USD.
         for name in ('input_tokens', 'output_tokens', 'total_tokens', 'promptTokenCount', 'candidatesTokenCount',
-                     'totalTokenCount', 'thoughtsTokenCount', 'cost', 'total_cost', 'quota', 'cost_usd', 'total_cost_usd'):
+                     'totalTokenCount', 'thoughtsTokenCount', 'quota', 'cost', 'total_cost'):
             value = source.get(name)
             if type(value) in (float, int) and 0 <= value <= 10**12:
                 usage[name] = value
-                if name in ('cost', 'total_cost'):
-                    price[name] = value
-        if price:
-            units = [field for field in ('currency', 'cost_currency') if field in source]
-            if units and all(source[field] in ('USD', 'usd') for field in units):
-                price.update(dict.fromkeys(units, 'USD'))
-            prices.append(price)
-    # Never infer USD from a different group or from conflicting price declarations.
-    if prices and all(price == prices[0] for price in prices):
-        usage.update(prices[0])
+        units = {name: source[name] for name in ('currency', 'cost_currency') if name in source}
+        if any(unit not in ('USD', 'usd') for unit in units.values()):
+            price_unconfirmed = True
+        declared = {name: source[name] for name in price_fields if name in source}
+        if declared:
+            if (not units and not any(name in declared for name in price_fields[:2])) or any(
+                    type(amount) not in (float, int) or not 0 <= amount <= 10**12 for amount in declared.values()):
+                price_unconfirmed = True
+            amounts.extend(declared.values())
+            price.update(declared)
+            price.update(dict.fromkeys(units, 'USD'))
+    # Resolve each source's currency before merging; never let one amount overwrite a conflicting one.
+    if amounts and not price_unconfirmed and all(amount == amounts[0] for amount in amounts):
+        usage.update(price)
     if usage:
         record['usage'] = usage
 

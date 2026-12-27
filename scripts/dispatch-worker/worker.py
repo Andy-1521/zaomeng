@@ -27,7 +27,7 @@ from PIL import Image, ImageOps
 
 import artwork
 from artist_usage import LeaseUsage
-from project_files import sync_archives, write_json
+from project_files import submission_checks, sync_archives, write_json
 from artwork import ArtworkQuestion, Manual, Models, keychain, produce
 
 MIB = 1024 * 1024
@@ -498,7 +498,6 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
                               or checks.get('flatSha256') != hashlib.sha256((work/'effect.png').read_bytes()).hexdigest()
                               or not all((work/name).is_file() and (work/name).stat().st_size for name in ('draft.psd','comparison.jpg'))):
             raise Manual('合并送审缺少通过自检的原稿、对照图或重开核验的 PSD，未提交')
-        progress("upload")
         keys = {}
         flat = checks.get('flatPreview') is True
         if image_only and not flat:
@@ -512,6 +511,14 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
             outputs = (("psd","draft.psd"),)
         else:
             outputs = (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg"))
+        points = checks.get('reviewPoints', [])
+        wire_checks = (dict(checks, reviewPoints=[{k:v for k,v in point.items() if k != 'file'} for point in points])
+                       if points else checks)
+        # Resident acceptance must verify each original generation against its paid receipts first.
+        resident_test = os.environ.get('DISPATCH_RESIDENT_TEST') == '1'
+        if not resident_test:
+            wire_checks = submission_checks(wire_checks)
+        progress("upload")
         for kind, name in outputs:
             check_lease()
             keys[kind+"Key"] = site.upload(kind, work / name, ownership)
@@ -525,43 +532,46 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
             if 'revisionHollow' in brief:
                 record['revisionHollow'] = brief['revisionHollow']
             write_json(work/"project-archive.json",record)
-        for point in checks.get("reviewPoints", []):
-            filename = point.pop("file", None)
+        for point, original in zip(wire_checks.get('reviewPoints', []), points):
+            filename = original.get('file')
             if filename:
                 check_lease()
                 try:
                     point["key"] = site.upload("comparison", work / filename, ownership)
                 except (httpx.HTTPError, Manual, OSError, ValueError):
                     print(f"{label} 局部图上传失败，保留待核对项", flush=True)
+        if not resident_test:
+            wire_checks = submission_checks(wire_checks)
+        packet = {**ownership, **keys, **usage.payload(), 'checks': wire_checks}
+        result = (site.action('flat', **packet, version=brief_version) if flat else
+                  site.action('submit', **packet, **({'briefVersion':brief_version} if brief_version is not None else {}),
+                              **(preview_note_identity() if single_review else {})))
+        status = result.get('status') if isinstance(result, dict) and result.get('success') is True else None
+        if status not in ('review', 'queued'):
+            remember()
+            print(f'{label} 送审回执未确认，保留稿件与费用记录，请核对网站后再处理', flush=True)
+            return False
+        remember(status)
         if flat:
-            result = site.action('flat', **ownership, **keys, **usage.payload(), checks=checks, version=brief_version)
-            remember(result.get('status'))
-            if on_settled and result.get('status') not in ('review', 'queued'):
-                return False
-            if scoped_trial and result.get('status') != 'review':
-                if result.get('status') == 'queued' and on_requeued:
+            if scoped_trial and status == 'queued':
+                if on_requeued:
                     on_requeued()
                 print(f'{label} 平面稿未进入审稿，请先核对最新要求和网站回执', flush=True)
                 return False
             if scoped_trial and not image_only and on_flat_review is not None:
                 on_flat_review(result.get('version'))
-            print(f"{label} 平面稿已提交：{result['status']}",flush=True)
+            print(f'{label} 平面稿已提交：{status}', flush=True)
             return True
-        result = site.action("submit", **ownership, **keys, **usage.payload(), checks=checks, **({"briefVersion":brief_version} if brief_version is not None else {}),
-                             **(preview_note_identity() if single_review else {}))
-        remember(result.get('status'))
         if on_settled:
-            if result.get('status') not in ('review', 'queued'):
-                return False
             on_settled()
-        if (plate_only or single_review) and result.get('status') != 'review':
+        if (plate_only or single_review) and status == 'queued':
             # A late supplement can atomically requeue this job and release its lease.
-            if result.get('status') == 'queued' and on_requeued:
+            if on_requeued:
                 on_requeued()
             detail = '请核对最新要求及合并送审回执' if single_review else '请核对最新要求并重新进行人工画面预审'
             print(f"{label} 未确认 PSD 已进入审稿，{detail}", flush=True)
             return False
-        message = "有新要求，已转入续作" if result.get("status") == "queued" else "已提交审稿"
+        message = "有新要求，已转入续作" if status == 'queued' else "已提交审稿"
         print(f"{label} {message}", flush=True)
         return True
     except Exception as exc:

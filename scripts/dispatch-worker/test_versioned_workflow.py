@@ -37,7 +37,7 @@ class VersionedWorkflowTests(unittest.TestCase):
         (project / 'AGENTS.md').write_bytes(b'same rules')
         site = Mock(origin=urlsplit(origin))
         site.fetch.return_value = self.photo
-        site.action.return_value = {'status': 'review'}
+        site.action.return_value = {'success': True, 'status': 'review'}
         job = {'jobId':job_id, 'lease':'test', 'flatStage':'preview',
                'order':{'deliveryHours':24, 'sourceImageUrl':'source'}}
         env = {'DISPATCH_SITE_URL':origin, 'DISPATCH_DEV_TRIAL':enabled, 'DISPATCH_CODEX_PROJECT':str(project)}

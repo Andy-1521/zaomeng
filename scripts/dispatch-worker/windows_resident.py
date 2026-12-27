@@ -1,5 +1,4 @@
 """Bounded, reboot-aware acceptance using the ordinary Windows claim and lease journal."""
-from collections import Counter
 import hashlib
 import json
 import os
@@ -12,6 +11,7 @@ from PIL import Image
 from artwork import IMAGE_MODEL, Manual
 from image_channels import ALIASES, google_aspect_ratio
 from project_artist import windows_billing_pending
+from project_files import submission_checks
 from windows_service import SITES, validate_file
 from windows_station import Station, require_clear
 
@@ -19,7 +19,6 @@ from windows_station import Station, require_clear
 MODE = 'resident_test'
 FIRST, SECOND = 'resident-1.json', 'resident-2.json'
 SPEND = 'resident-generation.json'
-CHECKS_LIMIT = 32000
 
 
 def check_config(origin, jobs, program):
@@ -252,26 +251,6 @@ def check_connection(site, jobs):
         reconciled(jobs, active=True)
     boot_id()
     paired(site.action('station', platform='windows', state='starting', active=0, capacity=1))
-
-
-def submission_checks(checks, paid):
-    def compact(data):
-        return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
-
-    def fits(data):
-        # The worker API measures JSON.stringify(...).length in UTF-16 code units.
-        return len(compact(data).encode('utf-16-le')) <= 2 * CHECKS_LIMIT
-
-    if fits(checks):
-        return checks
-    details = checks['generation']
-    summary = dict(total=len(details), paid=paid, reused=len(details) - paid,
-                   byModel=dict(Counter(item['model'] for item in details)),
-                   sha256=hashlib.sha256(compact(details).encode('utf-8')).hexdigest())
-    reduced = dict(checks, generation=summary)
-    if not fits(reduced):
-        raise Manual('汇总后自检记录仍超过网站上限，请核对本机记录，未提交')
-    return reduced
 
 
 class Submission:

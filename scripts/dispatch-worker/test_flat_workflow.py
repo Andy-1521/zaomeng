@@ -2414,7 +2414,7 @@ class FlatWorkflow(unittest.TestCase):
                     return brief_response
                 return {"version":2, "note":"补全镜头区", "attachments":[], "flatStage":"preview"}
             if name in ('submit', 'flat'):
-                return {'status':submit_status, 'version':values.get('version', 0) + 1}
+                return {'success':True, 'status':submit_status, 'version':values.get('version', 0) + 1}
             return {"status":"review"}
         site.action.side_effect = action
         def fetch(url, path, limit):
@@ -2582,7 +2582,7 @@ class FlatWorkflow(unittest.TestCase):
 
     def test_image_only_keeps_flat_checks_and_archives_exactly_the_png(self):
         site = Mock(origin=urlsplit('https://example.test'))
-        site.action.return_value = {'version':1, 'status':'review'}
+        site.action.return_value = {'success':True, 'version':1, 'status':'review'}
         site.fetch.return_value = self.photo
         site.upload.side_effect = lambda kind,path,owner: 'uploaded-' + kind
         job = {'jobId':'job','lease':'lease','version':1,'flatStage':'preview',
