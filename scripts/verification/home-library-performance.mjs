@@ -133,7 +133,7 @@ try {
       await expect(cards).toHaveCount(80);
       await click(/^收藏/);
       await expect(cards).toHaveCount(20);
-      const shortcut = page.getByRole('link', {name:'临摹图需', exact:true});
+      const shortcut = page.getByRole('link', {name:'临摹画图', exact:true});
       const library = page.getByRole('link', {name:'图库', exact:true});
       await expect(library).toHaveAttribute('aria-current', 'page');
       const a = await library.boundingBox(), b = await shortcut.boundingBox();

@@ -10,14 +10,15 @@ type Props = {
   label: string;
   actionText?: string;
   partialVipCount?: number;
+  vipLabel?: string;
   pendingLabel?: string;
   disabled?: boolean;
   onClick: () => void;
 };
 
-export default function DiamondPaymentButton({ payable, listPrice, label, actionText, partialVipCount, pendingLabel, disabled, onClick }: Props) {
+export default function DiamondPaymentButton({ payable, listPrice, label, actionText, partialVipCount, vipLabel = '9折', pendingLabel, disabled, onClick }: Props) {
   const discounted = payable < listPrice;
-  const discountLabel = partialVipCount ? `${partialVipCount} 单 9折` : '9折';
+  const discountLabel = partialVipCount ? `${partialVipCount} 单${vipLabel}` : vipLabel;
   const description = discounted ? `${label}，VIP ${discountLabel}，原价 ${formatDiamonds(listPrice)} 钻石` : label;
   return (
     <span className="relative inline-flex">

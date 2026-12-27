@@ -1,4 +1,4 @@
-import { accountRole, accountRoleFlags, exclusiveWorkRolePatch } from './accountIdentity';
+import { storedAccountRole, accountRoleFlags, exclusiveWorkRolePatch } from './accountIdentity';
 import { mkdir, readFile, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
@@ -34,8 +34,14 @@ export type DevPreviewUser = {
   createdAt?: string;
 };
 
+export function isLocalDevPreviewWorkspace() {
+  const workspace = process.cwd();
+  return workspace.startsWith('/Users/andy/Documents/zaomeng/')
+    || workspace.startsWith('/Users/andy/.codex/worktrees/');
+}
+
 function isAllowed(allowLocalPreview: boolean) {
-  return allowLocalPreview && process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
+  return allowLocalPreview && isLocalDevPreviewWorkspace();
 }
 
 function devUsersCachePath() {
@@ -53,7 +59,7 @@ function normalizePreviewUser(user: MaterialPreviewUserCache['user'] | Partial<D
     email: typeof user?.email === 'string' ? user.email : undefined,
     password: typeof (user as Partial<DevPreviewUser>)?.password === 'string' ? (user as Partial<DevPreviewUser>).password : undefined,
     points: typeof user?.points === 'number' && Number.isFinite(user.points) ? user.points : 0,
-    ...accountRoleFlags(accountRole({
+    ...accountRoleFlags(storedAccountRole({
       isAdmin: user?.isAdmin === true || user?.isAdmin === 1,
       isReviewer: user?.isReviewer === true || user?.isReviewer === 1,
       isDesigner: user?.isDesigner === true || user?.isDesigner === 1,
@@ -96,7 +102,7 @@ async function writeDevUsersCache(users: DevPreviewUser[]) {
 
 export function isLocalDevPreviewHost(hostname: string) {
   const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  return isLocalHost && process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
+  return isLocalHost && isLocalDevPreviewWorkspace();
 }
 
 export async function readDevPreviewUsers(allowLocalPreview = process.env.NODE_ENV !== 'production') {
@@ -115,7 +121,7 @@ export async function readDevPreviewUsers(allowLocalPreview = process.env.NODE_E
 }
 
 export async function readDevPreviewUser(allowLocalPreview = process.env.NODE_ENV !== 'production'): Promise<DevPreviewUser | null> {
-  return readMaterialPreviewUser(allowLocalPreview) || (await readDevUsersCache(allowLocalPreview))[0] || null;
+  return (await readMaterialPreviewUser(allowLocalPreview)) || (await readDevUsersCache(allowLocalPreview))[0] || null;
 }
 
 export async function readDevPreviewUserById(id: string, allowLocalPreview = process.env.NODE_ENV !== 'production'): Promise<DevPreviewUser | null> {

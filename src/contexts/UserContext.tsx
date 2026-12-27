@@ -30,10 +30,19 @@ interface UserContextType {
   updatePoints: (delta: number) => void;
   setPoints: (absolutePoints: number) => void;
   refreshUser: (options?: { onEntry?: boolean }) => Promise<void>;
-  logout: () => Promise<void>;
+  logout: () => Promise<{ pushStopped: boolean }>;
 }
 
 const UserContext = createContext<UserContextType | undefined>(undefined);
+
+async function stopLocalDispatchPush() {
+  try {
+    const registration = await navigator.serviceWorker.getRegistration('/');
+    if (registration?.active?.scriptURL !== new URL('/dispatch-push.js', location.origin).href) return false;
+    const subscription = await registration.pushManager.getSubscription();
+    return !subscription || await subscription.unsubscribe();
+  } catch { return false; }
+}
 
 async function parseJsonApiResponse<T>(response: Response): Promise<T | null> {
   const text = await response.text().catch(() => '');
@@ -225,6 +234,8 @@ export function UserProvider({ children }: { children: ReactNode }) {
       setUser(null);
       router.replace('/market');
     });
+    const unconfirmed = response.headers.get('X-Dispatch-Push-Detach') === 'unconfirmed';
+    return { pushStopped: !unconfirmed || await stopLocalDispatchPush() };
   }, [router, setUser]);
 
   return (

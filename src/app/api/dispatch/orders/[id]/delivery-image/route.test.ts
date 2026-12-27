@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import sharp from "sharp";
 import { createAuthCookieValue } from "@/lib/serverAuth";
 
-test("delivery history, reviewer original access, receipt and general downloads use order permissions", async t => {
+test("delivery history, admin original access, receipt and general downloads use order permissions", async t => {
   Object.assign(process.env, {
     ALIYUN_OSS_ACCESS_KEY_ID: "fixture", ALIYUN_OSS_ACCESS_KEY_SECRET: "fixture",
     ALIYUN_OSS_REGION: "oss-cn-hangzhou", ALIYUN_OSS_BUCKET: "dispatch-fixture",
@@ -46,10 +46,11 @@ test("delivery history, reviewer original access, receipt and general downloads 
   }
   const ctx = { params: Promise.resolve({ id: "order" }) };
   t.mock.method(dispatchOrderManager,"deliverySources",async()=>[{version:0,sourceFileKey:"dispatch-source/artist/first.psd"}]);
-  const firstSource = await source(request("reviewer","?version=0"),ctx);
+  assert.equal((await source(request("reviewer","?version=0"),ctx)).status,404);
+  const firstSource = await source(request("staff","?version=0"),ctx);
   assert.equal(new URL(firstSource.headers.get("location")!).pathname,"/dispatch-source/artist/first.psd");
   assert.equal((await source(request("buyer","?version=0"),ctx)).status,403);
-  assert.equal((await source(request("reviewer","?version=1"),ctx)).status,404);
+  assert.equal((await source(request("staff","?version=1"),ctx)).status,404);
   for (const route of [manual, approved]) {
     assert.equal((await route(request("", "?version=0"), ctx)).status, 401);
     assert.equal((await route(request("other", "?version=0"), ctx)).status, 404);
@@ -67,7 +68,8 @@ test("delivery history, reviewer original access, receipt and general downloads 
     const ink = await sharp(bytes).extract({ left: 0, top: 100, width: 960, height: 440 }).png().toBuffer();
     const stats = await sharp(ink).stats();
     assert.ok(stats.channels[0].max - stats.channels[0].min > 50, "the artwork remains watermarked");
-    for (const id of ["staff", "reviewer", "artist"]) {
+    assert.equal((await route(request("reviewer", "?version=0&download=1"), ctx)).status, 404);
+    for (const id of ["staff", "artist"]) {
       const preview = await route(request(id, "?version=0&preview=1"), ctx);
       assert.equal(preview.status, 307);
       assert.match(new URL(preview.headers.get("location")!).searchParams.get("x-oss-process") ?? "", /w_960,h_960/);
@@ -95,7 +97,7 @@ test("delivery history, reviewer original access, receipt and general downloads 
       }))).jpeg({quality:93,chromaSubsampling:"4:4:4"}).toBuffer();
     let input = await board(panels);
     const fetchSheet = child.mock.method(globalThis, "fetch", async () => new Response(new Uint8Array(input)));
-    for (const user of ["buyer", "reviewer", "buyer"]) {
+    for (const user of ["buyer", "staff", "buyer"]) {
       const response = await get(user);
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("cache-control"), "private, no-store");
@@ -133,7 +135,7 @@ test("delivery history, reviewer original access, receipt and general downloads 
     for (const [first, height, top] of [[600,1200,319],[1000,751,94],[1000,562,0]]) {
       sheet.key = key();
       input = await wideBoard(first,height,top);
-      const result = await get("reviewer");
+      const result = await get("staff");
       assert.equal(result.status,200);
       const form = await result.formData();
       for (const [i,name] of ["pink","green","blue"].entries()) {
@@ -159,7 +161,7 @@ test("delivery history, reviewer original access, receipt and general downloads 
     assert.equal((await sign(req)).status, 400);
     assert.equal((await download(req)).status, 403);
   }
-  for (const id of ["staff", "reviewer", "artist"]) {
+  for (const id of ["staff", "artist"]) {
     const response = await source(request(id, ""), ctx);
     assert.equal(response.status, 307);
     assert.match(response.headers.get("location")!, /dispatch-source\/artist\/a.psd/);

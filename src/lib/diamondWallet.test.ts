@@ -8,13 +8,23 @@ test('six shop products are unique and only the two high denominations pay into 
   assert.equal(new Set(diamondPackages.map(p => p.url)).size, 6);
 });
 
-test('whole order uses VIP at exactly the discount threshold', () => {
-  for (const [hours, price] of [[24,441],[9,531],[3,621]]) {
-    assert.deepEqual(quoteDiamonds(dispatchPrice(hours), 5000, price, true), { ordinary: 0, vip: price, payable: price, affordable: true });
+test('every dispatch tier costs one diamond less for ordinary and VIP orders', () => {
+  for (const [hours, oldList, oldVip] of [[24,490,441],[9,590,531],[3,690,621]]) {
+    assert.equal(dispatchPrice(hours), oldList - 100);
+    for (const listing of [true, false]) {
+      const fee = listing ? 0 : 50;
+      const list = oldList - 100 + fee, vip = oldVip - 100 + fee;
+      assert.deepEqual(dispatchPricing(hours, listing), { list, vip });
+      assert.deepEqual(quoteDiamonds(list, 5000, vip, true, vip), { ordinary: 0, vip, payable: vip, affordable: true });
+      assert.deepEqual(quoteDiamonds(list, list, vip - 1, true, vip), { ordinary: list, vip: 0, payable: list, affordable: true });
+      assert.equal(quoteDiamonds(list, 0, vip - 1, true, vip).affordable, false);
+    }
   }
+  assert.throws(() => dispatchPricing(12, true), /交付时效无效/);
 });
 
-test('one cent below threshold pays list price, spending ordinary first', () => {
+test('market purchases still use a ten percent discount and spend ordinary first below the threshold', () => {
+  assert.equal(quoteDiamonds(490, 100, 441, true).payable, 441);
   assert.deepEqual(quoteDiamonds(490, 100, 440, true), { ordinary: 100, vip: 390, payable: 490, affordable: true });
   assert.equal(quoteDiamonds(490, 0, 440, true).affordable, false);
   assert.deepEqual(quoteDiamonds(100, 60, 1000, false), { ordinary: 60, vip: 40, payable: 100, affordable: true });

@@ -114,7 +114,7 @@ export default function DispatchImageField({ label, files, limit, busy, onUpload
       <Button type="button" aria-label={`上传${label}`} disabled={disabled} onClick={() => picker.current?.click()}
         className={main ? "flex min-h-12 flex-1 items-center justify-center gap-2 rounded-lg border border-dashed border-white/20 px-3 text-sm text-white/70 hover:border-violet-300/55 disabled:opacity-45" : "inline-flex items-center gap-1.5 text-xs text-white/55 hover:text-white disabled:opacity-45"}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-4 w-4"><path d="M12 16V3m-5 5 5-5 5 5M4 16v4h16v-4" /></svg>
-        {busy ? "请稍候…" : footerAction ? "上传附件" : hint}
+        {footerAction ? "上传附件" : busy ? "请稍候…" : hint}
       </Button>
       {footerAction || (counter && <span className="text-[10px] tabular-nums text-white/40">{counter}</span>)}
     </div>

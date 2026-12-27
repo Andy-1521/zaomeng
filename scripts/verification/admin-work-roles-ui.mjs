@@ -37,8 +37,8 @@ async function check(width) {
     if (endpoint === '/api/admin/account-role') {
       const {targetUserId,role} = route.request().postDataJSON();
       assert.deepEqual(route.request().postDataJSON(),{targetUserId:account.id,role});
-      assert.ok(['user','admin','designer','reviewer'].includes(role));
-      const flags = {isAdmin:role==='admin',isDesigner:role==='designer',isReviewer:role==='reviewer'};
+      assert.ok(['user','admin','designer'].includes(role));
+      const flags = {isAdmin:role==='admin',isDesigner:role==='designer',isReviewer:false};
       Object.assign(account,flags);
       calls.push(role);
       return json({success:true,data:{id:targetUserId,...flags}});
@@ -74,41 +74,33 @@ async function check(width) {
     await page.goto(origin + '/admin/generations?tab=users');
     await checkRole(accountRow,'画师');
     const reviewerRow = areas.getByRole('button',{name:/青岚/});
-    await checkRole(reviewerRow,'审核员');
+    await checkRole(reviewerRow,null);
     const offsets = async (row, role) => row.getByRole('img',{name:role,exact:true}).evaluate(el => {
       const mark=el.getBoundingClientRect(), avatar=el.parentElement.getBoundingClientRect();
       const shield=el.parentElement.querySelector('[aria-label="VIP"] > span').getBoundingClientRect();
       return { size:avatar.width, right:avatar.right-mark.right, top:mark.top-avatar.top, vipRight:avatar.right-shield.right, vipBottom:avatar.bottom-shield.bottom, separate:mark.bottom<=shield.top };
     });
-    const artistOffset = await offsets(accountRow,'画师'), reviewerOffset = await offsets(reviewerRow,'审核员');
-    assert.deepEqual(artistOffset,reviewerOffset);
+    const artistOffset = await offsets(accountRow,'画师');
     assert.equal(artistOffset.separate,true);
     for(const edge of ['right','top','vipRight','vipBottom']) assert.ok(artistOffset[edge] <= 0);
     await shot('岗位角标与昵称');
     await accountRow.click();
     await expect(select).toHaveValue('designer');
-    await expect(select.locator('option')).toHaveText(['用户','管理员','画师','审核员']);
+    await expect(select.locator('option')).toHaveText(['用户','管理员','画师']);
     await select.click();
     await expect(select).toHaveJSProperty('value','designer');
     assert.equal(await select.evaluate(el=>el.matches(':open')),true);
-    await shot('身份下拉四项');
+    await shot('身份下拉三项');
     await page.keyboard.press('Escape');
-    await pick('reviewer');
-    await expect(roleSection.getByRole('status')).toHaveText('将「知夏」从画师改为审核员？');
+    await pick('user');
+    await expect(roleSection.getByRole('status')).toHaveText('将「知夏」从画师改为用户？');
     await roleSection.getByRole('button',{name:'取消',exact:true}).click();
     assert.equal(calls.length,0);
     await expect(select).toHaveValue('designer');
-    await pick('reviewer'); await confirm();
-    await checkRole(header,'审核员');
-    await expect(details.getByRole('region',{name:'可用工作入口'})).toContainText('制作与审稿');
-    await expect(select).toHaveValue('reviewer');
-    await roleSection.scrollIntoViewIfNeeded();
-    await expect(page.getByText('账号身份已更新',{exact:true})).toHaveCount(0);
-    await shot('审核员身份已保存');
-    if(width>=600) await checkRole(accountRow,'审核员');
     await pick('admin'); await confirm();
     await checkRole(header,'管理员');
-    await expect(details.getByRole('region',{name:'可用工作入口'})).toContainText('管理员后台');
+    const workLinks = details.getByRole('region',{name:'可用工作入口'}).locator('p');
+    await expect(workLinks).toHaveText('临摹画图 · 管理员后台');
     await expect(select).toHaveValue('admin');
     await expect(page.getByText('账号身份已更新',{exact:true})).toHaveCount(0);
     await shot('管理员身份已保存');
@@ -116,42 +108,43 @@ async function check(width) {
     await expect(header.getByText('管理员',{exact:true})).toHaveCount(0);
     await expect(select).toHaveValue('user');
     await checkRole(header,null);
+    await expect(workLinks).toHaveText('临摹画图');
     await pick('designer'); await confirm();
     await checkRole(header,'画师');
-    await expect(details.getByRole('region',{name:'可用工作入口'})).toContainText('我接的单');
+    await expect(workLinks).toHaveText('临摹画图');
     if(width<600) await details.getByRole('button',{name:/返回用户列表/}).click();
     await checkRole(accountRow,'画师');
-    assert.deepEqual(calls,['reviewer','admin','user','designer']);
+    assert.deepEqual(calls,['admin','user','designer']);
     await areas.getByRole('button',{name:/沈宁/}).click();
     await expect(select).toBeDisabled();
     await expect(select).toHaveValue('admin');
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.goto(origin + '/admin/generations?tab=dispatch');
     const compact = page.locator('article').filter({hasText:'DP120501'});
-    for (const role of ['画师','审核员']) {
-      const mark=await offsets(compact,role);
-      assert.equal(mark.size,24);
-      assert.equal(mark.separate,true);
-      for(const edge of ['right','top','vipRight','vipBottom']) assert.ok(mark[edge] <= 0);
-    }
+    await expect(compact.getByRole('img',{name:'审核员'})).toHaveCount(0);
+    const badge=await offsets(compact,'画师');
+    assert.equal(badge.size,16);
+    assert.equal(badge.separate,true);
+    for(const edge of ['right','top','vipRight','vipBottom']) assert.ok(badge[edge] <= 0);
     await shot('紧凑头像双角标');
-    let menuOffset;
-    for(const [person,role] of [[account,'画师'],[reviewer,'审核员']]) {
+    for(const [person,role] of [[account,'画师'],[reviewer,null]]) {
       signedIn = {...person, vipCents:6700};
       await page.evaluate(profile=>localStorage.setItem('user',JSON.stringify(profile)),signedIn);
       await page.goto(origin + '/profile');
       await page.getByRole('button',{name:/打开个人菜单/}).click();
       const menu = page.getByRole('menu',{name:'个人菜单'});
       await checkRole(menu,role);
-      const mark = await offsets(menu,role);
-      assert.equal(mark.separate,true);
-      for(const edge of ['right','top','vipRight','vipBottom']) assert.ok(mark[edge] <= 0);
-      if(menuOffset) assert.deepEqual(mark,menuOffset);
-      menuOffset=mark;
-      await shot(role+'个人菜单与VIP');
+      await expect(menu.getByRole('menuitem',{name:'临摹画图'})).toHaveCount(1);
+      await expect(menu.getByRole('menuitem',{name:/接单大厅|我接的单|我的派单/})).toHaveCount(0);
+      if (role) {
+        const mark = await offsets(menu,role);
+        assert.equal(mark.separate,true);
+        for(const edge of ['right','top','vipRight','vipBottom']) assert.ok(mark[edge] <= 0);
+      }
+      await shot((role || '普通用户')+'个人菜单与VIP');
     }
     assert.deepEqual(errors,[]);
-    console.log(width+'px passed: four-role dropdown, cancel, user/admin/designer/reviewer updates, self read-only, 24px and menu badges, VIP and work links');
+    console.log(width+'px passed: three roles, legacy reviewer inactive, cancel, self read-only, compact and menu badges, VIP and work links');
   } finally { await context.close(); }
 }
 try { for(const width of [1280,390]) await check(width); }

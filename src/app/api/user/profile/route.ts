@@ -4,14 +4,11 @@ import { walletBalance } from "@/storage/database/diamondWallet";
 import { userManager } from '@/storage/database';
 import { getCookieUserId } from '@/lib/serverAuth';
 import { activeInviteCode } from '@/storage/database/invitations';
-import { readDevPreviewUserById } from '@/lib/devPreviewUser';
+import { isLocalDevPreviewHost, readDevPreviewUserById } from '@/lib/devPreviewUser';
 
 
 function isLocalPreviewRequest(request: NextRequest) {
-  const hostname = request.nextUrl.hostname;
-  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
-  return isLocalHost && isLocalWorkspace;
+  return isLocalDevPreviewHost(request.nextUrl.hostname);
 }
 
 function getErrorMessage(error: unknown) {
@@ -76,7 +73,7 @@ export async function GET(request: NextRequest) {
         ...await walletBalance(userId),
         inviteCode: await activeInviteCode(userId),
         isAdmin: user.isAdmin || false,
-        isReviewer: user.isReviewer || false,
+        isReviewer: false,
         isDesigner: user.isDesigner || false,
         createTime: user.createdAt,
       },
@@ -96,7 +93,7 @@ export async function GET(request: NextRequest) {
           points: previewUser.points,
           ...(await previewWallet(userId!)).balance,
           isAdmin: previewUser.isAdmin,
-          isReviewer: previewUser.isReviewer,
+          isReviewer: false,
           isDesigner: previewUser.isDesigner,
           createTime: previewUser.createdAt,
         },

@@ -92,10 +92,10 @@ export async function POST(request: NextRequest) {
       || items.some(item => typeof item.repeat !== 'boolean' || typeof item.hollow !== 'boolean' || !Number.isSafeInteger(item.expectedCents))
       || items.reduce((sum, item) => sum + item.expectedCents, 0) !== body.total) return fail('请核对本批次的订单和实付金额');
     const custom = body.material === '自定义';
-    const template = custom ? normalizeMaterialTemplate(body.material,body.materialTemplate,actor.id) : null;
+    const template = normalizeMaterialTemplate(body.material,body.materialTemplate,actor.id);
     const uploaded = template && 'key' in template ? template : undefined;
     if (custom && !uploaded) return fail('请为本批次上传自定义 PSD');
-    if (!custom && body.materialTemplate != null) return fail('请重新核对本批次的模板选择');
+    if (!template || 'none' in template || (!custom && uploaded)) return fail('请重新核对本批次的模板选择');
     if (uploaded && !preview) {
       try { await assertAliyunOSSObjectExists(uploaded.key); }
       catch { return fail('请重新上传可读取的 PSD 模板'); }
@@ -104,7 +104,7 @@ export async function POST(request: NextRequest) {
       const local = preview && /^\/[^/]/.test(urls[i]);
       const input = normalizeDispatchOrderInput({
         title: item.title, note: item.note, hollow: item.hollow, sourceImageUrl: local ? 'https://localhost'+urls[i] : urls[i],
-        material: body.material, materialTemplate:uploaded, customMaterial:uploaded?.name.slice(0,60),
+        material: body.material, materialTemplate:template, customMaterial:uploaded?.name.slice(0,60),
         deliveryHours: body.deliveryHours, allowMarketListing: body.allowMarketListing,
       }, actor.id);
       return local ? {...input, sourceImageUrl:urls[i], sourceImageUrls:[urls[i]]} : input;

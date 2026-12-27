@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { AccountProfile } from "@/lib/accountIdentity";
-import { AccountIdentity } from "./AccountIdentity";
+import DispatchAccount from "./DispatchAccount";
 import Button from "./ui/Button";
 
 type Entry = {id:number; action:"claim"|"release"|"assign"; at:string; actor:AccountProfile; previous:AccountProfile|null; next:AccountProfile|null};
@@ -32,14 +32,14 @@ export default function DispatchReviewerHistory({orderId}:{orderId:string}) {
   if (!entries.length && !releases.length) return null;
   return <>{entries.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">审核分配记录</h3>
     <ol className="divide-y divide-white/10">{entries.map(entry=><li key={entry.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2 text-xs">
-      <strong>{titles[entry.action]}</strong><AccountIdentity account={entry.actor}/>
-      {entry.action==="assign" && <>{entry.previous ? <AccountIdentity account={entry.previous}/> : "待接手"} → {entry.next ? <AccountIdentity account={entry.next}/> : "待接手"}</>}
+      <strong>{titles[entry.action]}</strong><DispatchAccount profile={entry.actor}/>
+      {entry.action==="assign" && <>{entry.previous ? <DispatchAccount profile={entry.previous}/> : "待接手"} → {entry.next ? <DispatchAccount profile={entry.next}/> : "待接手"}</>}
       <time dateTime={entry.at} className="text-white/60">{new Date(entry.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})}</time>
     </li>)}</ol>
   </section>}
     {releases.length > 0 && <section className="space-y-2"><h3 className="text-sm font-semibold">画师放弃接单记录</h3>
       <ol className="divide-y divide-white/10">{releases.map(entry => <li key={entry.id} className="space-y-1 py-2 text-xs">
-        <div className="flex flex-wrap items-center gap-2"><AccountIdentity account={entry.artist}/>
+        <div className="flex flex-wrap items-center gap-2"><DispatchAccount profile={entry.artist}/>
           {entry.at && <time dateTime={entry.at} className="text-white/60">{new Date(entry.at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})}</time>}
         </div>{entry.reason && <p className="whitespace-pre-wrap break-words">{entry.reason}</p>}
       </li>)}</ol></section>}

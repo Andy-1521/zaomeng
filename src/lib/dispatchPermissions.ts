@@ -1,10 +1,9 @@
-import { accountWorkRole } from "./accountIdentity";
-import type { DispatchView } from "./dispatchView";
+import { DISPATCH_TITLE, type DispatchView } from "./dispatchView";
 
 export type DispatchRole = { isAdmin?: boolean; isDesigner?: boolean; isReviewer?: boolean };
 
 export function canAccessDispatchView(role: DispatchRole, view: DispatchView) {
-  if (role.isAdmin || (view === "hall" && role.isReviewer)) return true;
+  if (role.isAdmin) return true;
   if (view === "mine") return !role.isDesigner;
   return !!role.isDesigner;
 }
@@ -14,7 +13,7 @@ export function canDeliverDispatchOrders(role: DispatchRole) {
 }
 
 export function canReviewDispatchOrders(role: DispatchRole) {
-  return !!(role.isAdmin || accountWorkRole(role) === "reviewer");
+  return !!role.isAdmin;
 }
 
 export function dispatchLandingView(role: DispatchRole): DispatchView {
@@ -22,39 +21,47 @@ export function dispatchLandingView(role: DispatchRole): DispatchView {
 }
 
 export function dispatchWorkLinks(role: DispatchRole) {
-  const links = [];
-  if (canAccessDispatchView(role, "hall")) links.push({href:"/dispatch?view=hall", label:"接单大厅"});
-  if (canReviewDispatchOrders(role)) links.push({href:"/dispatch?view=hall&status=in_progress", label:"制作与审稿"},
-    {href:"/dispatch?view=hall&status=aftersale", label:"售后工单"});
-  if (canAccessDispatchView(role, "accepted")) links.push({href:"/dispatch?view=accepted", label:"我接的单"});
-  if (canAccessDispatchView(role, "mine")) links.push({href:"/dispatch?view=mine", label:"我的派单"});
-  return links;
+  const view = dispatchLandingView(role);
+  return [{ href: `/dispatch?view=${view}`, label: DISPATCH_TITLE }];
 }
 
 export const hallStatuses = ["all", "pending_assignment", "in_progress", "delivered", "aftersale", "completed", "cancelled"] as const;
 export type HallStatus = typeof hallStatuses[number];
 
-export function getHallStatus(admin: boolean, value: string | null): HallStatus {
-  if (!admin) return "pending_assignment";
+export const dispatchTasks = ['producing', 'artwork', 'reply', 'intervention', 'resolved'] as const;
+export type DispatchTask = typeof dispatchTasks[number];
+export type DispatchHallFilter = HallStatus | DispatchTask;
+
+export function isDispatchTask(value: string | null): value is DispatchTask {
+  return dispatchTasks.some(task => task === value);
+}
+
+export function getDispatchHallFilter(staff: boolean, value: string | null): DispatchHallFilter {
+  return staff && isDispatchTask(value) ? value : getHallStatus(staff, value);
+}
+
+export function getHallStatus(_admin: boolean, value: string | null): HallStatus {
   return hallStatuses.find(status => status === value) ?? "all";
 }
 
-export function isDispatchHallOrder(order: { status: string }, admin = false) {
-  return admin || order.status === "pending_assignment";
+type DeliveryParticipant = DispatchRole & { id: string; username: string };
+type ArtistAssignment = { designerUserId?: string | null; designerName?: string | null };
+type DeliveredOrder = ArtistAssignment & { status: string; userId?: string };
+
+export function isAssignedDispatchArtist(order: ArtistAssignment, actor: DeliveryParticipant) {
+  return canDeliverDispatchOrders(actor) && (order.designerUserId
+    ? order.designerUserId === actor.id
+    : Boolean(order.designerName && order.designerName === actor.username));
 }
 
-type DeliveryParticipant = {
-  id: string; username: string; isAdmin?: boolean; isDesigner?: boolean; isReviewer?: boolean;
-};
-type DeliveredOrder = {
-  status: string; userId?: string; designerUserId?: string | null; designerName?: string | null;
-};
+export function isDispatchHallOrder(order: DeliveredOrder, actor: DeliveryParticipant) {
+  return canReviewDispatchOrders(actor) || (canAccessDispatchView(actor, "hall") &&
+    (order.status === "pending_assignment" || isAssignedDispatchArtist(order, actor)));
+}
 
 export function dispatchDeliveryAccess(order: DeliveredOrder, actor: DeliveryParticipant) {
   if (order.status !== "delivered" && order.status !== "completed") return null;
   if (order.userId === actor.id) return order.status === "completed" ? "original" : "preview";
   if (canReviewDispatchOrders(actor)) return "original";
-  const assigned = order.designerUserId ? order.designerUserId === actor.id :
-    Boolean(order.designerName && order.designerName === actor.username);
-  return actor.isDesigner && assigned ? "original" : null;
+  return isAssignedDispatchArtist(order, actor) ? "original" : null;
 }

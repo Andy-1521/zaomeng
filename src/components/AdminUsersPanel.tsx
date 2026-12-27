@@ -17,7 +17,7 @@ import { showToast } from '@/lib/toast';
 type Account = DiamondBalance & {id:string; username:string; email?:string|null; avatar?:string|null; inviteCode?:string|null; isVip?:boolean; points:number; isActive?:boolean; isAdmin:boolean; isDesigner:boolean; isReviewer:boolean; createdAt?:string};
 const input = 'zaomeng-input min-w-0 rounded-lg px-3 py-2 text-sm';
 
-const roleOptions = Object.entries(accountRoleLabels).map(([value,label]) => ({value,label}));
+const roleOptions = Object.entries(accountRoleLabels).filter(([role]) => role !== 'reviewer').map(([value,label]) => ({value,label}));
 
 function UserDetail({user, adminId, back, onUpdate}: {user:Account; adminId:string; back:()=>void; onUpdate:(patch:Partial<Account>)=>void}) {
   const [editing,setEditing] = useState<'points'|'avatar'|null>(null);

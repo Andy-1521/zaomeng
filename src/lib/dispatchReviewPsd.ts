@@ -8,6 +8,7 @@ import { z } from "zod";
 
 export type ReviewLayer = {
   id: number; name: string; parentId: number | null; isGroup: boolean; left: number; top: number; width: number; height: number; visible: boolean; canPreview: boolean;
+  hidden?: boolean; opacity?: number;
 };
 
 // Decode one image at a time so a many-layer PSD never requires a full-document bitmap per layer in memory.
@@ -28,6 +29,7 @@ export function openReviewPsd(bytes: Buffer) {
       const width = Math.max(0, (node.right ?? left) - left);
       const height = Math.max(0, (node.bottom ?? top) - top);
       const layer = { id, name: node.name ?? "", parentId, isGroup, left, top, width, height, visible,
+        hidden: !!node.hidden, opacity: node.opacity ?? 1,
         canPreview: !isGroup && width > 0 && height > 0 && !!node.rawData?.channels.some(channel => channel.id >= -1 && channel.data?.length) };
       layers.push(layer);
       if (node.children) visit(node.children, id, visible);
@@ -50,17 +52,23 @@ export function openReviewPsd(bytes: Buffer) {
   };
 }
 
-let cached: { key: string; doc: ReturnType<typeof openReviewPsd> } | undefined;
+// Paired reviews alternate layer requests between two files. Keep the same total byte budget.
+type CachedPsd = { key: string; bytes: number; doc: ReturnType<typeof openReviewPsd> };
+let cached: CachedPsd | undefined;
+let reference: CachedPsd | undefined;
 let queue: Promise<void> = Promise.resolve();
 let pending = 0;
 
 type PsdSource = string | { url: string };
-export async function readReviewPsd(source: PsdSource, layer: number | null | "original") {
+export async function readReviewPsd(source: PsdSource, layer: number | null | "original", paired = false) {
   const key = typeof source === "string" ? "oss:" + source : "url:" + source.url;
   if (pending >= 48) throw new ReviewInputError("正在生成其他图层，请稍后重试", 503);
   pending++;
   const work = queue.then(async () => {
+    if (!paired) reference = undefined;
+    if (reference?.key === key) [cached,reference] = [reference,cached];
     if (cached?.key !== key) {
+      reference = paired ? cached : undefined;
       cached = undefined;
       const url = typeof source === "string" ? await getAliyunOSSUrl(source, 120) : source.url;
       if (typeof source !== "string") await assertSafeRemoteImageUrl(url);
@@ -70,7 +78,8 @@ export async function readReviewPsd(source: PsdSource, layer: number | null | "o
       if (!response.ok || Number(response.headers.get("content-length")) > MAX_PSD_PARSE_BYTES)
         throw new ReviewInputError("PSD 文件暂时无法读取，请重新打开预览", 502);
       const bytes = await readLimitedResponseBuffer(response, MAX_PSD_PARSE_BYTES);
-      cached = { key, doc: openReviewPsd(bytes) };
+      if (reference && reference.bytes + bytes.length > MAX_PSD_PARSE_BYTES) reference = undefined;
+      cached = { key, bytes: bytes.length, doc: openReviewPsd(bytes) };
     }
     if (layer === null) return cached.doc.info;
     return layer === "original" ? cached.doc.image(0, true) : cached.doc.image(layer);
@@ -81,10 +90,10 @@ export async function readReviewPsd(source: PsdSource, layer: number | null | "o
 
 const layerIndex = z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative()).nullable();
 
-export async function respondWithPsdPreview(key: PsdSource, params: URLSearchParams, buyerPreview: boolean | "market" = false) {
-  const data = await readReviewPsd(key, layerIndex.parse(params.get("layer")));
+export async function respondWithPsdPreview(key: PsdSource, params: URLSearchParams, audience: boolean | "market" | "review" = false) {
+  const data = await readReviewPsd(key, layerIndex.parse(params.get("layer")), audience === 'review');
   const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
   if (!Buffer.isBuffer(data)) return Response.json(data, { headers });
-  const bytes = buyerPreview ? await renderMarketPreviewImage(data, "layer", buyerPreview === "market" ? "market" : "dispatch") : data;
+  const bytes = audience === true || audience === 'market' ? await renderMarketPreviewImage(data, "layer", audience === "market" ? "market" : "dispatch") : data;
   return new Response(new Uint8Array(bytes), { headers: { ...headers, "Content-Type": "image/webp" } });
 }

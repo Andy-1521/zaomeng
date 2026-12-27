@@ -1,0 +1,151 @@
+"""Per-lease totals from trusted host events, never artwork metadata or design files."""
+from contextlib import contextmanager
+from contextvars import ContextVar
+from decimal import Decimal, ROUND_HALF_UP
+import hashlib
+import json
+
+from project_files import write_json
+
+
+_CURRENT = ContextVar('dispatch_artist_usage', default=None)
+_FIELDS = ('inputTokens', 'cachedInputTokens', 'outputTokens', 'reasoningOutputTokens', 'turns', 'missingTurns',
+           'googleImages', 'gptImages', 'unknownImages', 'reusedImages', 'imageInputTokens', 'imageOutputTokens',
+           'imageTokens', 'imageCostMicros', 'unpricedImages', 'artistCostMicros', 'unpricedTurns')
+# The wire schema also checks that the sum of all counters fits a JS safe integer.
+_MAX = (2**53 - 1) // len(_FIELDS)
+
+
+def _count(value):
+    return type(value) is int and 0 <= value <= _MAX
+
+
+def _usd(data):
+    # A gateway quota or unitless cost is not necessarily a dollar amount.
+    currencies = [data[k] for k in ('cost_currency','currency') if k in data]
+    if any(c != 'USD' for c in currencies):
+        return None
+    fields = ('total_cost_usd','cost_usd') + (('total_cost','cost') if currencies else ())
+    amounts = [data[k] for k in fields if k in data]
+    if amounts and all(type(a) in (float,int) and 0 <= a <= _MAX // 10**6 and a == amounts[0] for a in amounts):
+        return int((Decimal(str(amounts[0])) * 10**6).to_integral_value(rounding=ROUND_HALF_UP))
+
+
+class LeaseUsage:
+    def __init__(self, work):
+        self.path = work / 'artist-usage.json'
+        self.totals = None
+
+    @contextmanager
+    def collect(self):
+        # A local-only repair is a known zero, distinct from a legacy worker with no telemetry.
+        if self.totals is None:
+            self.totals = dict.fromkeys(_FIELDS, 0)
+        token = _CURRENT.set(self)
+        try:
+            yield
+        finally:
+            _CURRENT.reset(token)
+
+    def add(self, **increments):
+        values = self.totals.copy()
+        for key, value in increments.items():
+            values[key] = min(_MAX, values[key] + value)
+        # Publish one immutable snapshot to the heartbeat thread and final request.
+        self.totals = values
+        try:
+            write_json(self.path, values)
+        except OSError:
+            # A local statistics failure must never trigger replay of a paid action.
+            print('画师用量摘要写入失败，请核对本机磁盘和网站记录', flush=True)
+
+    def payload(self):
+        snapshot = self.totals
+        return {'usage': snapshot.copy()} if snapshot else {}
+
+
+def _valid_totals(data):
+    return (isinstance(data, dict) and all(_count(data.get(k)) for k in _FIELDS[:4]) and
+            data['cachedInputTokens'] <= data['inputTokens'] and
+            data['reasoningOutputTokens'] <= data['outputTokens'])
+
+
+def _turn_delta(session_file, resumed, started, usage):
+    # exec resume returns the *thread* totals, including earlier steps and prior leases.
+    # A 413 recovery starts a new thread at the same path, with a fresh zero baseline.
+    if not started or (resumed and resumed != started):
+        return None
+    path = session_file.with_suffix('.usage.json')
+    tag = hashlib.sha256(started.encode()).hexdigest()
+    before = dict.fromkeys(_FIELDS[:4], 0)
+    before['artistCostMicros'] = 0
+    if resumed:
+        try:
+            before = json.loads(path.read_bytes())
+            if not _valid_totals(before) or before.get('session') != tag:
+                before = None
+        except (OSError, ValueError, RecursionError):
+            before = None
+    if not isinstance(usage, dict):
+        if not resumed:
+            write_json(path, dict(before, session=tag))
+        return None
+    now = dict(inputTokens=usage.get('input_tokens'), cachedInputTokens=usage.get('cached_input_tokens', 0),
+               outputTokens=usage.get('output_tokens'), reasoningOutputTokens=usage.get('reasoning_output_tokens', 0),
+               artistCostMicros=_usd(usage), session=tag)
+    if not _valid_totals(now):
+        return None
+    if before is None:
+        # Old versions have no checkpoint. Establish one without charging old turns to this lease.
+        write_json(path, now)
+        return None
+    delta = {key: now[key] - before[key] for key in _FIELDS[:4]}
+    if not _valid_totals(delta):
+        return None
+    previous, current = before.get('artistCostMicros'), now['artistCostMicros']
+    # Only tokens are known to be cumulative on resume. An unspecified
+    # monetary scope could be per-turn, so never infer it from the amount.
+    if _count(current) and usage.get('cost_scope') == 'turn':
+        delta['artistCostMicros'] = current
+    elif (not resumed or usage.get('cost_scope') == 'thread') and _count(previous) and _count(current) and current >= previous:
+        delta['artistCostMicros'] = current - previous
+    else:
+        delta['unpricedTurns'] = 1
+    if resumed and usage.get('cost_scope') != 'thread':
+        now['artistCostMicros'] = None
+    write_json(path, now)
+    return delta
+
+
+def record_turn(session_file, resumed, started, usage):
+    lease = _CURRENT.get()
+    if lease is None:
+        return
+    try:
+        delta = _turn_delta(session_file, resumed, started, usage)
+    except OSError:
+        delta = None
+    lease.add(turns=1, **(delta or {'missingTurns': 1, 'unpricedTurns': 1}))
+
+
+def record_image(family, receipt, *, reused=False, unknown=False):
+    lease = _CURRENT.get()
+    if lease is None:
+        return
+    if reused:
+        lease.add(reusedImages=1)
+        return
+    usage = receipt.get('usage')
+    if not isinstance(usage, dict):
+        usage = {}
+
+    def count(*names):
+        return next((usage[k] for k in names if _count(usage.get(k))), 0)
+
+    incoming = count('input_tokens', 'promptTokenCount')
+    outgoing = count('output_tokens') if 'output_tokens' in usage else count('candidatesTokenCount') + count('thoughtsTokenCount')
+    total = count('total_tokens', 'totalTokenCount') or incoming + outgoing
+    charge = _usd(usage)
+    counter = 'unknownImages' if unknown else 'gptImages' if family == 'gpt' else 'googleImages'
+    lease.add(**{counter: 1}, imageInputTokens=incoming, imageOutputTokens=outgoing, imageTokens=total,
+              imageCostMicros=charge or 0, unpricedImages=int(not unknown and charge is None))

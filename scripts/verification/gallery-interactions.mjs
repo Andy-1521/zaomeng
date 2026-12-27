@@ -74,7 +74,7 @@ try {
     await expect.poll(() => profiles).toBe(firstProfiles + 1);
     const start = Date.now();
     await button('派单').click();
-    await expect(page.getByRole('dialog', {name:'发布彩绘需求'})).toBeVisible({timeout:15000});
+    await expect(page.getByRole('dialog', {name:'发布临摹需求'})).toBeVisible({timeout:15000});
     const openMs = Date.now() - start;
     const params = new URL(page.url()).searchParams;
     assert.equal(params.get('image'), images[0].imageUrl);

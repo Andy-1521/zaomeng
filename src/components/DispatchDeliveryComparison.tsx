@@ -85,7 +85,8 @@ function ComparisonDialog({ source, sourcePreview, effect, version, hollow, clos
     { name: "需求原图", color: "#fff", url: useSourcePreview ? sourcePreview : source },
     ...(showBackings ? backings : [{ name: "交付效果图", color: "#fff" }]).map((row, i) => ({ ...row, url: legacy?.[i] ?? preview })),
   ];
-  const title = `${hollow ? "镂空" : "效果"}对比图 · V${version + 1}`;
+  const delivery = version === 0 ? "首次交付" : `第 ${version} 次返稿`;
+  const title = `${hollow ? "镂空" : "效果"}对比图 · ${delivery}`;
   const grid = zoom ? "grid-cols-1 grid-rows-1" : showBackings ? "grid-cols-2 grid-rows-2 md:grid-cols-4 md:grid-rows-1" : "grid-cols-2";
   return <FormDialog titleId="delivery-comparison-title" close={close}
     className={`${modal.panel} ${modal.reviewPanel} w-[min(1240px,calc(100%-1.5rem))] max-w-none p-0`}>

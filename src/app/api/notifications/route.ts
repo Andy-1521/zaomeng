@@ -9,10 +9,11 @@ import { readLocalPreviewMarketItems } from '@/lib/localPreviewMarket';
 import { listPreviewDispatchOrders, previewDeliverySummaries } from '@/lib/localPreviewDispatchOrders';
 import { getOrdersWithAfterSale, listDispatchChatNotifications } from '@/lib/dispatchAfterSale';
 import { supportTicketManager } from '@/storage/database/supportTicketManager';
-import { listAfterSaleIntake, listArtistRevisionTasks, listArtworkNotifications } from "@/storage/database/dispatchNotificationManager";
-import { dispatchTimestamp } from "@/lib/dispatchCardState";
+import { listAfterSaleIntake, listArtistRevisionTasks, listArtworkNotifications, listCancellationRequests, listPendingAssignments, orderDeadline, pendingAssignmentNotification } from '@/storage/database/dispatchNotificationManager';
+import { ignoredKey, readNotificationReceipts, receiptKeys, withReceiptKey } from '@/storage/database/notificationReceipts';
+import { notificationHeld, pendingCancellationSql } from '@/storage/database/dispatchHolds';
 import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
-import { cancellationLabels, type CancellationEntry } from '@/lib/dispatchCancellation';
+import { cancellationLabels, cancellationPending, type CancellationEntry } from '@/lib/dispatchCancellation';
 import type { SupportTicket } from '@/storage/database/shared/schema';
 
 import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
@@ -37,6 +38,7 @@ type MarketNotificationSource = {
 };
 
 type DispatchNotificationSource = {
+  interventionMessageId?:string|null;
   cancellationHistory?: CancellationEntry[] | null;
   id: string; orderNumber: string; userId: string; title: string; status: string;
   confirmedAt?: string | null; deliveryHours: number; designerUserId?: string | null; designerName: string | null; createdAt: string; updatedAt: string | null;
@@ -83,16 +85,11 @@ function dispatchTone(status: string): NotificationTone {
   return 'info';
 }
 
-function orderDeadline(createdAt: string | Date, hours: number) {
-  const start = createdAt instanceof Date ? createdAt.getTime() : dispatchTimestamp(createdAt);
-  return Number.isFinite(start) && hours > 0 ? new Date(start + hours * 3600000).toISOString() : undefined;
-}
-
 type DispatchNotificationHistory = { revisionAwaitingReview: boolean; revisionCount: number; hasOpenTickets?: boolean };
 
 function toDispatchNotification(order: DispatchNotificationSource, designer: boolean, afterSale: boolean, history?: DispatchNotificationHistory, artist?: AccountProfile): NotificationItem | null {
   const { id, status } = order;
-  if (!id || !status || status === 'pending_assignment' || status === 'cancelled') return null;
+  if (!id || !status || order.interventionMessageId || cancellationPending(order.cancellationHistory) || status === 'pending_assignment' || status === 'cancelled') return null;
   const group = getDispatchGroup(status, history?.hasOpenTickets ?? afterSale, history?.revisionAwaitingReview);
   if (designer && (group === 'review' || group === 'aftersale')) return null;
   const title = order.title?.trim() || '手机壳彩绘派单';
@@ -246,25 +243,13 @@ async function listUserDispatchNotifications(request: NextRequest, userId: strin
 }
 
 async function listPendingAssignmentNotifications(request: NextRequest, userId: string): Promise<NotificationItem[]> {
-  type Pending = { id: string; title: string; createdAt: string; deliveryHours: number };
-  let orders: Pending[];
   try {
-    const [rows] = await (await getMysqlPool()).query<(RowDataPacket & Omit<Pending,'createdAt'> & {createdEpoch:number})[]>(
-      `SELECT id, title, UNIX_TIMESTAMP(created_at) AS createdEpoch, delivery_hours AS deliveryHours FROM dispatch_orders
-       WHERE status = 'pending_assignment' AND user_id <> ? ORDER BY created_at DESC`, [userId]);
-    orders = rows.map(({createdEpoch, ...order}) => ({...order, createdAt:new Date(Number(createdEpoch) * 1000).toISOString()}));
+    return await listPendingAssignments(userId);
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
     const preview = await listPreviewDispatchOrders(undefined, true);
-    orders = (preview || []).filter(order => order.status === 'pending_assignment' && order.userId !== userId);
+    return (preview || []).filter(order => order.status === 'pending_assignment' && order.userId !== userId).map(pendingAssignmentNotification);
   }
-  return orders.map(order => ({
-    id: 'dispatch-claim-' + order.id, kind: 'dispatch', pendingClaim: true, orderId: order.id, orderTitle: order.title,
-    title: '新订单待指派', status: '待接单', description: '要求 ' + order.deliveryHours + ' 小时内交付',
-    actionLabel: '指派画师', actionable: true, tone: 'warning', createdAt: order.createdAt,
-    alertType: 'new-claim', deadline: orderDeadline(order.createdAt, order.deliveryHours),
-    href: '/dispatch?view=hall&order=' + encodeURIComponent(order.id),
-  }));
 }
 
 async function listDeliveryRevisionNotifications(request: NextRequest, userId: string): Promise<NotificationItem[]> {
@@ -286,7 +271,7 @@ async function listDeliveryRevisionNotifications(request: NextRequest, userId: s
   return events.map(row => ({
     orderId: row.orderId, orderTitle: row.title, deliveryVersion: row.version, id: `dispatch-delivery-${row.orderId}-${row.version}`, kind: 'dispatch', title: '画师已交付修改稿',
     description: `${row.title} · 第 ${row.version} 次修改交付`, href: '/dispatch?view=mine&order=' + encodeURIComponent(row.orderId) +
-      (row.ticketId ? '&chat=1&message=' + encodeURIComponent(row.ticketId) : ''),
+      (row.ticketId ? '&message=' + encodeURIComponent(row.ticketId) : ''),
     createdAt: new Date(row.deliveredAt).toISOString(), tone: 'info',
   }));
 }
@@ -368,7 +353,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
     const user = await actor;
     if (!user) return [];
     try {
-      return await listDispatchChatNotifications(user, false, { unreadOnly, orderId });
+      return await listDispatchChatNotifications(user, false, { unreadOnly, orderId, includeHolds:!chatOnly });
     } catch (error) {
       if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
       return listDispatchChatNotifications(user, true, { unreadOnly, orderId });
@@ -405,8 +390,8 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
     })(),
     (async () => {
       const user = await actor;
-      if (!(user?.isAdmin || user?.isReviewer)) return [];
-      return (await Promise.all([listArtworkNotifications(user, activeOnly), listAfterSaleIntake(user)])).flat();
+      if (!user?.isAdmin) return [];
+      return (await Promise.all([listArtworkNotifications(user, activeOnly), listAfterSaleIntake(user), listCancellationRequests(user)])).flat();
     })(),
   ]);
   for (const [index, source] of sources.entries()) {
@@ -414,7 +399,8 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
   }
   const partial = sources.some(source => source.status === 'rejected');
   if (sources.every(source => source.status === 'rejected')) throw new Error('通知来源不可用');
-  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).filter((item, index) => item.actionable || item.chat || item.status === '制作中' || item.kind === 'admin-artwork' || index < 24) : []));
+  const sorted = sortFeed(sources.flatMap(source => source.status === 'fulfilled' ? sortFeed(source.value).filter((item, index) =>
+    item.actionable || item.chat || item.status === '制作中' || item.kind === 'admin-artwork' || item.id.startsWith('after-sale-reply-') || index < 24) : []));
   const eventsById = new Map(sorted.map(item => [item.id, item]));
   const items = sorted.filter(item => {
     if (item.kind !== 'dispatch' || item.status !== '待确认' || !item.deliveryVersion) return true;
@@ -429,30 +415,13 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
   return { partial, items: items.map(withReceiptKey) };
 }
 
-function withReceiptKey(item: NotificationItem) {
-  const versionKey = createHash('sha256').update(JSON.stringify([item.id, item.status, item.createdAt, item.description])).digest('hex');
-  // An immutable chat message stays read even if its order title changes. Honor previously stored version keys.
-  const key = item.chat ? createHash('sha256').update(item.id).digest('hex') : versionKey;
-  // Keep persisted receipt keys stable when showing the customer-facing support label.
-  const description = item.kind === "support" ? item.description.replace(/^管理员回复：/, "客服回复：") : item.description;
-  return { ...item, description, key, versionKey };
-}
-
-function ignoredKey(key: string) {
-  return createHash("sha256").update("ignored:" + key).digest("hex");
-}
-
 // Receipt keys identify an observed version. A later status change remains unread.
 async function receipts(request: NextRequest, userId: string, keys: string[], mark: boolean) {
   if (!keys.length) return new Set<string>();
   try {
-    const pool = await getMysqlPool();
-    if (mark) {
-      await pool.query('INSERT IGNORE INTO notification_reads (user_id,event_key) VALUES ?', [keys.map(key => [userId,key])]);
-      return new Set(keys);
-    }
-    const [rows] = await pool.query<RowDataPacket[]>('SELECT event_key FROM notification_reads WHERE user_id=? AND event_key IN (?)', [userId,keys]);
-    return new Set(rows.map(row => String(row.event_key)));
+    if (!mark) return await readNotificationReceipts(userId, keys);
+    await (await getMysqlPool()).query('INSERT IGNORE INTO notification_reads (user_id,event_key) VALUES ?', [keys.map(key => [userId,key])]);
+    return new Set(keys);
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
     const dir = join(process.cwd(), '.cache', 'notification-reads', createHash('sha256').update(userId).digest('hex'));
@@ -474,7 +443,7 @@ async function deliverySignal(request: NextRequest, actor: NonNullable<Awaited<R
   let versions: unknown;
   try {
     const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(
-      `SELECT 'order' AS source,d.id,d.status,
+      `SELECT 'order' AS source,d.id,IF(${notificationHeld},'held',d.status) AS status,
          CASE WHEN d.status IN ('delivered','completed') THEN COALESCE((SELECT MAX(v.version) FROM dispatch_delivery_versions v
             WHERE v.order_id=d.id),0) ELSE 0 END AS version
        FROM dispatch_orders d WHERE (d.user_id=? AND (d.status IN ('in_progress','delivered')
@@ -483,9 +452,11 @@ async function deliverySignal(request: NextRequest, actor: NonNullable<Awaited<R
           OR (d.status IN ('in_progress','delivered') AND (d.designer_user_id=? OR (d.designer_user_id IS NULL AND BINARY d.designer_name=BINARY ?)))` : ''}
        ${claim ? `UNION ALL SELECT 'manual',j.id,j.status,j.version FROM dispatch_automation_jobs j
          JOIN dispatch_orders d ON d.id=j.order_id WHERE j.production_mode='manual' AND d.designer_user_id=? AND d.status IN ('in_progress','delivered','completed') AND j.status IN ('queued','failed','review')` : ''}
-       ${actor.isAdmin || actor.isReviewer ? `UNION ALL SELECT 'artwork',j.id,j.status,j.version FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
-         WHERE j.status IN ('review','failed') AND (? OR d.reviewer_id IS NULL OR d.reviewer_id=?)` : ''}
-       ORDER BY source,id`, [actor.id,...(claim ? [actor.id,actor.id,actor.username,actor.id] : []), ...(actor.isAdmin || actor.isReviewer ? [actor.isAdmin,actor.id] : [])]);
+       ${actor.isAdmin ? `UNION ALL SELECT 'hold',d.id,IF(${pendingCancellationSql('d')},'cancelling','held'),COALESCE(JSON_LENGTH(d.cancellation_history),0) FROM dispatch_orders d
+         WHERE ${notificationHeld}
+         UNION ALL SELECT 'artwork',j.id,j.status,j.version FROM dispatch_automation_jobs j JOIN dispatch_orders d ON d.id=j.order_id
+         WHERE NOT ${notificationHeld} AND j.status IN ('review','failed') AND (j.reply_until IS NULL OR j.reply_until<=UTC_TIMESTAMP(3))` : ''}
+       ORDER BY source,id`, [actor.id,...(claim ? [actor.id,actor.id,actor.username,actor.id] : [])]);
     versions = rows.map(row => [row.source, row.id, row.status, Number(row.version)]);
   } catch (error) {
     if (!isDatabaseUnavailable(error) || !isLocalSupportPreviewRequest(request.nextUrl)) throw error;
@@ -510,8 +481,7 @@ export async function GET(request: NextRequest) {
         ? actor.then(user => user ? deliverySignal(request, user) : undefined).catch(() => undefined) : undefined,
     ]);
     const { items, partial } = feed;
-    const read = await receipts(request, userId, items.flatMap(n => n.key === n.versionKey
-      ? [n.key, ignoredKey(n.key)] : [n.key, n.versionKey, ignoredKey(n.key)]), false);
+    const read = await receipts(request, userId, items.flatMap(receiptKeys), false);
     const scope = request.nextUrl.searchParams.get('scope');
     const messages = items.filter(item => !read.has(ignoredKey(item.key))).map(({ versionKey, ...item }) => ({ ...item, read: !!item.handled || read.has(item.key) || read.has(versionKey) }))
       .filter(item => scope === 'active' ? isActiveNotification(item) : scope !== 'dispatch-chat' || !item.read);

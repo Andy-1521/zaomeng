@@ -47,16 +47,13 @@ test("order revision API persists private conversations, atomically retries send
     assert.equal(initial.canSend, true);
     assert.deepEqual(initial.timeline, [{ kind: "delivery", version: 0, image: null, at: null, designer: "画师" }]);
     assert.equal((await call("designer")).status, 403);
-    assert.equal((await call("reviewer")).data.canSend, false);
+    assert.equal((await call("reviewer")).status, 403);
     assert.equal((await call("designer", { description: "你好" })).status, 403);
     const payload = { description: "调色", clientId: "first" };
     const retries = await Promise.all(Array.from({ length: 4 }, () => call("buyer", payload)));
     assert.ok(retries.every(r => r.status === 200 && r.data.messages.length === 1));
     assert.equal((await call("buyer", { ...payload, description: "其他" })).status, 409);
-    const unclaimed = await call("reviewer");
-    assert.equal(unclaimed.status,200);
-    assert.equal(unclaimed.data.canHandle,false);
-    assert.equal(unclaimed.data.canSend,false);
+    assert.equal((await call("reviewer")).status,403);
     assert.equal((await call("reviewer",{description:"接待回复",clientId:"forbidden"})).status,403);
     const replies = await Promise.all([call("admin", { description: "收到", clientId: "reply" }), call("buyer", { description: "谢谢" })]);
     assert.ok(replies.every(reply=>reply.status===200));
@@ -80,10 +77,8 @@ test("order revision API persists private conversations, atomically retries send
     assert.deepEqual(result.data.messages[0].sender, { name: "小雨", avatar: "/buyer.png", isVip: false });
     assert.deepEqual(result.data.messages.find((message: { role: string }) => message.role === "admin").sender,
       { name: "管理员", avatar: "/admin.png", isVip: true, isAdmin: true });
-    for (const viewer of ["buyer","reviewer"]) {
-      const reply = (await call(viewer)).data.messages.find((message: {role:string}) => message.role === "admin");
-      assert.deepEqual(reply.sender,{name:"客服",avatar:null,isVip:false});
-    }
+    const reply = (await call("buyer")).data.messages.find((message: {role:string}) => message.role === "admin");
+    assert.deepEqual(reply.sender,{name:"客服",avatar:null,isVip:false});
     assert.ok(file.messages.every((message: object) => !("sender" in message)));
     await assert.rejects(readFile(join(cache, "support-tickets-preview.json")), { code: "ENOENT" });
     assert.equal((await call("admin")).data.canSend, true);
@@ -110,6 +105,21 @@ test("order revision API persists private conversations, atomically retries send
     assert.equal((await call("reviewer", { description: "新消息" })).status, 403);
     assert.equal((await call("admin", { description: "新消息" })).status, 200);
     assert.equal((await call("buyer", payload)).status, 200);
+
+    const opened = await call('buyer', {description:'请改成实底',newTicket:true,clientId:'ticket-1'});
+    const buyerMessageId = opened.data.messages.at(-1).id;
+    const close = {description:'已核对',resolvesTicket:1,quotedTicket:1,clientId:'resolve-1'};
+    assert.equal((await call('admin', close)).status, 409);
+    assert.equal((await call('admin', {...close,buyerMessageId:42})).status, 400);
+    const update = await call('buyer', {description:'字别动',quotedTicket:1});
+    assert.equal((await call('admin', {...close,buyerMessageId})).status, 409);
+    const current = {...close,buyerMessageId:update.data.messages.at(-1).id};
+    await call('buyer', {description:'另一个问题',newTicket:true,clientId:'ticket-2'});
+    assert.equal((await call('admin', current)).status, 200);
+    await call('buyer', {description:'谢谢',quotedTicket:1});
+    const replay = await call('admin', current);
+    assert.equal(replay.status, 200);
+    assert.equal(replay.data.messages.filter((m:{resolvesTicket?:number})=>m.resolvesTicket===1).length, 1);
   } finally {
     process.chdir(cwd);
     if (mysql !== undefined) process.env.MYSQL_URL = mysql;

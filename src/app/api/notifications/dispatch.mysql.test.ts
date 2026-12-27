@@ -1,4 +1,3 @@
-import { changeDispatchReviewer } from "@/storage/database/dispatchReviewer";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -50,7 +49,7 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     const chat = Array.from({length:30},(_,i)=>['msg'+i,'chat','designer','designer','消息'+i,'[]','2026-11-02 04:00:00']);
     await pool.query('INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES ?', [chat]);
     await pool.query("INSERT INTO dispatch_automation_jobs (id,order_id,status,lease,version,attempt,revision_note,updated_at) VALUES ('job','work','review','lease',2,1,'',UTC_TIMESTAMP(3))");
-    await pool.query("INSERT INTO users(id,username,password,is_reviewer) VALUES ('staff','接待员','x',1)");
+    await pool.query("INSERT INTO users(id,username,password,is_admin) VALUES ('staff','接待员','x',1)");
     await pool.query("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES ('question','chat','buyer','buyer','效果需要调整','[]',UTC_TIMESTAMP(3))");
     const intake = await inbox('staff');
     const originalFeed = await GET(request('staff'));
@@ -68,16 +67,24 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.ok(intake.some(n => n.alertType==='review-ready'));
     assert.ok(intake.some(n => n.status==='待接待' && n.actionable && n.href.includes('view=hall')));
     await pool.query("INSERT INTO users(id,username,password,is_reviewer) VALUES ('colleague','其他审核员','x',1)");
-    for (const id of ["work","chat"]) await changeDispatchReviewer(id,"staff",{action:"claim"});
+    await pool.query("UPDATE dispatch_orders SET reviewer_id='colleague' WHERE id IN ('work','chat')");
     const other = await inbox("colleague");
-    assert.ok(!other.some(n=>n.alertType==="review-ready" || n.status==="待接待" || n.chat?.messageId==="question"),"已接手订单仅通知负责审核员和管理员");
+    assert.ok(!other.some(n=>n.alertType==="review-ready" || n.status==="待接待" || n.chat?.messageId==="question"),"历史审核员不再获得审稿或接待通知");
     assert.ok((await inbox("staff")).some(n=>n.alertType==="review-ready"));
-    await changeDispatchReviewer("work","admin",{action:"assign",reviewerId:"colleague",expectedReviewerId:"staff"});
-    assert.equal((await conditional('staff')).status,200);
-    assert.ok(!(await inbox("staff")).some(n=>n.alertType==="review-ready"));
-    assert.ok((await inbox("colleague")).some(n=>n.alertType==="review-ready"));
-    await changeDispatchReviewer("work","admin",{action:"assign",reviewerId:"staff",expectedReviewerId:"colleague"});
-    assert.ok(!intake.some(n => n.pendingClaim || n.kind==='admin-support' || n.kind==='admin-market'));
+    const supervised = (await inbox('admin')).filter(n => n.orderId === 'work' || n.orderId === 'chat');
+    assert.ok(supervised.some(n => n.alertType === 'review-ready') && supervised.some(n => n.status === '待接待'));
+    assert.ok(supervised.some(n => n.chat?.messageId === 'question'));
+    assert.ok(supervised.some(n => n.actionable && n.deadline), '管理员无需接手即可操作历史订单');
+    assert.ok((await inbox('admin', true)).some(n => n.orderId === 'work' || n.orderId === 'chat'));
+    assert.ok((await inbox('staff', true)).some(n => n.orderId === 'chat' && n.status === '待接待' && n.actionable));
+    assert.ok((await inbox('staff', true)).some(n => n.chat?.messageId === 'question' && !n.chat.beforeDelivery));
+    await pool.query("UPDATE dispatch_automation_jobs SET reply_until=UTC_TIMESTAMP(3)+INTERVAL 5 MINUTE WHERE id='job'");
+    assert.ok(!(await inbox('staff',true)).some(n=>n.alertType==='review-ready'));
+    await pool.query("UPDATE dispatch_automation_jobs SET reply_until=UTC_TIMESTAMP(3)-INTERVAL 1 SECOND WHERE id='job'");
+    assert.ok((await inbox('staff',true)).some(n=>n.alertType==='review-ready'));
+    assert.ok((await inbox("staff")).some(n=>n.alertType==="review-ready"));
+    assert.ok(!(await inbox("colleague")).some(n=>n.alertType==="review-ready"));
+    assert.ok(!other.some(n => n.pendingClaim || n.kind==='admin-support' || n.kind==='admin-market'));
     await pool.query("INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,created_at) VALUES ('answer','chat','staff','admin','已收到','[]',DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 1 SECOND))");
     assert.ok(!(await inbox('staff')).some(n => n.status==='待接待'));
     await pool.query("INSERT INTO dispatch_automation_jobs(id,order_id,production_mode,status,version,attempt,revision_note,updated_at) VALUES ('manual','chat','manual','queued',1,0,'简报',UTC_TIMESTAMP(3))");
@@ -100,6 +107,7 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     await pool.query("UPDATE dispatch_automation_jobs SET status='review',version=6,lease='lease2' WHERE id='job'");
     const revision = (await inbox('admin')).filter(item=>item.kind==='admin-artwork');
     assert.equal(revision.length,2); assert.equal(revision.filter(item=>item.alertType==='revision-ready' && item.actionable && !item.read).length,1);
+    assert.equal(revision.find(n => n.actionable)?.deadline,'2026-11-01T13:00:00.000Z','交付前退改仍保留原时效');
     const colleagueRevision = (await inbox('second-admin')).filter(item => item.kind === 'admin-artwork');
     assert.deepEqual(colleagueRevision.filter(item => !item.read).map(item => item.alertType), ['revision-ready']);
     await pool.query("UPDATE dispatch_automation_jobs SET status='failed',version=7 WHERE id='job'");
@@ -135,29 +143,39 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.ok(history.every(item => item.handled && item.read && !item.actionable));
     assert.ok(colleague.some(item => item.chat?.messageId === 'question' && !item.read));
     assert.ok((await inbox('buyer')).some(item=>item.alertType==='delivery-ready' && item.orderId==='work' && item.actionable));
+    await pool.query("UPDATE dispatch_automation_jobs SET status='review',version=10 WHERE id='job'");
+    for (const status of ['completed','delivered']) {
+      await pool.query("UPDATE dispatch_orders SET status=? WHERE id='work'", [status]);
+      const resubmitted = (await inbox('staff', true)).find(n => n.artworkJobId === 'job');
+      assert.ok(resubmitted?.actionable && resubmitted.alertType === 'revision-ready');
+      assert.equal(resubmitted.deadline, undefined, `${status} 售后复审不复用首单时效`);
+    }
+    await pool.query("UPDATE dispatch_automation_jobs SET status='approved',version=11 WHERE id='job'");
     const context = { params: Promise.resolve({id:"work"}) };
     async function send(actor: string, body: object) {
       const req = new NextRequest("http://localhost/api/dispatch/orders/work/revision", {
         method: "POST", body: JSON.stringify({clientId:randomUUID(), ...body}),
       });
       req.cookies.set("user", createAuthCookieValue({id:actor}));
-      assert.equal((await sendRevision(req, context)).status, 200);
+      const response = await sendRevision(req, context);
+      assert.equal(response.status, 200);
+      return (await response.json()).data.messages.at(-1).id;
     }
     const intakeForWork = async () => (await inbox("staff")).find(item => item.orderId === "work" && item.status === "待接待");
     const buyerActions = async () => (await inbox("buyer")).filter(item => item.orderId === "work" && item.actionable);
-    await send("buyer", {newTicket:true, description:"第一张工单"});
+    const firstMessageId = await send("buyer", {newTicket:true, description:"第一张工单"});
     const firstTicket = await intakeForWork();
     assert.ok(firstTicket?.actionable && !firstTicket.read && firstTicket.title.includes("1 张"));
     assert.equal((await PATCH(request("staff",[firstTicket.key]))).status,200);
     assert.ok((await intakeForWork())?.read);
     assert.deepEqual(await buyerActions(), []);
-    await send("buyer", {newTicket:true, description:"第二张工单"});
+    const secondMessageId = await send("buyer", {newTicket:true, description:"第二张工单"});
     const secondTicket = await intakeForWork();
     assert.ok(secondTicket?.actionable && !secondTicket.read && secondTicket.title.includes("2 张"));
-    await send("staff", {resolvesTicket:2, quotedTicket:2, description:"第二个问题已说明"});
+    await send("staff", {resolvesTicket:2, quotedTicket:2, description:"第二个问题已说明",buyerMessageId:secondMessageId});
     assert.match((await intakeForWork())!.title, /1 张/);
     assert.deepEqual(await buyerActions(), []);
-    await send("staff", {resolvesTicket:1, quotedTicket:1, description:"第一个问题已说明"});
+    await send("staff", {resolvesTicket:1, quotedTicket:1, description:"第一个问题已说明",buyerMessageId:firstMessageId});
     assert.equal(await intakeForWork(), undefined);
     const ready = await buyerActions();
     assert.deepEqual(ready.map(item => item.actionLabel), ["确认交付"]);
@@ -174,30 +192,45 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
       req.cookies.set("user", createAuthCookieValue({id:actor}));
       return sendRevision(req, {params:Promise.resolve({id:"pre"})});
     };
-    assert.equal((await requestMessage("buyer","first")).status,409);
+    const firstContact = await requestMessage('buyer','请问还要多久？',{clientId:'first'});
+    assert.equal(firstContact.status,200);
+    const opening = (await firstContact.json()).data;
+    assert.equal(opening.canSend,true);
+    assert.equal(opening.canApply,false);
+    assert.equal(opening.messages.length,1);
+    assert.equal(opening.messages[0].beforeDelivery,true);
+    const initialNotice = (await inbox('staff',true)).find(item=>item.chat?.messageId === opening.messages[0].id);
+    assert.ok(initialNotice?.chat?.beforeDelivery);
+    assert.equal(initialNotice.title,'订单沟通新消息');
+    assert.equal((await PATCH(request('staff',[initialNotice.key]))).status,200);
+    assert.ok(!(await inbox('staff',true)).some(item=>item.key===initialNotice.key));
+    assert.ok((await dispatchOrderManager.list({desk:{id:'staff',isAdmin:true},task:'reply'})).some(row=>row.id==='pre'));
     assert.equal((await requestMessage("colleague","first")).status,403);
     assert.equal((await requestMessage("designer","first")).status,403);
     const start = await requestMessage("staff","question");
     assert.equal(start.status,200);
-    const prompt = (await start.json()).data.messages[0];
+    const prompt = (await start.json()).data.messages.at(-1);
     assert.equal(prompt.beforeDelivery,true);
+    assert.ok(!(await dispatchOrderManager.list({desk:{id:'staff',isAdmin:true},task:'reply'})).some(row=>row.id==='pre'));
     assert.equal((await requestMessage("buyer","ticket",{newTicket:true})).status,409);
     assert.equal((await requestMessage("staff","resolve",{resolvesTicket:1})).status,409);
     assert.equal((await requestMessage("buyer","quote",{quotedTicket:1})).status,409);
     const reply = (await (await requestMessage("buyer","answer")).json()).data;
     assert.equal(reply.canApply,false);
-    assert.equal(reply.messages.length,2);
-    assert.equal(reply.messages[0].sender.name,"客服");
+    assert.equal(reply.messages.length,3);
+    assert.equal(reply.messages[1].sender.name,"客服");
     const notices = async (actor:string) => (await inbox(actor)).filter(item=>item.orderId==="pre" && item.alertType==="chat");
     const [question] = await notices("buyer");
     assert.equal(question.chat?.messageId,prompt.id);
+    assert.equal(question.chat?.beforeDelivery,true);
     assert.equal(question.title,"订单沟通新消息");
     assert.equal((await PATCH(request("buyer",[question.key]))).status,200);
     assert.equal((await notices("buyer"))[0].read,true);
     assert.ok(!(await inbox('buyer',true)).some(item => item.key === question.key));
-    assert.ok((await inbox('staff',true)).some(item => item.chat?.messageId === reply.messages[1].id));
-    assert.equal((await notices("staff"))[0].chat?.messageId,reply.messages[1].id);
-    assert.equal((await notices("admin")).length,1);
+    assert.ok((await inbox('staff',true)).some(item => item.chat?.beforeDelivery && item.chat.messageId === reply.messages[2].id));
+    assert.equal((await notices("staff"))[0].chat?.messageId,reply.messages[2].id);
+    assert.equal((await notices("admin")).length,2);
+    assert.ok((await inbox('admin',true)).some(item => item.orderId === 'pre'));
     assert.equal((await notices("colleague")).length,0);
     assert.equal((await notices("designer")).length,0);
     const {GET:listOrders} = await import("@/app/api/dispatch/orders/route");
@@ -213,12 +246,64 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.ok((await dispatchOrderManager.list({group:"review"})).some(row=>row.id==="pre"));
     const {GET:readThread} = await import("@/app/api/dispatch/orders/[id]/revision/route");
     const thread = (await (await readThread(request("buyer"),{params:Promise.resolve({id:"pre"})})).json()).data;
-    assert.deepEqual(thread.timeline.map((event:{kind:string})=>event.kind),["message","message","delivery"]);
+    assert.deepEqual(thread.timeline.map((event:{kind:string})=>event.kind),["message","message","message","delivery"]);
     assert.equal(thread.timeline[1].version,null);
     const ticket = (await (await requestMessage("buyer","revision",{newTicket:true})).json()).data;
     assert.equal(ticket.messages.at(-1).ticketNo,1);
     assert.equal((await listOrder()).hasAfterSale,true);
 
+    await t.test('interventions are actionable to all administrators and clear only on explicit resume',async()=>{
+      const id='hold-notice';
+      await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,designer_name)
+        VALUES (?,'DP-hold-notice','buyer','制作暂停','test','测试',24,'in_progress','designer','画师')`,[id]);
+      await pool.query(`INSERT INTO dispatch_automation_jobs(id,order_id,production_mode,status,version,attempt,revision_note,updated_at)
+        VALUES ('held-job',?,'manual','queued',1,0,'保留原字',UTC_TIMESTAMP(3))`,[id]);
+      const post=(actor:string,description:string,fields:object={})=>{
+        const req=new NextRequest(`http://localhost/api/dispatch/orders/${id}/revision`,{
+          method:'POST',body:JSON.stringify({clientId:randomUUID(),description,...fields}),
+        });
+        req.cookies.set('user',createAuthCookieValue({id:actor}));
+        return sendRevision(req,{params:Promise.resolve({id})});
+      };
+      const activeFor=async(actor:string)=>(await inbox(actor,true)).filter(item=>item.orderId===id);
+      assert.ok((await activeFor('designer')).some(item=>item.alertType==='revision-assigned'));
+      const stop=await post('buyer','申请退款，停止制作');
+      assert.equal(stop.status,200);
+      const messageId=(await stop.json()).data.messages.at(-1).id;
+      const resume={resumeIntervention:messageId,buyerMessageId:messageId};
+      for (const actor of ['staff','second-admin','admin']) {
+        const notices=await activeFor(actor);
+        assert.equal(notices.length,1);
+        assert.equal(notices[0].status,'待介入');
+        assert.equal(notices[0].chat?.messageId,messageId);
+        assert.ok(notices[0].chat?.beforeDelivery && notices[0].actionable && !notices[0].read);
+        assert.ok(notices[0].href.includes('chat=1') && notices[0].href.includes(messageId));
+      }
+      assert.deepEqual(await activeFor('designer'),[]);
+      assert.ok(!(await inbox('designer')).some(item=>item.chat?.messageId===messageId));
+      assert.equal((await post('colleague','继续处理',resume)).status,403);
+      assert.deepEqual(await activeFor('colleague'),[]);
+      assert.equal((await activeFor('admin')).length,1);
+      const [notice]=await activeFor('staff');
+      assert.equal((await PATCH(request('staff',[notice.key],true))).status,200);
+      assert.equal((await post('staff','已收到，正在核对')).status,200);
+      const [read]=await activeFor('staff');
+      assert.equal(read.key,notice.key);
+      assert.ok(read.read && read.actionable);
+      const chatOnly=request('staff');
+      chatOnly.nextUrl.searchParams.set('scope','dispatch-chat');
+      const chatFeed=await GET(chatOnly);
+      assert.equal(chatFeed.status,200);
+      assert.ok(!(await chatFeed.json()).data.items.some((item:InboxItem)=>item.key===notice.key));
+      assert.equal((await post('staff','已核对，继续处理。',resume)).status,200);
+      assert.deepEqual(await activeFor('staff'),[]);
+      const history=(await inbox('admin')).find(item=>item.chat?.messageId===messageId);
+      assert.ok(history && !history.actionable);
+      assert.ok((await activeFor('designer')).some(item=>item.alertType==='revision-assigned'));
+      assert.ok(!(await inbox('designer')).some(item=>item.chat?.messageId===messageId));
+    });
+
+    assert.ok((await inbox('admin', true)).some(item => item.orderId === 'pre' && item.status === '待接待' && item.actionable));
     const decisions = Array.from({length:100}, (_, i) => ['job', 100 + i, 'admin', '退改', '[]', '2026-11-01 05:00:00']);
     await pool.query('INSERT INTO dispatch_automation_review_messages(job_id,review_version,reviewer_id,note,attachments,created_at) VALUES ?', [decisions]);
     const historyBody = await (await GET(request('admin'))).text();

@@ -12,10 +12,16 @@ export type AccountProfile = AccountRoles & { name: string; avatar?: string | nu
 export const accountRoleLabels = {user: "用户", admin: "管理员", designer: "画师", reviewer: "审核员"} as const;
 export type AccountRole = keyof typeof accountRoleLabels;
 
-export function accountRole(account: AccountRoles): AccountRole {
+// Retain the stored role for identity updates and audit, not as a live work role.
+export function storedAccountRole(account: AccountRoles): AccountRole {
   if (account.isAdmin) return "admin";
   if (account.isDesigner) return "designer";
   return account.isReviewer ? "reviewer" : "user";
+}
+
+export function accountRole(account: AccountRoles): AccountRole {
+  const stored = storedAccountRole(account);
+  return stored === "reviewer" ? "user" : stored;
 }
 
 export function accountRoleFlags(role: AccountRole) {
@@ -30,7 +36,7 @@ export function accountWorkRole(account: AccountRoles): "designer" | "reviewer" 
 export function exclusiveWorkRolePatch<T extends AccountRoles>(patch: T) {
   const flags = [patch.isAdmin, patch.isDesigner, patch.isReviewer];
   if (flags.filter(Boolean).length > 1) throw new Error("只能选择一个身份");
-  if (flags.some(Boolean)) return { ...patch, ...accountRoleFlags(accountRole(patch)) };
+  if (flags.some(Boolean)) return { ...patch, ...accountRoleFlags(storedAccountRole(patch)) };
   return patch;
 }
 

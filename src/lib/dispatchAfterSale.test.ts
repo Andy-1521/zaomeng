@@ -22,6 +22,7 @@ test("routes legacy and new order messages to their recipients while preserving 
     const buyer = { id: "buyer", username: "买家", isAdmin: false, isDesigner: false };
     const designer = { id: "designer", username: "画师", isAdmin: false, isDesigner: true };
     const reviewer = { id: "reviewer", username: "接待", isDesigner: false, isAdmin: false, isReviewer: true };
+    const admin = { ...reviewer, id: "admin", isAdmin: true, isReviewer: false };
     const order = { status: "delivered", title: "鲸鱼", userId: buyer.id, designerUserId: designer.id, designerName: designer.username };
     const orders = ["legacy", "new", "none"].map(id => ({ ...order, id, orderNumber: id + "-number" }));
     const ticket = { userId: buyer.id, pageUrl: "/dispatch", relatedOrderNumber: orders[0].orderNumber,
@@ -41,11 +42,12 @@ test("routes legacy and new order messages to their recipients while preserving 
       writeFile(join(cache, "dispatch-revision-messages-preview.json"), JSON.stringify({ messages })),
     ]);
     process.chdir(dir);
-    await writeFile(join(cache, "dev-users-preview.json"), JSON.stringify({ users: [buyer, designer, reviewer] }));
+    await writeFile(join(cache, "dev-users-preview.json"), JSON.stringify({ users: [buyer, designer, reviewer, admin] }));
     assert.deepEqual(await getOrdersWithAfterSale(orders, true), new Set(["legacy", "new"]));
     assert.deepEqual((await listDevPreviewSupportTickets({})).map(t => t.id).sort(), ["different-buyer", "general"]);
     await assert.rejects(updateDevPreviewSupportTicket({ id: "legacy", handledBy: "admin", status: "closed" }), /不存在/);
-    for (const [actor, view, counterpart] of [[buyer, "mine", designer], [reviewer, "hall", buyer]] as const) {
+    assert.deepEqual(await listDispatchChatNotifications(reviewer, true), []);
+    for (const [actor, view, counterpart] of [[buyer, "mine", designer], [admin, "hall", buyer]] as const) {
       const inbox = await listDispatchChatNotifications(actor, true);
       assert.equal(inbox.length, 2);
       assert.equal(inbox[0].href, "/dispatch?view=" + view + "&order=new&chat=1&message=" + counterpart.id + "-message");

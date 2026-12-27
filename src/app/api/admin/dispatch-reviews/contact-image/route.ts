@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
   try {
     const actor = await getDispatchActor(request);
     if (!actor) return reviewJson({ message: "请先登录" }, 401);
-    if (!(actor.isAdmin || actor.isReviewer)) return reviewJson({ message: "需要审稿权限" }, 403);
+    if (!actor.isAdmin) return reviewJson({ message: "需要审稿权限" }, 403);
     const { job, version, source, index } = query.parse(Object.fromEntries(request.nextUrl.searchParams));
     const row = await dispatchAutomation.get(job, true);
     if (!row) return reviewJson({ message: "未找到该稿件" }, 404);

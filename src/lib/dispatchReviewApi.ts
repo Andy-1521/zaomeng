@@ -9,7 +9,7 @@ export function reviewJson(data: unknown, status = 200) {
 }
 export function reviewError(error: unknown) {
   if (error instanceof DispatchAutomationError || error instanceof ReviewInputError)
-    return reviewJson({ message: error.message }, error.status);
+    return reviewJson({ message: error.message, ...(error instanceof DispatchAutomationError && error.code && {code:error.code}) }, error.status);
   if (error instanceof ZodError || error instanceof SyntaxError)
     return reviewJson({ message: "请求参数无效，请刷新后重试" }, 400);
   console.error("[dispatch-review] request failed", error instanceof Error ? error.name : "UnknownError");

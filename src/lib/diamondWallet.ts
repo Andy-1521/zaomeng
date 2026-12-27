@@ -9,17 +9,22 @@ export const diamondPackages = [
   { amount: 1000, url: 'https://wzyp.cn/item/y6k3l9', vip: true },
 ] as const;
 
-export function dispatchPrice(hours: number) {
-  if (hours === 24) return 490;
-  if (hours === 9) return 590;
-  if (hours === 3) return 690;
-  throw new Error('交付时效无效');
-}
+// VIP rates are fixed: the one-diamond reduction applies after the previous discount.
+const dispatchRates = new Map([
+  [24, { list: 390, vip: 341 }],
+  [9, { list: 490, vip: 431 }],
+  [3, { list: 590, vip: 521 }],
+]);
 
 export function dispatchPricing(hours: number, allowMarketListing: boolean) {
-  const productionPrice = dispatchPrice(hours);
+  const rate = dispatchRates.get(hours);
+  if (!rate) throw new Error('交付时效无效');
   const difference = allowMarketListing ? 0 : 50;
-  return { list: productionPrice + difference, vip: Math.round(productionPrice * 0.9) + difference };
+  return { list: rate.list + difference, vip: rate.vip + difference };
+}
+
+export function dispatchPrice(hours: number) {
+  return dispatchPricing(hours, true).list;
 }
 
 // Existing listings store whole points. Convert at 40 points per diamond.

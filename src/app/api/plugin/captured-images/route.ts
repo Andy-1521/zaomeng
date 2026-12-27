@@ -4,6 +4,7 @@ import { join } from 'path'
 import { getCookieUserId } from '@/lib/serverAuth';
 import { capturedImageManager } from '@/storage/database'
 import { getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS'
+import { isLocalDevPreviewHost } from '@/lib/devPreviewUser'
 
 function galleryThumbnail(imageUrl: string) {
   // Keep the signed URL stable across short visits, never extending the 24-hour lifetime.
@@ -12,10 +13,7 @@ function galleryThumbnail(imageUrl: string) {
 }
 
 function isLocalPreviewRequest(request: NextRequest) {
-  const hostname = request.nextUrl.hostname
-  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/')
-  return isLocalHost && isLocalWorkspace
+  return isLocalDevPreviewHost(request.nextUrl.hostname)
 }
 
 function isLikelyDisplayableImage(imageUrl: string) {

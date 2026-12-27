@@ -8,7 +8,7 @@ import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
 import { DEFAULT_SMART_EDIT_SIZE_OPTION, getSmartEditOutputSize, isSmartEditAspectRatioOption, isSmartEditResolution } from '@/lib/smartEditSize';
 import { tryCreateAndUploadResultThumbnail } from '@/lib/resultThumbnail';
 import { getCookieUserId, isBodyUserMismatch } from '@/lib/serverAuth';
-import { readDevPreviewUser } from '@/lib/devPreviewUser';
+import { isLocalDevPreviewHost, readDevPreviewUser } from '@/lib/devPreviewUser';
 
 const IMAGE_TO_IMAGE_EDIT_TIMEOUT_MS = 300000;
 
@@ -48,10 +48,7 @@ function isDatabaseUnavailable(error: unknown) {
 }
 
 function isLocalPreviewRequest(request: NextRequest) {
-  const hostname = request.nextUrl.hostname;
-  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
-  return isLocalHost && isLocalWorkspace;
+  return isLocalDevPreviewHost(request.nextUrl.hostname);
 }
 
 async function getImageGenerationUser(userId: string, request: NextRequest) {

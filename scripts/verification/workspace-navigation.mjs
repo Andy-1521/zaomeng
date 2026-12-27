@@ -134,14 +134,14 @@ async function earlyNavigation(page, width, step) {
     await page.goto(new URL(source,origin).href,{waitUntil:'commit'});
     await expect.poll(gate.blocked).toBe(true);
     if (preHydration) {
-      const dispatch = entry(page,'临摹图需');
+      const dispatch = entry(page,'临摹画图');
       await expect(dispatch).toBeInViewport();
       await activate(dispatch,mobile);
       await page.waitForURL(url => url.pathname === '/dispatch',{waitUntil:'commit',timeout:2000});
       assert.deepEqual(requests.filter(r=>r.type === 'document').map(r=>r.path),['/market','/dispatch']);
     } else if (heldClick) {
       // A session response between pointerdown and pointerup must not replace the pressed link.
-      const control = step === 'held-logo' ? logo(page) : entry(page,'临摹图需');
+      const control = step === 'held-logo' ? logo(page) : entry(page,'临摹画图');
       await expect(control).toBeInViewport();
       const box = await control.boundingBox();
       const link = await control.evaluateHandle(el => el.closest('a'));
@@ -157,7 +157,7 @@ async function earlyNavigation(page, width, step) {
       await page.waitForURL(url => url.pathname === '/market',{timeout:5000});
       await expect(page.locator('main header h1')).toBeVisible();
       if (step === 'change-destination') {
-        await activate(entry(page,'临摹图需'),mobile);
+        await activate(entry(page,'临摹画图'),mobile);
         await page.waitForURL(url => url.pathname === '/dispatch',{timeout:5000});
       }
       assert.deepEqual(privateReads(requests),[]);
@@ -187,10 +187,10 @@ async function slowNavigation(page, width, step) {
   try {
     await page.goto(new URL(source,origin).href);
     await expect(page.locator(selectors[source][1]).first()).toBeVisible();
-    let control = step === 'slow-logo' ? logo(page) : entry(page,'临摹图需');
+    let control = step === 'slow-logo' ? logo(page) : entry(page,'临摹画图');
     if (step === 'slow-menu') {
       await activate(page.getByRole('button',{name:/打开个人菜单/}),mobile);
-      control = page.getByRole('menuitem',{name:'临摹图需',exact:true});
+      control = page.getByRole('menuitem',{name:'临摹画图',exact:true});
     }
     await page.evaluate(target => { window.nextTarget = target; },target);
     await activate(control,mobile);
@@ -278,7 +278,7 @@ try {
     console.log(JSON.stringify({width, latency, step:'initial', ...summarize(requests)}));
     assert.deepEqual(requests.filter(r => r.type === 'rsc' && /^\/(profile|admin|plugin)/.test(r.path)), []);
     if (!mobile) {
-      await entry(page,'临摹图需').hover();
+      await entry(page,'临摹画图').hover();
       await entry(page,'图市').focus();
       await page.waitForTimeout(latency + 50);
     }
@@ -302,16 +302,16 @@ try {
       const images = requests.slice(start).filter(r => r.type === 'image' && r.item !== null).map(r => r.item);
       assert.equal(images.length, new Set(images).size, `Repeated thumbnail on ${step}`);
     }
-    await navigate(entry(page,'临摹图需'), '/dispatch', 'gallery-dispatch');
+    await navigate(entry(page,'临摹画图'), '/dispatch', 'gallery-dispatch');
     await navigate(logo(page), '/market', 'dispatch-logo');
     await navigate(entry(page,'图库'), '/home', 'logo-gallery');
     await navigate(entry(page,'图市'), '/market', 'gallery-market');
     await navigate(entry(page,'图库'), '/home', 'market-gallery');
     await navigate(entry(page,'图市'), '/market', 'gallery-market-repeat');
-    await navigate(entry(page,'临摹图需'), '/dispatch', 'market-dispatch');
+    await navigate(entry(page,'临摹画图'), '/dispatch', 'market-dispatch');
     await navigate(entry(page,'图库'), '/home', 'dispatch-gallery');
     await click(entry(page,'图市'));
-    await click(entry(page,'临摹图需'));
+    await click(entry(page,'临摹画图'));
     await page.waitForURL(url => url.pathname === '/dispatch');
     await page.waitForTimeout(3 * latency + 350);
     await expect(page.locator('main article').first()).toContainText(orders[0].title);
@@ -343,7 +343,7 @@ try {
     const holdProfile = new Promise(resolve => { release = resolve; });
     await page.route('**/api/user/profile', async route => { await holdProfile; await route.fallback(); });
     await page.goto(new URL('/market',origin).href, {waitUntil:'domcontentloaded'});
-    await entry(page,'临摹图需').click();
+    await entry(page,'临摹画图').click();
     await page.waitForURL(url => url.pathname === '/dispatch', {timeout:10000});
     assert.deepEqual(listRequests(requests), []);
     release();
@@ -366,12 +366,12 @@ try {
     await expect(page.locator('main article').first()).toBeVisible();
     await entry(page,'图库').click();
     await expect(page.locator('[data-selection-card] img').first()).toBeInViewport();
-    await entry(page,'临摹图需').click();
+    await entry(page,'临摹画图').click();
     await expect(page.locator('main article').first()).toContainText(orders[0].title);
     assert.deepEqual(errors, []);
     await page.close();
   }
-  for (const [name, target] of [['图库','/home'],['临摹图需','/dispatch']]) {
+  for (const [name, target] of [['图库','/home'],['临摹画图','/dispatch']]) {
     const page = await browser.newPage({serviceWorkers:'block'});
     const {requests, errors} = await prepare(page, true);
     await page.goto(new URL('/market',origin).href);

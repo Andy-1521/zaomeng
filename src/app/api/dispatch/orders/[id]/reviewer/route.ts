@@ -14,7 +14,7 @@ const change = z.discriminatedUnion("action", [
 export async function POST(request:NextRequest, context:{params:Promise<{id:string}>}) {
   try {
     const actor = await getDispatchActor(request);
-    if (!(actor?.isAdmin || actor?.isReviewer) || request.headers.get("sec-fetch-site")==="cross-site")
+    if (!actor?.isAdmin || request.headers.get("sec-fetch-site")==="cross-site")
       return reviewJson({message:"无权限操作"},403);
     await changeDispatchReviewer((await context.params).id,actor.id,change.parse(await request.json()));
     return reviewJson({success:true});
@@ -25,9 +25,9 @@ export async function POST(request:NextRequest, context:{params:Promise<{id:stri
 export async function GET(request:NextRequest, context:{params:Promise<{id:string}>}) {
   try {
     const actor = await getDispatchActor(request);
-    if (!(actor?.isAdmin || actor?.isReviewer)) return reviewJson({message:"无权限查看审核分配记录"},403);
+    if (!actor?.isAdmin) return reviewJson({message:"无权限查看审核分配记录"},403);
     const {id} = await context.params;
-    const [history, artistReleases] = await Promise.all([actor.isAdmin ? reviewerHistory(id) : [], artistReleaseHistory(id)]);
+    const [history, artistReleases] = await Promise.all([reviewerHistory(id), artistReleaseHistory(id)]);
     return reviewJson({history, artistReleases});
   } catch (error) { return reviewError(error); }
 }

@@ -1,5 +1,6 @@
 import { readFile } from 'fs/promises';
 import { join } from 'path';
+import { isLocalDevPreviewHost } from './devPreviewUser';
 
 export type LocalPreviewMarketItem = Record<string, unknown> & {
   psdLayerCount?: number;
@@ -17,9 +18,7 @@ export type LocalPreviewMarketItem = Record<string, unknown> & {
 };
 
 export function isLocalPreviewRequestHost(hostname: string) {
-  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
-  return isLocalHost && isLocalWorkspace;
+  return isLocalDevPreviewHost(hostname);
 }
 
 export async function readLocalPreviewMarketItems(allowLocalPreview = process.env.NODE_ENV !== 'production') {

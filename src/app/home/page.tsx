@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useUserOnPageEntry } from "@/contexts/UserContext";
 import Navbar from "@/components/Navbar";
-import Sidebar from "@/components/Sidebar";
 import TaskHistory from "@/components/TaskHistory";
 import QuickCreatePage from "@/components/QuickCreatePage";
 
@@ -73,9 +72,6 @@ export default function HomePage() {
       <div className="relative z-10">
         {/* 导航栏 */}
         <Navbar alertHost={alertHost} />
-
-        {/* 左侧导航栏 */}
-        <Sidebar activeTab="material-library" />
 
         {/* 右侧任务历史 */}
         <TaskHistory key={user?.id} activeTab="color-extraction" userId={user?.id} />

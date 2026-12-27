@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import { createAuthCookieValue } from "@/lib/serverAuth";
 import { MAX_DISPATCH_REVISION_ATTACHMENT_SIZE } from "@/lib/dispatchRevision";
 
-test("contact image reads the displayed issue from the assigned reviewer's current version", async t => {
+test("only administrators can read the displayed issue on the current version", async t => {
   Object.assign(process.env, {
     ALIYUN_OSS_ACCESS_KEY_ID: "fixture", ALIYUN_OSS_ACCESS_KEY_SECRET: "fixture",
     ALIYUN_OSS_REGION: "oss-cn-hangzhou", ALIYUN_OSS_BUCKET: "dispatch-fixture",
@@ -46,24 +46,23 @@ test("contact image reads the displayed issue from the assigned reviewer's curre
   assert.equal((await get("")).status, 401);
   assert.equal((await get("buyer")).status, 403);
   assert.equal((await get("colleague")).status, 403);
-  assert.equal((await get("owner", "version=1&source=draft&index=1")).status, 409);
-  assert.equal((await get("owner", "version=2&source=issue&index=0")).status, 409);
-  assert.equal((await get("owner", "source=draft&index=1")).status, 400);
-  assert.equal((await get("owner", "version=2&source=draft&index=0")).status, 404);
-  assert.equal((await get("owner", "version=2&source=draft&index=2")).status, 404);
+  assert.equal((await get("owner")).status, 403);
+  assert.equal((await get("admin", "version=1&source=draft&index=1")).status, 409);
+  assert.equal((await get("admin", "version=2&source=issue&index=0")).status, 409);
+  assert.equal((await get("admin", "source=draft&index=1")).status, 400);
+  assert.equal((await get("admin", "version=2&source=draft&index=0")).status, 404);
+  assert.equal((await get("admin", "version=2&source=draft&index=2")).status, 404);
   assert.equal(downloads.mock.callCount(), 0);
-  for (const id of ["owner", "admin"]) {
-    const response = await get(id);
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get("Content-Type"), "image/png");
-    assert.equal(response.headers.get("Cache-Control"), "private, no-store");
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
-  }
+  const response = await get("admin");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Content-Type"), "image/png");
+  assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
   row.status = "failed";
-  assert.equal((await get("owner")).status, 409);
-  const issue = () => get("owner", "version=2&source=issue&index=0");
+  assert.equal((await get("admin")).status, 409);
+  const issue = () => get("admin", "version=2&source=issue&index=0");
   assert.deepEqual(Buffer.from(await (await issue()).arrayBuffer()), bytes);
-  assert.equal(downloads.mock.callCount(), 3);
+  assert.equal(downloads.mock.callCount(), 2);
   upstream = () => new Response(null, { headers: { "Content-Length": String(MAX_DISPATCH_REVISION_ATTACHMENT_SIZE + 1) } });
   assert.equal((await issue()).status, 413);
   upstream = () => new Response(new Uint8Array(MAX_DISPATCH_REVISION_ATTACHMENT_SIZE + 1));

@@ -5,7 +5,6 @@ import Button from "@/components/ui/Button";
 import { useEffect, useState } from "react";
 import { adminDispatchPageSize, dispatchPages, type DispatchCounts } from "@/lib/dispatchOrderGroup";
 import { hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
-import DispatchReviewerControl from "./DispatchReviewerControl";
 import DispatchAccount from "./DispatchAccount";
 import DispatchArtistPicker from "./DispatchArtistPicker";
 import DiamondAmount from "@/components/DiamondAmount";
@@ -54,7 +53,7 @@ export default function AdminDispatchQueue() {
     void load();
     return () => controller.abort();
   }, [status, page, search, attempt]);
-  return <section aria-label="临摹图需" className="min-h-0 overflow-y-auto">
+  return <section aria-label="临摹画图" className="min-h-0 overflow-y-auto">
     <form className="mb-3 flex flex-wrap gap-2 rounded-xl border border-white/10 bg-white/[.025] p-3" onSubmit={e => { e.preventDefault(); setSearch(keyword.trim()); setPage(1); }}>
       <input type="search" aria-label="搜索派单" placeholder="订单号、图案名称、买家或画师" value={keyword} onChange={e => setKeyword(e.target.value)} className="zaomeng-input min-w-44 flex-1 rounded-lg px-3 py-2 text-sm" />
       <Button variant="secondary">搜索</Button>
@@ -68,7 +67,7 @@ export default function AdminDispatchQueue() {
           <h3 className="min-w-0 break-words font-semibold"><Button type="button" className="text-left hover:text-violet-200" onClick={() => setSelected(order)}>{order.title}</Button></h3>
           <OrderStatus order={order}/>
         </div>
-        <p className="my-1 flex flex-wrap gap-x-4 text-xs leading-6 text-white/65"><span>买家 <DispatchAccount profile={order.buyerAccount ?? {name:order.buyerName}}/></span><span>画师 {order.canAssign ? <DispatchArtistPicker order={order}/> : (order.assignmentArtist || order.designerName) ? <DispatchAccount profile={order.assignmentArtist ?? order.designerAccount ?? {name:order.designerName || "画师"}}/> : "未接单"}</span>{order.reviewOwnership && <span>审核员 <DispatchReviewerControl orderId={order.id} title={order.title} state={order.reviewOwnership}/></span>}<span>{order.deliveryHours} 小时</span><time>下单 {orderTime(order.createdAt)}</time></p>
+        <p className="my-1 flex flex-wrap gap-x-4 text-xs leading-6 text-white/65"><span>买家 <DispatchAccount profile={order.buyerAccount ?? {name:order.buyerName}}/></span><span>画师 {order.canAssign ? <DispatchArtistPicker order={order}/> : (order.assignmentArtist || order.designerName) ? <DispatchAccount profile={order.assignmentArtist ?? order.designerAccount ?? {name:order.designerName || "画师"}}/> : "未接单"}</span><span>{order.deliveryHours} 小时</span><time>下单 {orderTime(order.createdAt)}</time></p>
         <p className="mb-2 flex flex-wrap gap-x-3 text-xs text-white/70">
           {order.payment ? <><span>实付 <DiamondAmount cents={order.payment.paidCents}/></span>
             {order.payment.refundCents > 0 && <span>已退 <DiamondAmount cents={order.payment.refundCents}/></span>}
@@ -80,7 +79,7 @@ export default function AdminDispatchQueue() {
           <Button type="button" onClick={() => setSelected(order)} variant="secondary">查看订单档案</Button>
         </div>
       </article>)}
-      {(rows.length > 0 || page > 1 || more) && <Pagination label="临摹图需分页" page={page} pages={pages} hasNext={pages ? page < pages : more} onPage={setPage}/>}
+      {(rows.length > 0 || page > 1 || more) && <Pagination label="临摹画图分页" page={page} pages={pages} hasNext={pages ? page < pages : more} onPage={setPage}/>}
     </>}
     {selected && <AdminDispatchRecord key={selected.id} order={selected} onClose={() => setSelected(null)}/>}
   </section>;

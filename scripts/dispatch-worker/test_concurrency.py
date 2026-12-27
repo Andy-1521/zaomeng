@@ -17,6 +17,7 @@ class WorkerCapacity(unittest.TestCase):
         def run_job(site, job, root):
             threads.add(threading.get_ident())
             gate.wait()
+            return True
 
         def at_capacity(seconds):
             stop.set()

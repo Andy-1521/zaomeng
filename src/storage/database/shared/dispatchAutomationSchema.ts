@@ -1,5 +1,7 @@
 import { boolean, datetime, index, int, json, mysqlTable, primaryKey, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 import type { ArtistCheckId } from "@/lib/dispatchArtistChecks";
+import type { ArtistUsage } from '@/lib/dispatchArtistUsage';
+import type { StationActivity } from "@/lib/dispatchAutoClaimStatus";
 import type { WorkerStage } from "@/lib/dispatchWorkerStage";
 import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 
@@ -18,9 +20,23 @@ export const automationSettings = mysqlTable("dispatch_automation_settings", {
   urgent9: boolean("urgent_9h").default(false).notNull(),
   urgent3: boolean("urgent_3h").default(false).notNull(),
   lastPollAt: datetime("worker_poll_at", {mode: "string", fsp: 3}),
+  trialPollAt: datetime("trial_poll_at", {mode: "string", fsp: 3}),
+  stationOwner: varchar('station_owner', { length: 8 }).$type<'legacy'|'paused'|'windows'>().default('legacy').notNull(),
+  pausedFrom: varchar('station_paused_from', { length: 8 }).$type<'legacy'|'windows'>(),
+  station: json("station_json").$type<Omit<StationActivity, 'ageMs' | 'lastIssue'>>(),
+  stationAt: datetime("station_at", {mode: "string", fsp: 3}),
+  stationIssue: varchar("station_issue", {length: 16}).$type<NonNullable<StationActivity['lastIssue']>['state']>(),
+  stationIssueAt: datetime("station_issue_at", {mode: "string", fsp: 3}),
   updatedBy: varchar("updated_by", { length: 36 }),
   updatedAt: datetime("updated_at", { mode: "string", fsp: 3 }),
 });
+
+export const artistUsage = mysqlTable('dispatch_artist_usage', {
+  jobId: varchar('job_id', { length: 36 }).notNull(),
+  attempt: int('attempt').notNull(),
+  usage: json('usage_json').$type<ArtistUsage>().notNull(),
+  complete: boolean('complete').notNull(),
+}, table => [primaryKey({columns: [table.jobId, table.attempt]})]);
 
 export const automationJobs = mysqlTable("dispatch_automation_jobs", {
   id: varchar("id", { length: 36 }).primaryKey(),
@@ -29,6 +45,7 @@ export const automationJobs = mysqlTable("dispatch_automation_jobs", {
   version: int("version").notNull(),
   round: int("revision_round"),
   mode: varchar("production_mode",{length:16}).$type<"automation"|"manual">().default("automation").notNull(),
+  singleReview: boolean("single_review").default(false).notNull(),
   productionArtistId: varchar("production_artist_id", {length: 36}),
   attempt: int("attempt").notNull(),
   leaseRound: int("lease_round").notNull(),
@@ -36,6 +53,8 @@ export const automationJobs = mysqlTable("dispatch_automation_jobs", {
   leaseExpiresAt: datetime("lease_expires_at", { mode: "string", fsp: 3 }),
   workerStage: varchar("worker_stage", {length: 20}).$type<WorkerStage>(),
   workerProgressAt: datetime("worker_progress_at", {mode: "string", fsp: 3}),
+  questionId: varchar('question_id',{length:36}),
+  replyUntil: datetime('reply_until',{mode:'string',fsp:3}),
   revisionNote: text("revision_note").notNull(),
   revisionAttachments: json("revision_attachments").$type<(DispatchRevisionAttachment | ReviewScreenshot)[]>(),
   error: text("error"),
@@ -71,7 +90,7 @@ export const automationApprovals = mysqlTable("dispatch_automation_approvals", {
 export const automationReviewMessages = mysqlTable("dispatch_automation_review_messages", {
   checkArtistId: varchar("check_artist_id", { length: 36 }),
   artistCheck: varchar("artist_check", { length: 32 }).$type<ArtistCheckId>(),
-  kind: varchar("message_kind",{length:16}).$type<"revise"|"supplement"|"reassign"|"plate">().default("revise").notNull(),
+  kind: varchar("message_kind",{length:16}).$type<"revise"|"revise_layers"|"supplement"|"reassign"|"plate"|"buyer">().default("revise").notNull(),
   jobId: varchar("job_id", { length: 36 }).notNull(),
   version: int("review_version").notNull(),
   reviewerId: varchar("reviewer_id", { length: 96 }).notNull(),
@@ -83,6 +102,7 @@ export const automationReviewMessages = mysqlTable("dispatch_automation_review_m
 
 export const automationDrafts = mysqlTable("dispatch_automation_drafts", {
   jobId: varchar("job_id", { length: 36 }).notNull(),
+  submittedById: varchar("submitted_by_id", { length: 36 }),
   version: int("review_version").notNull(),
   round: int("revision_round"),
   fileVersion: int("file_version"),
@@ -104,6 +124,14 @@ export const afterSaleWork = mysqlTable("dispatch_after_sale_work", {
   buyerMessages:int("buyer_messages").notNull(), note:text("note").notNull(), attachments:json("attachments").$type<ReviewScreenshot[]>().notNull(),
   fingerprint:varchar("fingerprint",{length:64}).notNull(), createdAt:datetime("created_at",{mode:"string",fsp:3}).notNull(),
 }, t=>[index("dispatch_after_sale_artist_check").on(t.checkArtistId,t.artistCheck), uniqueIndex("dispatch_after_sale_round").on(t.orderId,t.deliveryVersion,t.jobVersion), uniqueIndex("dispatch_after_sale_request").on(t.orderId,t.clientId)]);
+
+export const afterSaleStarts = mysqlTable('dispatch_after_sale_starts', {
+  jobId: varchar('job_id', {length:36}).notNull(),
+  version: int('job_version').notNull(),
+  artistId: varchar('artist_id', {length:96}).notNull(),
+  plate: boolean('plate').notNull(),
+  startedAt: datetime('started_at',{mode:'string',fsp:3}).notNull(),
+}, t => [primaryKey({columns:[t.jobId,t.version]})]);
 
 export const artistReleases = mysqlTable("dispatch_artist_releases", {
   id: varchar("id", { length: 36 }).primaryKey(),

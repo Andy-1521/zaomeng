@@ -45,13 +45,26 @@ async function ensureIndex(tableName: string, indexName: string, createSql: stri
   }
 }
 
+export async function initializeAfterSaleStarts() {
+  const db = await getDb();
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_after_sale_starts (
+      job_id VARCHAR(36) NOT NULL, job_version INT NOT NULL, artist_id VARCHAR(96) NOT NULL,
+      plate BOOLEAN NOT NULL, started_at DATETIME(3) NOT NULL, PRIMARY KEY(job_id, job_version)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+}
+
 export async function initializeDispatchTicketRecords() {
+  await initializeAfterSaleStarts();
   await ensureColumn('dispatch_after_sale_work', 'ticket_no', 'ALTER TABLE dispatch_after_sale_work ADD COLUMN ticket_no INT NULL');
   await ensureColumn('dispatch_after_sale_work','check_artist_id','ALTER TABLE dispatch_after_sale_work ADD COLUMN check_artist_id VARCHAR(36) NULL');
   await ensureColumn('dispatch_after_sale_work','artist_check','ALTER TABLE dispatch_after_sale_work ADD COLUMN artist_check VARCHAR(32) NULL');
   await ensureIndex('dispatch_after_sale_work','dispatch_after_sale_artist_check','CREATE INDEX dispatch_after_sale_artist_check ON dispatch_after_sale_work(check_artist_id,artist_check)');
   const table = 'dispatch_revision_messages';
   await ensureColumn(table, 'before_delivery', 'ALTER TABLE dispatch_revision_messages ADD COLUMN before_delivery BOOLEAN NOT NULL DEFAULT FALSE');
+  await ensureColumn(table, 'wait_minutes', 'ALTER TABLE dispatch_revision_messages ADD COLUMN wait_minutes INT NULL');
+  await ensureColumn(table, 'resumes_intervention', 'ALTER TABLE dispatch_revision_messages ADD COLUMN resumes_intervention VARCHAR(36) NULL');
   await ensureColumn(table, 'after_receipt', 'ALTER TABLE dispatch_revision_messages ADD COLUMN after_receipt BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn(table, 'ticket_no', 'ALTER TABLE dispatch_revision_messages ADD COLUMN ticket_no INT NULL');
   await ensureColumn(table, 'ticket_state', 'ALTER TABLE dispatch_revision_messages ADD COLUMN ticket_state VARCHAR(16) NULL');
@@ -78,10 +91,30 @@ export async function initializeReviewConversation() {
   await ensureColumn('dispatch_automation_review_messages','message_kind',"ALTER TABLE dispatch_automation_review_messages ADD COLUMN message_kind VARCHAR(16) NOT NULL DEFAULT 'revise'");
 }
 
+export async function initializeArtistUsage() {
+  const db = await getDb();
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS dispatch_artist_usage (
+      job_id VARCHAR(36) NOT NULL, attempt INT NOT NULL, usage_json JSON NOT NULL, complete BOOLEAN NOT NULL,
+      PRIMARY KEY (job_id, attempt)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+}
+
 export async function initializeWorkerProgress() {
+  await ensureColumn('dispatch_automation_jobs', 'single_review', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN single_review BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn('dispatch_automation_settings', 'worker_poll_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN worker_poll_at DATETIME(3) NULL');
+  await ensureColumn('dispatch_automation_settings', 'trial_poll_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN trial_poll_at DATETIME(3) NULL');
+  await ensureColumn('dispatch_automation_settings', 'station_json', 'ALTER TABLE dispatch_automation_settings ADD COLUMN station_json JSON NULL');
+  await ensureColumn('dispatch_automation_settings', 'station_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN station_at DATETIME(3) NULL');
+  await ensureColumn('dispatch_automation_settings', 'station_issue', 'ALTER TABLE dispatch_automation_settings ADD COLUMN station_issue VARCHAR(16) NULL');
+  await ensureColumn('dispatch_automation_settings', 'station_issue_at', 'ALTER TABLE dispatch_automation_settings ADD COLUMN station_issue_at DATETIME(3) NULL');
+  await ensureColumn('dispatch_automation_settings', 'station_owner', "ALTER TABLE dispatch_automation_settings ADD COLUMN station_owner VARCHAR(8) NOT NULL DEFAULT 'legacy'");
+  await ensureColumn('dispatch_automation_settings', 'station_paused_from', 'ALTER TABLE dispatch_automation_settings ADD COLUMN station_paused_from VARCHAR(8) NULL');
   await ensureColumn('dispatch_automation_jobs', 'worker_stage', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN worker_stage VARCHAR(20) NULL');
   await ensureColumn('dispatch_automation_jobs', 'worker_progress_at', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN worker_progress_at DATETIME(3) NULL');
+  await ensureColumn('dispatch_automation_jobs', 'question_id', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN question_id VARCHAR(36) NULL');
+  await ensureColumn('dispatch_automation_jobs', 'reply_until', 'ALTER TABLE dispatch_automation_jobs ADD COLUMN reply_until DATETIME(3) NULL');
 }
 
 export async function initializeArtworkFailureHistory() {
@@ -133,6 +166,7 @@ export async function initializeArtworkDraftArchive() {
   if (draftPsdColumn[0]?.Null === "NO") await pool.query("ALTER TABLE dispatch_automation_drafts MODIFY psd_key VARCHAR(500) NULL");
   await ensureColumn('dispatch_automation_drafts','client_id','ALTER TABLE dispatch_automation_drafts ADD COLUMN client_id VARCHAR(36) NULL');
   await ensureColumn('dispatch_automation_drafts','fingerprint','ALTER TABLE dispatch_automation_drafts ADD COLUMN fingerprint VARCHAR(64) NULL');
+  await ensureColumn('dispatch_automation_drafts','submitted_by_id','ALTER TABLE dispatch_automation_drafts ADD COLUMN submitted_by_id VARCHAR(36) NULL');
   await ensureIndex('dispatch_automation_drafts','dispatch_draft_request','CREATE UNIQUE INDEX dispatch_draft_request ON dispatch_automation_drafts(job_id,client_id)');
   // Only the live review has a known exact submission timestamp. Approval overwrites updated_at.
   await db.execute(sql`
@@ -447,11 +481,14 @@ export async function initializeDatabase() {
       id VARCHAR(36) PRIMARY KEY NOT NULL,
       order_number VARCHAR(50) NOT NULL,
       user_id VARCHAR(36) NOT NULL,
+      worker_scope VARCHAR(24) NOT NULL DEFAULT 'normal',
       title VARCHAR(100) NOT NULL,
       source_image_url TEXT NOT NULL,
       source_image_urls JSON NULL,
       material VARCHAR(40) NOT NULL,
       material_template JSON NULL,
+      requirements_revision VARCHAR(64) NOT NULL DEFAULT '0',
+      finish_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
       custom_material VARCHAR(60) NULL,
       hollow BOOLEAN NOT NULL DEFAULT FALSE,
       hollow_details TEXT NULL,
@@ -462,6 +499,7 @@ export async function initializeDatabase() {
       status VARCHAR(30) NOT NULL DEFAULT 'pending_assignment',
       designer_name VARCHAR(80) NULL,
       designer_user_id VARCHAR(36) NULL,
+      after_sale_preference JSON NULL,
       comparison_image_url TEXT NULL,
       source_file_key VARCHAR(500) NULL,
       delivered_at TIMESTAMP NULL DEFAULT NULL,
@@ -475,10 +513,15 @@ export async function initializeDatabase() {
   `);
 
   await ensureColumn('dispatch_orders', 'allow_market_listing', 'ALTER TABLE dispatch_orders ADD COLUMN allow_market_listing BOOLEAN NULL');
+  await ensureColumn('dispatch_orders', 'worker_scope', "ALTER TABLE dispatch_orders ADD COLUMN worker_scope VARCHAR(24) NOT NULL DEFAULT 'normal'");
   await ensureColumn('dispatch_orders', 'cancellation_history', 'ALTER TABLE dispatch_orders ADD COLUMN cancellation_history JSON NULL');
   await ensureColumn('dispatch_orders', 'material_template', 'ALTER TABLE dispatch_orders ADD COLUMN material_template JSON NULL');
+  await ensureColumn('dispatch_orders', 'requirements_revision', "ALTER TABLE dispatch_orders ADD COLUMN requirements_revision VARCHAR(64) NOT NULL DEFAULT '0'");
+  await ensureColumn('dispatch_orders', 'finish_confirmed', 'ALTER TABLE dispatch_orders ADD COLUMN finish_confirmed BOOLEAN NOT NULL DEFAULT FALSE');
+  await ensureColumn('dispatch_orders', 'intervention_message_id', 'ALTER TABLE dispatch_orders ADD COLUMN intervention_message_id VARCHAR(36) NULL');
   await ensureColumn('dispatch_orders', 'source_image_urls', 'ALTER TABLE dispatch_orders ADD COLUMN source_image_urls JSON NULL');
   await ensureColumn('dispatch_orders', 'designer_user_id', 'ALTER TABLE dispatch_orders ADD COLUMN designer_user_id VARCHAR(36) NULL');
+  await ensureColumn('dispatch_orders', 'after_sale_preference', 'ALTER TABLE dispatch_orders ADD COLUMN after_sale_preference JSON NULL');
 
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_artist_releases (
@@ -504,6 +547,9 @@ export async function initializeDatabase() {
       id INT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE, start_hour INT NOT NULL DEFAULT 0,
       end_hour INT NOT NULL DEFAULT 0, capacity INT NOT NULL DEFAULT 1,
       urgent_9h BOOLEAN NOT NULL DEFAULT FALSE, urgent_3h BOOLEAN NOT NULL DEFAULT FALSE,
+      worker_poll_at DATETIME(3) NULL, trial_poll_at DATETIME(3) NULL,
+      station_json JSON NULL, station_at DATETIME(3) NULL, station_issue VARCHAR(16) NULL, station_issue_at DATETIME(3) NULL,
+      station_owner VARCHAR(8) NOT NULL DEFAULT 'legacy', station_paused_from VARCHAR(8) NULL,
       updated_by VARCHAR(36) NULL, updated_at DATETIME(3) NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
@@ -512,6 +558,7 @@ export async function initializeDatabase() {
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS dispatch_automation_jobs (
       id VARCHAR(36) PRIMARY KEY, order_id VARCHAR(36) NOT NULL, status VARCHAR(16) NOT NULL,
+      single_review BOOLEAN NOT NULL DEFAULT FALSE,
       version INT NOT NULL, attempt INT NOT NULL, lease_round INT NOT NULL DEFAULT 1, lease VARCHAR(36) NULL, lease_expires_at DATETIME(3) NULL,
       revision_note TEXT NOT NULL, revision_attachments JSON NULL, error TEXT NULL,
       effect_key VARCHAR(500) NULL, psd_key VARCHAR(500) NULL, comparison_key VARCHAR(500) NULL,
@@ -541,6 +588,7 @@ export async function initializeDatabase() {
 
   await initializeReviewConversation();
   await initializeWorkerProgress();
+  await initializeArtistUsage();
   await ensureColumn('dispatch_orders','reviewer_id','ALTER TABLE dispatch_orders ADD COLUMN reviewer_id VARCHAR(36) NULL');
   await ensureColumn('dispatch_orders','reviewer_claimed_at','ALTER TABLE dispatch_orders ADD COLUMN reviewer_claimed_at DATETIME(3) NULL');
   await db.execute(sql`

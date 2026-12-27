@@ -1,6 +1,7 @@
 'use client';
 
 import { AccountIdentity } from "@/components/AccountIdentity";
+import DispatchPushSettings from '@/components/DispatchPushSettings';
 import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import { useEffect, useRef, useState } from 'react';
@@ -12,10 +13,13 @@ import { useNotificationInbox } from '@/lib/useDispatchChatUnread';
 import { groupNotifications, notificationTime, deadlineStage, deadlineLabel, compareNotificationPriority, type NotificationSection, type InboxItem } from '@/lib/notificationFeed';
 import { showToast } from '@/lib/toast';
 import { UnreadBadge } from '@/components/ui/UnreadBadge';
+import { getDispatchView, type DispatchView } from '@/lib/dispatchView';
+import { canAccessDispatchView } from '@/lib/dispatchPermissions';
 
 const sourceLabel: Record<InboxItem['kind'], string> = { wallet: '钱包', market: '图市', support: '反馈', dispatch: '派单', 'admin-market': '图市管理', 'admin-support': '客服管理', 'admin-artwork': '彩绘审稿' };
 const channels = ['全部','订单','售后','客服','账户','图市'] as const;
 function channel(item: InboxItem) {
+  if (item.chat?.beforeDelivery) return '订单';
   if (item.chat || item.id.startsWith('after-sale-reply-') || item.href.includes('aftersale')) return '售后';
   if (item.kind === 'support' || item.kind === 'admin-support') return '客服';
   if (item.kind === 'wallet') return '账户';
@@ -24,7 +28,7 @@ function channel(item: InboxItem) {
 }
 const sections: { key: NotificationSection; label: string }[] = [
   { key: 'action', label: '需要你处理' },
-  { key: 'chat', label: '未读售后消息' },
+  { key: 'chat', label: '未读消息' },
   { key: 'updates', label: '未读动态' },
 ];
 
@@ -56,7 +60,7 @@ function readDismissed(storageKey: string): Set<string> {
   } catch { return new Set(); }
 }
 
-export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => void; alertHost?: HTMLElement | null }) {
+export default function NotificationBell({ onOpen, alertHost, alertView }: { onOpen: () => void; alertHost?: HTMLElement | null; alertView?: DispatchView }) {
   const { user } = useUser();
   const { items, loaded, now, warning, refresh, ignore, markRead: persist } = useNotificationInbox();
   const [open, setOpen] = useState(false);
@@ -107,12 +111,16 @@ export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => 
   const tasks = taskKeys.size;
   const urgent = urgentKeys.size;
   const chatCount = unread.filter(item => item.chat).length;
-  const counts = [urgent && urgent + ' 条临期或超时', tasks && tasks + ' 需我处理', chatCount && chatCount + ' 工单未读'].filter(Boolean);
-  const label = urgent ? urgent + ' 紧急' : tasks ? tasks + ' 待办' : chatCount ? '工单消息' : '';
+  const counts = [urgent && urgent + ' 条临期或超时', tasks && tasks + ' 需我处理', chatCount && chatCount + ' 条对话未读'].filter(Boolean);
+  const label = urgent ? urgent + ' 紧急' : tasks ? tasks + ' 待办' : chatCount ? '新消息' : '';
   let alert: ReturnType<typeof notificationAlert> = null;
   for (const item of items) {
     if (open) break;
     const candidate = notificationAlert(item, now);
+    if (candidate && alertView && item.href.startsWith('/dispatch?')) {
+      const target = new URLSearchParams(item.href.slice('/dispatch?'.length)).get('view');
+      if (target && (!user || !canAccessDispatchView(user, getDispatchView(target)))) continue;
+    }
     if (candidate && !dismissed.has(candidate.key) && (!alert || compareNotificationPriority(item, alert.item, now) < 0)) alert = candidate;
   }
   const visible = open ? groupNotifications(source === '全部' ? items : items.filter(item => channel(item) === source), now) : [];
@@ -128,13 +136,13 @@ export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => 
           prefetch={false} onClick={() => openEvent(alert.item)}>
           <span role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-amber-200">
             <span aria-hidden="true" className="size-2 rounded-full bg-rose-400" />
-            {alert.type === 'delivery-ready' && alert.item.deliveryVersion ? '修改稿待验收' : alertTitles[alert.type]}
+            {alert.item.chat?.beforeDelivery ? '订单沟通新消息' : alert.type === 'delivery-ready' && alert.item.deliveryVersion ? '修改稿待验收' : alertTitles[alert.type]}
             {alert.stage && <span className="rounded bg-rose-400/15 px-1.5 py-0.5 text-rose-200">{deadlineLabel(alert.item, now)}</span>}
           </span>
           <span className="mt-1 block break-words text-sm font-semibold">{alert.item.orderTitle || alert.item.title}</span>
           {alert.item.artist && <span className="mt-1 block text-xs text-white/65"><AccountIdentity account={alert.item.artist}/></span>}
-          {alert.item.kind === 'admin-artwork' && <span className="mt-1 block text-xs text-white/65">{alert.item.description}</span>}
-          <span className="mt-1 block text-xs text-cyan-200">{alert.item.actionLabel || (alert.type === 'chat' ? '打开工单' : '查看订单')} ›</span>
+          {!alertHost && alert.item.kind === 'admin-artwork' && <span className="mt-1 block text-xs text-white/65">{alert.item.description}</span>}
+          <span className="mt-1 block text-xs text-cyan-200">{alert.item.actionLabel || (alert.item.chat?.beforeDelivery ? '打开对话' : alert.type === 'chat' ? '打开工单' : '查看订单')} ›</span>
         </Link>
         <CloseButton type="button" aria-label="收起这条提醒" onClick={() => dismiss(alert.key)}
           />
@@ -150,8 +158,9 @@ export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => 
       <UnreadBadge count={unread.length} className="absolute -right-1 -top-1 ring-2 ring-[#101722]" />
     </Button>
     {alertHost ? createPortal(alertCard, alertHost) : alertHost === undefined && alertCard}
-    {open && <section aria-label="通知中心" className={getNotificationPanelClassName()}>
+    {open && <section aria-label="通知中心" className={getNotificationPanelClassName() + ' flex max-h-[calc(100dvh-76px)] flex-col'}>
       <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><Button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</Button></header>
+      {user && Number(user.isAdmin) === 1 && <DispatchPushSettings key={user.id} accountId={user.id} />}
       <div role="group" aria-label="通知来源" className="mt-2 grid grid-cols-6 gap-1 border-b border-white/10 px-3 py-2">{channels.map(c => {
         const count = c === '全部' ? items.length : items.filter(item => channel(item) === c).length;
         return <Button key={c} type="button" aria-label={`${c} ${count}`} aria-pressed={source===c} onClick={()=>setSource(c)}
@@ -160,7 +169,7 @@ export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => 
         </Button>;
       })}</div>
       {warning && <div role="status" className="flex justify-between px-4 py-2 text-xs text-amber-200">{warning}<Button onClick={() => void refresh()}>重试</Button></div>}
-      <div className="max-h-[min(62dvh,470px)] overflow-y-auto overscroll-contain px-3 pb-2">
+      <div className="min-h-0 max-h-[min(62dvh,470px)] overflow-y-auto overscroll-contain px-3 pb-2">
         {!visible.length && (!warning || !loaded) && <p className="p-8 text-center text-sm text-white/55">{!loaded ? '正在加载通知…' : source === '全部' ? '暂无通知' : `暂无${source}通知`}</p>}
         {sections.map(section => {
           const rows = visible.filter(group => group.section === section.key);
@@ -175,7 +184,7 @@ export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => 
               const unreadMessage = group.items.find(event => event.chat && !event.read);
               const orderTitle = item.orderTitle;
               const title = orderTitle || item.title;
-              const label = item.actionLabel || (item.chat ? '查看售后消息' : item.title);
+              const label = item.actionLabel || (item.chat?.beforeDelivery ? '查看订单沟通' : item.chat ? '查看售后消息' : item.title);
               return <article key={group.key} className="flow-root min-w-0 border-b border-white/[.07] py-1 last:border-b-0">
                 <Link href={item.href} prefetch={false} onClick={() => openEvent(item)} className="block rounded-lg px-2 py-2 hover:bg-white/[.06] focus-visible:outline-cyan-300">
                   <span className="flex items-start justify-between gap-3 text-[11px] text-white/55">
@@ -196,7 +205,7 @@ export default function NotificationBell({ onOpen, alertHost }: { onOpen: () => 
                     finally { setSaving(false); }
                   }}>忽略</Button>
                 {unreadMessage && !item.chat && <Link href={unreadMessage.href} prefetch={false} onClick={() => openEvent(unreadMessage)} className="mx-2 mb-1 inline-flex items-center gap-1.5 rounded-md py-1 text-xs text-rose-200">
-                  <span aria-hidden="true" className="size-1.5 rounded-full bg-rose-400" />工单新消息 · 打开对话 ›
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-rose-400" />{unreadMessage.chat?.beforeDelivery ? '订单沟通新消息' : '工单新消息'} · 打开对话 ›
                 </Link>}
                 {group.items.length > 1 && <details className="mx-2 mb-2">
                   <summary className="w-fit cursor-pointer rounded py-1 text-xs text-white/65 hover:text-white">查看 {group.items.length} 条记录</summary>

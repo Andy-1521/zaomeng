@@ -11,6 +11,10 @@ import tempfile
 
 from PIL import Image
 
+STALE_NOTICE = '注意-网站已交付更新版本.txt'
+STALE_TEXT = '本目录仅保留历史自动稿，不是最新交付。请到网站订单的交付记录下载最新版本。\n'
+WINDOWS = os.name == 'nt'
+
 
 def write_json(path, value):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
@@ -20,25 +24,60 @@ def write_json(path, value):
 
 def style_name(value):
     name = re.sub(r'[\x00-\x1f/:\\\\]', "_", value).strip(" .")[:65]
+    if WINDOWS:
+        name = re.sub(r'[<>"|?*]', '_', name).rstrip(' .')
+        if re.match(r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)', name, re.I):
+            name = '_' + name
     return name or "派单款式"
 
 
-def owned_folder(parent, name, owner):
-    parent.mkdir(parents=True, exist_ok=True)
+def delivery_backup(folder):
+    return folder.with_name('.zaomeng-previous-' + folder.name)
+
+
+def recover_delivery(folder):
+    # A previous process may have exited between the two directory renames.
+    backup = delivery_backup(folder)
+    if not folder.exists() and not folder.is_symlink() and backup.is_dir() and not backup.is_symlink():
+        os.rename(backup, folder)
+
+
+def replace_directory_transactional(staged, target):
+    backup = delivery_backup(target)
+    if backup.exists() or backup.is_symlink():
+        raise FileExistsError('交付目录存在待核对的旧版本，未覆盖')
+    os.replace(target, backup)
+    try:
+        os.replace(staged, target)
+    except OSError:
+        os.replace(backup, target)
+        shutil.rmtree(staged)
+        raise
+    shutil.rmtree(backup)
+
+
+def owned_folder(parent, name, owner, *, create=True):
+    if create:
+        parent.mkdir(parents=True, exist_ok=True)
     suffix = hashlib.sha256(owner.encode()).hexdigest()[:10]
     for candidate in (parent/name, parent/(name+"_"+suffix)):
+        if WINDOWS:
+            recover_delivery(candidate)
         if candidate.is_symlink():
             continue
-        try:
-            candidate.mkdir()
-        except FileExistsError:
-            marker = candidate / ".造梦订单"
-            if not marker.is_symlink() and marker.is_file() and marker.read_text() == owner:
+        if create:
+            try:
+                candidate.mkdir()
+            except FileExistsError:
+                pass
+            else:
+                (candidate / ".造梦订单").write_text(owner)
                 return candidate
-        else:
-            (candidate / ".造梦订单").write_text(owner)
+        marker = candidate / ".造梦订单"
+        if not marker.is_symlink() and marker.is_file() and marker.read_text() == owner:
             return candidate
-    raise ValueError("款式目录已被其他工程占用")
+    if create:
+        raise ValueError("款式目录已被其他工程占用")
 
 
 def existing_layout(visuals, record):
@@ -54,6 +93,8 @@ def existing_layout(visuals, record):
             continue
         if data.get("订单号") == number:
             delivery = Path(data.get("交付目录") or ".")
+            if WINDOWS and delivery.parent == visuals/"手机壳交付":
+                recover_delivery(delivery)
             if delivery.parent == visuals/"手机壳交付" and delivery.is_dir() and not delivery.is_symlink():
                 return index.parent, delivery
             return index.parent, None
@@ -76,8 +117,10 @@ def archive_version(project, work, record):
         for source, target in (("draft.psd",style+"_审稿分层.psd"),("effect.png","效果预览.png"),
                                ("ink.png","透明印刷图.png"),("comparison.jpg","原照与审稿对比.jpg"),
                                ("checks.json","文件核验.json")):
+            if record.get('imageOnly') and source in ('draft.psd', 'ink.png'):
+                continue
             shutil.copyfile(work/source, temp/target)
-        if record.get("hollow"):
+        if record.get("hollow") and not record.get('imageOnly'):
             if (work/"white.png").is_file():
                 shutil.copyfile(work/"white.png",temp/"白墨参考_白印黑空.png")
             with Image.open(work/"ink.png") as image:
@@ -94,18 +137,40 @@ def archive_version(project, work, record):
     return version
 
 
-def publish_approved(project, work, record, delivery):
-    version = archive_version(project,work,record)
+def delivery_folder(project, record, *, create):
     style = style_name(style_name(record["title"])+"_"+record["material"])
     _, existing = existing_layout(project/"视觉设计",record)
-    folder = existing or owned_folder(project/"视觉设计"/"手机壳交付",style,record["owner"])
+    folder = existing or owned_folder(project/"视觉设计"/"手机壳交付",style,record["owner"],create=create)
+    return folder, style, existing
+
+
+def mark_superseded(project, record, delivery):
+    folder, _, _ = delivery_folder(project, record, create=False)
+    if not folder:
+        return
+    marker = folder/'.交付版本'
+    if marker.is_symlink() or not marker.is_file() or int(marker.read_text()) >= delivery:
+        return
+    try:
+        with (folder/STALE_NOTICE).open('x', encoding='utf-8', newline='\n') as notice:
+            notice.write(STALE_TEXT)
+    except FileExistsError:
+        pass
+
+
+def publish_approved(project, work, record, delivery):
+    version = archive_version(project,work,record)
+    folder, style, existing = delivery_folder(project,record,create=True)
     marker = folder/".交付版本"
     if marker.exists() and int(marker.read_text()) >= delivery:
         return
-    # Publish the entire selected set atomically, preserving the other files in this style.
+    # Stage the whole selected set, preserving other files in this style.
     temp = Path(tempfile.mkdtemp(dir=folder.parent,prefix=".交付-"))
     try:
         shutil.copytree(folder,temp,dirs_exist_ok=True,symlinks=True)
+        warning = temp/STALE_NOTICE
+        if not warning.is_symlink() and warning.is_file() and warning.read_bytes() == STALE_TEXT.encode():
+            warning.unlink()
         for name in (style+"_审稿分层.psd","效果预览.png","透明印刷图.png","白墨参考_白印黑空.png","镂空蒙版_白色露壳.png"):
             (temp/name).unlink(missing_ok=True)
             if (version/name).is_file():
@@ -118,16 +183,28 @@ def publish_approved(project, work, record, delivery):
                 shutil.copyfile(version/name,temp/target)
         (temp/".交付版本").unlink(missing_ok=True)
         (temp/".交付版本").write_text(str(delivery))
-        # macOS atomic directory exchange. A failed exchange leaves the previous set intact.
+        if WINDOWS:
+            replace_directory_transactional(temp, folder)
+            return
+        # macOS supports an atomic directory exchange.
         swap = ctypes.CDLL(None,use_errno=True).renamex_np
         if swap(os.fsencode(temp),os.fsencode(folder),2) != 0:
             number = ctypes.get_errno()
             raise OSError(number,os.strerror(number))
     finally:
-        shutil.rmtree(temp)
+        if temp.exists():
+            shutil.rmtree(temp)
 
 
 def sync_archives(site, root, project):
+    if WINDOWS:
+        from artwork import photoshop_lock
+        with photoshop_lock(project/'视觉设计'/'.archive.lock'):
+            return _sync_archives(site, root, project)
+    return _sync_archives(site, root, project)
+
+
+def _sync_archives(site, root, project):
     pending = {}
     for path in root.glob("*/project-archive.json"):
         record = json.loads(path.read_text())
@@ -145,7 +222,12 @@ def sync_archives(site, root, project):
     ids = list(pending)
     for offset in range(0,len(ids),100):
         rows = site.action("archivedDeliveries", jobIds=ids[offset:offset+100])["deliveries"]
+        # A later staff upload can supersede every automatic draft on this machine.
+        latest = {}
         for row in rows:
+            if row['deliveryVersion'] > latest.get(row['jobId'], {}).get('deliveryVersion', -1):
+                latest[row['jobId']] = row
+        for row in latest.values():
             for path,record in pending[row["jobId"]]:
                 if record["psdKey"] == row["psdKey"] and record["effectKey"] == row["effectKey"]:
                     if record.get("published",-1) < row["deliveryVersion"]:
@@ -153,3 +235,9 @@ def sync_archives(site, root, project):
                         record["published"] = row["deliveryVersion"]
                         write_json(path,record)
                     break
+            else:
+                for path,record in pending[row['jobId']]:
+                    if 'published' in record and record.get('supersededBy', -1) < row['deliveryVersion']:
+                        mark_superseded(project,record,row['deliveryVersion'])
+                        record['supersededBy'] = row['deliveryVersion']
+                        write_json(path,record)

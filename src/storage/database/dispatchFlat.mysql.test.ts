@@ -5,7 +5,6 @@ import mysql from "mysql2/promise";
 import { getMysqlPool } from "./client";
 import { initializeDatabase } from "./init-db";
 import { dispatchAutomation as jobs } from "./dispatchAutomation";
-import { changeDispatchReviewer } from "./dispatchReviewer";
 import { dispatchOrderManager as orders } from "./dispatchOrderManager";
 import { requestAfterSaleWork } from "./dispatchAfterSaleWork";
 import { databaseRevisionConversation } from "./dispatchRevisionManager";
@@ -21,10 +20,9 @@ test("flat review binds exact artwork, rejects stale work, and delivers only app
     process.env.DISPATCH_AUTOMATION_DESIGNER_ID="artist";
     await initializeDatabase();
     const pool=await getMysqlPool();
-    await pool.query("INSERT INTO users(id,username,password,is_designer,is_reviewer) VALUES ('artist','画师','x',1,0),('buyer','买家','x',0,0),('admin','审稿','x',0,1)");
+    await pool.query("INSERT INTO users(id,username,password,is_designer,is_admin) VALUES ('artist','画师','x',1,0),('buyer','买家','x',0,0),('admin','审稿','x',0,1)");
     await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,created_at)
       VALUES ('order','flat1','buyer','平面审核','src','磁吸翻盖皮套',24,'pending_assignment',NOW()-INTERVAL 4 MINUTE)`);
-    await changeDispatchReviewer("order","admin",{action:"claim"});
     const claim=()=>jobs.claim(1,true);
     const first=(await claim())!;
     const jobId=first.jobId;
@@ -32,7 +30,7 @@ test("flat review binds exact artwork, rejects stale work, and delivers only app
     const comparison=()=>`dispatch-review/${jobId}/comparison-${randomUUID()}.png`;
     const psd=()=>`dispatch-review/${jobId}/psd-${randomUUID()}.psd`;
     const current=async()=>(await jobs.get(jobId))!;
-    const flat={effectKey:effect(),comparisonKey:comparison(),checks:{reviewPoints:[{text:"核对左下角",key:comparison()}],flatSha256:"a".repeat(64),flatReviewer:"forged"}};
+    const flat={effectKey:effect(),comparisonKey:comparison(),checks:{reviewPoints:[{text:"核对左下角",key:comparison()}],flatSha256:"a".repeat(64),flatReviewer:"forged",psdReplaced:true,psdChecks:{layers:3}}};
     assert.equal(first.flatStage,"preview");
     await assert.rejects(jobs.submit(jobId,first.lease,{...flat,psdKey:psd()},first.version));
     await assert.rejects(jobs.submitFlat(jobId,"bad-lease",first.version,flat.effectKey,flat.comparisonKey));
@@ -40,6 +38,8 @@ test("flat review binds exact artwork, rejects stale work, and delivers only app
     assert.equal(reviews[0].version,reviews[1].version);
     assert.equal((await current()).psdKey,null);
     assert.equal((await current()).checks?.flatReviewer,undefined);
+    assert.equal((await current()).checks?.psdReplaced,undefined);
+    assert.equal((await current()).checks?.psdChecks,undefined);
     assert.equal((await jobs.draftHistory([jobId])).length,1);
     await assert.rejects(jobs.decide(jobId,reviews[0].version,"approve",undefined,undefined,"admin"));
     assert.equal((await orders.getById("order"))?.status,"in_progress");
@@ -67,7 +67,7 @@ test("flat review binds exact artwork, rejects stale work, and delivers only app
     await jobs.decide(jobId,flatReview.version,"revise","再改位置",undefined,"admin");
     const next=(await claim())!;
     assert.equal(next.flatStage,"preview");
-    await jobs.submitFlat(jobId,next.lease,next.version,second.effectKey,second.comparisonKey,second.checks);
+    await jobs.submitFlat(jobId,next.lease,next.version,second.effectKey,second.comparisonKey,{...second.checks,width:500,visualReview:"最新平面"});
     const finalFlat=await current();
     await jobs.decide(jobId,finalFlat.version,"plate",undefined,undefined,"admin");
     approved=(await claim())!;
@@ -79,22 +79,39 @@ test("flat review binds exact artwork, rejects stale work, and delivers only app
     assert.equal(reclaimed.flatReferenceKey,second.effectKey);
     await assert.rejects(jobs.submit(jobId,approved.lease,{...second,psdKey:psd()},approved.version));
     const finalPsd=psd();
-    await jobs.submit(jobId,reclaimed.lease,{...second,psdKey:finalPsd,checks:{flatEffect:effect(),flatStage:"preview",reviewPoints:[]}},reclaimed.version);
+    await jobs.submit(jobId,reclaimed.lease,{...second,psdKey:finalPsd,checks:{flatEffect:effect(),flatStage:"preview",reviewPoints:[],psdReplaced:true,width:1000,photoshopReopened:true}},reclaimed.version);
     const final=await current();
     assert.deepEqual(final.checks?.reviewPoints,second.checks.reviewPoints);
     assert.equal(final.checks?.flatEffect,second.effectKey);
+    assert.equal(final.checks?.psdReplaced,undefined);
     await assert.rejects(jobs.decide(jobId,final.version,"approve",undefined,undefined,"admin",[],finalFlat.version));
     await assert.rejects(jobs.decide(jobId,final.version,"replace",undefined,{effectKey:effect()},"admin"));
     assert.equal((await orders.getById("order"))?.sourceFileKey,null);
-    await jobs.decide(jobId,final.version,"approve",undefined,undefined,"admin");
-    assert.equal((await orders.getById("order"))?.sourceFileKey,finalPsd);
+    const firstSwap=await jobs.decide(jobId,final.version,"replace",undefined,{psdKey:psd()},"admin");
+    const swapped=(await current()).checks;
+    assert.equal(swapped?.psdReplaced,true);
+    assert.equal(swapped?.width,500);
+    assert.equal(swapped?.visualReview,"最新平面");
+    assert.equal(swapped?.photoshopReopened,undefined);
+    // Older versions copied the entire old PSD report into both records. Read it safely without rewriting history.
+    await pool.query("UPDATE dispatch_automation_jobs SET checks_json=? WHERE id=?",[JSON.stringify(final.checks),jobId]);
+    await pool.query("UPDATE dispatch_automation_drafts SET checks_json=? WHERE job_id=? AND review_version=?",[JSON.stringify(final.checks),jobId,firstSwap.version]);
+    assert.deepEqual((await current()).checks,swapped);
+    assert.deepEqual((await jobs.list())[0].checks,swapped);
+    assert.deepEqual((await jobs.draftHistory([jobId])).at(-1)?.draft.checks,swapped);
+    const handPsd=psd();
+    const secondSwap=await jobs.decide(jobId,firstSwap.version,"replace",undefined,{psdKey:handPsd},"admin");
+    assert.deepEqual((await current()).checks,swapped);
+    await jobs.decide(jobId,secondSwap.version,"approve",undefined,undefined,"admin");
+    assert.deepEqual((await current()).checks,swapped);
+    assert.equal((await orders.getById("order"))?.sourceFileKey,handPsd);
     assert.equal((await jobs.approvedEffect("order",0))?.effectKey,second.effectKey);
     const drafts=await jobs.draftHistory([jobId]);
     assert.ok(drafts.some(({draft})=>draft.psdKey===null && draft.checks?.reviewPoints));
     const history=await jobs.reviewHistory([jobId]);
     assert.equal(history.get(jobId)?.filter(message=>message.kind==="plate").length,2);
     await databaseRevisionConversation("order",{id:"buyer",username:"买家",isAdmin:false,isDesigner:false},{description:"请再修改",attachments:[]});
-    await requestAfterSaleWork("order",{id:"admin",username:"审稿",isAdmin:false,isReviewer:true,isDesigner:false},0,"售后修改",
+    await requestAfterSaleWork("order",{id:"admin",username:"审稿",isAdmin:true,isReviewer:false,isDesigner:false},0,"售后修改",
       {clientId:randomUUID(),fingerprint:randomUUID()},async()=>[]);
     assert.equal((await claim())?.flatStage,"preview");
   } finally {

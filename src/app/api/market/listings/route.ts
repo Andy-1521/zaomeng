@@ -12,7 +12,7 @@ import { uploadToCozeStorage } from '@/lib/dualStorage';
 import { getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
 import { normalizeFileExtension } from '@/lib/localUploadStorage';
 import { isImageValidationError, validateUploadedImageBuffer } from '@/lib/serverImageValidation';
-import { readDevPreviewUserById } from '@/lib/devPreviewUser';
+import { isLocalDevPreviewHost, readDevPreviewUserById } from '@/lib/devPreviewUser';
 import { readLocalPreviewMarketItems, type LocalPreviewMarketItem } from '@/lib/localPreviewMarket';
 
 const MAX_PSD_UPLOAD_BYTES = 120 * 1024 * 1024;
@@ -20,10 +20,7 @@ const MAX_PSD_UPLOAD_BYTES = 120 * 1024 * 1024;
 
 
 function isLocalPreviewRequest(request: NextRequest) {
-  const hostname = request.nextUrl.hostname;
-  const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
-  const isLocalWorkspace = process.cwd().startsWith('/Users/andy/Documents/zaomeng/');
-  return isLocalHost && isLocalWorkspace;
+  return isLocalDevPreviewHost(request.nextUrl.hostname);
 }
 
 let previewWriteQueue = Promise.resolve();

@@ -30,7 +30,7 @@ function VipBenefit({ amount }: { amount: number }) {
       onBlur={() => setOpen(false)} onKeyDown={e => { if (e.key === 'Escape') setOpen(false); }}>
       <VipShield />
     </Button>
-    {open && <span id={'vip-tip-' + amount} role="tooltip" className={styles.tooltip}>此档充入 VIP 余额。余额够付整单折后价时，派单、图市买图享九折。</span>}
+    {open && <span id={'vip-tip-' + amount} role="tooltip" className={styles.tooltip}>此档充入 VIP 余额。VIP 余额够付整单优惠价时，临摹画图享 VIP 价，图市买图享九折。</span>}
   </div>;
 }
 

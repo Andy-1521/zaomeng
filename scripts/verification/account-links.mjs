@@ -8,7 +8,7 @@ const profiles = [
   ['个人信息', '/profile', '个人资料'], ['安全中心', '/profile/security', '安全中心'],
   ['账户明细', '/profile/transactions', '账户明细'], ['充值中心', '/profile/recharge', '充值中心'],
 ];
-const tabs = [['dispatch', '临摹图需'], ['users', '用户管理'], ['recharge-codes', '兑换码'],
+const tabs = [['dispatch', '临摹画图'], ['users', '用户管理'], ['recharge-codes', '兑换码'],
   ['support-tickets', '客服会话'], ['generations', '生图记录'], ['market-stats', '图市统计']];
 const createdAt = '2026-12-04T08:00:00Z';
 const ticket = {id:'ticket-1', title:'测试咨询', type:'other', status:'pending', priority:'normal', createdAt};
@@ -100,8 +100,8 @@ async function run(browser, width, role) {
       await click(link(label)); await landed(path,label);
       await page.goBack(); await landed('/profile','个人资料');
     }
-    await menu('临摹图需');
-    await landed('/dispatch', role === 'member' ? '手机壳彩绘派单' : '接单大厅');
+    await menu('临摹画图');
+    await landed('/dispatch', '临摹画图');
     await menu('在线客服');
     await click(button('会话记录',dialog));
     await click(dialog.getByRole('button',{name:/测试咨询/}));

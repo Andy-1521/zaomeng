@@ -34,11 +34,11 @@ test("status filters count distinct visible orders across pages, including curre
     await pool.query("INSERT INTO support_tickets (id,user_id,type,title,description,page_url,related_order_number) VALUES ('t','buyer','order','edit','edit','/dispatch','legacy')");
     await pool.query("INSERT INTO dispatch_delivery_versions (order_id,version,buyer_messages) VALUES ('revised',1,1)");
 
-    async function list(user: string, query: string) {
+    async function list(user: string, query: string, status = 200) {
       const request = new NextRequest("http://localhost/api/dispatch/orders?" + query);
       request.cookies.set("user", createAuthCookieValue({ id: user }));
       const response = await GET(request);
-      assert.equal(response.status, 200);
+      assert.equal(response.status, status);
       return response.json();
     }
     const all = await list("admin", "view=hall&page=2");
@@ -69,24 +69,84 @@ test("status filters count distinct visible orders across pages, including curre
       invalid.cookies.set('user', createAuthCookieValue({id:'admin'}));
       assert.equal((await GET(invalid)).status, 400);
     }
-    const afterSale = await list("reviewer", "view=hall&status=aftersale&order=revised");
+    await list("reviewer", "view=hall&status=aftersale&order=revised", 403);
+    const afterSale = await list("admin", "view=hall&status=aftersale&order=revised");
     assert.equal(afterSale.detailOnlyId, "revised");
     assert.deepEqual(afterSale.data.map((row: { id: string }) => row.id).sort(), ["legacy", "open", "revised"]);
     assert.deepEqual(afterSale.counts, all.counts);
     const review = await list("admin", "view=hall&status=delivered");
     assert.deepEqual(review.data.map((row: { id: string }) => row.id).sort(), ["plain", "resolved", "revised"]);
+    await list("buyer", "view=hall&order=working", 403);
+    await list("artist", "view=mine&order=working", 403);
     const designerHall = await list("artist", "view=hall&status=aftersale&order=revised");
-    assert.equal(designerHall.counts.all, 101);
-    assert.equal(designerHall.counts.aftersale, 0);
-    assert.equal(designerHall.data.length, 100);
-    assert.equal(designerHall.hasMore, true);
-    assert.ok(designerHall.data.every((order: { status: string }) => order.status === "pending_assignment"));
+    assert.equal(designerHall.counts.all, 106);
+    assert.equal(designerHall.counts.pending_assignment, 101);
+    assert.equal(designerHall.counts.aftersale, 2);
+    assert.equal(designerHall.counts.delivered, 3);
+    assert.equal(designerHall.detailOnlyId, 'revised');
+    assert.deepEqual(designerHall.data.map((row: { id: string }) => row.id).sort(), ["legacy", "open", "revised"]);
+    assert.equal(designerHall.hasMore, false);
+    for (const row of designerHall.data) {
+      for (const field of ['reviewOwnership','buyerAccount','buyerName','canAssign','artworkReview','ticketProgress','hasOrderConversation']) {
+        assert.equal(field in row, false, field);
+      }
+    }
+    const firstArtist = await list('artist', 'view=hall');
+    const secondArtist = await list('artist', 'view=hall&page=2');
+    assert.deepEqual(firstArtist.counts, designerHall.counts);
+    assert.deepEqual(secondArtist.counts, designerHall.counts);
+    assert.equal(firstArtist.hasMore, true);
+    assert.equal(secondArtist.hasMore, false);
+    const visible = new Set([...firstArtist.data, ...secondArtist.data].map(row => row.id));
+    assert.equal(visible.size, 106);
+    for (const id of ['working', 'complete', 'cancelled']) assert.equal(visible.has(id), false);
+    const deniedTarget = await list('artist', 'view=hall&status=artwork&order=working');
+    assert.equal(deniedTarget.detailOnlyId, undefined);
+    assert.deepEqual(deniedTarget.data.map((row:{id:string})=>row.id), firstArtist.data.map((row:{id:string})=>row.id));
+    const pendingOnly = await list('artist', 'view=hall&status=pending_assignment&order=plain');
+    assert.equal(pendingOnly.detailOnlyId, 'plain');
+    assert.equal(pendingOnly.data.length, 101);
+    assert.ok(pendingOnly.data.slice(0,-1).every((order: { status: string }) => order.status === 'pending_assignment'));
+    const searched = await list('artist', 'view=hall&q=plain&order=working');
+    assert.equal(searched.counts.all, 1);
+    assert.equal(searched.data[0].id, 'plain');
+    assert.equal(searched.detailOnlyId, undefined);
     const accepted = await list("artist", "view=accepted&group=aftersale");
     assert.equal(accepted.counts.all, 5);
     assert.equal(accepted.counts.aftersale, accepted.data.length);
     const mine = await list("buyer", "view=mine&group=review");
     assert.equal(mine.counts.all, 6);
     assert.equal(mine.counts.review, mine.data.length);
+
+    const revision = "a".repeat(64);
+    await pool.execute(`UPDATE dispatch_orders SET user_id='buyer', designer_user_id='admin', designer_name='admin',
+      requirements_revision=? WHERE id='working'`, [revision]);
+    async function working(user: string, view: string) {
+      const result = await list(user, `view=${view}&order=working`);
+      const order = result.data.find((row: {id: string}) => row.id === 'working');
+      assert.ok(order);
+      return order;
+    }
+    assert.equal((await working('admin', 'hall&status=delivered')).requirementsRevision, revision);
+    assert.equal((await working('admin', 'accepted')).requirementsRevision, revision);
+    assert.equal((await working('buyer', 'mine')).requirementsRevision, revision);
+    await list('reviewer', 'view=hall&status=in_progress&order=working', 403);
+    await pool.query("UPDATE dispatch_orders SET designer_user_id='artist' WHERE id='working'");
+    assert.equal('requirementsRevision' in await working('admin', 'hall&status=in_progress'), false);
+    assert.equal((await working('artist', 'hall&status=completed')).requirementsRevision, revision);
+    await pool.query("UPDATE dispatch_orders SET designer_user_id=NULL WHERE id='working'");
+    assert.equal((await working('admin', 'hall&status=in_progress')).requirementsRevision, revision);
+    await pool.query("UPDATE dispatch_orders SET user_id='admin', designer_user_id='admin', designer_name='artist' WHERE id='working'");
+    const reassigned = await list('artist', 'view=hall&status=in_progress&order=working');
+    assert.equal(reassigned.counts.in_progress, 0);
+    assert.deepEqual(reassigned.data, []);
+    await pool.query("UPDATE dispatch_orders SET designer_user_id='artist', designer_name='artist' WHERE id='working'");
+    assert.equal((await working('admin', 'hall&status=in_progress')).requirementsRevision, revision);
+    await pool.query("UPDATE dispatch_orders SET designer_user_id='', created_at=DATE_ADD(NOW(), INTERVAL 10 MINUTE) WHERE id='working'");
+    const legacyArtist = await list('artist', 'view=hall&pageSize=1');
+    assert.equal(legacyArtist.counts.all, 107);
+    assert.equal(legacyArtist.data[0].id, 'working');
+    assert.equal(legacyArtist.data[0].requirementsRevision, revision);
   } finally {
     await (await getMysqlPool()).end();
     if (oldUrl === undefined) delete process.env.MYSQL_URL;

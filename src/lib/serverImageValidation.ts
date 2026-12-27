@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 
 export const MAX_UPLOAD_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_PREVIEW_INPUT_PIXELS = 64 * 1024 * 1024;
 
 const SUPPORTED_IMAGE_FORMATS = new Set(['jpeg', 'png', 'webp', 'gif']);
 const SUPPORTED_DECLARED_CONTENT_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
@@ -46,7 +47,7 @@ function isAllowedDeclaredContentType(contentType?: string | null) {
 
 export async function validateUploadedImageBuffer(
   buffer: Buffer,
-  options: { declaredContentType?: string | null; maxBytes?: number } = {},
+  options: { declaredContentType?: string | null; maxBytes?: number; dispatchEffect?: boolean } = {},
 ) {
   const maxBytes = options.maxBytes ?? MAX_UPLOAD_IMAGE_BYTES;
   if (buffer.byteLength <= 0) {
@@ -62,10 +63,17 @@ export async function validateUploadedImageBuffer(
   }
 
   try {
-    const metadata = await sharp(buffer).metadata();
+    const image = sharp(buffer);
+    const metadata = await image.metadata();
     const format = normalizeSharpFormat(metadata.format);
     if (!format || !SUPPORTED_IMAGE_FORMATS.has(format) || !metadata.width || !metadata.height) {
       throw new ImageValidationError('请上传 JPG、PNG、WebP 或 GIF 格式的图片');
+    }
+    // Metadata alone succeeds on truncated images. Decode all rows without retaining a full-size bitmap.
+    if (options.dispatchEffect) {
+      if (metadata.width * metadata.height > MAX_PREVIEW_INPUT_PIXELS)
+        throw new ImageValidationError('效果图像素过大，无法生成预览，请缩小尺寸后重新上传');
+      await image.resize(1, 1, { fit: 'fill' }).raw().toBuffer();
     }
 
     return {

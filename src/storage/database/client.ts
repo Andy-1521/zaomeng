@@ -4,6 +4,10 @@ import * as schema from "./shared/schema";
 
 let pool: Pool | null = null;
 let db: MySql2Database<typeof schema> | null = null;
+// Next reloads server modules during development without closing their existing pools.
+const dev = process.env.NODE_ENV === 'development'
+  ? globalThis as typeof globalThis & { zaomengMysql?: { uri: string; pool: Pool } }
+  : undefined;
 
 function getMysqlUrl() {
   const mysqlUrl = process.env.MYSQL_URL || process.env.DATABASE_URL;
@@ -17,15 +21,18 @@ function getMysqlUrl() {
 
 function createPool() {
   if (!pool) {
+    const uri = getMysqlUrl();
+    if (dev?.zaomengMysql?.uri === uri) return dev.zaomengMysql.pool;
     pool = mysql.createPool({
-      uri: getMysqlUrl(),
+      uri,
       waitForConnections: true,
       connectionLimit: 10,
-      maxIdle: 10,
+      maxIdle: dev ? 5 : 10,
       idleTimeout: 60_000,
       enableKeepAlive: true,
       timezone: "Z",
     });
+    if (dev) dev.zaomengMysql = {uri, pool};
   }
 
   return pool;

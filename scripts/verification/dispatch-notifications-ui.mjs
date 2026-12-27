@@ -136,12 +136,27 @@ try {
     await page.getByRole('button',{name:'关闭审稿'}).click();
     revision.handled = true; revision.actionable = false;
     for (const [key,type,title] of [['failed','review-failed','返修制作失败'],['delivery','delivery-ready','待验收订单'],['m','chat','刚收到的工单消息']]) {
-      const item = event(key,type,title, type === 'chat' ? {chat:{orderId:key,messageId:key},href:'/dispatch?view=mine&order=m&chat=1'} : {});
+      const item = event(key,type,title, type === 'chat' ? {chat:{orderId:key,messageId:key},href:'/dispatch?view=hall&order=m&chat=1'} : {});
       active = [item,...active]; await signal();
       await expect(alert).toContainText(title);
       await expect(alert.getByRole('link')).toHaveAttribute('href',item.href);
       await close();
     }
+    const internal = event('internal','review-failed','仅限接单大厅');
+    active = [internal];
+    await go('/dispatch?view=mine');
+    await expect(page).toHaveURL(new URL('/dispatch?view=hall',origin).href);
+    await expect(bell).toHaveAccessibleName(/1 需我处理/);
+    await expect(alert).toContainText(internal.title);
+    const statusTabs = page.getByRole('group',{name:'大厅订单状态'});
+    for (const name of ['待接单','制作中','待审稿','售后']) {
+      await statusTabs.getByRole('button',{name:new RegExp('^'+name)}).click();
+      await expect(alert).toHaveCount(0);
+      await expect(bell).toHaveAccessibleName(/1 需我处理/);
+    }
+    await statusTabs.getByRole('button',{name:/^全部订单/}).click();
+    await expect(alert).toContainText(internal.title);
+    await close();
     await go('/admin/generations?tab=dispatch');
     await expect(bell).toBeVisible();
     await expect(alert).toHaveCount(0);

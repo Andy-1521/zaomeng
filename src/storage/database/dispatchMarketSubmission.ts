@@ -3,6 +3,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import type { DispatchActor } from '@/lib/dispatchActor';
 import { defaultMarketPriceCents } from "@/lib/diamondWallet";
 import { dispatchMarketComposite, dispatchMarketFile } from '@/lib/dispatchMarketFiles';
+import { isImageOnly } from '@/lib/dispatchTemplates';
 import { ReviewInputError } from '@/lib/dispatchReviewFiles';
 import { getDb } from './client';
 import { dispatchDeliveryVersions, dispatchOrders, marketItems, users } from './shared/schema';
@@ -55,7 +56,7 @@ async function saveSubmission(tx: Transaction, order: Order, sellerId: string, v
 
   const [approval] = await tx.select({ effectKey: automationApprovals.effectKey }).from(automationApprovals)
     .where(and(eq(automationApprovals.orderId, orderId), eq(automationApprovals.deliveryVersion, version)));
-  const psdKey = order.sourceFileKey;
+  const psdKey = isImageOnly(order.materialTemplate) ? null : order.sourceFileKey;
   const imageUrl = approval ? dispatchMarketFile(approval.effectKey) : order.comparisonImageUrl ??
     (psdKey ? dispatchMarketComposite(psdKey) : null);
   if (!imageUrl || (!approval && order.comparisonImageUrl && !order.comparisonImageUrl.startsWith('https://')))

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buyerProgress, estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel, toggleDispatchCard } from "./dispatchCardState";
+import { buyerProgress, dispatchDeadlineSpan, estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel, toggleDispatchCard } from "./dispatchCardState";
+
+test('compact order deadlines suppress empty units and match the reminder clock',()=>{
+  assert.equal(dispatchDeadlineSpan(86400000,0,true),'24小时');
+  assert.equal(dispatchDeadlineSpan(0,1,true),'');
+  assert.equal(dispatchDeadlineSpan(0,3599999,true),'59分');
+  assert.equal(dispatchDeadlineSpan(0,2*86400000+3*3600000,true),'2天3小时');
+  assert.equal(dispatchDeadlineSpan(1000,0,true),'1分');
+});
 
 test("buyers see one processing label for active production and revisions, with failures still distinct", () => {
   const job = {status: "review", flatStage: "preview", round: 0};

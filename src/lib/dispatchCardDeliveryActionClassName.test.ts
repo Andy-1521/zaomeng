@@ -16,7 +16,7 @@ test("anchors delivery in the lower-right without taking up card flow space", ()
 test("keeps dispatch order lists centered at a focused readable width", () => {
   const className = getDispatchOrderListClassName();
   assert.match(className, /mx-auto/);
-  assert.match(className, /max-w-4xl/);
+  assert.match(className, /max-w-\[1112px\]/);
 });
 
 test("vertically centers the order image alongside card details", () => {

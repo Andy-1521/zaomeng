@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { eq, inArray, sql } from "drizzle-orm";
-import { accountRole, accountRoleFlags, accountRoleLabels, type AccountRole, type AccountRoles } from "./accountIdentity";
+import { storedAccountRole, accountRoleFlags, accountRoleLabels, type AccountRole, type AccountRoles } from "./accountIdentity";
 import { getDispatchActor } from "./dispatchActor";
 import { readDevPreviewUserById, updateDevPreviewUser } from "./devPreviewUser";
 import { getDb } from "@/storage/database/client";
@@ -15,6 +15,7 @@ export async function changeAccountRole(request: NextRequest, legacyFlag?: Legac
     const actor = await getDispatchActor(request);
     if (!actor?.isAdmin || request.headers.get("sec-fetch-site") === "cross-site") return fail("需要管理员权限",403);
     const body = await request.json().catch(() => null);
+    if (legacyFlag === "isReviewer" || body?.role === "reviewer") return fail("审核员身份已暂停使用",403);
     const targetId = body?.targetUserId;
     if (typeof targetId !== "string" || !targetId.trim()) return fail("请选择用户",400);
     if (targetId === actor.id) return fail("当前登录账号的身份为只读",403);
@@ -26,7 +27,7 @@ export async function changeAccountRole(request: NextRequest, legacyFlag?: Legac
       if (!legacyFlag) return body.role;
       const requested = legacyRoles[legacyFlag];
       if (body[legacyFlag]) return requested;
-      return accountRole(target) === requested ? "user" : accountRole(target);
+      return storedAccountRole(target) === requested ? "user" : storedAccountRole(target);
     }
 
     function success(role: AccountRole) {

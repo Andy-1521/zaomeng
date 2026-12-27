@@ -36,7 +36,7 @@ test("order participants can inspect the delivered PSD and only the unconfirmed 
   }
   assert.equal((await preview("")).status, 401);
   assert.equal((await preview("buyer", "", "missing")).status, 404);
-  for (const id of ["other", "designer"]) {
+  for (const id of ["other", "designer", "reviewer"]) {
     assert.equal((await preview(id, "?layer=0")).status, 404);
   }
   for (const status of ["pending_assignment", "in_progress", "cancelled"]) {
@@ -65,7 +65,7 @@ test("order participants can inspect the delivered PSD and only the unconfirmed 
       const channel = (await bitmap.stats()).channels[0];
       assert.equal(channel.max - channel.min > 20, status === "delivered");
     }
-    for (const id of ["staff", "reviewer", "artist"]) {
+    for (const id of ["staff", "artist"]) {
       const image = await preview(id, "?layer=0");
       assert.equal(image.status, 200);
       assert.equal((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).width, pixel.width);

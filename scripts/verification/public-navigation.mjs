@@ -9,7 +9,7 @@ const out = process.env.SCREENSHOT_DIR || '.cache/public-navigation';
 await mkdir(out,{recursive:true});
 const services = [
   ['extraction','手机壳彩绘提取','进入图库提取彩绘','/home'],
-  ['tracing','手机壳图案人工临摹','进入临摹图需','/dispatch'],
+  ['tracing','手机壳图案人工临摹','进入临摹画图','/dispatch'],
   ['psd','手机壳分层 PSD 素材','去图市以图搜图','/market'],
 ];
 const policies = [['terms','用户服务协议',7],['privacy','隐私政策',8]];
@@ -63,10 +63,10 @@ async function run(browser, width, role) {
   try {
     if (role === 'admin') {
       await visit('/admin/dispatch-orders');
-      await landed('/admin/generations?tab=dispatch','临摹图需');
+      await landed('/admin/generations?tab=dispatch','临摹画图');
       await expect(page.getByLabel('搜索派单')).toBeVisible();
       await visit('/admin/generations?tab=dispatch-reviews');
-      await landed('/dispatch?view=hall','接单大厅');
+      await landed('/dispatch?view=hall','临摹画图');
       await visit('/admin/generations?tab=dispatch-reviews&job=test-1');
       await landed('/dispatch?view=hall&panel=reviews&job=test-1');
       await expect(page.getByRole('dialog')).toBeVisible();
@@ -91,7 +91,7 @@ async function run(browser, width, role) {
         else if (target === '/home') {
           await landed(target);
           await expect(page.getByTitle('新建文件夹')).toBeVisible();
-        } else await landed(target,'手机壳彩绘派单');
+        } else await landed(target,'临摹画图');
         await visit('/market');
       }
     }

@@ -1,0 +1,450 @@
+"""Windows project queue: ambiguous charges must survive restarts and changed prompts."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import httpx
+from PIL import Image
+
+import artwork
+import image_channels
+import project_artist as artist
+
+
+class WindowsBilling(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.jobs = Path(root.name).resolve()
+        self.job = 'test-job'
+        self.prefix = hashlib.sha256(self.job.encode()).hexdigest()[:16]
+        self.marker = self.jobs / f'billing-review-{self.prefix}.json'
+        self.photo = self.jobs / 'photo.png'
+        Image.new('RGB', (16, 24), 'red').save(self.photo)
+        self.gpt = {'data': [{'b64_json': base64.b64encode(self.photo.read_bytes()).decode()}]}
+        self.google = {'candidates': [{'content': {'parts': [{'inlineData': {'data':self.gpt['data'][0]['b64_json']}}]}}]}
+        self.calls, self.replies = [], []
+        self.attempt = 0
+        client = httpx.Client
+
+        def respond(request):
+            self.calls.append(request.url.path)
+            if request.url.path.endswith(('/edits', '/edit', ':generateContent')):
+                if sys.platform == 'win32' and 'DISPATCH_DEV_TRIAL' not in os.environ:
+                    self.assertTrue(artist.windows_billing_pending(self.jobs, self.job))
+                    self.assertNotIn('private', self.marker.read_text())
+            reply = self.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            if isinstance(reply, httpx.Response):
+                return reply
+            if isinstance(reply, bytes):
+                return httpx.Response(200, content=reply)
+            return httpx.Response(200, json=reply)
+
+        for context in (patch.dict(os.environ, DISPATCH_CODEX_PROJECT=str(self.jobs / 'project')),
+                        patch.object(sys, 'platform', 'win32'),
+                        patch.object(artwork, 'keychain', return_value='private-key'),
+                        patch.object(httpx, 'Client', side_effect=lambda **kw: client(transport=httpx.MockTransport(respond), **kw))):
+            context.start()
+            self.addCleanup(context.stop)
+        for name in ('DISPATCH_DEV_TRIAL', 'DISPATCH_IMAGE_CHANNELS'):
+            os.environ.pop(name, None)
+
+    def generate(self, model=artwork.IMAGE_MODEL, prompt='private prompt', size='1024x1536', **options):
+        self.attempt += 1
+        work = self.jobs / f'{self.prefix}-{self.attempt:08d}'
+        work.mkdir()
+        return artist.generate_for_order(work, 1, 'same-order', [self.photo], prompt, size, model, **options)
+
+    def start_resident(self):
+        os.environ.update(DISPATCH_SITE_URL='http://127.0.0.1:5016', DISPATCH_WORK_DIR=str(self.jobs),
+                          DISPATCH_RESIDENT_TEST='1', DISPATCH_IMAGE_CHANNELS='primary')
+        models = patch.dict(image_channels._verified, {artwork.IMAGE_MODEL:artwork.IMAGE_MODEL,
+                                                      'nano-banana-3':'gemini-nano-banana-3'}, clear=True)
+        models.start()
+        self.addCleanup(models.stop)
+        (self.jobs / f'claim-review-{self.prefix}.json').touch()
+
+    def start_production(self):
+        base = self.jobs / 'production'
+        self.jobs = base / 'jobs'
+        self.jobs.mkdir(parents=True)
+        self.marker = self.jobs / self.marker.name
+        os.environ.update(DISPATCH_SITE_URL='https://zaomengai.icu', DISPATCH_WORK_DIR=str(self.jobs),
+                          DISPATCH_CODEX_PROJECT=str(base/'project'), DISPATCH_PRODUCTION_STATION='1')
+        for key in ('DISPATCH_RESIDENT_TEST', 'DISPATCH_WORKER_TOKEN', 'DISPATCH_LAN_CA_FILE'):
+            os.environ.pop(key, None)
+        for context in (patch.object(image_channels, '__file__', str(base/'worker/image_channels.py')),
+                        patch.dict(image_channels._verified, {artwork.IMAGE_MODEL:artwork.IMAGE_MODEL,
+                                                              'nano-banana-3':'gemini-nano-banana-3'}, clear=True)):
+            context.start()
+            self.addCleanup(context.stop)
+        (self.jobs / f'claim-review-{self.prefix}.json').touch()
+
+    def test_production_paid_quality_revisions_use_both_primaries_and_only_charge_distinct_requests(self):
+        self.start_production()
+        self.replies.extend([{**self.google, 'usageMetadata': {'promptTokenCount': 3, 'total_cost_usd': 0.12}},
+                             {**self.gpt, 'usage': {'cost': 0.03, 'cost_currency': 'USD', 'private': 1}}, self.gpt])
+        google, _ = self.generate('nano-banana-3')
+        gpt, _ = self.generate()
+        self.assertEqual(self.generate('nano-banana-3', size='1026x1536'), (google, True))
+        self.assertEqual(self.generate(), (gpt, True))
+        self.assertFalse(self.generate(prompt='adjust an element')[1])
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(self.calls[1:], ['/v1/images/edits']*2)
+        self.assertTrue(self.calls[0].endswith('gemini-nano-banana-3:generateContent'))
+        for image, channel, usage in ((google, 'yanzu-google', {'promptTokenCount': 3, 'total_cost_usd': 0.12}),
+                                      (gpt, 'yanzu-gpt', {'cost': 0.03, 'cost_currency': 'USD'})):
+            receipt, = image.parent.glob('paid-*.json')
+            data = json.loads(receipt.read_bytes())
+            self.assertEqual(data['channel'], channel)
+            self.assertEqual(data['provider']['usage'], usage)
+            self.assertFalse(list(image.parent.glob('pending-*')))
+        self.assertFalse(artist.windows_billing_pending(self.jobs))
+        self.assertFalse(list(self.jobs.glob('resident*')))
+        self.assertEqual(len(list(self.jobs.glob('production-generation-*.json'))), 3)
+
+    def test_production_missing_paid_receipt_across_attempts_cannot_rebill(self):
+        self.start_production()
+        self.replies.extend([self.google, self.google])
+        image, _ = self.generate('nano-banana-3')
+        next(image.parent.glob('paid-*.json')).unlink()
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate('nano-banana-3')
+        self.assertTrue(artist.windows_billing_pending(self.jobs, self.job))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_receipt_currency_must_match_the_amount_source(self):
+        for first, second in [({'cost': 5}, {'currency': 'USD'}),
+                              ({'currency': 'USD'}, {'cost': 5}),
+                              ({'cost': 5, 'currency': 'USD', 'cost_currency': 'CNY'}, {}),
+                              ({'cost': 1, 'currency': 'USD'}, {'cost': 5, 'currency': 'CNY'})]:
+            with self.subTest(first=first, second=second):
+                receipt = {}
+                image_channels._usage_receipt(receipt, {'usage': first, 'usageMetadata': second})
+                self.assertEqual(receipt['usage'], {'cost': 5})
+
+    def test_production_missing_claim_or_mixed_config_never_submits_and_timeout_blocks_other_model(self):
+        self.start_production()
+        self.replies.extend([httpx.ReadTimeout('private'), self.google])
+        for env in ({'DISPATCH_IMAGE_CHANNELS':'primary'}, {'DISPATCH_DEV_TRIAL':'1'},
+                    {'DISPATCH_SITE_URL':'http://127.0.0.1:5001'}, {'DISPATCH_WORKER_TOKEN':'fixture'}):
+            with patch.dict(os.environ, env), self.assertRaises(artist.Manual):
+                self.generate()
+        with self.assertRaises(artist.Manual):
+            self.generate('nano-banana-3', mode='layers')
+        with self.assertRaises(artist.Manual):
+            self.generate('nano-banana-pro')
+        marker = self.jobs / f'claim-review-{self.prefix}.json'
+        marker.unlink()
+        with self.assertRaisesRegex(artist.Manual, '领取记录'):
+            self.generate()
+        self.assertEqual(self.calls, [])
+        marker.touch()
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate()
+        self.assertTrue(artist.windows_billing_pending(self.jobs, self.job))
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate('nano-banana-3', 'different prompt')
+        self.assertEqual(len(self.calls), 1)
+
+    def test_timeout_blocks_any_new_request_for_the_job_even_after_a_restart(self):
+        self.replies.append(httpx.ReadTimeout('private detail'))
+        with self.assertRaises((httpx.HTTPError, artist.Manual)):
+            self.generate()
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        self.assertFalse(artist.windows_billing_pending(self.jobs, 'another-job'))
+        for model in (artwork.IMAGE_MODEL, 'nano-banana-pro', 'nano-banana-3'):
+            with self.assertRaisesRegex(artist.Manual, '核对'):
+                self.generate(model, 'different prompt')
+        self.assertEqual(len(self.calls), 1)
+        # Only an operator who confirmed the request was never accepted can clear this hold.
+        self.marker.rename(self.marker.with_name('billing-reviewed-old.json'))
+        self.replies.append(self.gpt)
+        self.assertFalse(self.generate()[1])
+        self.assertFalse(artist.windows_billing_pending(self.jobs))
+        self.assertTrue(self.generate()[1])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_resident_allows_quality_redraws_but_only_for_first_claim_and_distinct_requests(self):
+        self.start_resident()
+        requests = [('nano-banana-3', 'private initial'), (artwork.IMAGE_MODEL, 'private fix text'),
+                    ('nano-banana-3', 'private detail'), (artwork.IMAGE_MODEL, 'private left edge')]
+        for n, (model, prompt) in enumerate(requests):
+            reply = self.gpt if model == artwork.IMAGE_MODEL else self.google
+            self.replies.append(httpx.Response(200, headers={'x-request-id':f'fixture-{n}'},
+                                               json={**reply, 'usage':{'total_tokens':100+n}}))
+            image, reused = self.generate(model, prompt)
+            self.assertFalse(reused)
+            self.assertFalse(artist.windows_billing_pending(self.jobs))
+            receipt, = image.parent.glob('paid-*.json')
+            paid = json.loads(receipt.read_bytes())
+            self.assertEqual(paid['channel'], 'yanzu-gpt' if model == artwork.IMAGE_MODEL else 'yanzu-google')
+            self.assertEqual(paid['provider']['requestId'],f'fixture-{n}')
+            self.assertEqual(paid['provider']['usage'],{'total_tokens':100+n})
+            self.assertEqual(paid['sha256'],hashlib.sha256(image.read_bytes()).hexdigest())
+            key = receipt.stem.removeprefix('paid-')
+            spend = self.jobs / (f'resident-generation-{key}.json' if n else 'resident-generation.json')
+            self.assertEqual(json.loads(spend.read_bytes())['request'],key)
+            self.assertNotIn('private',receipt.read_text()+spend.read_text())
+            self.assertFalse(list(image.parent.glob('pending-*')))
+        for options in requests:
+            self.assertTrue(self.generate(*options)[1])
+        self.assertEqual(len(self.calls),4)
+        self.assertEqual(len(list(self.jobs.glob('resident-generation*.json'))),4)
+        self.prefix = 'a' * 16
+        (self.jobs / f'claim-review-{self.prefix}.json').touch()
+        with self.assertRaisesRegex(artist.Manual,'核对'):
+            self.generate('nano-banana-3','other job')
+        self.assertEqual(len(self.calls),4)
+
+    def test_resident_binds_new_and_reused_images_to_the_exact_paid_request(self):
+        self.start_resident()
+        self.replies.extend([self.gpt, self.gpt])
+        first, reused, adjusted = {}, {}, {}
+        image, _ = self.generate(evidence=first)
+        receipt, = image.parent.glob('paid-*.json')
+        self.assertEqual(first, dict(requestSha256=receipt.stem[5:], imageSha256=hashlib.sha256(image.read_bytes()).hexdigest()))
+        self.assertTrue(self.generate(evidence=reused)[1])
+        self.assertEqual(reused, first)
+        self.assertFalse(self.generate(prompt='new lettering',evidence=adjusted)[1])
+        self.assertNotEqual(first['requestSha256'],adjusted['requestSha256'])
+        self.assertEqual(len(self.calls),2)
+
+    def test_resident_deduplicates_effective_payload_not_file_or_nominal_google_size(self):
+        self.start_resident()
+        self.replies.extend([self.google, self.gpt, self.google, self.gpt])
+        self.assertFalse(self.generate('nano-banana-3')[1])
+        self.assertFalse(self.generate()[1])
+        original = self.photo.read_bytes()
+        Image.new('RGB', (16, 24), 'red').save(self.photo, dpi=(300,300), compress_level=0)
+        self.assertNotEqual(original, self.photo.read_bytes())
+        self.assertTrue(self.generate('nano-banana-3', size='1026x1536')[1])
+        self.assertTrue(self.generate()[1])
+        self.assertEqual(len(self.calls), 2)
+        self.assertFalse(self.generate('nano-banana-3', size='1536x1024')[1])
+        self.assertFalse(self.generate(size='1088x1536')[1])
+        self.assertEqual(len(self.calls), 4)
+
+    def test_resident_preserves_delivered_alpha_mismatch_as_paid_before_adjusting(self):
+        self.start_resident()
+        self.replies.extend([self.google,self.gpt])
+        image, reused = self.generate('nano-banana-3',background='transparent')
+        self.assertFalse(reused)
+        receipt, = image.parent.glob('paid-*.json')
+        self.assertTrue(json.loads(receipt.read_bytes())['provider']['alphaMismatch'])
+        self.assertTrue(self.generate('nano-banana-3',background='transparent')[1])
+        self.assertFalse(self.generate(artwork.IMAGE_MODEL,'correct the mask')[1])
+        self.assertEqual(len(self.calls),2)
+
+    def test_resident_empty_drawing_keeps_evidence_and_blocks_cross_channel_rebilling(self):
+        self.start_resident()
+        blank = self.jobs / 'blank.png'
+        Image.new('RGBA', (16, 24), (255, 30, 10, 0)).save(blank)
+        response = {'data': [{'b64_json': base64.b64encode(blank.read_bytes()).decode()}]}
+        self.replies.extend([response, self.google])
+        with self.assertRaisesRegex(artist.Manual, 'empty-image'):
+            self.generate()
+        pending, = self.jobs.glob('*/pending-*.txt')
+        self.assertEqual(json.loads(pending.read_bytes())['errorCode'], 'empty-image')
+        self.assertEqual(json.loads(pending.with_suffix('.response.json').read_bytes()), response)
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        self.assertFalse(list(self.jobs.glob('*/paid-*.json')))
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate('nano-banana-3', 'adjusted prompt')
+        self.assertEqual(len(self.calls), 1)
+
+    def test_resident_timeout_or_incomplete_paid_history_blocks_changed_model_and_prompt(self):
+        self.start_resident()
+        self.replies.extend([self.google,httpx.ReadTimeout('private detail')])
+        self.generate('nano-banana-3')
+        with self.assertRaisesRegex(artist.Manual,'核对'):
+            self.generate(prompt='another lettering')
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        with self.assertRaisesRegex(artist.Manual,'核对'):
+            self.generate('nano-banana-3','change details')
+        self.marker.rename(self.jobs/'billing-reviewed-old.json')
+        with self.assertRaisesRegex(artist.Manual,'核对'):
+            self.generate(prompt='another drawing')
+        self.assertEqual(len(self.calls),2)
+
+    def test_resident_missing_first_receipt_cannot_be_rebilled_or_bypassed(self):
+        self.start_resident()
+        self.replies.append(self.google)
+        image,_ = self.generate('nano-banana-3')
+        receipt, = image.parent.glob('paid-*.json')
+        receipt.unlink()
+        for model in ('nano-banana-3',artwork.IMAGE_MODEL):
+            with self.assertRaisesRegex(artist.Manual,'核对'):
+                self.generate(model)
+        self.assertEqual(len(self.calls),1)
+
+    def test_resident_corrupt_image_keeps_provider_id_for_billing_review(self):
+        self.start_resident()
+        self.replies.append(httpx.Response(200,headers={'x-request-id':'fixture-broken'},
+                                           json={'data':[{'b64_json':'invalid'}], 'usage':{'cost':0.27}}))
+        with self.assertRaisesRegex(artist.Manual,'核对'):
+            self.generate()
+        pending, = self.jobs.glob('*/pending-*.txt')
+        details = json.loads(pending.read_bytes())
+        self.assertEqual(details['requestId'],'fixture-broken')
+        self.assertEqual(details['usage'],{'cost':0.27})
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        self.assertFalse(list(self.jobs.glob('*/paid-*.json')))
+        with self.assertRaisesRegex(artist.Manual,'核对'):
+            self.generate('nano-banana-3','retry with google')
+        self.assertEqual(len(self.calls),1)
+
+    def test_resident_technical_rejection_stops_before_model_or_prompt_change(self):
+        self.start_resident()
+        self.replies.append(httpx.Response(429))
+        with self.assertRaisesRegex(artist.Manual,'429'):
+            self.generate()
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        with self.assertRaisesRegex(artist.Manual,'核对'):
+            self.generate('nano-banana-3','different model')
+        self.assertEqual(len(self.calls),1)
+
+    def test_resident_never_uses_nonprimary_or_paid_layer_generation(self):
+        self.start_resident()
+        with self.assertRaisesRegex(artist.Manual,'单图请求'):
+            self.generate('nano-banana-3',mode='layers')
+        for profile in ('', 'rh-google', 'rh-gpt', 'rh-both'):
+            os.environ['DISPATCH_IMAGE_CHANNELS'] = profile
+            with self.assertRaisesRegex(artist.Manual,'单图请求'):
+                self.generate()
+        self.assertFalse((self.jobs/'resident-generation.json').exists())
+        self.assertEqual(self.calls,[])
+
+    def test_resident_cannot_spend_without_claim_or_after_first_receipt(self):
+        with patch.dict(os.environ, DISPATCH_SITE_URL='http://127.0.0.1:5016'):
+            with self.assertRaisesRegex(artist.Manual, '配置'):
+                self.generate('nano-banana-3')
+            os.environ['DISPATCH_RESIDENT_TEST'] = '1'
+            billing = artist._WindowsBilling(self.jobs / (self.prefix + '-abc'), self.prefix, 'a' * 64, 'nano-banana-3')
+            with self.assertRaisesRegex(artist.Manual, '租约'):
+                billing.reserve()
+            (self.jobs / f'claim-review-{self.prefix}.json').touch()
+            (self.jobs / 'resident-1.json').touch()
+            with self.assertRaisesRegex(artist.Manual, '租约'):
+                billing.reserve()
+            self.assertFalse((self.jobs / 'resident-generation.json').exists())
+            self.assertEqual(self.calls, [])
+
+    def test_crash_before_receipt_replace_blocks_replay(self):
+        self.replies.append(self.gpt)
+        with patch.object(os, 'replace', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            self.generate()
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_gpt_rejected_request_is_distinct_from_unconfirmed_gateway_failure(self):
+        self.replies.extend([httpx.Response(401), httpx.Response(502)])
+        with self.assertRaises(artist.Manual):
+            self.generate()
+        self.assertFalse(artist.windows_billing_pending(self.jobs))
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate()
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_damaged_cached_image_cannot_trigger_another_edit(self):
+        self.replies.append(self.gpt)
+        image, _ = self.generate()
+        image.write_bytes(b'corrupt')
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate()
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_malformed_payment_receipt_blocks_changed_requests_as_well(self):
+        self.replies.append(self.gpt)
+        image, _ = self.generate()
+        receipt, = image.parent.glob('paid-*.json')
+        receipt.write_bytes(b'{')
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate()
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate('nano-banana-3')
+        self.assertEqual(len(self.calls), 1)
+
+    def test_hold_creation_failure_is_not_a_charge(self):
+        with patch.object(os, 'fsync', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            self.generate()
+        self.assertEqual(self.calls, [])
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+
+    def test_truncated_marker_and_unreadable_directory_fail_closed(self):
+        self.marker.touch()
+        self.assertTrue(artist.windows_billing_pending(self.jobs, self.job))
+        self.assertTrue(artist.windows_billing_pending(self.photo))
+
+    def test_runninghub_submit_timeout_blocks_changed_request(self):
+        self.replies.extend([{'data': {'download_url': 'https://fixture.example/input'}}, httpx.ReadTimeout('private')])
+        with self.assertRaises(artist.Manual):
+            self.generate('nano-banana-3')
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate('nano-banana-3', 'different prompt')
+        self.assertEqual(len(self.calls), 2)
+
+    def test_runninghub_existing_task_is_queried_not_resubmitted_after_review(self):
+        self.replies.extend([{'data': {'download_url': 'https://fixture.example/input'}}, {'taskId': 'existing'},
+                             httpx.ReadTimeout('private detail')])
+        with self.assertRaises(artist.Manual):
+            self.generate('nano-banana-pro')
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        self.marker.rename(self.marker.with_name('billing-reviewed-old.json'))
+        self.replies.extend([{'status': 'SUCCESS', 'results': [{'url': 'https://fixture.example/result'}]},
+                             self.photo.read_bytes()])
+        self.generate('nano-banana-pro')
+        self.assertFalse(artist.windows_billing_pending(self.jobs))
+        self.assertEqual(sum(path.endswith('/edit') for path in self.calls), 1)
+        self.assertEqual(sum(path.endswith('/query') for path in self.calls), 2)
+
+    def test_runninghub_rejections_and_terminal_failure_do_not_hold_the_station(self):
+        for model in ('nano-banana-3', 'nano-banana-pro'):
+            for replies in ([{'errorCode': 605}], [{'taskId': 'known'}, {'status': 'FAILED'}]):
+                with self.subTest(model=model, replies=replies):
+                    self.replies.extend([{'data': {'download_url': 'https://fixture.example/input'}}, *replies])
+                    with self.assertRaises(artist.Manual):
+                        self.generate(model)
+                    self.assertFalse(artist.windows_billing_pending(self.jobs))
+
+    def test_runninghub_success_but_wrong_alpha_is_not_a_confirmed_rejection(self):
+        self.replies.extend([{'data': {'download_url': 'https://fixture.example/input'}}, {'taskId': 'existing'},
+                             {'status': 'SUCCESS', 'results': [{'url': 'https://fixture.example/result'}]},
+                             self.photo.read_bytes()])
+        work = self.jobs / f'{self.prefix}-original'
+        work.mkdir()
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            artist.generate_for_order(work, 1, 'same-order', [self.photo], 'private prompt', '1024x1536',
+                                      'nano-banana-3', background='transparent')
+        self.assertTrue(artist.windows_billing_pending(self.jobs))
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate()
+        self.assertEqual(len(self.calls), 4)
+
+    def test_runninghub_upload_failure_is_not_a_billable_submission(self):
+        self.replies.append(httpx.ReadTimeout('private'))
+        with self.assertRaises((artist.Manual, httpx.HTTPError)):
+            self.generate('nano-banana-3')
+        self.assertFalse(artist.windows_billing_pending(self.jobs))
+
+    def test_mac_and_development_trial_do_not_acquire_a_station_hold(self):
+        for platform, env in (('darwin', {}), ('win32', {'DISPATCH_DEV_TRIAL': '1', 'DISPATCH_SITE_URL': 'http://127.0.0.1:5001'})):
+            with patch.object(sys, 'platform', platform), patch.dict(os.environ, env):
+                self.replies.append(httpx.ReadTimeout('private'))
+                with self.assertRaises(httpx.ReadTimeout):
+                    self.generate()
+                self.assertFalse(artist.windows_billing_pending(self.jobs))

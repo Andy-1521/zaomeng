@@ -1,7 +1,22 @@
 import assert from "node:assert/strict";
-import { caseTemplates, orderTemplatePreset, standardMaterialTemplate } from "@/lib/dispatchTemplates";
+import { caseTemplates, isImageOnly, orderTemplatePreset, standardMaterialTemplate } from "@/lib/dispatchTemplates";
 import test from "node:test";
 import { normalizeDispatchOrderInput } from "./dispatchOrderManager";
+
+test('不交 PSD 必须明确选择，不从无模板、空值或备注推断', () => {
+  const base = {title:'成稿测试', sourceImageUrl:'https://oss.example/main.jpg', deliveryHours:24, allowMarketListing:false, note:'只要成稿'};
+  for (const material of ['通用','全屏图']) {
+    const normalize = (materialTemplate?: unknown) => normalizeDispatchOrderInput({...base,material,materialTemplate}).materialTemplate;
+    const selected = normalize({imageOnly:true});
+    assert.equal(isImageOnly(selected),true);
+    assert.equal(orderTemplatePreset(material,selected),undefined);
+    assert.equal(isImageOnly(normalize({none:true})),false);
+    assert.equal(isImageOnly(normalize()),false);
+    for (const input of [{imageOnly:false},{imageOnly:'true'},{imageOnly:true,none:true},{imageOnly:true,id:standardMaterialTemplate(material)!.id}]) {
+      assert.throws(() => normalize(input), /格式/);
+    }
+  }
+});
 
 test('两种模板匹配原分层 PSD，镂空不需要附加文字', () => {
   for (const [material, source] of [['通用','自定义'], ['全屏图','菲林壳']]) {

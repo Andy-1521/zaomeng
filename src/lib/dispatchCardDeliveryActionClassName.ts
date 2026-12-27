@@ -3,7 +3,7 @@ export function getDispatchCardDeliveryActionClassName() {
 }
 
 export function getDispatchOrderListClassName() {
-  return "mx-auto w-full max-w-4xl";
+  return "mx-auto w-full max-w-[1112px]";
 }
 
 export function getDispatchCardContentClassName() {

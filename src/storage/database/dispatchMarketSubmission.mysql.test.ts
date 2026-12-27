@@ -104,6 +104,11 @@ test('submitted dispatch files stay private until receipt and current-version ma
     assert.equal((await send('private')).status,403);
     const [privateListings] = await pool.query<mysql.RowDataPacket[]>("SELECT id FROM market_items WHERE dispatch_order_id='private'");
     assert.deepEqual(privateListings,[]);
+    await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,material_template,delivery_hours,status,designer_user_id,source_file_key,comparison_image_url)
+      VALUES ('image-only','DP5','buyer','只交成稿','input','通用',JSON_OBJECT('imageOnly',TRUE),24,'delivered','artist','dispatch-source/artist/stale.psd','https://example.test/image-only.png')`);
+    assert.ok(await dispatchOrderManager.confirm('image-only','buyer',0));
+    const [imageOnly] = await pool.query<mysql.RowDataPacket[]>("SELECT source_image_url,psd_url,psd_file_name FROM market_items WHERE dispatch_order_id='image-only'");
+    assert.deepEqual(imageOnly,[{source_image_url:'https://example.test/image-only.png',psd_url:null,psd_file_name:null}]);
     const psdItem = (await (await send('psd')).json()).data.id;
     assert.equal((await marketManager.getItemById(psdItem))?.sourceImageUrl,'dispatch-market-composite:dispatch-source/artist/manual.psd');
     assert.equal((await approve(psdItem)).status,200);

@@ -18,8 +18,10 @@ const chat = {orderId:order.id, messageId:'reply'};
 const thread = {canHandle:true, canSend:true, messages:[{id:'reply', role:'buyer', isOwn:false,
   sender:{name:'买家'}, text:'边框需要加粗', attachments:[], createdAt:now, ticketNo:1, ticketState:'open'}],
   timeline:[{kind:'message', id:'reply', version:0}]};
-const review = { ...order, orderId:order.id, orderStatus:order.status, jobId:'sample-job', title:'指定审稿作品',
-  status:'review', version:1, round:0, drafts:[], reviewHistory:[], checks:{}, effectUrl:photo,
+const review = { ...order, orderId:order.id, orderStatus:order.status, jobId:'sample-job', title:order.title,
+  status:'review', version:1, round:0, currentDraftVersion:1, activeTicketNo:1,
+  drafts:[{version:1,round:0,fileVersion:1,label:'首次交付',source:'worker',createdAt:now,status:'review',decidedAt:null,effectUrl:photo,psdUrl:photo}],
+  reviewHistory:[], checks:{}, effectUrl:photo,
   artist:{name:'测试画师'}, reviewOwnership:{reviewer:null,canWrite:false,canClaim:true,canReassign:false} };
 const listing = {id:'print', title:'图市测试素材', category:'彩绘', sellerId:buyer.id, sellerName:buyer.username,
   priceCents:100, thumbnailUrl:photo, previewImageUrl:'/api/market/preview?id=print&kind=image', status:'approved', createdAt:now};
@@ -40,8 +42,8 @@ const alerts = [work('new-claim','待指派',detail('hall')), work('design-due',
   delivery, message, ...['review-ready','revision-ready','review-failed','artist-question'].map(type => work(type,type,reviewHref))];
 const channels = [
   ['订单',event('progress','dispatch','画师已接单',detail('mine'),{orderId:order.id})],
-  ['售后',message], ['售后',intake], ['售后',{...message,key:'before-delivery',title:'订单沟通新消息',href:detail('hall')+'&chat=1&message=reply'}],
-  ['订单',event('revision','dispatch','修改稿已交付',message.href,{orderId:order.id,deliveryVersion:1})],
+  ['售后',message], ['售后',intake], ['订单',{...message,key:'before-delivery',chat:{...chat,beforeDelivery:true},orderTitle:order.title,title:'订单沟通新消息',href:detail('hall')+'&chat=1&message=reply'}],
+  ['订单',event('revision','dispatch','画师已交付修改稿',detail('mine')+'&message=reply',{orderId:order.id,deliveryVersion:1})],
   ['客服',event('support','support','客服回复了你的咨询','/support?ticket=question',{id:'support-question-staff-reply'})],
   ['客服',event('admin-support','admin-support','客服会话待回复','/admin/generations?tab=support-tickets&queue=pending',{actionable:true})],
   ['账户',event('wallet','wallet','图市收益到账','/profile/transactions')],
@@ -75,10 +77,14 @@ try {
         return send(null,{keys:saved});
       }
       const beforeDelivery = items[0]?.key==='before-delivery';
+      const effectPath = `/api/dispatch/orders/${order.id}/approved-effect`;
+      if (path === effectPath) return route.fulfill({path:'public'+photo,contentType:'image/jpeg',
+        headers:q.get('download')==='1'?{'Content-Disposition':`attachment; filename="revision-${q.get('version')}.jpg"`}:{}});
       if (path === '/api/dispatch/orders') {
-        const view = q.get('view');
         const row = {...order, designerUserId:artist.id,hasOrderConversation:beforeDelivery,
-          status:view==='accepted'||beforeDelivery?'in_progress':items[0]?.key==='new-claim'?'pending_assignment':order.status};
+          status:user===artist||beforeDelivery?'in_progress':items[0]?.key==='new-claim'?'pending_assignment':order.status};
+        if (items[0]?.href === reviewHref) row.artworkReview = {id:review.jobId,status:['artist-question','review-failed'].includes(items[0]?.key) ? 'failed' : 'review'};
+        if (items[0]?.key==='revision') Object.assign(row,{status:'completed',revisionCount:2,comparisonImageUrl:effectPath+'?version=2'});
         return send([row],{counts:{all:1},hasMore:false});
       }
       if (path === `/api/dispatch/orders/${order.id}/revision`) return send({...thread,canHandle:user.isAdmin,
@@ -133,6 +139,7 @@ try {
       await expect(link).toHaveAttribute('href',item.href);
       await click(link);
       const target = new URL(item.href,origin);
+      if (target.searchParams.get('view')==='accepted') target.searchParams.set('view','hall');
       if (item.kind==='admin-support') target.searchParams.delete('queue');
       await expect(page).toHaveURL(target.href);
       await expect(center).toBeHidden();
@@ -175,9 +182,46 @@ try {
       }
       for (const [channel,item] of channels) {
         await start([item],item.kind.includes('market')?'/market':'/dispatch');
+        if (item.key==='before-delivery') {
+          await expect(alert).toContainText('订单沟通');
+          await expect(alert).not.toContainText(/工单|售后/);
+        }
         await click(bell);
         await click(center.getByRole('button',{name:`${channel} 1`,exact:true}));
+        if (item.key==='before-delivery') {
+          await expect(center.getByRole('button',{name:'售后 0',exact:true})).toBeVisible();
+          await expect(center.getByRole('link')).toContainText('查看订单沟通');
+          await expect(center.getByRole('link')).not.toContainText(/工单|售后/);
+        }
         await follow(center.getByRole('link'),item,'inbox '+item.key);
+        if (item.key==='revision') {
+          // A prior delivery notice should show the newest artwork but retain its original ticket anchor.
+          const dialog = page.getByRole('dialog',{name:order.title});
+          const effect = dialog.getByRole('figure',{name:'第 2 次修改效果图'});
+          await expect(ticket).toBeHidden();
+          await expect(effect).toBeInViewport();
+          await expect.poll(()=>effect.getByRole('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
+          if (!mobile) await effect.hover();
+          const download = effect.getByRole('button',{name:'下载效果图'});
+          await expect(download).toBeInViewport();
+          if (mobile) {
+            const image = await effect.getByRole('img').boundingBox();
+            const actions = await effect.getByRole('group').boundingBox();
+            assert.ok(actions.y >= image.y + image.height - 1, 'order actions must leave the revised image unobstructed');
+          }
+          await page.screenshot({path:`${out}/revision-${width}.png`});
+          const [file] = await Promise.all([page.waitForEvent('download'),click(download)]);
+          assert.equal(file.suggestedFilename(),'revision-2.jpg');
+          assert.equal(await file.failure(),null);
+          await click(dialog.getByRole('button',{name:'售后工单'}));
+          await expect(ticket.locator('[data-message-id="reply"]')).toBeFocused();
+          await click(ticket.getByRole('button',{name:'关闭工单窗口'}));
+          await expect(page).toHaveURL(new URL(item.href,origin).href);
+          await expect(effect).toBeVisible();
+          await click(dialog.getByRole('button',{name:'关闭订单详情'}));
+          await expect(page).toHaveURL(new URL('/dispatch?view=mine',origin).href);
+          await expect(dialog).toBeHidden();
+        }
       }
       for (const [label,item] of [['primary',delivery],['shortcut',message],['detail',delivery],['detail',message]]) {
         await start([delivery,message],'/dispatch?view=mine');
@@ -191,7 +235,7 @@ try {
       // Re-enter from the same route after switching tabs or closing a deep-linked dialog.
       for (const [,item] of channels.filter(([,i])=>['admin-support','admin-market','support','market'].includes(i.kind))) {
         await start([item],item.kind==='admin-support'?'/admin/generations?tab=dispatch':item.href,item.kind==='support');
-        if (item.kind==='admin-support') await expect(page.getByRole('heading',{name:'临摹图需'})).toBeVisible();
+        if (item.kind==='admin-support') await expect(page.getByRole('heading',{name:'临摹画图'})).toBeVisible();
         if (item.kind==='admin-market') {
           await expect(page.getByRole('button',{name:/^待审核/})).toHaveAttribute('aria-pressed','true');
           await click(page.getByRole('button',{name:'市场',exact:true}));
