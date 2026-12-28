@@ -31,7 +31,7 @@ function edit(message:Message):Change|undefined {
     return {scope:'layers',field:'layers',note:'底色与元素分为两层，保持平面稿不变。'};
   const color=/^把?((?:左上角|右上角|左下角|右下角|中间)?(?:文字|标题|图案|边框|背景|底色))(?:颜色)?改[成为]([深浅]?[红橙黄绿青蓝紫粉黑白灰棕米]色|#[a-f\d]{6})(?:，其他不变)?$/i.exec(text);
   if (color) return {scope:'artwork',field:color[1].replace('背景','底色'),note:`${color[1]}改为${color[2]}，其他不变。`};
-  const local=/^(?:去掉|删除|移除)(左上角|右上角|左下角|右下角)的?(文字|小字|水印以外的文字|星星|爱心|边框)$/.exec(text);
+  const local=/^(?:去掉|删除|移除)(左上角|右上角|左下角|右下角)的?(文字|小字|星星|爱心|边框)$/.exec(text);
   if (local) return {scope:'artwork',field:local[1]+local[2],note:`去掉${local[1]}的${local[2]}，其他不变。`};
   const note=automaticRepairBrief(message);
   if (note.includes('白边')) return {scope:'artwork',field:'edges',note};
@@ -47,7 +47,7 @@ export function receptionIntent(messages:Message[]):Intent {
     if (message.attachments.length || requestsIntervention(text)) return {kind:'human'};
     const questions=serviceTopics(text);
     if (questions) { for (const topic of questions) topics.add(topic); continue; }
-    if (isServiceFollowUp({text,attachmentCount:0},true) || /^(?:嗯嗯?|好哒|谢谢啦|OK)[!！。]*$/i.test(text.trim())) continue;
+    if (isServiceFollowUp({text,attachmentCount:0},true) || /^(?:你好|您好|嗯嗯?|好哒|谢谢啦|OK)[!！。]*$/i.test(text.trim())) continue;
     const change=edit(message);
     if (!change) {
       if (/退[单款钱]|取消|停[工止]|投诉|人工|重画|重新生|整[图张]|不要|别改|算了|还是|改成|撤回|文件|附件|地址|电话|微信|联系|@|https?:|\d{5}/i.test(text)) return {kind:'human'};

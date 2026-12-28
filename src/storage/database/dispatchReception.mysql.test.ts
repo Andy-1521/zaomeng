@@ -98,6 +98,14 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     assert.deepEqual((await jobs.workerBrief(jobId,task.lease)).requirements,task.requirements);
     await jobs.fail(jobId,task.lease,'fixture');
   });
+  await t.test('a layer-only edit during review pins the accepted flat and skips drawing',async()=>{
+    const {jobId,pair}=await create('prelayers');
+    await chat('prelayers',buyer,msg('只改PSD分层'));await tick();
+    const task=(await jobs.claimOrder('DPprelayers',undefined,undefined,undefined,true,true))!;
+    assert.equal(task.revisionMode,'layers');
+    assert.equal(task.flatSha256,pair.checks.flatSha256);
+    await jobs.fail(jobId,task.lease,'fixture');
+  });
   for (const [id,request] of [['art','去掉图案边缘白边'],['layers','只改PSD分层'],['conflict','底色改成蓝色']]) {
     await t.test('first repair '+id,async()=>{
       const {jobId,version,pair}=await create(id);

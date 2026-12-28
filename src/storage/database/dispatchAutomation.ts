@@ -1169,7 +1169,8 @@ class DispatchAutomation {
       const [chosen] = await tx.select().from(drafts).where(and(eq(drafts.jobId, jobId),eq(drafts.version,selectedVersion)));
       if (!chosen || Boolean(chosen.psdKey) !== requiresPsd || chosen.checks?.flatStage === "preview" || chosen.checks?.supersededBeforeReview === true || chosen.version > version) throw conflict();
       const [superseded] = await tx.select({version:messages.version}).from(messages).where(and(eq(messages.jobId,jobId),
-        eq(messages.kind,'buyer'),sql`${messages.version} >= ${selectedVersion}`)).limit(1);
+        or(eq(messages.kind,'buyer'),and(eq(messages.kind,'revise_layers'),eq(messages.reviewerId,'system:dispatch-service'))),
+        sql`${messages.version} >= ${selectedVersion}`)).limit(1);
       if (superseded) throw new DispatchAutomationError(409,'买家已更新要求，旧稿仅供对照，请选择新稿');
       const {effectKey,psdKey,comparisonKey} = chosen;
       const checks = chosen.source === "replacement" && psdKey && legacyPsdReport(chosen.checks)

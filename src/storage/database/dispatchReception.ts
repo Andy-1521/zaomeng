@@ -74,7 +74,7 @@ export async function enqueueReception(tx:Tx,order:Pick<Order,'id'|'status'|'ser
     const ids=[...(old?.ids ?? []),added.id];
     const intent=receptionIntent([...stored.filter(m=>ids.includes(m.id)),added]);
     const [job]=await tx.select({version:jobs.version,question:jobs.questionId}).from(jobs).where(eq(jobs.orderId,order.id)).for('update');
-    if (ids.length>16 || job?.question || (old && old.requirements!==order.requirementsRevision)) {
+    if (ids.length>16 || job?.question || (old && (old.requirements!==order.requirementsRevision || old.delivery!==delivery || old.status!==order.status))) {
       state.human=true;state.reason='请核对最新要求';
     } else if (intent.kind!=='ignore' || added.ticketNo) {
       state.pending={ids,requirements:order.requirementsRevision,status:order.status,jobVersion:job?.version ?? null,delivery,
@@ -137,7 +137,9 @@ async function history(tx:Tx,id:string) {
 async function complete(id:string,revision:string,intent:Intent) {
   await (await getDb()).transaction(async tx=>{
     const [settings]=await tx.select().from(automationSettings).where(eq(automationSettings.id,1)).for('share');
-    const [{order,created}]=await tx.select({order:orders,created:epoch}).from(orders).where(eq(orders.id,id)).for('update');
+    const [row]=await tx.select({order:orders,created:epoch}).from(orders).where(eq(orders.id,id)).for('update');
+    if (!row) return;
+    const {order,created}=row;
     const state=order.serviceState, pending=state?.pending;
     if (!state || !pending || state.revision!==revision || state.human) return;
     const policy=receptionPolicy(created);
@@ -156,10 +158,22 @@ async function complete(id:string,revision:string,intent:Intent) {
       if (replies.every(Boolean)) answer=[...new Set(replies)].join('');
     } else if (valid && intent.kind==='change' && (job?.version ?? null)===pending.jobVersion) {
       const changes=intent.changes, note=changes.map(c=>c.note).join('\n');
-      if (policy.service && order.status==='in_progress' && !order.deliveredAt && !changes.some(c=>c.scope==='layers') &&
-          (!job || !['approved','closed'].includes(job.status))) {
+      if (policy.service && order.status==='in_progress' && !order.deliveredAt && job?.status==='review' && changes[0].scope==='layers') {
+        const hash=await layerBase(tx,order,job,job.version);
+        const requirementsRevision=digest(revision);
+        const revisionNote=[job.revisionNote,note].filter(Boolean).join('\n').slice(-16000);
+        const binding=layerBinding({...order,requirementsRevision},job,revisionNote);
+        await tx.insert(events).values({jobId:job.id,version:job.version,kind:'revise_layers',reviewerId:actor.id,note,attachments:[],createdAt:now});
+        await tx.update(jobs).set({version:job.version+1,status:'queued',revisionNote,revisionAttachments:[],round:(job.round ?? 0)+1,
+          checks:{...revisionFinish(job.checks),flatStage:'preview',revisionMode:'layers',layerRevision:{draftVersion:job.version,flatSha256:hash,binding}},
+          lease:null,leaseExpiresAt:null,leaseRound:0,workerStage:null,workerProgressAt:null,updatedAt:now}).where(eq(jobs.id,job.id));
+        await tx.update(orders).set({requirementsRevision,updatedAt:now}).where(eq(orders.id,id));
+        answer='已保留平面稿，只调整 PSD 分层。';
+      } else if (policy.service && order.status==='in_progress' && !order.deliveredAt && !changes.some(c=>c.scope==='layers') &&
+          job && !['approved','closed'].includes(job.status)) {
         const hollow=changes.find(c=>c.scope==='finish')?.hollow;
-        const different=changes.some(c=>!state.changes?.some(old=>old.field===c.field && old.note===c.note));
+        const different=changes.some(c=>c.scope==='finish' ? c.hollow!==(revisionHollow(job.checks) ?? order.hollow) :
+          !state.changes?.some(old=>old.field===c.field && old.note===c.note));
         if (different) {
           await reviseJob(tx,order,`买家最新要求：${note}`,hollow);
           await tx.update(orders).set({requirementsRevision:digest(revision),updatedAt:now,...(hollow!==undefined && {hollow,finishConfirmed:true})}).where(eq(orders.id,id));
