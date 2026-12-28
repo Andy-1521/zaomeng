@@ -3,10 +3,11 @@ import DispatchPositionPreview, { type PositionGuide } from "./DispatchPositionP
 import FileAction from "@/components/ui/FileAction";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
-import { maxTemplateBytes, orderTemplatePreset, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import { templateUploadError, orderTemplatePreset, type MaterialTemplate } from "@/lib/dispatchTemplates";
 
 export async function uploadDispatchTemplate(file: File): Promise<{key:string; name:string}> {
-  if (!/^.{1,150}\.psd$/i.test(file.name) || !file.size || file.size > maxTemplateBytes) throw new Error('请选择 120 MB 内的 PSD 文件');
+  const error = templateUploadError(file);
+  if (error) throw new Error(error);
   const body = new FormData();
   body.append('file', file);
   const response = await fetch('/api/dispatch/templates', {method:'POST',body}).catch(() => {

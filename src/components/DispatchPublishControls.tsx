@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Eye, Layers, RotateCcw, Upload } from 'lucide-react';
 import { formatDiamonds } from "@/lib/diamondWallet";
-import { formatLabel, orderFormats, standardMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import { formatLabel, orderFormats, standardMaterialTemplate, templateSizeLimit, type MaterialTemplate } from "@/lib/dispatchTemplates";
 import { uploadDispatchTemplate, useTemplateGuide } from './DispatchMaterialTemplate';
 import DispatchPositionPreview from './DispatchPositionPreview';
 import styles from './DispatchPublishControls.module.css';
@@ -71,7 +71,7 @@ export function TemplateField({ template, images, disabled }: {
       {orderFormats.map(value=><label key={value}><input type="radio" name={group} value={value} checked={format===value}
         onChange={()=>template.setFormat(value)}/>{formatLabel(value)}</label>)}
     </div>)}
-    {enabled && !custom && !error && !uploading && <p className="text-xs text-white/70">通用模板交付 2 层 PSD：底色、元素各一层</p>}
+    {enabled && !custom && !error && !uploading && <p className="text-xs text-white/70">通用模板交付 2 层 PSD：底色、元素各一层。自定义模板最大 {templateSizeLimit}。</p>}
     {open && guide && <DispatchPositionPreview guide={guide} images={images} title={name} download={download} close={()=>setOpen(false)}/>}
   </fieldset>;
 }

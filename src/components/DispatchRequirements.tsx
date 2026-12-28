@@ -2,7 +2,7 @@
 
 import { useId, useRef, useState } from 'react';
 import { Check, Eye, PencilLine, Upload } from 'lucide-react';
-import { formatLabel, isImageOnly, type MaterialTemplate } from '@/lib/dispatchTemplates';
+import { formatLabel, isImageOnly, templateSizeLimit, type MaterialTemplate } from '@/lib/dispatchTemplates';
 import { toUserFacingErrorMessage } from '@/lib/userFacingError';
 import Button from './ui/Button';
 import OrderNumber, { copyOrderNumber } from './OrderNumber';
@@ -92,6 +92,7 @@ export default function DispatchRequirements({ order, images }: { order: Order; 
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="secondary" type="button" className="min-h-9" onClick={editNote}><PencilLine size={15}/>补充要求</Button>
         {canReplace && <Button variant="secondary" type="button" className="min-h-9" onClick={()=>picker.current?.click()}><Upload size={15}/>更换 PSD 模板</Button>}
+        {canReplace && <span className="text-xs text-white/65">模板最大 {templateSizeLimit}</span>}
       </div>
       {saved && <span role="status" className="inline-flex items-center gap-1 text-xs text-emerald-200"><Check size={14}/>{saved}</span>}
       {!edit && text && <span role="status" className="text-xs text-amber-200">补充说明草稿已保留</span>}

@@ -200,7 +200,7 @@ try {
     await expect(page.getByText('图层参考.psd',{exact:true})).toBeVisible();
     await page.getByLabel('上传 PSD 模板',{exact:true}).setInputFiles({name:'wrong.txt',mimeType:'text/plain',buffer:Buffer.from('invalid')});
     await expect(confirm(3.9)).toBeDisabled();
-    await expect(page.getByText('请选择 120 MB 内的 PSD 文件')).toBeVisible();
+    await expect(page.getByText('请选择有效的 PSD 模板文件')).toBeVisible();
     await page.getByLabel('上传 PSD 模板',{exact:true}).setInputFiles({name:'second.psd',mimeType:'image/vnd.adobe.photoshop',buffer:Buffer.from('second')});
     await expect(page.getByText('四区定制.psd',{exact:true})).toBeVisible();
     await expect(page.locator('#dispatch-note')).toHaveValue(note);

@@ -105,7 +105,7 @@ try {
     const confirm=button('确认使用新模板');
     await choose(replace,'oops.txt');
     const notice=detail.getByRole('alert');
-    await expect(notice).toContainText('120 MB'); await expect(confirm).toBeDisabled();
+    await expect(notice).toContainText('请选择有效的 PSD 模板文件'); await expect(confirm).toBeDisabled();
     await choose('重新选择'); await expect(notice).toContainText('上传失败');
     await choose('重新选择'); await expect(notice).toContainText('PSD 文件不完整，请重新导出');
     await expect(confirm).toBeDisabled(); assert.equal(changes.length,2); await capture('模板不完整');

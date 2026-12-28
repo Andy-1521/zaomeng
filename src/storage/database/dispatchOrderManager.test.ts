@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
-import { caseTemplates, isImageOnly, orderTemplatePreset, standardMaterialTemplate } from "@/lib/dispatchTemplates";
+import { caseTemplates, isImageOnly, orderTemplatePreset, standardMaterialTemplate, templateUploadError } from "@/lib/dispatchTemplates";
 import test from "node:test";
 import { normalizeDispatchOrderInput } from "./dispatchOrderManager";
+
+test('客户 PSD 模板最多 60 MB，含上限', () => {
+  const file = {name:'印刷模板.PSD', size:60 * 1024 * 1024};
+  assert.equal(templateUploadError(file), '');
+  assert.equal(templateUploadError({...file, size:file.size + 1}), 'PSD 模板不能超过 60 MB');
+  assert.ok(templateUploadError({...file, size:0}));
+  assert.ok(templateUploadError({...file, name:'印刷模板.png'}));
+  assert.ok(templateUploadError(null));
+});
 
 test('不交 PSD 必须明确选择，不从无模板、空值或备注推断', () => {
   const base = {title:'成稿测试', sourceImageUrl:'https://oss.example/main.jpg', deliveryHours:24, allowMarketListing:false, note:'只要成稿'};
