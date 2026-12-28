@@ -2800,6 +2800,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     plate_deadline = None
     candidate_image = None
     candidate_name = None
+    # Do not replay the original drawing conversation for a new revision.
+    # The stable session_file still scopes paid receipts and self-check locks.
+    revision_session = work/'thread-revision'
+    if production and single_review and (reference or question):
+        artist_session = revision_session
     if production and not (locked or question or layer_revision or layers_only_revision(brief)):
         candidate = recovered_generation(directory)
         if candidate:
@@ -2904,6 +2909,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             prompt = instructions if first_turn else f"继续本单，当前制作目录 {directory}。沿用本轮流程，写出下一步 action.json。"
             if first_turn and locked:
                 prompt = base_instructions + flat_instructions('locked',directory)
+            if first_turn and artist_session == revision_session and 'previousEffectUrl' in files:
+                prompt += (f"\n先核对本轮 brief.roundRevisionNote、最新标注和 {files['previousEffectUrl']}。"
+                           '以本轮要求为准，不回查以往会话。能在原稿定位的修改直接处理，保留无关区域。')
             # Keep the artwork session for repairs. Each verified pair has its own short visual review.
             pair_review = bool(production and locked and stage == 'verify' and review_image
                                and checks and checks.get('twoLayerVerified'))
@@ -2975,7 +2983,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                            '制版时逐项核对买家要求，在 inspection.buyer 写出实际核对或更改的图层路径和结果。')
             try:
                 timing = ('plating' if plating and stage != 'verify' else
-                          'review' if review_image or artist_session != session_file or stage == 'verify' else 'initialDraft')
+                          'review' if review_image or artist_session not in (session_file, revision_session) or stage == 'verify' else 'initialDraft')
                 with artist_usage.measure_stage(timing):
                     invoke(cli,project,directory,prompt+"\n本轮进展："+state,work,step,lease,progress,stage,
                            turn_session,candidate_image if reviewing_candidate else review_image)
@@ -3189,7 +3197,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             if production and phase == 'preview' and len(names) == 1:
                 candidate_name = names[0]
                 candidate_image = generation_comparison(work, sources[0], directory/candidate_name, step)
-                if not reused or artist_session == session_file:
+                if not reused or artist_session in (session_file, revision_session):
                     artist_session = work/f'thread-review-{step}'
                 if reused:
                     state += '这是相同请求的已存回图，不要再提交同一请求；继续用它修稿，或按实际差异调整方案。'

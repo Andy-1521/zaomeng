@@ -1960,6 +1960,32 @@ class FlatWorkflow(unittest.TestCase):
         self.assertNotIn('正式新单首稿', ''.join(prompts))
         generate.assert_not_called()
 
+    def test_production_revision_starts_fresh_without_changing_paid_receipt_scope(self):
+        stable = self.root/'order-session'
+        stable.write_text('prior-artwork-session')
+        request = dict(action='generate', references=['photo-0.png'], size=[48,64], prompt='重新绘制指定局部')
+        previous = self.root/'before.png'
+        Image.new('RGBA',(48,64),'blue').save(previous)
+        actions = self.combined_actions()
+        actions[0]['regions'] = [[0,0,48,64]]
+        for action in (actions[0],actions[-1]):
+            action['inspection']['buyer'] = ['画面已按要求从蓝色改为红色']
+        with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
+            _, _, generate, prompts = self.combined_produce([request,*actions],
+                order={'roundRevisionNote':'改为红色','revision':'改为红色'},base=previous,session_file=stable)
+        self.assertEqual(generate.call_args.args[2], str(stable.resolve()))
+        self.assertIn('previousEffectUrl.png',prompts[0])
+        self.assertEqual(self.sessions[:2],[self.work/'thread-revision',self.work/'thread-review-1'])
+        self.assertEqual(stable.read_text(),'prior-artwork-session')
+
+    def test_production_revision_cached_image_still_gets_a_fresh_review(self):
+        request = dict(action='generate', references=['photo-0.png'], size=[48,64], prompt='按要求调整比例')
+        with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
+            with self.assertRaisesRegex(artist.Manual, '相同生图请求已多次复用，未再次付费'):
+                self.combined_produce([request,request],reused=True,base=self.photo,
+                                      order={'roundRevisionNote':'调整比例','revision':'调整比例'})
+        self.assertEqual(self.sessions,[self.work/'thread-revision',self.work/'thread-review-1'])
+
     def test_production_generation_returns_into_fresh_review_with_a_bounded_comparison(self):
         actions = self.combined_actions()
         request = dict(action='generate', references=['photo-0.png'], size=[48,64], mode='single',
