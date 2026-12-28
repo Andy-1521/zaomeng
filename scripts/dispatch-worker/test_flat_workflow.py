@@ -1350,7 +1350,7 @@ class FlatWorkflow(unittest.TestCase):
         final = self.inspected(dict(action='finish', passed=True, summary='PSD 重开核对，印花分层正常'))
         return [flat,flat,{'action':'render'},final]
 
-    def combined_produce(self, actions, *, hollow=False, mismatch=False, reopened=True, order=None, paint=None, **options):
+    def combined_produce(self, actions, *, hollow=False, mismatch=False, reopened=True, order=None, paint=None, pair=False, **options):
         def inspect(directory):
             if paint:
                 paint(directory)
@@ -1367,6 +1367,13 @@ class FlatWorkflow(unittest.TestCase):
             ink.save(attempt/'ink.png')
             effect.save(attempt/'effect.png')
             (attempt/'draft.psd').write_bytes(b'mocked PSD')
+            if pair:
+                effect.save(attempt/'two-effect.png')
+                ink.save(attempt/'two-ink.png',compress_level=0)
+                if hollow:
+                    ink.getchannel('A').save(attempt/'two-white.png')
+                return ink,effect,dict(photoshopReopened=reopened,twoLayerVerified=True,
+                                       whiteInkVerified=hollow,mergeRoundingPixels=0)
             return ink,effect,{'photoshopReopened':reopened}
         return self.produce(actions,brief={'singleReview':True,'hollow':hollow,**(order or {})},render=render,paint=inspect,**options)
 
@@ -1747,6 +1754,47 @@ class FlatWorkflow(unittest.TestCase):
         self.assertEqual(artist.raster(self.work/'effect.png').getpixel((5,8))[3],0)
         self.assertEqual(checks['flatSha256'],hashlib.sha256((self.work/'effect.png').read_bytes()).hexdigest())
         self.assertTrue((self.work/'comparison.jpg').is_file() and (self.work/'draft.psd').is_file())
+
+    def test_hollow_review_shows_delivery_alpha_and_reopened_plates_not_substrate(self):
+        with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
+            _,renderer,generate,prompts = self.combined_produce(self.combined_actions(),hollow=True,pair=True)
+        directory,attempt = renderer.call_args.args[:2]
+        self.assertEqual((directory/'proof.png').read_bytes(),(self.work/'effect.png').read_bytes())
+        self.assertEqual(artist.raster(directory/'proof.png').getpixel((5,8))[3],0)
+        self.assertEqual(artist.raster(attempt/'two-effect.png').getpixel((5,8))[3],255)
+        for dest,src in [('ink-proof.png','two-ink.png'),('white-proof.png','two-white.png')]:
+            self.assertEqual((directory/dest).read_bytes(),(attempt/src).read_bytes())
+        self.assertIn('white-proof.png',prompts[-1])
+        self.assertIn('交付效果图',prompts[-1])
+        self.assertIn('底色隐藏',prompts[-1])
+        self.assertIn('无需再解析 proof.psd',prompts[-1])
+        self.assertNotIn('检查分组',prompts[-1])
+        self.assertIn('PowerShell 不支持 Bash',prompts[-1])
+        self.assertIn('roundRevisionNote',prompts[-1])
+        self.assertEqual(self.sessions[-1], self.work/'thread-proof-4')
+        renderer.assert_called_once()
+        generate.assert_not_called()
+
+    def test_solid_pair_review_keeps_reopened_composite(self):
+        _,renderer,_,prompts = self.combined_produce(self.combined_actions(),pair=True)
+        directory,attempt = renderer.call_args.args[:2]
+        self.assertEqual((directory/'proof.png').read_bytes(),(attempt/'two-effect.png').read_bytes())
+        self.assertIn('底色可见',prompts[-1])
+        self.assertNotIn('white-proof.png',prompts[-1])
+        self.assertEqual(self.sessions[-1], self.sessions[-2])
+
+    def test_production_pair_review_returns_to_artist_for_repair_then_rechecks_fresh(self):
+        actions = self.combined_actions()
+        repair = dict(actions[-1], passed=False, inspection=dict(result='repair',detail='请修正左侧图层的白边'))
+        with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
+            checks,renderer,generate,prompts = self.combined_produce(
+                [*actions[:3],repair,*actions[2:]],pair=True)
+        self.assertEqual(self.sessions[3:], [self.work/'thread-proof-4', self.sessions[2], self.work/'thread-proof-6'])
+        self.assertIn('请修正左侧图层的白边',prompts[4])
+        self.assertIn('finish',prompts[5])
+        self.assertTrue(checks['visualPassed'])
+        self.assertEqual(renderer.call_count,2)
+        generate.assert_not_called()
 
     def test_combined_unresolved_flat_reports_question_instead_of_half_submission(self):
         action = self.combined_actions()[0]
