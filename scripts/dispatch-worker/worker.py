@@ -227,6 +227,7 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
     done = threading.Event()
     lost = threading.Event()
     usage = LeaseUsage(work)
+    report_status = 'localFailure'
 
     stage = None
     pending = None
@@ -340,6 +341,7 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
     threading.Thread(target=heartbeat, daemon=True).start()
     try:
         order = job["order"]
+        usage.identify(order.get('orderNumber'))
         remember()
         if plate_only and not os.environ.get('DISPATCH_CODEX_PROJECT'):
             raise Manual('只制版任务缺少画师项目配置，已停止，未调用生图')
@@ -518,39 +520,43 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         resident_test = os.environ.get('DISPATCH_RESIDENT_TEST') == '1'
         if not resident_test:
             wire_checks = submission_checks(wire_checks)
-        progress("upload")
-        for kind, name in outputs:
-            check_lease()
-            keys[kind+"Key"] = site.upload(kind, work / name, ownership)
-        if os.environ.get("DISPATCH_CODEX_PROJECT") and (not flat or image_only):
-            project_path = str(Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve())
-            origin = site.origin.geturl()
-            record = dict(job=job["jobId"], orderNumber=order.get("orderNumber"), owner=origin+"/"+str(order["id"]), site=origin,
-                          project=project_path, title=order["title"], material=order.get("customMaterial") or order["material"],
-                          hollow=brief['hollow'], date=str(order["createdAt"])[:10],
-                          effectKey=keys["effectKey"], psdKey=keys.get("psdKey"), imageOnly=image_only)
-            if 'revisionHollow' in brief:
-                record['revisionHollow'] = brief['revisionHollow']
-            write_json(work/"project-archive.json",record)
-        for point, original in zip(wire_checks.get('reviewPoints', []), points):
-            filename = original.get('file')
-            if filename:
+        with usage.measure('upload'):
+            progress("upload")
+            for kind, name in outputs:
                 check_lease()
-                try:
-                    point["key"] = site.upload("comparison", work / filename, ownership)
-                except (httpx.HTTPError, Manual, OSError, ValueError):
-                    print(f"{label} 局部图上传失败，保留待核对项", flush=True)
+                keys[kind+"Key"] = site.upload(kind, work / name, ownership)
+            if os.environ.get("DISPATCH_CODEX_PROJECT") and (not flat or image_only):
+                project_path = str(Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve())
+                origin = site.origin.geturl()
+                record = dict(job=job["jobId"], orderNumber=order.get("orderNumber"), owner=origin+"/"+str(order["id"]), site=origin,
+                              project=project_path, title=order["title"], material=order.get("customMaterial") or order["material"],
+                              hollow=brief['hollow'], date=str(order["createdAt"])[:10],
+                              effectKey=keys["effectKey"], psdKey=keys.get("psdKey"), imageOnly=image_only)
+                if 'revisionHollow' in brief:
+                    record['revisionHollow'] = brief['revisionHollow']
+                write_json(work/"project-archive.json",record)
+            for point, original in zip(wire_checks.get('reviewPoints', []), points):
+                filename = original.get('file')
+                if filename:
+                    check_lease()
+                    try:
+                        point["key"] = site.upload("comparison", work / filename, ownership)
+                    except (httpx.HTTPError, Manual, OSError, ValueError):
+                        print(f"{label} 局部图上传失败，保留待核对项", flush=True)
         if not resident_test:
             wire_checks = submission_checks(wire_checks)
         packet = {**ownership, **keys, **usage.payload(), 'checks': wire_checks}
-        result = (site.action('flat', **packet, version=brief_version) if flat else
-                  site.action('submit', **packet, **({'briefVersion':brief_version} if brief_version is not None else {}),
-                              **(preview_note_identity() if single_review else {})))
+        report_status = 'receiptUnconfirmed'
+        with usage.measure('submit'):
+            result = (site.action('flat', **packet, version=brief_version) if flat else
+                      site.action('submit', **packet, **({'briefVersion':brief_version} if brief_version is not None else {}),
+                                  **(preview_note_identity() if single_review else {})))
         status = result.get('status') if isinstance(result, dict) and result.get('success') is True else None
         if status not in ('review', 'queued'):
             remember()
             print(f'{label} 送审回执未确认，保留稿件与费用记录，请核对网站后再处理', flush=True)
             return False
+        report_status = status
         remember(status)
         if flat:
             if scoped_trial and status == 'queued':
@@ -575,6 +581,8 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         print(f"{label} {message}", flush=True)
         return True
     except Exception as exc:
+        if isinstance(exc, ArtworkQuestion) and report_status == 'localFailure':
+            report_status = 'localQuestion'
         remember('question' if isinstance(exc, ArtworkQuestion) else 'failed', type(exc).__name__)
         reason = failure_reason(exc, stage)
         report_failure(exc)
@@ -586,6 +594,7 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         return False
     finally:
         done.set()
+        usage.finish(report_status)
 
 
 def check_windows_project(origin, root):

@@ -73,6 +73,8 @@ class Package(unittest.TestCase):
         for module in ('windows_pilot.py', 'image_channels.py', 'trial_auto.py'):
             self.assertTrue((root / 'worker' / module).is_file())
         guide = (root / 'project/AGENTS.md').read_text(encoding='utf-8')
+        self.assertEqual(guide, builder.GUIDE)
+        self.assertIn('先读 .agents/skills/phone-case-print-extraction/references/订单制作入口.md', guide)
         self.assertIn('谷歌和 GPT 同为主选', guide)
         self.assertIn('按需付费重画，不限次数', guide)
         self.assertIn('仅修改分层时保留原画，不生图', guide)
@@ -90,12 +92,29 @@ class Package(unittest.TestCase):
                        'windows_guided.py', 'windows_resident.py'):
             self.assertFalse((root / 'worker' / module).exists())
 
+    def test_production_guide_starts_with_order_and_keeps_reviewed_references(self):
+        self.extract('production')
+        root = self.stage()
+        manifest = json.loads(self.listing.read_bytes())
+        entry = 'project/AGENTS.md'
+        guide = (root / entry).read_text(encoding='utf-8')
+        self.assertTrue(guide.startswith('# 造梦网站订单\n\n1. 先看本单 order.json'))
+        self.assertNotIn('网站订单段落', guide)
+        self.assertNotIn('至少一次真实生图', guide)
+        for policy in ('先用谷歌或 GPT 出首稿', '不限生图次数', '费用或回执不明先停止',
+                       '仅修改分层时保留原画，不生图', '只交底色、元素两层', '人工终审'):
+            self.assertIn(policy, guide)
+        for name in (entry, *(f'project/{builder.SKILL}/{name}' for name in builder.FILES)):
+            with self.subTest(name=name):
+                self.assertEqual(manifest[name], sha256((root / name).read_bytes()).hexdigest())
+
     def test_resident_test_contains_only_regular_queue_and_its_own_guard(self):
         self.extract('resident_test')
         root = self.stage()
         self.assertEqual(root, self.parent / 'resident_test')
         self.assertEqual({p.name for p in (root / 'worker').iterdir()}, {*setup.WORKER, 'windows_resident.py', 'image_channels.py'})
         guide = (root / 'project/AGENTS.md').read_text(encoding='utf-8')
+        self.assertEqual(guide, builder.GUIDE + builder.RESIDENT_GUIDE)
         self.assertIn('Yanzu 谷歌或 GPT 主通道', guide)
         self.assertIn('付费重画，不限次数', guide)
         self.assertIn('禁止生图', guide)

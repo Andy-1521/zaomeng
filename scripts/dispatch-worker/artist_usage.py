@@ -4,6 +4,8 @@ from contextvars import ContextVar
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
+import re
+from time import monotonic_ns
 
 from project_files import write_json
 
@@ -12,6 +14,7 @@ _CURRENT = ContextVar('dispatch_artist_usage', default=None)
 _FIELDS = ('inputTokens', 'cachedInputTokens', 'outputTokens', 'reasoningOutputTokens', 'turns', 'missingTurns',
            'googleImages', 'gptImages', 'unknownImages', 'reusedImages', 'imageInputTokens', 'imageOutputTokens',
            'imageTokens', 'imageCostMicros', 'unpricedImages', 'artistCostMicros', 'unpricedTurns')
+_STAGES = ('initialDraft', 'generation', 'review', 'plating', 'photoshopWait', 'actionRepair', 'upload', 'submit')
 # The wire schema also checks that the sum of all counters fits a JS safe integer.
 _MAX = (2**53 - 1) // len(_FIELDS)
 
@@ -34,7 +37,43 @@ def _usd(data):
 class LeaseUsage:
     def __init__(self, work):
         self.path = work / 'artist-usage.json'
+        self.report_path = work / 'artist-report.json'
         self.totals = None
+        self.order_number = None
+        self.started = monotonic_ns()
+        self.stage_ns = {}
+
+    def identify(self, order_number):
+        if isinstance(order_number, str) and re.fullmatch(r'DP[0-9a-f-]{1,62}', order_number, re.I):
+            self.order_number = order_number
+
+    @contextmanager
+    def measure(self, stage):
+        if stage not in _STAGES:
+            raise ValueError('unknown artist timing stage')
+        started = monotonic_ns()
+        try:
+            yield
+        finally:
+            ended = monotonic_ns()
+            self.stage_ns[stage] = self.stage_ns.get(stage, 0) + ended - started
+            self._report('running', ended)
+
+    def finish(self, status):
+        self._report(status, monotonic_ns())
+
+    def _report(self, status, ended):
+        totals = self.totals
+        artist, image = _cost_report(totals)
+        try:
+            write_json(self.report_path, dict(
+                schemaVersion=1, orderNumber=self.order_number, status=status, elapsedMs=(ended-self.started)//1_000_000,
+                stageMs={name: value//1_000_000 for name, value in self.stage_ns.items()}, usage=totals,
+                billing=dict(artist=artist, image=image),
+            ))
+        except OSError:
+            # Telemetry must never turn an accepted upload or provider call into a retry.
+            print('画师耗时和费用摘要未写入，请核对本机磁盘', flush=True)
 
     @contextmanager
     def collect(self):
@@ -62,6 +101,30 @@ class LeaseUsage:
     def payload(self):
         snapshot = self.totals
         return {'usage': snapshot.copy()} if snapshot else {}
+
+
+def _cost_report(totals):
+    def account(known, pending, count):
+        return dict(status='pending' if pending else 'reported' if count else 'notUsed',
+                    knownUsdMicros=known if known or count > pending or not pending else None,
+                    pendingCount=pending)
+
+    if totals is None:
+        return ({'status': 'pending', 'knownUsdMicros': None, 'pendingCount': None},) * 2
+    artist = account(totals['artistCostMicros'], totals['unpricedTurns'], totals['turns'])
+    image = account(totals['imageCostMicros'], totals['unpricedImages'] + totals['unknownImages'],
+                    totals['googleImages'] + totals['gptImages'] + totals['unknownImages'])
+    return artist, image
+
+
+@contextmanager
+def measure_stage(stage):
+    lease = _CURRENT.get()
+    if lease is None:
+        yield
+    else:
+        with lease.measure(stage):
+            yield
 
 
 def _valid_totals(data):

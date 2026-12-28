@@ -42,6 +42,71 @@ class Usage(unittest.TestCase):
         self.assertEqual(len(lease.payload()['usage']), 17)
         self.assertEqual(sum(lease.payload()['usage'].values()), 0)
 
+    def test_report_accumulates_monotonic_stage_durations_and_separate_sessions(self):
+        def clock(ms):
+            return [item * 1_000_000 for item in ms]
+
+        with patch.object(artist_usage, 'monotonic_ns', side_effect=clock([0, 4, 64, 70, 171, 172, 200, 260])):
+            lease = self.lease()
+            lease.identify('DPabc-123')
+            with lease.collect():
+                with artist_usage.measure_stage('review'):
+                    artist_usage.record_turn(self.session, None, 'main', tokens(3, cost_usd=0.01))
+                    artist_usage.record_turn(self.root/'review-thread', None, 'review', tokens(2))
+                with artist_usage.measure_stage('generation'):
+                    artist_usage.record_image('gpt', {'usage': {'cost_usd': 0.05}})
+                    artist_usage.record_image('google', {}, unknown=True)
+                    artist_usage.record_image('google', {}, reused=True)
+                with self.assertRaises(RuntimeError), artist_usage.measure_stage('review'):
+                    artist_usage.record_turn(self.root/'repair-thread', None, 'repair', tokens(1))
+                    raise RuntimeError('fixture')
+            lease.finish('localFailure')
+
+        report = json.loads(lease.report_path.read_bytes())
+        self.assertEqual(report['orderNumber'], 'DPabc-123')
+        self.assertEqual(report['elapsedMs'], 260)
+        self.assertEqual(report['stageMs'], {'review': 88, 'generation': 101})
+        self.assertEqual(report['status'], 'localFailure')
+        self.assertEqual(report['usage'], lease.payload()['usage'])
+        self.assertEqual(report['usage']['inputTokens'], 600)
+        self.assertEqual(report['billing'], {
+            'artist': {'status': 'pending', 'knownUsdMicros': 10_000, 'pendingCount': 2},
+            'image': {'status': 'pending', 'knownUsdMicros': 50_000, 'pendingCount': 1},
+        })
+        self.assertNotIn('main', lease.report_path.read_text())
+
+    def test_report_keeps_missing_price_distinct_from_explicit_zero_and_no_use(self):
+        lease = self.lease()
+        lease.identify('not-an-order-number')
+        lease.finish('localFailure')
+        report = json.loads(lease.report_path.read_bytes())
+        self.assertIsNone(report['orderNumber'])
+        self.assertIsNone(report['usage'])
+        self.assertEqual(report['billing']['artist'], {'status': 'pending', 'knownUsdMicros': None, 'pendingCount': None})
+        with lease.collect():
+            artist_usage.record_image('google', {}, reused=True)
+        lease.finish('review')
+        report = json.loads(lease.report_path.read_bytes())
+        self.assertEqual(report['billing']['image'], {'status': 'notUsed', 'knownUsdMicros': 0, 'pendingCount': 0})
+        with lease.collect():
+            artist_usage.record_image('google', {'usage': {'cost': 0}})
+        lease.finish('review')
+        report = json.loads(lease.report_path.read_bytes())
+        self.assertEqual(report['billing']['image'], {'status': 'pending', 'knownUsdMicros': None, 'pendingCount': 1})
+        with lease.collect():
+            artist_usage.record_image('gpt', {'usage': {'cost_usd': 0}})
+        lease.finish('review')
+        report = json.loads(lease.report_path.read_bytes())
+        self.assertEqual(report['billing']['image'], {'status': 'pending', 'knownUsdMicros': 0, 'pendingCount': 1})
+
+    def test_timing_report_write_failure_does_not_interrupt_a_job(self):
+        lease = self.lease()
+        with patch.object(artist_usage, 'write_json', side_effect=OSError('fixture')), patch('builtins.print') as warn:
+            with lease.collect(), artist_usage.measure_stage('plating'):
+                pass
+            lease.finish('review')
+        self.assertEqual(warn.call_count, 2)
+
     def test_resume_retries_and_fresh_thread_only_charge_new_usage(self):
         first = self.lease()
         with first.collect():
@@ -190,16 +255,17 @@ class Usage(unittest.TestCase):
             site = Mock(origin=urlsplit('https://example.test'))
             site.action.return_value = {'success': True, 'status': 'review'}
             site.upload.return_value = 'key'
-            job = {'jobId': action, 'lease': 'lease', 'order': {'deliveryHours': 24, 'sourceImageUrl': 'image',
+            job = {'jobId': action, 'lease': 'lease', 'order': {'orderNumber': 'DPabc', 'deliveryHours': 24, 'sourceImageUrl': 'image',
                    'id': 'id', 'material': 'test', 'title': 'fixture', 'createdAt': '2026-12-27', 'hollow': False}}
             def produce(*args, **kwargs):
-                artist_usage.record_turn(kwargs['session_file'], None, 'thread', tokens(5))
+                with artist_usage.measure_stage('review'):
+                    artist_usage.record_turn(kwargs['session_file'], None, 'thread', tokens(5))
                 args[6]()
                 if action == 'fail':
                     raise worker.Manual('fixture')
                 return {'flatPreview': action == 'flat'}
             with self.subTest(action=action), patch.dict('os.environ', {'DISPATCH_CODEX_PROJECT':str(self.root)}), \
-                 patch.object(project_artist, 'produce', side_effect=produce):
+                 patch.object(project_artist, 'produce', side_effect=produce) as artist:
                 self.assertEqual(worker.run_job(site, job, self.root), action != 'fail')
                 self.assertEqual(site.action.call_args.args[0], action)
                 sent = site.action.call_args.kwargs['usage']
@@ -207,6 +273,11 @@ class Usage(unittest.TestCase):
                 self.assertTrue(any(c.args[0] == 'renew' and c.kwargs.get('usage') == sent for c in site.action.call_args_list))
                 self.assertNotIn('usage', site.action.call_args.kwargs.get('checks', {}))
                 self.assertTrue(all('usage' not in c.args[2] for c in site.upload.call_args_list))
+                report = json.loads((artist.call_args.args[0]/'artist-report.json').read_bytes())
+                self.assertEqual(report['status'], 'localFailure' if action == 'fail' else 'review')
+                self.assertEqual(report['orderNumber'], 'DPabc')
+                self.assertEqual(report['usage'], sent)
+                self.assertEqual(set(report['stageMs']), {'review'} if action == 'fail' else {'review', 'upload', 'submit'})
 
     def test_large_generation_history_keeps_billing_evidence_and_fits_terminal_requests(self):
         details = []
@@ -299,5 +370,7 @@ class Usage(unittest.TestCase):
                 self.assertFalse(worker.run_job(site, job, self.root, on_settled=settled))
             artist.assert_called_once()
             settled.assert_not_called()
+            report = json.loads((artist.call_args.args[0]/'artist-report.json').read_bytes())
+            self.assertEqual(report['status'], 'receiptUnconfirmed')
             self.assertEqual([c.args[0] for c in site.action.call_args_list
                               if c.args[0] in ('flat', 'submit', 'fail')], [terminal])

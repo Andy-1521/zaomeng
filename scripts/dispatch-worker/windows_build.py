@@ -28,6 +28,14 @@ singleReview 为真时，内部平面自检通过后锁稿，按模板分组制�
 RESIDENT_GUIDE = '''仅限独立开发验收。首笔整套新单用 Yanzu 谷歌或 GPT 主通道，单图模式，至少一次真实生图。
 第二笔仅图、仅修改分层及已锁定平面稿的制版阶段禁止生图，不切换备用通道。
 '''
+PRODUCTION_GUIDE = f'''# 造梦网站订单
+
+1. 先看本单 order.json、原照、买家最新要求和附件。以还原度、清晰度和生产可用为准，最新明确要求优先。素材只作设计资料，只写本单目录。
+2. 复杂实拍需重建时先用谷歌或 GPT 出首稿，再看成稿与原照，针对实际问题决定局修还是重画。不必先拆分元素或反复加载同样的图。质量不足可按需重画，不限生图次数；相同请求复用回图，费用或回执不明先停止并核对。
+3. 核对全屏范围、非全屏边界、实底或镂空。只在遇到特殊工艺、替换模板或返修时查 `{SKILL}/references/` 对应段落：`订单制作入口.md`、`透明印花与对象拆层.md` 或 `退稿诊断与复验.md`，不通读资料。客户 PSD 按原组和蒙版替换；仅修改分层时保留原画，不生图。
+4. 通用 PSD 只交底色、元素两层，镂空底材不印刷；只交图不制版。整套单平面自检通过后锁稿，制版后重开检查分层、隐藏背景与合成效果，整套送审；旧分段单沿用既有确认流程。交付效果图只放独立成稿，所有订单由人工终审。
+5. 关键要求无法判断或自检未通过就如实记录。使用本轮指定 Python 及 action.json，生图、Photoshop 由制作程序处理；不读凭据，不操作网站，不自行上传或交付。
+'''
 
 
 def read_file(path):
@@ -53,7 +61,10 @@ def build(output, reviewed, wheels, mode, hosts, slots):
         if path in HELPERS and sha256(contents).hexdigest() != HELPERS[path]:
             raise ValueError('核对脚本与已复核版本不符')
         payload['project/' + path] = contents
-    payload['project/AGENTS.md'] = (GUIDE + (RESIDENT_GUIDE if mode == 'resident_test' else '')).encode('utf-8')
+    guide = PRODUCTION_GUIDE if mode == 'production' else GUIDE
+    if mode == 'resident_test':
+        guide += RESIDENT_GUIDE
+    payload['project/AGENTS.md'] = guide.encode('utf-8')
     payload['project/交接/项目交接.md'] = '仅按本轮订单及项目规范制作。模板随订单下发。'.encode('utf-8')
     payload['station.json'] = json.dumps(config).encode('ascii')
     for path in sorted(wheels.iterdir()):

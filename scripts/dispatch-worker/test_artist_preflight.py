@@ -29,6 +29,8 @@ class ArtistPreflight(unittest.TestCase):
                     self.assertEqual('windows.sandbox="mxc"' in options, expected)
                     if platform == 'win32':
                         self.assertFalse(any(option.startswith('model_reasoning_effort=') for option in options))
+                    else:
+                        self.assertIn('model_reasoning_effort="high"', options)
                     self.assertNotIn(':root', str(options))
                     self.assertIn('permissions.dispatch.network.enabled=false', options)
 
@@ -38,6 +40,16 @@ class ArtistPreflight(unittest.TestCase):
         self.assertEqual(env['SYSTEMDRIVE'], 'C:')
         self.assertEqual(env['LOCALAPPDATA'], 'C:/Local')
         self.assertNotIn('DISPATCH_WORKER_TOKEN', env)
+
+    def test_windows_production_sets_medium_for_preflight_and_order_launch(self):
+        with patch.object(artist.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'[]')), \
+             patch.object(artist.sys, 'platform', 'win32'), \
+             patch.dict(os.environ, DISPATCH_PRODUCTION_STATION='1'):
+            for probe in (True, False):
+                _, options = artist.codex_launch_config('codex', self.project, self.jobs, probe=probe)
+                self.assertEqual([option for option in options if option.startswith('model_reasoning_effort=')],
+                                 ['model_reasoning_effort="medium"'])
+                self.assertIn('windows.sandbox="mxc"', options)
 
     def run_probe(self, reply):
         server = Mock()
