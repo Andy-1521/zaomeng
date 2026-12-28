@@ -190,13 +190,25 @@ def transient_site_error(exc):
 
 
 def retry_renewal(renew):
-    # Stay well inside the ten-minute lease. Never replay a claim, upload or paid step.
+    # Stay well inside the ten-minute lease. Never replay a claim or paid step.
     for delay in (1, 2, 4, 8, 12, 15, 20, 20, None):
         try:
             renew()
             return
         except httpx.HTTPError as exc:
             if delay is None or not transient_site_error(exc):
+                raise
+        time.sleep(delay)
+
+
+def upload_artifact(site, kind, path, ownership, check_lease):
+    # Multipart staging stores a private object only. Never retry the separate submit action.
+    for delay in (2, 6, None):
+        check_lease()
+        try:
+            return site.upload(kind, path, ownership)
+        except httpx.HTTPError as error:
+            if delay is None or not transient_site_error(error):
                 raise
         time.sleep(delay)
 
@@ -523,8 +535,7 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         with usage.measure('upload'):
             progress("upload")
             for kind, name in outputs:
-                check_lease()
-                keys[kind+"Key"] = site.upload(kind, work / name, ownership)
+                keys[kind+"Key"] = upload_artifact(site, kind, work / name, ownership, check_lease)
             if os.environ.get("DISPATCH_CODEX_PROJECT") and (not flat or image_only):
                 project_path = str(Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve())
                 origin = site.origin.geturl()

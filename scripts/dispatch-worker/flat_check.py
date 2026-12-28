@@ -1,5 +1,6 @@
 """Prepare an order-local visual comparison without another generation or network call."""
 import hashlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -7,13 +8,24 @@ import sys
 from PIL import Image, ImageOps
 
 
-def prepare(directory, regions):
+def ink_hint(image):
+    """Surface a subtle cast in a nearly monochrome transparent print, not a color correction."""
+    if image.getchannel('A').getextrema()[0] != 0:
+        return ''
+    sample = image.resize((128,128),Image.Resampling.NEAREST)
+    pixels = [p[:3] for p in sample.getdata() if p[3] >= 180]
+    if len(pixels) < 32:
+        return ''
+    from collections import Counter
+    color, hits = Counter(pixels).most_common(1)[0]
+    if hits < len(pixels)*.9 or not 12 <= max(color)-min(color) <= 60:
+        return ''
+    return '#%02X%02X%02X' % color
+
+
+def build_board(directory, regions, photos, image):
     if not isinstance(regions, list) or not 1 <= len(regions) <= 3:
         raise ValueError('选取 1 至 3 对同一位置的局部')
-    order = directory/'order.json'
-    photos = json.loads(order.read_text())['inputs']['photo']
-    flat = directory/'flat.png'
-    image = Image.open(flat).convert('RGBA')
     board = Image.new('RGB', (960,640+288*len(regions)), '#303237')
 
     def place(source, x, y, width, height, background):
@@ -42,13 +54,31 @@ def prepare(directory, regions):
         width = 480//len(colors)
         for j,color in enumerate(colors):
             place(detail,480+j*width,y,width,288,color)
+    output = io.BytesIO()
+    board.save(output,format='JPEG',quality=94,subsampling=0)
+    return output.getvalue()
+
+
+def prepare(directory, regions):
+    order = directory/'order.json'
+    photos = json.loads(order.read_bytes())['inputs']['photo']
+    flat = directory/'flat.png'
+    image = Image.open(flat).convert('RGBA')
     path = directory/'flat-check.jpg'
-    board.save(path,quality=94,subsampling=0)
+    path.write_bytes(build_board(directory,regions,photos,image))
     receipt={name:hashlib.sha256(file.read_bytes()).hexdigest() for name,file in [('order',order),('flat',flat),('board',path)]}
     receipt['photos'] = [hashlib.sha256((directory/name).read_bytes()).hexdigest() for name in photos]
+    hint = ink_hint(image)
+    if hint:
+        receipt['inkColor'] = hint
     (directory/'flat-check.json').write_text(json.dumps(dict(receipt,regions=regions)))
     return path
 
 
 if __name__=='__main__':
-    print(prepare(Path(__file__).parent,json.loads(sys.argv[1])))
+    directory = Path(__file__).parent
+    print(prepare(directory,json.loads(sys.argv[1])))
+    receipt = json.loads((directory/'flat-check.json').read_bytes())
+    print('boardSha256:',receipt['board'])
+    if receipt.get('inkColor'):
+        print('单色线条实测',receipt['inkColor'],'并非中性灰。请区分底材染色和实际印色，detail 记下色值与依据。')

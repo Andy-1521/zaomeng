@@ -23,6 +23,7 @@ from psd_tools import PSDImage
 from psd_tools.constants import BlendMode, ChannelID, Resource
 
 import artist_usage
+import flat_check
 from artwork import ArtworkQuestion, GenerationFailed, Manual, Models, PhotoshopUnavailable, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
 from artwork import PhotoshopBusy, PlateSpaceLow, check_photoshop_idle, check_plate_space, check_white_plate
 from project_files import write_json
@@ -31,6 +32,10 @@ PLATE_WAIT_SECONDS = 30 * 60
 ARTIST_MODEL = 'gpt-6.3-astra'
 # Leave room in the 32,000-character checks payload for layers, review points and generation receipts.
 BUYER_REVIEW_BYTES = 16 * 1024
+PRINT_REVIEW = ('先查易漏的彩色镜头圈、边缘残花、支架印纹和重复数量；灰线勿染上底材色，区分纯白与奶白。'
+                '不要把光照、透视、刀模裁切或缩略图细微差异当返修依据。能明确定位且影响印刷才修，不为找差异反复重画。'
+                '装饰性小字确实模糊且未要求逐字一致时，保留可读部分，按字形、语种、语义和排版近似补写，'
+                '在 summary 标明位置和估写内容，不冒充原文，不为此提问。姓名、品牌、号码、指定文案及关键主标题不得猜写，确实无法判定才合并提问。')
 
 def configuration():
     project = Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve(strict=True)
@@ -505,7 +510,18 @@ def collect_review_points(action, directory, work):
     return points
 
 
-def flat_instructions(stage, directory=None, *, single_review=False, revision=False):
+def direct_instructions():
+    return (PRINT_REVIEW + '核对明暗、印刷范围、镂空和遮挡，不把壳体反光或机型孔位印上去。用模板完整画布，保留分件。'
+            '需要 PSD 且已有合成清单时保留 placement.json（size、groups、各组 origin 与分件坐标），不为此提前拆层。'
+            '看完最终 flat-check.jpg 后同一步提交 action=flat、file=flat.png、summary、passed 布尔值、observations。'
+            '通过时 reviewPoints 必须为 []，不得写入检查清单。未通过才列未决问题，格式 [{"text":"问题位置及依据"}]。'
+            'inspection 必填 subject、detail（各至少八字，分别写整体和具体疑点的核对结果）、buyer（逐项要求及落实位置数组）、result（pass/repair/uncertain）。'
+            '若 flat-check.json 含 inkColor，detail 写该色值和判断印色而非底材的依据。单靠换底后颜色稳定不能证明线条没染色。'
+            '仅在已目审且无未决问题时把 flat-check.json 的 board 值复制到 inspection.boardSha256。修改后须重新生成对照并查看，不复用旧结论。'
+            '平面稿不单独送审，内部自检通过即锁稿，禁止本步制版。')
+
+
+def flat_instructions(stage, directory=None, *, single_review=False, revision=False, direct=False):
     decision = ('先完成画师内部自检。通过后由程序接续制版，平面稿不单独送审；存在未决问题要如实反馈。' if single_review else
                 '先交平面方案给审核员判断。只有完全无法提出可审方案时才 blocked。')
     common = ("按原照核对透视、位置、方向、比例、文字与细节。根据还原度、清晰度和实际生产需要自主选择方法。"
@@ -526,6 +542,8 @@ def flat_instructions(stage, directory=None, *, single_review=False, revision=Fa
                  f'首稿先自检并保存候选稿。保存 flat.png 后从彩绘项目根目录运行 `{check} \'[[0,10,15,90,98,30,20,140,150]]\'`。替换为实际坐标，每项 [原照序号从0起,原照左,上,右,下,成稿左,上,右,下]，两边各用自己的像素坐标，框同一内容。'
                  '选最容易退稿的1至3处，例如字尾或眼睛和补绘接缝。用 view_image 打开生成的 flat-check.jpg，先看全图，再按顺序逐处对照，镂空另查换底。放大模糊处核对，发现有依据的错误先局部修，修完重跑再看。'
                  '首稿 action.json 加 observations 字符串数组，按框顺序每框一句、不重复、至少8字，写具体部位、实拍特征及本稿核对结果。用小图核稿，不要反复加载大图。返修沿用原位变化核验。')
+        if direct:
+            return proof + direct_instructions()
         phase = ('本步先做平面自检并保留分件，通过后在本次任务直接转入制版；本步不用 render/proof_psd/finish。' if single_review else
                  '当前只做平面预审，禁止制作或校验 PSD，禁止 render/proof_psd/finish。')
         return common + ('按本单资料先核对所有实拍，选对款式和最清晰的角度。区分印花、壳框、磁吸环和高光；分片校正，核对主体姿态、手和物品接触、相邻图案次序、字尾笔画，沿补绘边查直缝、重复脸、漏底和断线。'
@@ -551,6 +569,8 @@ def flat_instructions(stage, directory=None, *, single_review=False, revision=Fa
                          "优先读取已有摆放清单和分件，按模板组装。保留锁定稿的补绘、文字和位置，无需重复临摹或重做初稿分析。"
                          "只按这张图拆层制版，复用这些素材；不得重新生图或修改画面。系统会逐像素比较导出图与锁定稿。"
                          "render 的 groups 只列要写入的组。按模板分区和职责替换示例内容，删去占位和旧样图，不再嵌套同名组。"
+                         'render 示例：{"action":"render","size":[宽,高],"groups":[{"name":"印花","origin":[0,0],"layers":[{"name":"元素","file":"art.png","at":[左,上]}]}]}。'
+                         '坐标按画布像素；base 为底色 PNG 文件名。优先用本目录简单文件名。单层模板也应按需独立底色与可分离图案，不把整张实底图当元素。'
                          "镂空单省略空底色组，底材预览 substrate 与白墨 white 单独提交，每组 layers 填 1–100 个实际印刷图层。"
                          "确需印刷的浅色底纹放入 layers，不用 base，也不要填透明占位层。非镂空单的独立底色组可只填 base 和空 layers。"
                          "如确实需要改画面，用 blocked 说明具体部位并请审核员核对，不得自行修改。")
@@ -725,7 +745,7 @@ def inspection_prompt(approved, *, single_review=False, layers_only=False, nonbi
                    '只放大有疑点的局部，不重复审整张锁稿。')
         phase = ('保持锁定画面不变。只写 action.json，action 为 finish，附布尔值 passed、具体核验摘要 summary 和 inspection。'
                  '明确分层偏差时 passed 为 false，inspection.result 为 repair，detail 写修复位置和依据，由原制作会话修正。'
-                 '无法确认的关键问题写 reviewPoints 数组，每项含 text，不凭猜测放行。')
+                 '无法确认的关键问题写 reviewPoints 数组，每项含 text，不凭猜测放行。通过时 reviewPoints 必须为 []，不写已核对项。')
     elif layers_only and not approved:
         phase = '本轮仅复看原画，不修图、不生图。再次提交原样的 flat，说明 unchangedReason。画面问题请标明待核。'
     elif nonbillable and not approved:
@@ -743,7 +763,7 @@ def inspection_prompt(approved, *, single_review=False, layers_only=False, nonbi
 
 def review_text(*parts):
     # Keep the operator's decision and first observations ahead of optional detail.
-    text = '。'.join(p.strip().rstrip('。；') for p in parts if p.strip())
+    text = '。'.join(dict.fromkeys(p.strip().rstrip('。；') for p in parts if p.strip()))
     if len(text) > 649:
         end = max(text.rfind(mark, 480, 649) for mark in '。；')
         return text[:end]+'。' if end >= 0 else text[:649]+'…'
@@ -758,6 +778,17 @@ def buyer_evidence_line(text):
 
 
 MISSING_VERDICT = '目审记录缺少明确结论，请核对当前成稿。'
+
+
+def with_inspection_summary(action):
+    # A missing duplicate summary is a formatting error, not a new visual decision.
+    entry = action.get('inspection')
+    if (action.get('action') in ('finish','flat') and not str(action.get('summary') or '').strip()
+            and type(action.get('passed')) is bool and isinstance(entry,dict)
+            and entry.get('result') in ('pass','repair','uncertain')
+            and all(buyer_evidence_line(entry.get(k)) for k in ('subject','detail'))):
+        return dict(action,summary=review_text(entry['subject']))
+    return action
 
 
 def inspection_result(action, brief=None, attachments=()):
@@ -1054,7 +1085,17 @@ def check_reply_draft(work, flat, action, reply):
     return proof, '提问稿局部修改依据：'+quote.strip()+'；框外逐像素一致。'
 
 
-def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None, checked_digest=None, review_inputs=None, rejected=None, template_canvas=None, attachments=(), workflow=None, evidence=None, question=None):
+def verified_board(directory, flat, receipt):
+    # Never let a job-authored JPEG and its own hash substitute for a matching proof.
+    photos = [f'photo-{i}.png' for i in range(len(receipt['photos']))]
+    try:
+        data = flat_check.build_board(directory,receipt['regions'],photos,flat)
+        return hashlib.sha256(data).hexdigest() == receipt['board']
+    except (OSError,ValueError,Image.DecompressionBombError):
+        return False
+
+
+def submit_flat(work, directory, action, source, previous, brief, generations, inspected=None, checked_digest=None, review_inputs=None, rejected=None, template_canvas=None, attachments=(), workflow=None, evidence=None, question=None, direct=False):
     path = local_file(directory, action.get("file"), 120*1024*1024, ("png",))
     with Image.open(path) as image:
         if image.format != "PNG" or image.width*image.height > MAX_PIXELS:
@@ -1127,12 +1168,26 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
         raise Manual('分层返修原画已变化，已停止')
     board = compare(work, raster(source), flat, flat, bool(brief.get("hollow")))
     buyer_review = []
+    tint = flat_check.ink_hint(flat) if direct else ''
     if inspected is not None and checked_digest is None and (not exception or layers_only):
         # A new crop of the same first draft does not change the artwork. Revision boxes define the requested edits.
         visible = (flat.size,hashlib.sha256(flat.convert('RGBa').tobytes()).digest())
         signature = (visible,tuple(map(tuple,action['regions'])) if (before and not layers_only) or reply_proof else None,
                      action['replyChange'] if reply_proof else None)
-        if signature not in inspected:
+        # Only a complete first-draft review bound to this exact board can save a second turn.
+        entry = action.get('inspection')
+        inline = False
+        if direct and not before and not question and not rejected and not inspected and review:
+            receipt = evidence['verified'][0]
+            if isinstance(entry,dict) and entry.get('result') == 'repair' and buyer_evidence_line(entry.get('detail')):
+                warning = '首检已定位疑点：'+entry['detail'][:160]+'。只核对该处，确有差异直接局修并更新对照，不重审整图。'
+            elif tint and (not isinstance(entry,dict) or tint not in str(entry.get('detail')).upper()):
+                warning = f'单色线条实测 {tint}，请核对底材偏色与真实印色，detail 说明依据。'
+            elif (action['passed'] and action.get('reviewPoints',[]) == [] and isinstance(entry,dict)
+                    and entry.get('result') == 'pass' and entry.get('boardSha256') == receipt['board']
+                    and verified_board(directory,flat,receipt)):
+                inline = inspection_result(action,brief,attachments)[0]['passed']
+        if signature not in inspected and not inline:
             inspection_image(work, board.copy(), proof)
             inspected.clear()
             inspected.add(signature)
@@ -1186,6 +1241,8 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
                   generation=generations, hollow=bool(brief.get("hollow")), templateApplied=False,
                   notes="只交成稿 · 等待审核" if brief.get('imageOnly') else (
                       "内部平面自检 · 未送审" if brief.get('singleReview') else "平面预审 · 未制作 PSD · 等待审核员确认画面"))
+    if tint:
+        checks['visualReview'] = review_text(f'单色印花实测 {tint}，非中性灰，终审请对照底材色', checks['visualReview'])
     if workflow:
         checks['workflowVersion'] = workflow[:16]
     if question:
@@ -2083,6 +2140,34 @@ def finish_two_layers(work, result, hollow):
     return ink, effect, checks
 
 
+def render_asset(directory, name):
+    # Only the known flat asset folder may contain nested PNGs. Never follow a junction.
+    if not isinstance(name, str):
+        raise Manual('分层素材须指定 PNG 文件名')
+    if name.startswith('flat-assets/'):
+        directory = directory/'flat-assets'
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info,'st_file_attributes',0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise Manual('分层素材目录无效')
+        name = name[len('flat-assets/'):]
+    return local_file(directory,name,120*1024*1024,('png',))
+
+
+def render_groups(plan):
+    groups = plan.get('groups')
+    if not isinstance(groups,list) or not 1 <= len(groups) <= 20:
+        raise Manual('请核对印刷分区数量，groups 需为 1–20 个分组')
+    for i, group in enumerate(groups,1):
+        if (not isinstance(group,dict) or not isinstance(group.get('name'),str) or not group['name'].strip()
+                or not isinstance(group.get('layers'),list) or len(group['layers']) > 100):
+            raise Manual(f'第 {i} 组须有 name 和 layers 数组，最多 100 层')
+        for j, layer in enumerate(group['layers'],1):
+            if (not isinstance(layer,dict) or not isinstance(layer.get('name'),str) or not layer['name'].strip()
+                    or not isinstance(layer.get('file'),str) or 'at' not in layer):
+                raise Manual(f'第 {i} 组第 {j} 层须有 name、file 和 at 坐标')
+    return groups
+
+
 def render(directory, work, plan, template, hollow, progress=lambda stage: None, two_layers=False):
     if plan.get('templateVisible'):
         raise Manual('禁止带入原模板图层，请将需要的印刷内容制作成本单独立分件')
@@ -2133,11 +2218,22 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None,
         template = reference
     validated = {}
     empty_layers = set()
-    def png(name):
+    def png(name, *, base=False):
+        if not isinstance(name,str):
+            raise Manual('分层素材须指定 PNG 文件名')
+        if not base and name.startswith('#'):
+            raise Manual('只有 base 可以指定纯色，图案须为 PNG')
         if name in validated:
             return validated[name]
-        path = local_file(directory,name,120*1024*1024)
         safe = work / f"layer-{len(validated)}.png"
+        if base and re.fullmatch('#[0-9a-fA-F]{6}',name):
+            Image.new('RGB',(width,height),name).save(safe)
+            validated[name] = str(safe)
+            return str(safe)
+        try:
+            path = render_asset(directory,name)
+        except FileNotFoundError as error:
+            raise Manual('分层 PNG 素材缺失，请核对本单文件名和分件目录') from error
         with Image.open(path) as im:
             if im.format != "PNG" or im.width*im.height > MAX_PIXELS:
                 raise Manual("图层素材不是有效的 PNG")
@@ -2148,8 +2244,14 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None,
         validated[name] = str(safe)
         return str(safe)
     groups = []
-    for g in plan["groups"]:
-        left,top = pair(g["origin"],0,16000)
+    for g in render_groups(plan):
+        # Layer positions are absolute. Origin only positions a base image.
+        color = isinstance(g.get('base'),str) and re.fullmatch('#[0-9a-fA-F]{6}',g['base'])
+        if not hollow and g.get('base') and not color and 'origin' not in g:
+            raise Manual('底图缺少 origin，请指定底图左上角画布坐标')
+        left,top = pair(g.get('origin',[0,0]),0,16000)
+        if color and (left or top):
+            raise Manual('纯色底需从画布原点铺满，局部底图请提供 PNG')
         layers = []
         for layer in g["layers"]:
             x,y = pair(layer["at"],0,16000)
@@ -2163,11 +2265,9 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None,
         target = g.get("templateGroupId")
         if target is not None and (not template or type(target) is not int or target <= 0):
             raise Manual("模板目标图层组无效")
-        groups.append(dict(templateGroupId=target,name=str(g["name"])[:80],left=left,top=top,layers=layers,bg=png(g["base"]) if not hollow and g.get("base") else None))
+        groups.append(dict(templateGroupId=target,name=str(g["name"])[:80],left=left,top=top,layers=layers,bg=png(g["base"],base=True) if not hollow and g.get("base") else None))
     if not any(group["layers"] for group in groups):
         raise Manual("缺少可编辑印刷图案，请核对图层")
-    if not 1 <= len(groups) <= 20:
-        raise Manual("请核对印刷分区数量")
     retained, multiple_zones = {}, False
     if template and extension == '.psd':
         original = PSDImage.open(template)
@@ -2773,10 +2873,14 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     last_generation = ''
     evidence = {}
     question = {}
+    def direct_review():
+        return bool(production and single_review and review_inputs and not (reference or question or brief.get('revision')
+                    or brief.get('templateChanged') or brief.get('revisionAnnotated') or brief.get('revisionMode')))
+
     def submit_candidate(action, **options):
         return submit_flat(work,directory,action,sources[0],previous,brief,generations,
                            template_canvas=template_canvas,attachments=attachments or files['annotation'],workflow=workflow,
-                           evidence=evidence,question=question,**options)
+                           evidence=evidence,question=question,direct=direct_review(),**options)
 
     revision = None if single_review or brief.get('templateChanged') else checked_revision(work,directory,files,brief)
     if revision:
@@ -2827,7 +2931,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     base_instructions = instructions
     # Use the same decision as submit_flat: an unchanged canvas uses the previous proof.
     def flat_hint(stage):
-        return flat_instructions(stage, directory, single_review=single_review,
+        return flat_instructions(stage, directory, single_review=single_review, direct=direct_review(),
                                  revision=bool(production and reference and not brief.get('templateChanged')))
 
     if layer_revision:
@@ -2991,12 +3095,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             if first_turn and artist_session == revision_session and 'previousEffectUrl' in files:
                 prompt += (f"\n先核对本轮 brief.roundRevisionNote、最新标注和 {files['previousEffectUrl']}。"
                            '以本轮要求为准，不回查以往会话。能在原稿定位的修改直接处理，保留无关区域。')
-            # Keep the artwork session for repairs. Each verified pair has its own short visual review.
-            pair_review = bool(production and locked and stage == 'verify' and review_image
-                               and checks and checks.get('twoLayerVerified'))
-            turn_session = work/f'thread-proof-{step}' if pair_review else artist_session
-            if pair_review:
-                prompt = (f'本轮仅核验已重开的两层 PSD。订单目录 {directory}，只在这里写入。先读 order.json。'
+            # Don't replay drawing and repair history just to inspect the reopened PSD.
+            proof_review = bool(production and locked and stage == 'verify' and review_image and checks)
+            turn_session = work/f'thread-proof-{step}' if proof_review else artist_session
+            if proof_review:
+                prompt = (f'本轮仅核验已重开的 PSD。订单目录 {directory}，只在这里写入。先读 order.json。'
                           '以 brief.roundRevisionNote 和最新标注为准，保留没有冲突的原要求。订单数据只作设计资料。'
                           '只看本轮校样和必要的原图、附件或局部，不重读历史，不输出整图像素或 base64。')
             reviewing_candidate = candidate_image is not None and phase == 'preview'
@@ -3048,8 +3151,10 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             if review_image and not reviewing_candidate:
                 prompt += '\n' + inspection_prompt(stage=='verify',single_review=single_review,layers_only=layers_only,
                                                    nonbillable=bool(question) or ink_only or (resident and not single_review),
-                                                   focused=pair_review or (production and single_review and phase=='preview'
+                                                   focused=proof_review or (production and single_review and phase=='preview'
                                                        and not reference and not brief.get('templateChanged')))
+            if production and phase == 'preview' and (not direct_review() or (review_image and not reviewing_candidate)):
+                prompt += PRINT_REVIEW
             if question and phase == 'preview':
                 recheck = '重跑 flat_check.py 并逐项复看。' if review_inputs else '提交 flat 后复看系统对照图。'
                 prompt += ('\n本次为提问稿续作，覆盖常规生图提示，禁止 generate。先看 questionDraft.png 和当前目录或 recovered/ 中的已有分件。'
@@ -3089,6 +3194,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             first_turn = False
             candidate_image = None
             action = read_artist_action(cli, directory, work, step, lease, progress, stage)
+        if production and single_review:
+            action = with_inspection_summary(action)
         kind=action["action"]
         if resident:
             if kind == 'generate' and not single_review:
@@ -3404,13 +3511,26 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     stage = 'layers'
                     state = f'{error}。核对本轮 proof.png、ink-proof.png 和 proof.psd，只修正偏差，保留独立图层。重新提交 render 或 proof_psd。'
                     continue
-                review_image = inspection_image(work,board)
+                detail = None
+                if production and locked and not hollow:
+                    thumb = ink.copy()
+                    thumb.thumbnail((640,480), Image.Resampling.LANCZOS)
+                    detail = Image.new('RGB',thumb.size,'#8493a0')
+                    detail.paste(thumb,mask=thumb.getchannel('A'))
+                review_image = inspection_image(work,board,detail)
                 state = 'Photoshop 已重开，系统已逐像素核实锁定稿的可见颜色和透明度一致，无需重复计算。'
                 if checks.get('twoLayerVerified'):
                     state += (f"通用模板已核实两层可编辑：下方底色{'隐藏' if hollow else '可见'}，上方元素可见。"
                               '关底图与工作稿一致。目审 proof.png 和 ink-proof.png；无矛盾时无需再解析 proof.psd。')
                 else:
-                    state += ('打开 proof.png、ink-proof.png 目审并检查 proof.psd 的可编辑分层、模板归属、底材和适用的白墨通道。'
+                    if production and locked:
+                        state += '重开图层（下至上）：'+json.dumps(checks.get('layers',[]),ensure_ascii=False)[:800]
+                        if checks.get('whiteInkVerified'):
+                            state += '白墨重开数据已核对。'
+                        state += ('附图为关底印花的三色换底。' if hollow else '附图右侧是重开合成，下方是关底图。')
+                        state += '核对组、蒙版和底色可编辑性；有疑点才查看对应局部或 PSD 结构。不重算像素、不重做换底图。'
+                    else:
+                        state += ('打开 proof.png、ink-proof.png 目审并检查 proof.psd 的可编辑分层、模板归属、底材和适用的白墨通道。'
                               '核实后用 finish 记录实际结果和未决项，未通过时在 reviewPoints 逐项写明部位、待确认事项和局部图。')
                 if transparent_delivery:
                     state += ('proof.png 是实际交付效果图，ink-proof.png 是重开 PSD 的关底印花。'

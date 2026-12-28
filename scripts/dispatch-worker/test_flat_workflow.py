@@ -1351,6 +1351,128 @@ class FlatWorkflow(unittest.TestCase):
         return [flat,flat,{'action':'render'},final]
 
     @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_direct_review_requires_current_board_and_complete_inspection(self):
+        for case in ('current','old','uncertain','buyer'):
+            with self.subTest(case=case):
+                self.work = self.root/case
+                self.work.mkdir()
+                first,_,render,finish = self.combined_actions()
+                second = self.combined_actions()[0]
+                if case=='uncertain':
+                    first['inspection']['result']='uncertain'
+                if case=='buyer':
+                    for action in (second,finish):
+                        action['inspection']['buyer']=['买家要求左上红色，已核实一致']
+                def paint(d):
+                    if len(self.images)==1:
+                        board = flat_check.prepare(d, [[0,0,0,20,25,2,2,22,27]])
+                        sha = hashlib.sha256(board.read_bytes()).hexdigest()
+                        first['inspection']['boardSha256'] = '0'*64 if case=='old' else sha
+                steps = [first,render,finish] if case=='current' else [first,second,render,finish]
+                checks,renderer,gen,prompts = self.combined_produce(steps,paint=paint,
+                    order={'note':'左上红色'} if case=='buyer' else None)
+                self.assertEqual(len(prompts),len(steps))
+                self.assertTrue(checks['visualPassed'])
+                self.assertIn('装饰性小字',prompts[0])
+                self.assertIn('指定文案',prompts[0])
+                self.assertIn('boardSha256',prompts[0])
+                self.assertNotEqual(self.sessions[-1],self.sessions[-2])
+                renderer.assert_called_once()
+                gen.assert_not_called()
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_finish_missing_summary_uses_existing_evidence_only(self):
+        actions = self.combined_actions()
+        del actions[-1]['summary']
+        checks,renderer,gen,_ = self.combined_produce(actions)
+        self.assertIn('右侧红色边线',checks['visualReview'])
+        self.assertTrue(checks['photoshopReopened'])
+        renderer.assert_called_once()
+        gen.assert_not_called()
+        for item in ({'passed':False}, {'inspection':{}}, {'reviewPoints':[{'text':'待确认'}]}):
+            candidate = artist.with_inspection_summary(dict(actions[-1],**item))
+            if 'summary' in candidate:
+                self.assertFalse(artist.inspection_result(candidate)[0]['passed'])
+            else:
+                self.assertFalse(candidate['inspection'])
+
+    def test_absolute_render_parts_and_explicit_solid_color(self):
+        folder=self.root/'flat-assets'
+        folder.mkdir()
+        shutil.copy(self.photo,folder/'red.png')
+        group=dict(name='印花',layers=[dict(name='红色',file='flat-assets/red.png',at=[0,0])])
+        plan=dict(action='render',size=[48,64],groups=[dict(name='底色',base='#fdf9ef',layers=[]),group])
+        with patch.object(artist,'photoshop') as ps:
+            artist.render(self.root,self.work,plan,None,False)
+        spec=ps.call_args.args[1]
+        self.assertEqual(artist.raster(spec['groups'][0]['bg']).getpixel((0,0)),(253,249,239,255))
+        self.assertEqual(spec['groups'][1]['left'],0)
+        for invalid in (None, {}, dict(group,layers=[{}]), dict(group,base='red.png'),
+                        dict(group,layers=[dict(group['layers'][0],file='flat-assets/../photo.png')])):
+            with self.subTest(invalid=invalid),self.assertRaises(artist.Manual):
+                artist.render(self.root,self.work,dict(plan,groups=[invalid]),None,False)
+        folder.rename(self.root/'parts')
+        (self.root/'flat-assets').symlink_to(self.root/'parts',target_is_directory=True)
+        with self.assertRaises(artist.Manual):
+            artist.render(self.root,self.work,plan,None,False)
+
+    def test_inline_verification_rebuilds_proof_and_surfaces_subtle_ink_cast(self):
+        d = self.work
+        shutil.copy(self.photo,d/'photo-0.png')
+        (d/'order.json').write_text(json.dumps({'inputs':{'photo':['photo-0.png']}}))
+        image = Image.new('RGBA',(48,64))
+        image.paste('#B48F8D',(6,6,36,40))
+        image.save(d/'flat.png')
+        flat_check.prepare(d,[[0,0,0,20,25,2,2,22,27]])
+        receipt=json.loads((d/'flat-check.json').read_bytes())
+        self.assertEqual(receipt['inkColor'],'#B48F8D')
+        self.assertTrue(artist.verified_board(d,image,receipt))
+        self.assertFalse(artist.verified_board(d,image,dict(receipt,board='0'*64)))
+        image.paste('#909090',(6,6,36,40))
+        self.assertFalse(artist.verified_board(d,image,receipt))
+        self.assertEqual(flat_check.ink_hint(image),'')
+        self.assertEqual(flat_check.ink_hint(Image.new('RGBA',(48,64),'#B48F8D')),'')
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_first_repair_targets_the_defect_and_final_review_preserves_ink_hint(self):
+        actions=self.combined_actions()
+        actions[0]=dict(actions[0],passed=False,inspection=dict(result='repair',detail='左上弧线可能沾染了壳体颜色'))
+        actions[1]['summary']='下方装饰小字估写 Lucky，已核对实拍'
+        def paint(directory):
+            image=Image.new('RGBA',(48,64))
+            image.paste('#B48F8D',(6,6,36,40))
+            image.save(directory/'flat.png')
+        checks,renderer,gen,prompts=self.combined_produce(actions,paint=paint,hollow=True)
+        self.assertIn('首检已定位疑点：左上弧线',prompts[1])
+        self.assertIn('单色印花实测 #B48F8D',checks['flatVisualReview'])
+        self.assertIn('估写 Lucky',checks['flatVisualReview'])
+        renderer.assert_called_once()
+        gen.assert_not_called()
+
+    @patch('worker.time.sleep')
+    def test_staging_retries_only_transient_file_and_rechecks_lease(self,sleep):
+        site,renew=Mock(),Mock()
+        site.upload.side_effect=[worker.httpx.WriteError('reset'),'verified']
+        self.assertEqual(worker.upload_artifact(site,'psd',self.photo,{},renew),'verified')
+        self.assertEqual(renew.call_count,2)
+        self.assertEqual(site.upload.call_count,2)
+        site.action.assert_not_called()
+        for issue,count in [(worker.httpx.ReadTimeout('timeout'),3),
+                            (worker.httpx.ConnectError('CERTIFICATE_VERIFY_FAILED'),1),
+                            (worker.httpx.HTTPStatusError('rejected',request=Mock(),response=Mock(status_code=409)),1)]:
+            site.reset_mock()
+            site.upload.side_effect=issue
+            with self.assertRaises(type(issue)):
+                worker.upload_artifact(site,'effect',self.photo,{},renew)
+            self.assertEqual(site.upload.call_count,count)
+        site.reset_mock()
+        site.upload.side_effect=worker.httpx.WriteError('reset')
+        renew.side_effect=[None,artist.Manual('租约已失效')]
+        with self.assertRaisesRegex(artist.Manual,'租约'):
+            worker.upload_artifact(site,'psd',self.photo,{},renew)
+        site.upload.assert_called_once()
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
     def test_missing_result_rechecks_only_the_same_proof(self):
         for index in (1,3):
             self.work = self.root/f'proof-{index}'
