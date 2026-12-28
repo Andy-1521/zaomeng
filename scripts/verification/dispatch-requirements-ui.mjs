@@ -103,6 +103,16 @@ try {
     };
     const replace='更换 PSD 模板';
     const confirm=button('确认使用新模板');
+    await expect(detail.getByText(/60 MB/)).toHaveCount(0);
+    await page.getByLabel('上传新 PSD 模板',{exact:true}).evaluate(input=>{
+      const files = new DataTransfer();
+      files.items.add(new File([new Uint8Array(60*1024*1024+1)], 'over.psd'));
+      input.files=files.files; input.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    await expect(page.getByRole('dialog',{name:'模板文件过大'})).toContainText('不能超过 60 MB');
+    await page.keyboard.press('Escape');
+    await expect(detail.getByText(/60 MB/)).toHaveCount(0);
+    await expect(confirm).toHaveCount(0); assert.equal(uploads,0);
     await choose(replace,'oops.txt');
     const notice=detail.getByRole('alert');
     await expect(notice).toContainText('请选择有效的 PSD 模板文件'); await expect(confirm).toBeDisabled();

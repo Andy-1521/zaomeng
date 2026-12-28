@@ -2,7 +2,7 @@
 
 import { useId, useRef, useState } from 'react';
 import { Check, Eye, PencilLine, Upload } from 'lucide-react';
-import { formatLabel, isImageOnly, templateSizeLimit, type MaterialTemplate } from '@/lib/dispatchTemplates';
+import { formatLabel, isImageOnly, type MaterialTemplate } from '@/lib/dispatchTemplates';
 import { toUserFacingErrorMessage } from '@/lib/userFacingError';
 import Button from './ui/Button';
 import OrderNumber, { copyOrderNumber } from './OrderNumber';
@@ -92,7 +92,6 @@ export default function DispatchRequirements({ order, images }: { order: Order; 
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="secondary" type="button" className="min-h-9" onClick={editNote}><PencilLine size={15}/>补充要求</Button>
         {canReplace && <Button variant="secondary" type="button" className="min-h-9" onClick={()=>picker.current?.click()}><Upload size={15}/>更换 PSD 模板</Button>}
-        {canReplace && <span className="text-xs text-white/65">模板最大 {templateSizeLimit}</span>}
       </div>
       {saved && <span role="status" className="inline-flex items-center gap-1 text-xs text-emerald-200"><Check size={14}/>{saved}</span>}
       {!edit && text && <span role="status" className="text-xs text-amber-200">补充说明草稿已保留</span>}
@@ -100,10 +99,13 @@ export default function DispatchRequirements({ order, images }: { order: Order; 
         onChange={event=>{
           const file = event.currentTarget.files?.[0]; event.currentTarget.value='';
           if (!file || busy) return;
-          if (!edit) setEdit({kind:'template', revision, hollow:order.hollow});
-          setSaved(''); setError(''); void template.upload(file);
+          void template.upload(file, () => {
+            if (!edit) setEdit({kind:'template', revision, hollow:order.hollow});
+            setSaved(''); setError('');
+          });
         }}/>}
     </>}
+    {template.limitDialog}
     {edit && <FormDialog titleId={titleId} close={close} className={`${modal.panel} ${modal.publish} flex w-[480px] flex-col text-sm`}>
       <FormDialogHeader title={replacing ? '更换 PSD 模板' : '补充制作要求'} titleId={titleId} close={close} closeLabel="关闭更新窗口" disabled={busy}/>
       <div className={modal.body}>

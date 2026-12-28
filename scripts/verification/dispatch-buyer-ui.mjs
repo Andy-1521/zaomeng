@@ -131,6 +131,7 @@ try {
     await expect(confirm(3.9)).toBeDisabled();
     await expect(mainFile).not.toHaveAttribute('multiple');
     await expect(psd).toBeChecked();
+    await expect(page.getByText(/60 MB/)).toHaveCount(0);
     await expect(page.getByRole('radiogroup',{name:'交付时效'})).not.toContainText(/钻|预计/);
     await radio('加急 9 小时').check(); await expect(confirm(4.9)).toBeVisible();
     await radio('特急 3 小时').check(); await expect(confirm(5.9)).toBeVisible();
@@ -178,6 +179,17 @@ try {
     assert.equal(previewCount,2); assert.equal(uploadCount,1);
     await button('重试预览').click(); await expect(confirm(3.9)).toBeEnabled();
     assert.equal(previewCount,3); assert.equal(uploadCount,1);
+    await page.getByLabel('上传 PSD 模板',{exact:true}).evaluate(input=>{
+      const files = new DataTransfer();
+      files.items.add(new File([new Uint8Array(60*1024*1024+1)], 'over.psd'));
+      input.files=files.files; input.dispatchEvent(new Event('change',{bubbles:true}));
+    });
+    await expect(page.getByRole('dialog',{name:'模板文件过大'})).toContainText('不能超过 60 MB');
+    await capture('模板超限');
+    await button('知道了').click();
+    await expect(page.getByText(/60 MB/)).toHaveCount(0);
+    await expect(page.getByText('图层参考.psd',{exact:true})).toBeVisible();
+    assert.equal(uploadCount,1);
     await capture('自定义');
     await button('恢复通用模板').click();
     await expect(radio('全屏图（菲林壳）')).toBeChecked();
