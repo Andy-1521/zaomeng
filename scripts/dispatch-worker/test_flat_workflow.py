@@ -2023,6 +2023,28 @@ class FlatWorkflow(unittest.TestCase):
         renderer.assert_called_once()
         generate.assert_not_called()
 
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_production_missing_size_uses_corrected_single_reference(self):
+        def paint(directory):
+            Image.new('RGBA', (560,1120), 'red').save(directory/'upright.png')
+        request = dict(action='generate', mode='single', model='gpt-image-2.5',
+                       references=['upright.png'], prompt='按校正图临摹')
+        checks, _, generate, _ = self.combined_produce([request,*self.combined_actions()],paint=paint)
+        generate.assert_called_once()
+        self.assertEqual(generate.call_args.args[4:7], ('按校正图临摹','1024x2048','gpt-image-2.5'))
+        self.assertTrue(checks['visualPassed'])
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_missing_size_does_not_override_bad_or_ambiguous_generation(self):
+        request = dict(action='generate',references=['photo-0.png'],prompt='临摹')
+        invalid = [{'size':None},{'requestSize':[42]}, {'references':['photo-0.png']*2},
+                   {'prompt':' '}, {'references':None}]
+        for index, extra in enumerate(invalid):
+            self.work = self.root/f'{index:016x}-invalid'
+            self.work.mkdir()
+            with self.subTest(extra=extra), self.assertRaises(artist.Manual):
+                self.combined_produce([dict(request,**extra)])
+
     def test_production_redraft_reuses_existing_work_before_considering_generation(self):
         flat = self.combined_actions()[0]
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):

@@ -3016,6 +3016,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 prompt += ('\n自行判断局部修复、整幅重绘或组合制作。需要生图时自主选谷歌 nano-banana-3 或 GPT gpt-image-2.5，mode=single，示例不限定选型。'
                            '逐张对照原图和最新要求。质量不足可针对问题调整参考、提示或模型按需付费重画，不限次数。'
                            '相同请求复用已有回图。服务异常不自动换通道或重试，回执或费用不明先停止核对。')
+                if production:
+                    prompt += 'generate 须写 references（本轮参考图文件名数组）、prompt（非空文字）、size（目标画布 [宽,高] 整数像素）。'
                 if resident:
                     prompt += '隔离站首单使用 Yanzu 主通道，须至少完成一次真实生图。'
                     if not generations and (work.parent/'recovery-lease.json').is_file():
@@ -3213,9 +3215,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             raise problem
         if kind=="generate":
             evidence.clear()
-            names=action["references"]
+            names=action.get("references")
             if not isinstance(names,list) or not 1 <= len(names) <= 8:
                 raise Manual("临摹参考图数量无效")
+            if not isinstance(action.get('prompt'), str) or not action['prompt'][:12000].strip():
+                raise Manual('生图提示词缺失或无效，未发送请求')
             # Generation references may be PNG or JPEG crops.  The action schema
             # already constrains names to simple local filenames; do not reject
             # a valid evidence crop merely because it is a `.jpg`.
@@ -3223,8 +3227,13 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             if "requestSize" in action:
                 width,height=pair(action["requestSize"],1,16000)
                 size=f"{width}x{height}"
-            else:
+            elif 'size' in action:
                 size=generation_size(*pair(action["size"],1,16000))
+            elif production and len(refs) == 1 and action.get('mode','single') == 'single':
+                # A rectified crop can have a different orientation from the buyer's photo.
+                size = generation_size(*raster(refs[0]).size)
+            else:
+                raise Manual('生图缺少目标尺寸 size，未发送请求')
             checks=None
             progress("model")
             model = action.get("model", "nano-banana-3")
