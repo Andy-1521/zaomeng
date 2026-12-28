@@ -505,7 +505,7 @@ def collect_review_points(action, directory, work):
     return points
 
 
-def flat_instructions(stage, directory=None, *, single_review=False):
+def flat_instructions(stage, directory=None, *, single_review=False, revision=False):
     decision = ('先完成画师内部自检。通过后由程序接续制版，平面稿不单独送审；存在未决问题要如实反馈。' if single_review else
                 '先交平面方案给审核员判断。只有完全无法提出可审方案时才 blocked。')
     common = ("按原照核对透视、位置、方向、比例、文字与细节。根据还原度、清晰度和实际生产需要自主选择方法。"
@@ -521,6 +521,11 @@ def flat_instructions(stage, directory=None, *, single_review=False):
                "类似文字必须保持可见字形和版式，并标注为推测，不能冒充原文。")
     if stage == "preview":
         check = python_command((directory or Path('订单目录')) / 'flat_check.py')
+        proof = ('本轮是原位返修，不查找或运行首稿检查脚本。对照实拍和上版，保存 flat.png 后提交 flat。系统按 regions 自动生成上版对照，下轮看附图核对。'
+                 if revision else
+                 f'首稿先自检并保存候选稿。保存 flat.png 后从彩绘项目根目录运行 `{check} \'[[0,10,15,90,98,30,20,140,150]]\'`。替换为实际坐标，每项 [原照序号从0起,原照左,上,右,下,成稿左,上,右,下]，两边各用自己的像素坐标，框同一内容。'
+                 '选最容易退稿的1至3处，例如字尾或眼睛和补绘接缝。用 view_image 打开生成的 flat-check.jpg，先看全图，再按顺序逐处对照，镂空另查换底。放大模糊处核对，发现有依据的错误先局部修，修完重跑再看。'
+                 '首稿 action.json 加 observations 字符串数组，按框顺序每框一句、不重复、至少8字，写具体部位、实拍特征及本稿核对结果。用小图核稿，不要反复加载大图。返修沿用原位变化核验。')
         phase = ('本步先做平面自检并保留分件，通过后在本次任务直接转入制版；本步不用 render/proof_psd/finish。' if single_review else
                  '当前只做平面预审，禁止制作或校验 PSD，禁止 render/proof_psd/finish。')
         return common + ('按本单资料先核对所有实拍，选对款式和最清晰的角度。区分印花、壳框、磁吸环和高光；分片校正，核对主体姿态、手和物品接触、相邻图案次序、字尾笔画，沿补绘边查直缝、重复脸、漏底和断线。'
@@ -531,9 +536,7 @@ def flat_instructions(stage, directory=None, *, single_review=False):
                          f'{phase}'
                          '返修先查 flat-assets/ 下上版分件和摆放清单。无具体意见时自行对比实拍查错，不能原样重交。保留正确部分及可编辑性。'
                          '仅当本单需要 PSD 且平面稿已有分件时，将已有的合成清单保存为 placement.json，含 size 和 groups，每组含 name、templateGroupId、origin、layers，实底可用 base。每层含中文 name、file、at，按从下到上排列，at 只填可见左上角 [x,y]。无需为此提前拆层。'
-                         f'首稿先自检并保存候选稿。保存 flat.png 后从彩绘项目根目录运行 `{check} \'[[0,10,15,90,98,30,20,140,150]]\'`。替换为实际坐标，每项 [原照序号从0起,原照左,上,右,下,成稿左,上,右,下]，两边各用自己的像素坐标，框同一内容。'
-                         '选最容易退稿的1至3处，例如字尾或眼睛和补绘接缝。用 view_image 打开生成的 flat-check.jpg，先看全图，再按顺序逐处对照，镂空另查换底。放大模糊处核对，发现有依据的错误先局部修，修完重跑再看。'
-                         '首稿 action.json 加 observations 字符串数组，按框顺序每框一句、不重复、至少8字，写具体部位、实拍特征及本稿核对结果。用小图核稿，不要反复加载大图。返修沿用原位变化核验。'
+                         f'{proof}'
                          '提交 {"action":"flat","file":"flat.png","summary":"核对记录",'
                          '"passed":false,"reviewPoints":[{"text":"待决定部位与可选处理","file":"evidence.png"}],'
                          '"regions":[[左,上,右,下]]}。无待确认项才 passed:true。PNG 必须原尺寸，镂空必须真实透明。'
@@ -2758,11 +2761,16 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                              '实底用 base 单独铺满底色，镂空用 substrate 预览底材、white 保留白墨。'
                              '按模板填写 render，程序在核对工作分组后自动合并；最终 proof.psd 不含组，关底须只剩元素。')
     base_instructions = instructions
+    # Use the same decision as submit_flat: an unchanged canvas uses the previous proof.
+    def flat_hint(stage):
+        return flat_instructions(stage, directory, single_review=single_review,
+                                 revision=bool(production and reference and not brief.get('templateChanged')))
+
     if layer_revision:
         instructions += ('先看 previousPsdUrl.psd 的图层、组和蒙版。按 brief.roundRevisionNote 核对分层目标，冲突请用 blocked 说明。'
                          '复用 previousEffectUrl.png 为 flat.png，提交 flat、summary、passed 和 unchangedReason，完成原画复看后再制版。')
     else:
-        instructions += flat_instructions(brief.get('flatStage'), directory, single_review=single_review)
+        instructions += flat_hint(brief.get('flatStage'))
     if brief.get('templateChanged'):
         instructions += ('买家更换了模板。旧稿仅供参考，复用正确分件，按新模板画布和实际图层用途重新定位，不沿用旧坐标与分组。'
                          '本次按首稿运行 flat_check.py 对照实拍，写 observations 和 inspection.buyer，不需要原位返修 regions。')
@@ -2842,7 +2850,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             if brief.get('flatStage'):
                 brief['flatStage'] = 'preview'
                 stage = 'codex'
-                state += flat_instructions('preview', directory, single_review=single_review)
+                state += flat_hint('preview')
             prior_note = brief.get('revision','')
             brief["revision"], images = update
             if question and (images or brief['revision'] != prior_note):
@@ -2926,7 +2934,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                           '先读本单 order.json 的最新标注、客户要求及工艺。只对照会影响交付的差异，不重读历史或逐元素重绘。'
                           '合格就按现有素材提交 flat，需要时只改有明确依据的部位。关键要求确实无法判断时用 blocked 指明位置和问题。'
                           '附图是缩略图；多角度以最清楚的实拍为准，只在辨认小字等关键细节需要时打开原图局部。'
-                          + flat_instructions('preview', directory, single_review=single_review))
+                          + flat_hint('preview'))
             if single_review:
                 prompt += ('\n本单为合并送审，brief.flatStage=preview 是网站内部状态，不表示等待人工确认。'
                            '以当前步骤为准，替代旧文档中先由人工批准平面的流程。只在画面与 PSD 重开自检均通过后合并送审。')
@@ -2970,13 +2978,14 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                                                    focused=pair_review or (production and single_review and phase=='preview'
                                                        and not reference and not brief.get('templateChanged')))
             if question and phase == 'preview':
+                recheck = '重跑 flat_check.py 并逐项复看。' if review_inputs else '提交 flat 后复看系统对照图。'
                 prompt += ('\n本次为提问稿续作，覆盖常规生图提示，禁止 generate。先看 questionDraft.png 和当前目录或 recovered/ 中的已有分件。'
-                           '只确认估写时，原样复制 questionDraft.png 为 flat.png，复用分件，重跑 flat_check.py 并逐项复看。'
+                           f'只确认估写时，原样复制 questionDraft.png 为 flat.png，复用分件，{recheck}'
                            '仅最新回复明确要求改图时可局部改动，flat 动作的 replyChange 原文摘录完整修改分句（3 至 160 字，如“左上字改为蓝色”，不带末尾标点），'
                            'regions 框紧相应位置，合计不超过半幅。框外逐像素保持不变。明确改图时不可原样交回；已符合、需重绘或无法判断时用 blocked 说明。')
                 if reuse_ink_reply(brief):
                     prompt += ('本次仅恢复既有线位。questionDraft.png 已用原 PSD 关底透明度核对，不再修改，原样复制为 flat.png，'
-                               '重跑 flat_check.py 并复看；制版用锁稿作元素，底材仅预览，白墨按元素 Alpha，不能在透明线位铺底。')
+                               f'{recheck}制版用锁稿作元素，底材仅预览，白墨按元素 Alpha，不能在透明线位铺底。')
             if layers_only:
                 prompt += ('\n本轮明确保持画面不变，仅复核或修改 PSD 分层，优先于常规画面返修要求。禁止生图。'
                            '复用上一版效果图，平面复看用 unchangedReason 说明依据，不填 regions。'
@@ -3024,7 +3033,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             phase_corrections += 1
             if phase_corrections > 2:
                 raise Manual('制作阶段不匹配，请按当前审核阶段继续')
-            state = flat_instructions(phase, directory, single_review=single_review)
+            state = flat_hint(phase)
             continue
         # A design turn may outlast the buyer's reply. Do not charge, stop or
         # submit a preview based on a decision made against the previous brief.
@@ -3072,7 +3081,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 revision_attempts[str(error)] += 1
                 if revision_attempts[str(error)] > 4:
                     raise Manual('返修对照未通过：'+str(error)) from error
-                state = str(error) + '。' + flat_instructions(phase, directory, single_review=single_review)
+                state = str(error) + '。' + flat_hint(phase)
                 continue
             if not single_review:
                 return candidate
@@ -3099,7 +3108,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             issue_text = str(action.get('reason','')) + str(action.get('nextStep',''))
             if phase == 'preview' and not layers_only and not question and not review_rounds and not reconstruction_prompted and re.search('遮挡|遮住|挡住|缺失|残缺|裁掉|补图|补拍|看不清|模糊|反光|清晰.*照',issue_text):
                 reconstruction_prompted = True
-                state = '不要仅因遮挡或模糊停止。本单允许先推测补绘，复用同图元素或局部临摹生成，提交标明推测位置的平面候选稿。关键文字无法判断则单独标出。确实尝试后仍无法出可审稿，再具体说明原因。' + flat_instructions('preview', directory, single_review=single_review)
+                state = '不要仅因遮挡或模糊停止。本单允许先推测补绘，复用同图元素或局部临摹生成，提交标明推测位置的平面候选稿。关键文字无法判断则单独标出。确实尝试后仍无法出可审稿，再具体说明原因。' + flat_hint('preview')
                 continue
             reason = str(action["reason"])[:350]
             next_step = str(action.get("nextStep") or "").strip()[:500]

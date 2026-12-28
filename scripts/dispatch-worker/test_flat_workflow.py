@@ -1975,6 +1975,8 @@ class FlatWorkflow(unittest.TestCase):
                 order={'roundRevisionNote':'改为红色','revision':'改为红色'},base=previous,session_file=stable)
         self.assertEqual(generate.call_args.args[2], str(stable.resolve()))
         self.assertIn('previousEffectUrl.png',prompts[0])
+        self.assertIn('系统按 regions 自动生成上版对照',prompts[0])
+        self.assertNotIn('flat_check.py',''.join(prompts))
         self.assertEqual(self.sessions[:2],[self.work/'thread-revision',self.work/'thread-review-1'])
         self.assertEqual(stable.read_text(),'prior-artwork-session')
 
