@@ -23,7 +23,7 @@ type Conversation = {
   messages:Pick<RevisionMessage,'id'|'role'|'isOwn'|'text'|'attachments'|'beforeDelivery'|'afterReceipt'|'ticketNo'|'ticketState'|'quotedTicket'>[];
 };
 
-function replyText(topic:NonNullable<ReturnType<typeof serviceTopics>>[number], facts:ServiceReplyFacts, ticket?:TicketProgress|null) {
+export function replyText(topic:NonNullable<ReturnType<typeof serviceTopics>>[number], facts:ServiceReplyFacts, ticket?:TicketProgress|null) {
   if (topic==='progress') {
     if (!facts.stage) return null;
     const subject=ticket ? '修改稿' : '这张图';

@@ -2109,6 +2109,10 @@ class FlatWorkflow(unittest.TestCase):
         _,_,_,prompts = self.combined_produce(self.combined_actions())
         self.assertIn('平面稿不单独送审',prompts[0])
 
+    def test_free_repair_refuses_generation_before_provider_call(self):
+        with self.assertRaisesRegex(artist.Manual, '免生图派修'):
+            self.combined_produce([dict(action='generate')], order={'noPaidGeneration':True})
+
     def test_ordinary_flat_review_allows_new_generations_and_local_redraws(self):
         flat, _, render, finish = self.combined_actions()
         request = dict(action='generate',references=['photo-0.png'],size=[48,64],mode='single')

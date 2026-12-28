@@ -33,7 +33,7 @@ import {
 
 type WorkingTask = {ticketNo:number; jobId:string; jobVersion:number; mode:"automation"|"manual"; status:string; artistName?:string|null; staffDraft?:boolean};
 type Intervention = {messageId:string; buyerMessageId:string; canResume:boolean; willQueue:boolean};
-type Thread = { pendingReplyTickets?:number[]; replyFacts?:ServiceReplyFacts; cancellationPending?:boolean; intervention?: Intervention; productionWait?: {version:number;until:string|null}; ticketProgress?: TicketProgress | null; ticketReviews?:TicketReview[]; workingTask?: WorkingTask | null; canApply?: boolean; canHandle: boolean; messages: RevisionMessage[]; canSend: boolean; timeline: AfterSaleEvent[] };
+type Thread = { reception?:import('@/lib/dispatchReception').ReceptionView; pendingReplyTickets?:number[]; replyFacts?:ServiceReplyFacts; cancellationPending?:boolean; intervention?: Intervention; productionWait?: {version:number;until:string|null}; ticketProgress?: TicketProgress | null; ticketReviews?:TicketReview[]; workingTask?: WorkingTask | null; canApply?: boolean; canHandle: boolean; messages: RevisionMessage[]; canSend: boolean; timeline: AfterSaleEvent[] };
 export type ContactPoint = {text:string; preview?:string; image?:string};
 
 type Props = {
@@ -188,7 +188,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
   const [text, setText] = useState(initialText ?? "");
   const [adopted,setAdopted] = useState<{replyToMessageId:string;replyFactsRevision:string;stale?:boolean} | null>(null);
   const [files, setFiles] = useState<Attachment[]>([]);
-  const [action, setAction] = useState<"" | "upload" | "send">("");
+  const [action, setAction] = useState<"" | "upload" | "send" | "reception">("");
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
 
@@ -234,6 +234,18 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
         setLoadError(error instanceof Error ? error.message : "连接失败，请重试");
     }
   }, [readEndpoint, setWorkState]);
+
+  const reception=thread?.reception;
+  async function toggleReception() {
+    if (!reception?.canManage || busy.current) return;
+    busy.current=true;setAction('reception');setActionError('');
+    try {
+      const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'reception',revision:reception.revision,human:!reception.human})});
+      if (!response.ok) setActionError((await response.json()).message || '接待方式未更新');
+    } catch { setActionError('未收到回执，请核对接待状态'); }
+    finally {busy.current=false;setAction('');void refresh();}
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -311,7 +323,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
   const missingContent = !text.trim() && (!!resume || !files.length);
   const placeholder = applying ? '哪里需要修改？可附截图或 PSD…' : resolve ? '填写解决说明给买家…'
     : resume ? '填写解除暂停前给买家的回复…'
-    : preDelivery ? staffView ? '联系买家，核对制作细节…' : intervention ? '补充说明或回复客服…' : '咨询订单或回复消息，改稿请用「补充要求」…'
+    : preDelivery ? staffView ? '联系买家，核对制作细节…' : intervention ? '补充说明或回复客服…' : reception ? '咨询订单或补充修改要求…' : '咨询订单或回复消息，改稿请用「补充要求」…'
     : thread?.canApply ? outstanding || quoted ? '补充当前问题…' : '回复消息，新问题请申请新工单…' : '回复买家，可附图片或 PSD…';
   const replyTo = !applying && !chooseTicket && (quoted?.ticketNo ?? buyerReference?.ticketNo ?? needsReply[0] ?? (outstanding === 1 ? pending[0].ticketNo : null));
   const suggested = canSend && staffView && !wait && !resume && !resolution && !workParked && !applying &&
@@ -668,6 +680,20 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
           {availableTabs.map(key=><Button type="button" key={key} aria-pressed={activeTab === key} onClick={()=>setTab(key)}>{tabs[key]}</Button>)}
         </nav>}
       </header>}
+      {inConversation && reception && <div className="shrink-0 border-b border-white/10 px-4 py-2 text-xs text-white/75">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span role="status">{reception.human ? reception.reason || '人工接待' : reception.pending ? '正在整理留言' : '订单助手'}</span>
+          {reception.canManage && !readOnly && <Button type="button" variant="secondary" disabled={!!action || (!!intervention && reception.human)}
+            onClick={()=>void toggleReception()}>{reception.human?'恢复自动接待':'人工接管'}</Button>}
+        </div>
+        <details className="mt-1 max-h-32 overflow-auto leading-5 [overflow-wrap:anywhere]">
+          <summary className="cursor-pointer text-white/90">当前要求 · {reception.summary.template} · {reception.summary.finish}</summary>
+          <p>交付：{reception.summary.delivery} · {reception.summary.confirmed?'工艺已确认':'按下单工艺'}</p>
+          <p className="whitespace-pre-wrap">下单与补充：{reception.summary.original || '按原图制作'}</p>
+          {reception.summary.changes.map(change=><p key={change.field}>修改：{change.note}</p>)}
+          {reception.summary.pending && <p>待核对：最新留言</p>}
+        </details>
+      </div>}
       {intervention && <div className={styles.intervention}>
         <span role="status">已暂停，等待人工处理</span>
         <Button type="button" onClick={()=>showMessage(intervention.messageId)}>查看原留言</Button>

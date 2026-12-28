@@ -3115,7 +3115,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 if locked:
                     prompt += '当前只制版、核验分层；以 flatReference.png 为准，禁止 generate 或重新提交 flat。'
             ink_only = reuse_ink_reply(brief)
-            if phase == 'preview' and not (layer_revision or layers_only or question or ink_only) and (not resident or single_review):
+            if brief.get('noPaidGeneration'):
+                prompt += '\n本次为免生图派修，只在已有原稿、分件或 PSD 上按最新要求局部处理。禁止 generate，无法完成时用 blocked 交管理员。'
+            elif phase == 'preview' and not (layer_revision or layers_only or question or ink_only) and (not resident or single_review):
                 prompt += ('\n自行判断局部修复、整幅重绘或组合制作。需要生图时自主选谷歌 nano-banana-3 或 GPT gpt-image-2.5，mode=single，示例不限定选型。'
                            '逐张对照原图和最新要求。质量不足可针对问题调整参考、提示或模型按需付费重画，不限次数。'
                            '相同请求复用已有回图。服务异常不自动换通道或重试，回执或费用不明先停止核对。')
@@ -3197,6 +3199,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         if production and single_review:
             action = with_inspection_summary(action)
         kind=action["action"]
+        if kind == 'generate' and brief.get('noPaidGeneration'):
+            raise Manual('免生图派修需要人工处理，未发送生图请求')
         if resident:
             if kind == 'generate' and not single_review:
                 raise Manual('第二笔验收只使用现有素材，禁止付费生图，未发送请求')

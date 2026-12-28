@@ -130,7 +130,7 @@ async function runQueue(parent:TestContext, db:mysql.Pool, token:string, objects
         const input = contentType.startsWith('multipart/form-data') ? {action:'upload'} : JSON.parse(payload.toString());
         const action = input.action;
         assert.ok(['archivedDeliveries',claim,'renew','brief','upload','submit','flat','station'].includes(action),action);
-        if (action === claim) assert.deepEqual(input,trial || pilot ? {action} : {action,slots:1,twoStage:true,singleReview:true,layerRevision:true,
+        if (action === claim) assert.deepEqual(input,trial || pilot ? {action} : {action,slots:1,twoStage:true,singleReview:true,layerRevision:true,localRepair:true,
           ...(managed && {station:'windows'})});
         if (action === 'station') {
           assert.ok(managed || pilot);

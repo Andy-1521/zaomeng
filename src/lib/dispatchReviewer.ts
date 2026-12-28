@@ -24,9 +24,10 @@ export type ReviewOwnership = ReturnType<typeof reviewOwnership>;
 // Reviewer assignment is exposed only through the viewer-specific ownership projection.
 export function dispatchOrderFields<T extends {
   interventionMessageId?: string | null;
+  serviceState?:unknown; serviceDue?:unknown;
   material: string; customMaterial: string | null; materialTemplate?: MaterialTemplate | null;
   sourceFileKey?: unknown; artistReleases?: unknown; reviewerId?: unknown; reviewerClaimedAt?: unknown; cancellationHistory?: unknown; requirementsRevision?: unknown; afterSalePreference?:unknown; finishConfirmed?:boolean; resolvedTicketCount?:unknown; resolvedTicketNo?:unknown;
 }>(order: T) {
-  const { interventionMessageId, sourceFileKey, artistReleases, reviewerId, reviewerClaimedAt, cancellationHistory, requirementsRevision, afterSalePreference, finishConfirmed, resolvedTicketCount, resolvedTicketNo, ...fields } = order;
+  const { serviceState,serviceDue,interventionMessageId, sourceFileKey, artistReleases, reviewerId, reviewerClaimedAt, cancellationHistory, requirementsRevision, afterSalePreference, finishConfirmed, resolvedTicketCount, resolvedTicketNo, ...fields } = order;
   return { ...fields, ...((interventionMessageId || cancellationPending(cancellationHistory)) && {intervention:true}), ...activeMaterialFields(order), hasSourceFile: Boolean(sourceFileKey) };
 }
