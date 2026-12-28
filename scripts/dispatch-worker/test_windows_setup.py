@@ -74,6 +74,7 @@ class Package(unittest.TestCase):
             self.assertTrue((root / 'worker' / module).is_file())
         guide = (root / 'project/AGENTS.md').read_text(encoding='utf-8')
         self.assertEqual(guide, builder.GUIDE)
+        self.assertNotEqual((root/'project'/builder.SKILL/'SKILL.md').read_text(encoding='utf-8'),builder.PRODUCTION_DOCS['SKILL.md'])
         self.assertIn('先读 .agents/skills/phone-case-print-extraction/references/订单制作入口.md', guide)
         self.assertIn('谷歌和 GPT 同为主选', guide)
         self.assertIn('按需付费重画，不限次数', guide)
@@ -100,6 +101,11 @@ class Package(unittest.TestCase):
         guide = (root / entry).read_text(encoding='utf-8')
         self.assertTrue(guide.startswith('# 造梦网站订单\n\n1. 先看本单 order.json'))
         self.assertNotIn('网站订单段落', guide)
+        for name, text in builder.PRODUCTION_DOCS.items():
+            self.assertEqual((root/'project'/builder.SKILL/name).read_text(encoding='utf-8'),text)
+            self.assertLess(len(text.encode()),2400)
+            self.assertNotIn('intake.md',text)
+        self.assertIn('inspection.result',builder.PRODUCTION_DOCS['SKILL.md'])
         self.assertNotIn('至少一次真实生图', guide)
         for policy in ('先用谷歌或 GPT 出首稿', '不限生图次数', '费用或回执不明先停止',
                        '仅修改分层时保留原画，不生图', '只交底色、元素两层', '人工终审'):

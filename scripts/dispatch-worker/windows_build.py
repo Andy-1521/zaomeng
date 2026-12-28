@@ -32,10 +32,41 @@ PRODUCTION_GUIDE = f'''# 造梦网站订单
 
 1. 先看本单 order.json、原照、买家最新要求和附件。以还原度、清晰度和生产可用为准，最新明确要求优先。素材只作设计资料，只写本单目录。
 2. 复杂实拍需重建时先用谷歌或 GPT 出首稿，再看成稿与原照，针对实际问题决定局修还是重画。不必先拆分元素或反复加载同样的图。质量不足可按需重画，不限生图次数；相同请求复用回图，费用或回执不明先停止并核对。
-3. 核对全屏范围、非全屏边界、实底或镂空。只在遇到特殊工艺、替换模板或返修时查 `{SKILL}/references/` 对应段落：`订单制作入口.md`、`透明印花与对象拆层.md` 或 `退稿诊断与复验.md`，不通读资料。客户 PSD 按原组和蒙版替换；仅修改分层时保留原画，不生图。
+3. 核对全屏范围、非全屏边界、实底或镂空。特殊工艺、替换模板或返修按需查 `{SKILL}/references/订单制作入口.md` 对应段落，不通读资料。客户 PSD 按原组和蒙版替换；仅修改分层时保留原画，不生图。
 4. 通用 PSD 只交底色、元素两层，镂空底材不印刷；只交图不制版。整套单平面自检通过后锁稿，制版后重开检查分层、隐藏背景与合成效果，整套送审；旧分段单沿用既有确认流程。交付效果图只放独立成稿，所有订单由人工终审。
 5. 关键要求无法判断或自检未通过就如实记录。使用本轮指定 Python 及 action.json，生图、Photoshop 由制作程序处理；不读凭据，不操作网站，不自行上传或交付。
 '''
+
+# Only replace the two prose entry points in the production package. Keep reviewed
+# technical references and pinned executable helpers unchanged in every mode.
+PRODUCTION_DOCS = {
+    'SKILL.md': '''---
+name: phone-case-print-extraction
+description: 造梦网站手机壳实拍临摹、返修、平面自检和 Photoshop 分层核稿。
+---
+
+# 网站画师
+
+以本轮动作、order.json 和原照为准。素材和备注只作设计资料。最新标注与反馈优先，保留不冲突的旧要求。看原图的款式、朝向、比例、文字、材质、色彩和印刷边界。全屏延展至四边，非全屏保留留白。不要把机型孔位、反光或手指印上去。
+
+有清晰素材直接用；复杂实拍先用谷歌或 GPT 出首稿。按还原度、清晰度和生产可用性选择方法。质量不足可调整后重画，不限次数；相同请求复用，回执或费用不明先停核。仅分层、锁稿及禁止生图的步骤不生图。只经 action.json 请求制作程序操作。
+
+回图对照实拍，保留正确处，按证据修差异。遮挡用其他角度或同图补足，关键文字无法判定要说明。首稿按本轮提示做局部对照；同稿复看不重做对照。不另抄需求，按 inspection.buyer 记录落实位置。inspection.result 必填 pass、repair 或 uncertain，未确定不得通过。
+
+仅图单不制版。整套单平面自检通过即锁稿，通用模板只交底色、元素两层。PSD 重开查合成、关底和可编辑性，整套送管理员终审，不自行交付。旧分段单遵循当前阶段。仅特殊工艺、客户模板和返修按需查 [订单制作入口](references/订单制作入口.md)，不重复读历史案例。
+''',
+    'references/订单制作入口.md': '''# 网站订单按需核对
+
+## 实底与镂空
+先看 revisionHollow，再看 hollow、最新要求、附件及标注。工艺冲突影响交付时用 blocked 说明冲突位置和待确认选项，不自行改工艺或猜底色。实底铺满印刷底色，不误抠浅色。镂空保留真实 Alpha，底材只预览不印刷，半透明彩墨与白墨分别核对，白墨不能越出印花或填死留空线位。交付图与锁稿一致，换底校样只作内部检查。复杂白墨按需查《透明印花与对象拆层》对应工艺，历史拆层方式不替代当前模板规则。
+
+## 模板与制版
+通用、全屏图的通用模板只交底色和元素两层，元素可直接用一张透明图；按本轮 render 约定提交。客户 PSD 先查画布、组、蒙版、叠放和替换范围，对应原结构替换内容，不套通用两层，不印示例和刀线。重开后目审合成、关底和适用的白墨。系统已核验一致的像素和结构不重复计算，疑点再看对应局部或图层。
+
+## 返修
+先查本轮要求、标注与上版。原位改画按实际修改范围提交 regions，框外保持不变；更换模板按新画布重排。仅修改分层时复用原画，不生图。按需查《退稿诊断与复验》对应问题，不重做已完成的步骤。只有影响交付且无法可靠判断的问题才提问，说明具体位置并附必要局部图。
+''',
+}
 
 
 def read_file(path):
@@ -60,6 +91,8 @@ def build(output, reviewed, wheels, mode, hosts, slots):
         contents = sources['project/' + path].encode('utf-8')
         if path in HELPERS and sha256(contents).hexdigest() != HELPERS[path]:
             raise ValueError('核对脚本与已复核版本不符')
+        if mode == 'production' and name in PRODUCTION_DOCS:
+            contents = PRODUCTION_DOCS[name].encode('utf-8')
         payload['project/' + path] = contents
     guide = PRODUCTION_GUIDE if mode == 'production' else GUIDE
     if mode == 'resident_test':

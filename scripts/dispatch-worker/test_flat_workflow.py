@@ -1350,6 +1350,79 @@ class FlatWorkflow(unittest.TestCase):
         final = self.inspected(dict(action='finish', passed=True, summary='PSD 重开核对，印花分层正常'))
         return [flat,flat,{'action':'render'},final]
 
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_missing_result_rechecks_only_the_same_proof(self):
+        for index in (1,3):
+            self.work = self.root/f'proof-{index}'
+            self.work.mkdir()
+            actions = self.combined_actions()
+            actions[index]['inspection'].pop('result')
+            def answer(cli, project, folder, prompt, work, step, lease, progress, stage, session, deadline, image):
+                self.assertEqual(folder,project)
+                self.assertNotEqual(folder,work/'design')
+                self.assertEqual(image.read_bytes(),self.images[index])
+                self.assertIn('禁止生图',prompt)
+                (folder/'action.json').write_text(json.dumps(dict(action='inspect',result='pass',detail='右下红色边线与实拍核对一致')))
+            with patch.object(artist,'invoke_once',side_effect=answer) as retry:
+                checks,renderer,generate,prompts = self.combined_produce(actions,pair=True)
+            self.assertTrue(checks['visualPassed'])
+            self.assertNotIn('intake.md',''.join(prompts))
+            retry.assert_called_once()
+            renderer.assert_called_once()
+            generate.assert_not_called()
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_missing_result_cannot_start_another_action(self):
+        actions = self.combined_actions()
+        actions[-1]['inspection'].pop('result')
+        def answer(cli, project, folder, *args):
+            (folder/'action.json').write_text('{"action":"generate","result":"pass"}')
+        with patch.object(artist,'invoke_once',side_effect=answer) as retry, self.assertRaisesRegex(artwork.ArtworkQuestion,'补核'):
+            self.combined_produce(actions,pair=True)
+        retry.assert_called_once()
+        self.assertTrue((self.work/'effect.png').is_file())
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_supplement_never_overrides_unresolved_inspection(self):
+        original = self.combined_actions()[-1]
+        original['inspection'].pop('result')
+        for change in (dict(passed=False),dict(reviewPoints=[{'text':'仍需确认'}]),
+                       dict(inspection=dict(original['inspection'],result='uncertain')),
+                       dict(inspection=dict(original['inspection'],result='repair')),
+                       dict(inspection={'subject':'尚未核对'}),{}):
+            action = dict(original,**change)
+            brief = {} if change else {'note':'请检查文字'}
+            with patch.object(artist,'invoke_once') as retry:
+                result = artist.supplement_verdict(action,brief,[],None,None,self.work,1,None,None,'verify')
+            self.assertIs(result,action)
+            retry.assert_not_called()
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_supplement_discards_stale_proof_on_new_feedback(self):
+        actions = self.combined_actions()
+        actions[-1]['inspection'].pop('result')
+        feedback = []
+        def answer(cli, project, folder, *args):
+            feedback.append(('右下红线要加粗',[]))
+            (folder/'action.json').write_text(json.dumps(dict(action='inspect',result='pass',detail='右下红色边线与实拍核对一致')))
+        with patch.object(artist,'invoke_once',side_effect=answer) as retry, self.assertRaisesRegex(artwork.ArtworkQuestion,'新要求'):
+            self.combined_produce([*actions,dict(action='blocked',reason='新要求位置待确认',nextStep='请标明')],pair=True,
+                                  updates=lambda:feedback.pop() if feedback else None)
+        retry.assert_called_once()
+        self.assertEqual(json.loads((self.work/'design/order.json').read_bytes())['brief']['revision'],'右下红线要加粗')
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_finish_conflict_before_artwork_and_explicit_reply(self):
+        order = dict(note='财神镂空的 彩色的地方镂空半透明的',material='通用',hollow=False)
+        with self.assertRaisesRegex(artwork.ArtworkQuestion,'实底.*镂空'):
+            self.combined_produce([],order=order)
+        self.assertFalse(self.sessions)
+        for note in ('不要镂空','不镂空','只要元素半透明，底色实底','保留镂空字样','背景不要透明','不用做镂空'):
+            self.assertIsNone(artist.finish_conflict(dict(order,note=note)))
+        self.assertIsNone(artist.finish_conflict(dict(order,revisionHollow=False)))
+        self.assertIsNone(artist.finish_conflict(dict(order,revision='整单保持实底，不要镂空')))
+        self.assertIsNotNone(artist.finish_conflict(dict(order,hollow=True,note='整单改为实底')))
+
     def combined_produce(self, actions, *, hollow=False, mismatch=False, reopened=True, order=None, paint=None, pair=False, **options):
         def inspect(directory):
             if paint:

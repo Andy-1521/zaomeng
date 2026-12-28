@@ -1,6 +1,7 @@
 """Per-lease totals from trusted host events, never artwork metadata or design files."""
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
@@ -41,7 +42,11 @@ class LeaseUsage:
         self.totals = None
         self.order_number = None
         self.started = monotonic_ns()
+        self.started_utc = datetime.now(timezone.utc).isoformat()
         self.stage_ns = {}
+        self.stage_usage = {}
+        self.stage = None
+        self.model = None
 
     def identify(self, order_number):
         if isinstance(order_number, str) and re.fullmatch(r'DP[0-9a-f-]{1,62}', order_number, re.I):
@@ -52,9 +57,11 @@ class LeaseUsage:
         if stage not in _STAGES:
             raise ValueError('unknown artist timing stage')
         started = monotonic_ns()
+        previous, self.stage = self.stage, stage
         try:
             yield
         finally:
+            self.stage = previous
             ended = monotonic_ns()
             self.stage_ns[stage] = self.stage_ns.get(stage, 0) + ended - started
             self._report('running', ended)
@@ -69,6 +76,8 @@ class LeaseUsage:
             write_json(self.report_path, dict(
                 schemaVersion=1, orderNumber=self.order_number, status=status, elapsedMs=(ended-self.started)//1_000_000,
                 stageMs={name: value//1_000_000 for name, value in self.stage_ns.items()}, usage=totals,
+                startedAt=self.started_utc, recordedAt=datetime.now(timezone.utc).isoformat(),
+                artistModel=self.model, stageUsage=self.stage_usage,
                 billing=dict(artist=artist, image=image),
             ))
         except OSError:
@@ -88,8 +97,10 @@ class LeaseUsage:
 
     def add(self, **increments):
         values = self.totals.copy()
+        counters = self.stage_usage.setdefault(self.stage or 'other', {})
         for key, value in increments.items():
             values[key] = min(_MAX, values[key] + value)
+            counters[key] = min(_MAX, counters.get(key, 0) + value)
         # Publish one immutable snapshot to the heartbeat thread and final request.
         self.totals = values
         try:
@@ -180,10 +191,12 @@ def _turn_delta(session_file, resumed, started, usage):
     return delta
 
 
-def record_turn(session_file, resumed, started, usage):
+def record_turn(session_file, resumed, started, usage, *, model=None):
     lease = _CURRENT.get()
     if lease is None:
         return
+    if model:
+        lease.model = model
     try:
         delta = _turn_delta(session_file, resumed, started, usage)
     except OSError:

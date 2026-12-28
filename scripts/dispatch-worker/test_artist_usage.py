@@ -51,7 +51,7 @@ class Usage(unittest.TestCase):
             lease.identify('DPabc-123')
             with lease.collect():
                 with artist_usage.measure_stage('review'):
-                    artist_usage.record_turn(self.session, None, 'main', tokens(3, cost_usd=0.01))
+                    artist_usage.record_turn(self.session, None, 'main', tokens(3, cost_usd=0.01), model='gpt-6.3-astra')
                     artist_usage.record_turn(self.root/'review-thread', None, 'review', tokens(2))
                 with artist_usage.measure_stage('generation'):
                     artist_usage.record_image('gpt', {'usage': {'cost_usd': 0.05}})
@@ -69,6 +69,12 @@ class Usage(unittest.TestCase):
         self.assertEqual(report['status'], 'localFailure')
         self.assertEqual(report['usage'], lease.payload()['usage'])
         self.assertEqual(report['usage']['inputTokens'], 600)
+        self.assertEqual(report['artistModel'],'gpt-6.3-astra')
+        self.assertLessEqual(report['startedAt'],report['recordedAt'])
+        self.assertEqual(report['stageUsage']['review']['cachedInputTokens'],420)
+        self.assertEqual(report['stageUsage']['generation']['reusedImages'],1)
+        for field,total in report['usage'].items():
+            self.assertEqual(sum(data.get(field,0) for data in report['stageUsage'].values()),total)
         self.assertEqual(report['billing'], {
             'artist': {'status': 'pending', 'knownUsdMicros': 10_000, 'pendingCount': 2},
             'image': {'status': 'pending', 'knownUsdMicros': 50_000, 'pendingCount': 1},
