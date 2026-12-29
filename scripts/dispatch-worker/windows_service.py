@@ -173,7 +173,7 @@ def manage(action, root, mode, desktop, service, user, worker):
     if task and (task.Enabled or busy(task, desktop)):
         raise RuntimeError('已启用或正在收尾，未重复启动')
     from windows_station import require_clear
-    require_clear(root / 'jobs')
+    require_clear(root / 'jobs', production=mode == 'production')
     if worker.main(['--doctor']) != 0:
         raise RuntimeError('自检失败，未安装')
     if mode == 'resident_test':

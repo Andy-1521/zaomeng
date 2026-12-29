@@ -144,7 +144,8 @@ class DesktopQueue(unittest.TestCase):
             claims.append(len(claims))
             return {'job': dict(jobId=str(claims[-1]), lease='synthetic-lease-test')}
 
-        def produce(site, job, root, *, on_settled):
+        def produce(site, job, root, *, on_settled, on_failed_lease):
+            self.assertTrue(callable(on_failed_lease))
             running.add(threading.get_ident())
             gate.wait()
             on_settled()

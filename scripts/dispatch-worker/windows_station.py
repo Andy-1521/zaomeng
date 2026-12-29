@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -34,18 +35,80 @@ def production_capacity(jobs, maximum):
     return 0
 
 
-def interrupted(root):
+def _journal(path):
+    from windows_service import validate_file
+    validate_file(path)
+    if path.stat().st_size > 16384:
+        raise ValueError('核账记录过大')
+    return path.read_bytes()
+
+
+def _refusal_digest(root, label, failed_work=None):
+    from image_channels import ALIASES
+    if not re.fullmatch('[a-f0-9]{16}', label):
+        raise ValueError('任务标记异常')
+    claim = _journal(root / f'claim-review-{label}.json')
+    billing = _journal(root / f'billing-review-{label}.json')
+    intent, record = json.loads(claim), json.loads(billing)
+    if (not isinstance(intent, dict) or type(intent.get('at')) is not int or
+            not isinstance(record, dict) or type(record.get('at')) is not int or
+            not re.fullmatch(label + r'-[a-z0-9_]{8}', record['work']) or
+            not re.fullmatch('[a-f0-9]{64}', record['request'])):
+        raise ValueError('领取或计费记录不完整')
+    guard = _journal(root / f"production-generation-{record['request']}.json")
+    work = root / record['work']
+    if ((failed_work is not None and failed_work != work) or guard != billing or
+            os.path.lexists(work / f"paid-{record['request']}.json")):
+        raise ValueError('生图账证不符')
+    pending, = work.glob('pending-*.txt')
+    if not re.fullmatch(r'pending-[a-f0-9]{64}\.txt', pending.name):
+        raise ValueError('待核回执名称异常')
+    raw = _journal(pending)
+    receipt = json.loads(raw)
+    status, code = receipt['httpStatus'], receipt['errorCode']
+    if (receipt['model'] not in ALIASES[record['model']] or type(status) is not int or
+            status not in (200, 400, 403, 422, 451) or
+            not (code in ('copyright', 'content-policy') or (status == 451 and code in ('restricted', 'http-error')))):
+        raise ValueError('不能确认为单笔拒绝')
+    return hashlib.sha256(b'\0'.join((label.encode(), claim, billing, pending.name.encode(), raw))).hexdigest()
+
+
+def isolate_refusal(root, label, failed_work):
+    # Only after the site confirms failure for this lease. Do not clear either money guard.
+    digest = _refusal_digest(root, label, failed_work)
+    with (root / f'isolated-review-{label}.json').open('x', encoding='ascii') as out:
+        json.dump({'failedReceiptSha256': digest}, out)
+        out.flush()
+        os.fsync(out.fileno())
+    print(f'{label} 网站已确认报停，本单待核账，其他订单继续', flush=True)
+
+
+def _isolated(root, label):
+    try:
+        expected = _refusal_digest(root, label)
+        return _journal(root / f'isolated-review-{label}.json') == json.dumps({'failedReceiptSha256': expected}).encode()
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        return False
+
+
+def interrupted(root, *, production=False):
     try:
         with os.scandir(root) as files:
-            if any(entry.name.lower().startswith('claim-review-') for entry in files):
-                return True
+            labels = set()
+            for entry in files:
+                if not entry.name.lower().startswith(('claim-review-', 'billing-review-', 'isolated-review-')):
+                    continue
+                match = re.fullmatch(r'(?:claim|billing|isolated)-review-([a-f0-9]{16})\.json', entry.name)
+                if not production or not match:
+                    return True
+                labels.add(match[1])
     except OSError:
         return True
-    return windows_billing_pending(root)
+    return any(not _isolated(root, label) for label in labels)
 
 
-def require_clear(root):
-    if interrupted(root):
+def require_clear(root, *, production=False):
+    if interrupted(root, production=production):
         raise Manual('上次领取或费用待核对，未继续接单')
 
 
@@ -129,7 +192,7 @@ class Station:
 
     @contextmanager
     def running(self):
-        self.hold = interrupted(self.root)
+        self.hold = interrupted(self.root, production=self.production)
         self.pulse()
         thread = threading.Thread(target=self.monitor, name='station-heartbeat')
         thread.start()
@@ -144,7 +207,7 @@ class Station:
             self.closed.set()
             self.changed.set()
             thread.join()
-            self.hold = self.hold or interrupted(self.root)
+            self.hold = self.hold or interrupted(self.root, production=self.production)
             self.pulse()
 
     def claim(self, **options):
@@ -191,6 +254,18 @@ class Station:
                 raise ValueError('领取回执异常')
             label = hashlib.sha256(job['jobId'].encode()).hexdigest()[:16]
             named = self.root / ('claim-review-' + label + '.json')
+            if self.production and os.path.lexists(self.root / f'isolated-review-{label}.json'):
+                from worker import stop_before_production
+                if not _isolated(self.root, label):
+                    raise ValueError('隔离记录与原账证不符')
+                # A manual retry can issue a new lease while the original fee remains unresolved.
+                if stop_before_production(self.site, job, '本单上次生图被拒，费用待核，未重复生图。请核对原回执和账单'):
+                    marker.unlink()
+                    self.report('ready')
+                else:
+                    self.hold = True
+                    self.changed.set()
+                return None, None
             if named.exists() or windows_billing_pending(self.root, job['jobId']):
                 raise ValueError('已有待核对的制作记录')
             marker.rename(named)
@@ -210,12 +285,21 @@ class Station:
 
     def make(self, produce, job, marker):
         settled = threading.Event()
+        failed = []
         clear = False
         try:
-            ok = produce(self.site, job, self.root, on_settled=settled.set)
+            callbacks = {'on_failed_lease': failed.append} if self.production else {}
+            ok = produce(self.site, job, self.root, on_settled=settled.set, **callbacks)
             if (ok is True or settled.is_set()) and not windows_billing_pending(self.root, job['jobId']):
                 marker.unlink()
                 clear = True
+            elif self.production and ok is False and settled.is_set() and len(failed) == 1:
+                label = hashlib.sha256(job['jobId'].encode()).hexdigest()[:16]
+                try:
+                    isolate_refusal(self.root, label, failed[0])
+                    clear = True
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+                    print(f'{label} 未确认单笔拒绝或账证不完整，暂停新领取', flush=True)
             return ok
         finally:
             with self.lock:

@@ -565,6 +565,51 @@ def _usage_receipt(record, data):
         record['usage'] = usage
 
 
+REFUSALS = {'copyright': '版权限制', 'content-policy': '内容限制', 'restricted': '请求受限，原因未明'}
+
+
+def _refusal(data, status):
+    # Only classify structured codes, never echoed prompts or provider error text.
+    if status not in (200, 400, 403, 422, 451):
+        return None
+    error = data.get('error')
+    if isinstance(error, dict):
+        for field in ('code', 'type', 'status'):
+            reason = str(error.get(field, '')).lower()
+            if reason in ('copyright', 'copyright_violation', 'copyright_infringement'):
+                return 'copyright'
+            if reason in ('content_policy_violation', 'content_filter', 'image_moderation_blocked'):
+                return 'content-policy'
+    feedback, items = data.get('promptFeedback'), data.get('candidates')
+    if isinstance(feedback, dict) and feedback.get('blockReason') in ('SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST'):
+        return 'content-policy'
+    if (isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict) and
+            items[0].get('finishReason') in ('SAFETY', 'IMAGE_SAFETY', 'PROHIBITED_CONTENT',
+                                             'IMAGE_PROHIBITED_CONTENT', 'RECITATION', 'IMAGE_RECITATION')):
+        return 'content-policy'
+    return 'restricted' if status == 451 else None
+
+
+def _small_error(response):
+    body = bytearray()
+    try:
+        for chunk in response.iter_bytes(chunk_size=4096):
+            if len(body) + len(chunk) > 16384:
+                return {}
+            body.extend(chunk)
+        data = json.loads(body)
+        return data if isinstance(data, dict) else {}
+    except (httpx.HTTPError, ValueError, RecursionError):
+        return {}
+
+
+def _check_refusal(data, receipt):
+    reason = _refusal(data, receipt['httpStatus'])
+    if reason:
+        receipt['errorCode'] = reason
+        raise Manual(f"生图服务返回 HTTP {receipt['httpStatus']}（{REFUSALS[reason]}），本单待核账")
+
+
 def _resident_response(response, pending, receipt, actual):
     # Keep `model` for old receipt readers. Neither requested field asserts what the provider ran.
     receipt.update(model=actual, requestedModel=actual, httpStatus=response.status_code)
@@ -577,6 +622,10 @@ def _resident_response(response, pending, receipt, actual):
         os.fsync(out.fileno())
     if response.status_code != 200:
         receipt['errorCode'] = 'http-error'
+        if response.status_code in (400, 403, 422, 451):
+            data = _small_error(response)
+            _usage_receipt(receipt, data)
+            _check_refusal(data, receipt)
         raise Manual(f'生图服务返回 HTTP {response.status_code}，请核对回执和账单')
     # A paid payload belongs only in this job's private directory, never the design or logs.
     # The caller removes it only after both the PNG and paid receipt are durable.
@@ -600,6 +649,7 @@ def _resident_response(response, pending, receipt, actual):
     if not isinstance(data, dict):
         _reject_image(receipt, 'invalid-envelope')
     _usage_receipt(receipt, data)
+    _check_refusal(data, receipt)
     if data.get('error'):
         _reject_image(receipt, 'provider-error')
     return data

@@ -232,7 +232,7 @@ def stop_before_production(site, job, reason):
 
 
 def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_review=None, on_requeued=None,
-            on_settled=None):
+            on_settled=None, on_failed_lease=None):
     """None distinguishes an unconfirmed pre-production stop from a known failure."""
     ownership = {"jobId": job["jobId"], "lease": job["lease"]}
     label = hashlib.sha256(str(job["jobId"]).encode()).hexdigest()[:16]
@@ -341,8 +341,11 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
                 return
             try:
                 receipt = site.action('fail', **ownership, **usage.payload(), reason=failure_reason(exc, stage), **details)
-                if on_settled and isinstance(receipt, dict) and receipt.get('success') is True:
-                    on_settled()
+                if isinstance(receipt, dict) and receipt.get('success') is True:
+                    if on_settled:
+                        on_settled()
+                    if on_failed_lease:
+                        on_failed_lease(work)
                 return
             except httpx.TransportError:
                 if attempt < 2:

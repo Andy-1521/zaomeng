@@ -6,8 +6,10 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 import httpx
 from PIL import Image
@@ -15,6 +17,8 @@ from PIL import Image
 import artwork
 import image_channels
 import project_artist as artist
+import windows_station
+import worker
 
 
 class WindowsBilling(unittest.TestCase):
@@ -120,6 +124,118 @@ class WindowsBilling(unittest.TestCase):
             self.generate('nano-banana-3')
         self.assertTrue(artist.windows_billing_pending(self.jobs, self.job))
         self.assertEqual(len(self.calls), 1)
+
+    def rejected_job(self, status=451, body=None, *, settled=True, model=artwork.IMAGE_MODEL):
+        self.start_production()
+        (self.jobs / f'claim-review-{self.prefix}.json').unlink()
+        (self.jobs.parent.parent / 'production-capacity.json').write_text('{"capacity":10}')
+        self.site = Mock(origin=urlsplit('https://example.test'))
+        self.station = windows_station.Station(self.site, self.jobs, 10, threading.Event())
+        self.site.action.return_value = {'success': True}
+        self.station.pulse()
+        self.job_data = {'jobId': self.job, 'lease': 'original-lease-12345',
+                         'order': {'deliveryHours':24, 'sourceImageUrl':'image', 'id':'id', 'material':'test',
+                                   'title':'fixture', 'createdAt':'2026-12-27', 'hollow':False}}
+        self.site.action.return_value = {'job': self.job_data}
+        first = self.station.claim()
+        self.site.action.return_value = {'job': dict(self.job_data, jobId='revision')}
+        revision = self.station.claim()
+        self.replies.append(httpx.Response(status, json=body or {}, headers={'x-request-id':'gateway-1234'}))
+
+        def produce(work, *args, **kwargs):
+            return artist.generate_for_order(work, 1, 'same-order', [self.photo], 'private prompt', '1024x1536', model)
+
+        self.site.action.return_value = {'success':settled}
+        with patch.object(artist, 'produce', side_effect=produce), patch.object(worker, 'download'):
+            self.assertFalse(self.station.make(worker.run_job, *first))
+        self.assertEqual(self.site.action.call_args.args, ('fail',))
+        self.reason = self.site.action.call_args.kwargs['reason']
+        self.assertTrue(self.station.make(Mock(return_value=True), *revision))
+        self.pending, = self.jobs.glob('*/pending-*.txt')
+        self.assertEqual(len(self.calls), 1)
+
+    def test_confirmed_451_blocks_only_this_job_across_restart_and_admin_retry(self):
+        self.rejected_job()
+        self.assertFalse(self.station.hold)
+        self.assertIn('451', self.reason)
+        self.assertNotIn('版权', self.reason)
+        self.assertTrue(artist.windows_billing_pending(self.jobs, self.job))
+        before = {f:f.read_bytes() for f in self.jobs.rglob('*') if f.is_file()}
+        retry = dict(self.job_data, lease='different-lease-12345')
+        queue = iter([retry, dict(retry, jobId='new-order')])
+        failures = []
+
+        def respond(action, **fields):
+            if action == 'claim':
+                return {'job': next(queue)}
+            if action == 'fail':
+                failures.append(fields)
+            return {'success': True}
+
+        self.site.action.side_effect = respond
+        after = windows_station.Station(self.site, self.jobs, 10, threading.Event())
+        with after.running():
+            self.assertFalse(after.hold)
+            self.assertEqual(after.claim(), (None, None))
+            failure, = failures
+            self.assertEqual(failure['lease'], retry['lease'])
+            job, marker = after.claim()
+            self.assertEqual(job['jobId'], 'new-order')
+            self.assertTrue(after.make(Mock(return_value=True), job, marker))
+        self.assertEqual(before, {f:f.read_bytes() for f in self.jobs.rglob('*') if f.is_file()})
+        with self.assertRaisesRegex(artist.Manual, '核对'):
+            self.generate('nano-banana-3', 'new prompt')
+        self.assertEqual(len(self.calls), 1)
+
+    def test_legacy_451_needs_explicit_reconciliation_before_isolation(self):
+        self.rejected_job(settled=False)
+        data = json.loads(self.pending.read_bytes())
+        data['errorCode'] = 'http-error'
+        self.pending.write_text(json.dumps(data))
+        self.assertTrue(windows_station.interrupted(self.jobs, production=True))
+        with self.assertRaises(ValueError):
+            windows_station.isolate_refusal(self.jobs, self.prefix, self.jobs/'unrelated')
+        windows_station.isolate_refusal(self.jobs, self.prefix, self.pending.parent)
+        windows_station.require_clear(self.jobs, production=True)
+        self.assertTrue(artist.windows_billing_pending(self.jobs, self.job))
+        (self.jobs / ('claim-review-' + 'a'*32 + '.json')).touch()
+        self.assertTrue(windows_station.interrupted(self.jobs, production=True))
+
+    def test_explicit_policy_reason_is_sanitized_and_missing_evidence_stops_restart(self):
+        self.rejected_job(400, {'error':{'code':'copyright_violation','message':'private detail'}})
+        self.assertIn('版权', self.reason)
+        self.assertNotIn('private', self.reason + self.pending.read_text())
+        self.assertFalse(self.station.hold)
+        self.assertFalse(windows_station.interrupted(self.jobs, production=True))
+        self.assertTrue(windows_station.interrupted(self.jobs))
+        for path in (self.marker, self.pending, next(self.jobs.glob('production-generation-*')),
+                     next(self.jobs.glob('claim-review-*')), next(self.jobs.glob('isolated-review-*'))):
+            original = path.read_bytes()
+            path.unlink()
+            self.assertTrue(windows_station.interrupted(self.jobs, production=True))
+            path.write_bytes(original + b' ')
+            self.assertTrue(windows_station.interrupted(self.jobs, production=True))
+            path.write_bytes(original)
+
+    def test_ambiguous_stop_of_isolated_retry_keeps_new_claim_intent(self):
+        self.rejected_job(200, {'candidates':[{'finishReason':'IMAGE_SAFETY'}]}, model='nano-banana-3')
+        self.assertFalse(self.station.hold)
+        self.site.action.side_effect = [{'job':self.job_data}, httpx.ReadTimeout('lost')]
+        self.assertEqual(self.station.claim(), (None, None))
+        self.assertTrue(self.station.hold)
+        self.assertTrue(windows_station.interrupted(self.jobs, production=True))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_unconfirmed_451_still_stops_station(self):
+        self.rejected_job(settled=False)
+        self.assertTrue(self.station.hold)
+        self.assertTrue(windows_station.interrupted(self.jobs, production=True))
+
+    def test_shared_gateway_error_is_not_a_single_order_refusal(self):
+        self.rejected_job(503, {'error':{'message':'copyright private'}})
+        self.assertTrue(self.station.hold)
+        self.assertNotIn('版权', self.reason)
+        self.assertTrue(windows_station.interrupted(self.jobs, production=True))
 
     def test_receipt_currency_must_match_the_amount_source(self):
         for first, second in [({'cost': 5}, {'currency': 'USD'}),
