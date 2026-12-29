@@ -256,19 +256,19 @@ test('draft replies re-check the last buyer turn, authority and order facts unde
       await pool.query("UPDATE dispatch_automation_jobs SET status='review',version=4 WHERE id='repair'");
       assert.equal((await call('reviewer',working)).status,409);
       const review = await draft();
-      assert.match(review.description,/待审核/);
+      assert.match(review.description,/还在处理中/);
       assert.equal((await call('reviewer',review)).status,200);
       assert.equal((await read()).messages.at(-1).quotedTicket,2);
       await pool.query(`INSERT INTO dispatch_automation_drafts(job_id,review_version,source,effect_key,checks_json) VALUES
         ('repair',2,'artist','older-ticket',NULL),('repair',3,'artist','first',NULL),('repair',4,'replacement','second',NULL)`);
       assert.equal((await call('buyer',{...text('这张工单提审了几次？'),quotedTicket:2})).status,200);
       const two=await draft();
-      assert.equal(two.description,'这张工单已提审 2 次。');
+      assert.equal(two.description,'您可以在订单里查看已收到的稿件。');
       await pool.query(`UPDATE dispatch_automation_drafts SET checks_json=JSON_OBJECT('supersededBeforeReview',TRUE)
         WHERE job_id='repair' AND review_version=3`);
       assert.equal((await call('reviewer',two)).status,409);
       const one=await draft();
-      assert.equal(one.description,'这张工单已提审 1 次。');
+      assert.equal(one.description,two.description);
       assert.equal((await call('reviewer',one)).status,200);
     });
   } finally {

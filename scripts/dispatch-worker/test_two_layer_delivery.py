@@ -2,8 +2,10 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
-from PIL import Image
+from PIL import Image, ImageCms
+from psd_tools.constants import Tag
 
 import project_artist as artist
 
@@ -21,6 +23,119 @@ class TwoLayerTemplate(unittest.TestCase):
                     self.assertFalse(artist.two_layer_template(dict(brief, imageOnly=True), template))
         self.assertFalse(artist.two_layer_template({'material': '透明壳'}, template))
         self.assertFalse(artist.two_layer_template({}, template))
+
+
+class BaseRepair(unittest.TestCase):
+    def setUp(self):
+        note = '底色改为#0aB9ff，其他不变。'
+        self.req = dict(template='通用',finish='实底',pending=False,
+                        changes=[dict(scope='artwork',field='底色',note=note)])
+        self.brief = dict(material='通用',singleReview=True,flatStage='preview',hollow=False,
+                          revisionMode='artwork',noPaidGeneration=True,revision=note,
+                          roundRevisionNote=note,requirements=self.req)
+        self.color = (10,185,255)
+
+    def test_requires_one_unambiguous_current_change(self):
+        self.assertEqual(artist.requested_edit(self.brief),dict(kind='base',name='底色',rgb=list(self.color)))
+        for change in [dict(revision='追加要求'),dict(hollow=True),dict(revisionAnnotated=True),
+                       dict(templateChanged=True),dict(noPaidGeneration=False),dict(revisionMode='layers'),
+                       dict(requirements=dict(self.req,changes=self.req['changes']*2)),
+                       dict(requirements=dict(self.req,pending=True))]:
+            self.assertIsNone(artist.requested_edit(dict(self.brief,**change)))
+        for note in ('底色改成蓝色','底色改成#FF0000，文字改成白色','底色改为#00000000','底色改为#123456或#456789'):
+            req = dict(self.req,changes=[dict(scope='artwork',field='底色',note=note)])
+            self.assertIsNone(artist.requested_edit(dict(self.brief,revision=note,roundRevisionNote=note,requirements=req)))
+
+    def change(self,field,note):
+        self.req['changes']=[dict(scope='artwork',field=field,note=note)]
+        self.brief.update(revision=note,roundRevisionNote=note)
+        return artist.requested_edit(self.brief)
+
+    def test_exact_target_and_units(self):
+        self.assertEqual(self.change('元素','全部元素向上移动60像素，其他不变。'),dict(kind='move',name='元素',dx=0,dy=-60))
+        self.assertEqual(self.change('标题','图层「标题」以中心为准缩放到120%，其他不变。'),dict(kind='scale',name='标题',percent=120))
+        self.assertEqual(self.change('装饰','隐藏图层「装饰」，其他不变。'),dict(kind='hide',name='装饰'))
+        for note in ['隐藏全部元素。','隐藏图层「标题」，其他不变。','全部元素向上移动0像素，其他不变。','全部元素以中心为准缩放到100%，其他不变。']:
+            self.assertIsNone(self.change('元素',note))
+
+    def test_out_of_bounds_or_missing_name_never_edits_whole_layer(self):
+        for field,note in [('元素','全部元素向上移动60像素，其他不变。'),('标题','隐藏图层「标题」，其他不变。')]:
+            self.change(field,note)
+            self.assertIsNone(self.repair())
+
+    def test_only_named_layer_changes(self):
+        def doc(left=4,size=8,hidden=False,duplicate=False):
+            psd=artist.PSDImage.new('RGB',(32,32))
+            for i,(name,im,x,y) in enumerate([('底色',Image.new('RGB',psd.size,'white'),0,0),
+                    ('标题',Image.new('RGB',(size,size),'red'),left,left),
+                    ('标题' if duplicate else '文字',Image.new('RGB',(4,4),'blue'),22,22)]):
+                layer=psd.create_pixel_layer(im,name='Layer',left=x,top=y)
+                layer.name=name
+                layer.tagged_blocks.set_data(Tag.LAYER_ID,i+1)
+                layer.visible=not (i==1 and hidden)
+            return psd
+        prior=doc()
+        self.assertFalse(artist.simple_layers(doc(duplicate=True),False))
+        self.assertTrue(artist.simple_layers(prior,False))
+        for edit,result in [(dict(kind='move',dx=2,dy=2),doc(left=6)),(dict(kind='scale',percent=150),doc(left=2,size=12)),(dict(kind='hide'),doc(hidden=True))]:
+            box=artist.layer_box(prior[1],edit)
+            artist.verify_layer_edit(prior,result,edit,prior[1],box)
+            with self.assertRaises(artist.Manual):
+                artist.verify_layer_edit(prior,doc(),edit,prior[1],box)
+
+    def repair(self, *, damaged=False, updated=False, busy=False):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        work = Path(folder.name)
+        self.work = work
+        prior,source = work/'old.psd',work/'old.png'
+        art = Image.new('RGBA',(20,20))
+        art.paste('red',(2,3,7,9))
+        def save(path,rgb,layer):
+            doc = artist.PSDImage.new('RGB',art.size)
+            for i,(name,image) in enumerate([('底色',Image.new('RGBA',art.size,rgb)),('元素',layer)]):
+                left,top,right,bottom = image.getbbox()
+                node = doc.create_pixel_layer(image.crop((left,top,right,bottom)),left=left,top=top,name='Layer')
+                node.name = name
+                node.tagged_blocks.set_data(Tag.LAYER_ID,i+1)
+            doc.save(path)
+        save(prior,'white',art)
+        Image.alpha_composite(Image.new('RGBA',art.size,'white'),art).save(source)
+        original = prior.read_bytes()
+        def export(path,spec,*args,**kwargs):
+            nonlocal busy
+            if busy:
+                busy = False
+                raise artist.PhotoshopBusy('busy')
+            self.assertEqual((path/'prior.psd').read_bytes(),original)
+            self.assertEqual(spec['replaceBaseRGB'],list(self.color))
+            rendered = art.copy()
+            if damaged:
+                rendered.putpixel((2,3),(254,0,0,255))
+            save(path/'draft.psd',self.color,rendered)
+            rendered.save(path/'ink.png')
+            effect = Image.alpha_composite(Image.new('RGBA',art.size,self.color),rendered)
+            effect.info['dpi'] = (300,300)
+            return rendered,effect,dict(photoshopReopened=True)
+        icc = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+        updates = Mock(side_effect=[None,('new',[]) if updated else None,None])
+        with patch.object(artist,'plate_metadata',return_value=(art.size,8,'RGB',icc,300)), \
+                patch.object(artist,'check_native_template'),patch.object(artist,'photoshop',side_effect=export):
+            result = artist.edit_prior_psd(work,source,prior,dict(previousEffectUrl=source,previousPsdUrl=prior),
+                                         self.brief,artist.requested_edit(self.brief),None,Mock(),updates,Mock(),lambda _: False)
+        self.assertEqual(prior.read_bytes(),original)
+        return result
+
+    def test_busy_then_reuse_prior_pixels(self):
+        checks = self.repair(busy=True)
+        self.assertTrue(checks['reusedPsd'] and checks['twoLayerVerified'])
+        self.assertEqual(checks['generation'],[])
+
+    def test_one_changed_pixel_or_late_request_blocks_submission(self):
+        for option in [dict(damaged=True),dict(updated=True)]:
+            with self.assertRaisesRegex(artist.Manual,'像素|元素|要求已变化'):
+                self.repair(**option)
+            self.assertFalse((self.work/'checks.json').exists())
 
 
 class MergeRounding(unittest.TestCase):
@@ -66,6 +181,22 @@ class MergeRounding(unittest.TestCase):
         merged.putpixel((500, 10), (254, 255, 255, 255))
         with self.assertRaises(artist.Manual):
             artist.merge_rounding(effect, merged, ink, False)
+
+    def test_opaque_merge_requires_two_translucent_sources_and_exact_ink(self):
+        source = artist.PSDImage.new('RGBA', self.effect.size)
+        merged = self.effect.copy()
+        pixel = (12, 37)
+        self.ink.putpixel(pixel, (29,40,50,255))
+        merged.putpixel(pixel, self.ink.getpixel(pixel))
+        for alpha in (254,128):
+            source.create_pixel_layer(Image.new('RGBA',(3,3),(30,40,50,alpha)),left=11,top=36,name='edge')
+            if alpha == 254:
+                with self.assertRaises(artist.Manual):
+                    artist.merge_rounding(self.effect,merged,self.ink,False,source)
+        self.assertEqual(artist.merge_rounding(self.effect,merged,self.ink,False,source),1)
+        merged.putpixel(pixel,(31,40,50,255))
+        with self.assertRaises(artist.Manual):
+            artist.merge_rounding(self.effect,merged,self.ink,False,source)
 
 
 class TwoLayerDelivery(unittest.TestCase):

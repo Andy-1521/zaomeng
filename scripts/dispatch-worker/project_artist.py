@@ -511,9 +511,13 @@ def collect_review_points(action, directory, work):
     return points
 
 
+LAYER_POSITION = ('图层 at 为可见像素在目标画布上的左上角，不含透明外边。'
+                  '整幅透明分件原位放回时，可取 Alpha 非零包围框左上角，不要默认填 [0,0]。')
+
+
 def direct_instructions():
     return (PRINT_REVIEW + '核对明暗、印刷范围、镂空和遮挡，不把壳体反光或机型孔位印上去。用模板完整画布，保留分件。'
-            '已有分件就按 render 格式留 placement.json（仅 size、groups）。通用实底组用 base 文件名、origin=[0,0]、layers=[]，图案元素组用透明 PNG，各组写 templateGroupId。不为此提前拆层。'
+            f'已有分件就按 render 格式留 placement.json（仅 size、groups）。通用实底组用 base 文件名、origin=[0,0]、layers=[]，图案元素组用透明 PNG，各组写 templateGroupId。{LAYER_POSITION}不为此提前拆层。'
             '看完最终 flat-check.jpg 后同一步提交 action=flat、file=flat.png、summary、passed 布尔值、observations。'
             '通过时 reviewPoints 必须为 []，不得写入检查清单。未通过才列未决问题，格式 [{"text":"问题位置及依据"}]。'
             'inspection 必填 subject、detail（各至少八字，分别写整体和具体疑点的核对结果）、buyer（逐项要求及落实位置数组）、result（pass/repair/uncertain）。'
@@ -571,7 +575,7 @@ def flat_instructions(stage, directory=None, *, single_review=False, revision=Fa
                          "只按这张图拆层制版，复用这些素材；不得重新生图或修改画面。系统会逐像素比较导出图与锁定稿。"
                          "render 的 groups 只列要写入的组。按模板分区和职责替换示例内容，删去占位和旧样图，不再嵌套同名组。"
                          'render 示例：{"action":"render","size":[宽,高],"groups":[{"name":"印花","origin":[0,0],"layers":[{"name":"元素","file":"art.png","at":[左,上]}]}]}。'
-                         '坐标按画布像素；base 为底色 PNG 文件名。优先用本目录简单文件名。单层模板也应按需独立底色与可分离图案，不把整张实底图当元素。'
+                         f'坐标按画布像素；{LAYER_POSITION}base 为底色 PNG 文件名。优先用本目录简单文件名。单层模板也应按需独立底色与可分离图案，不把整张实底图当元素。'
                          '镂空单省略空底色组。render 顶层必填 "substrate":"substrate.png","white":"white.png"，底材仅预览，白墨为同画布不透明灰度图（白印黑空）。每组 layers 填 1–100 个实际印刷图层。'
                          "确需印刷的浅色底纹放入 layers，不用 base，也不要填透明占位层。非镂空单的独立底色组可只填 base 和空 layers。"
                          "如确实需要改画面，用 blocked 说明具体部位并请审核员核对，不得自行修改。")
@@ -2168,7 +2172,48 @@ def two_layer_template(brief, template):
                 and not brief.get('customTemplate') and not brief.get('imageOnly'))
 
 
-def merge_rounding(effect, merged, ink, hollow):
+def prior_two_layer_plan(brief, directory):
+    # Only consolidate a known background. Arbitrary layer edits need a new plan.
+    if (brief.get('revisionMode') != 'layers' or brief.get('hollow') or brief.get('revisionHollow') is not None
+            or brief.get('roundRevisionNote') != '底色与元素分为两层，保持平面稿不变。'):
+        return None
+    name = 'previousPsdUrl.psd'
+    doc = PSDImage.open(directory/name)
+    pixels = [layer for layer in doc.descendants() if not layer.is_group()]
+    if (len(pixels) < 2 or pixels[0].name != '底色' or not opaque_canvas_layer(pixels[0], doc)
+            or pixels[0].layer_id <= 0 or any(layer.name == '底色' or not layer.is_visible() or
+            not plain_sample_path(layer, doc, allow_root=True) for layer in pixels[1:])):
+        return None
+    return directory, dict(action='proof_psd', file=name, hideForInk=[pixels[0].layer_id])
+
+
+def overlapping_edges(mask, merged, ink, original):
+    # Two partially transparent edges may round to opaque in the exported ink.
+    # Only accept those pixels if the new composite exactly matches that ink.
+    if original is None or original.depth != 8 or original.size != ink.size:
+        return False
+    points = [(i % mask.width, i // mask.width) for i, value in enumerate(mask.tobytes()) if value]
+    if any(ink.getpixel(p)[3] != 255 or ink.getpixel(p) != merged.getpixel(p) for p in points):
+        return False
+    hits = dict.fromkeys(points, 0)
+    for layer in original.descendants():
+        if layer.is_group() or not layer.is_visible():
+            continue
+        inside = [(x,y) for x,y in points if layer.left <= x < layer.right and layer.top <= y < layer.bottom]
+        if not inside:
+            continue
+        if layer.width * layer.height > MAX_PIXELS or not plain_sample_path(layer, original, allow_root=True):
+            return False
+        image = layer.topil(apply_icc=False)
+        if image is None or image.mode != 'RGBA':
+            continue
+        for x,y in inside:
+            if 0 < image.getpixel((x-layer.left,y-layer.top))[3] < 255:
+                hits[x,y] += 1
+    return all(n >= 2 for n in hits.values())
+
+
+def merge_rounding(effect, merged, ink, hollow, original=None):
     # Regrouping 8-bit alpha blends can shift a composited edge by a single
     # level. The locked flat, ink pixels, white plate and alpha remain exact.
     if effect.size == merged.size:
@@ -2181,22 +2226,26 @@ def merge_rounding(effect, merged, ink, hollow):
             count = sum(peak.histogram()[1:])
             if peak.getextrema()[1] == 1 and count <= min(500, effect.width * effect.height // 10000):
                 edges = ink.getchannel('A').point(lambda a: 255 if 0 < a < 255 else 0).filter(ImageFilter.MaxFilter(3))
-                if not ImageChops.subtract(peak, edges).getbbox():
+                outside = ImageChops.subtract(peak, edges)
+                if not outside.getbbox() or overlapping_edges(outside, merged, ink, original):
                     return count
     raise Manual('合并后完整画面发生变化，请先将透明元素合为一张再制版，保持锁定画面不变')
+
+
+def plate_metadata(doc):
+    resource = doc.image_resources.get_data
+    resolution = resource(Resource.RESOLUTION_INFO)
+    return (doc.size, doc.depth, doc.color_mode, resource(Resource.ICC_PROFILE),
+            resolution.tobytes() if resolution else None)
 
 
 def finish_two_layers(work, result, hollow):
     ink, effect, checks = result
     original, delivery = work/'draft.psd', work/'two-layer.psd'
-    def metadata(doc):
-        resource = doc.image_resources.get_data
-        resolution = resource(Resource.RESOLUTION_INFO)
-        return (doc.size, doc.depth, doc.color_mode, resource(Resource.ICC_PROFILE),
-                resolution.tobytes() if resolution else None)
 
     doc = PSDImage.open(delivery)
-    if metadata(doc) != metadata(PSDImage.open(original)):
+    working = PSDImage.open(original)
+    if plate_metadata(doc) != plate_metadata(working):
         raise Manual('合并图层后画布、色彩配置或分辨率发生变化，请核对模板')
     if ([(layer.name, layer.kind, layer.visible) for layer in doc] !=
             [('底色', 'pixel', not hollow), ('元素', 'pixel', True)] or
@@ -2208,7 +2257,7 @@ def finish_two_layers(work, result, hollow):
     reopened = raster(work/'two-ink.png')
     if reopened.size != ink.size or visible_difference(ink, reopened).getbbox(alpha_only=False):
         raise Manual('两层 PSD 关底后与原分件不一致，请核对透明元素')
-    checks['mergeRoundingPixels'] = merge_rounding(effect, raster(work/'two-effect.png'), ink, hollow)
+    checks['mergeRoundingPixels'] = merge_rounding(effect, raster(work/'two-effect.png'), ink, hollow, working)
     if hollow:
         check_white_plate(work/'white.png', work/'two-white.png')
         checks['whiteInkVerified'] = True
@@ -3050,12 +3099,200 @@ def self_check_question(work, phase, points, proof=None):
     return ArtworkQuestion(f'{phase}自检未通过：{detail}'[:350], '请核对疑点并补充修改要求，未合并送审。', images[:4])
 
 
+def requested_edit(brief):
+    req = brief.get('requirements')
+    note = brief.get('roundRevisionNote')
+    if (brief.get('singleReview') is not True or brief.get('flatStage') != 'preview'
+            or brief.get('revisionMode') != 'artwork' or brief.get('noPaidGeneration') is not True
+            or brief.get('hollow') is not False or brief.get('revisionHollow') is not None
+            or any(brief.get(k) for k in ('templateChanged','revisionAnnotated','artistChecks','hollowDetails'))
+            or not isinstance(note,str) or brief.get('revision') != note or not isinstance(req,dict)
+            or req.get('pending') is not False or req.get('finish') != '实底'
+            or req.get('template') != brief.get('material')):
+        return None
+    changes = req.get('changes')
+    if not isinstance(changes,list) or len(changes)!=1 or not isinstance(changes[0],dict):
+        return None
+    field = changes[0].get('field')
+    if not isinstance(field,str) or changes != [dict(scope='artwork',field=field,note=note)]:
+        return None
+    if field in ('底色','背景','背景色'):
+        match = re.fullmatch(r'(?:请)?(?:把|将)?(底色|背景色?)\s*(?:改为|改成|换成|换为)\s*#([a-fA-F0-9]{6})(?:[，,]\s*(?:其他|其它|其余)不变)?[。.]?',note)
+        if match and (match[1]==field or field=='底色'):
+            return dict(kind='base',name='底色',rgb=list(bytes.fromhex(match[2])))
+        return None
+    if not re.fullmatch(r'[\w-]{1,24}',field):
+        return None
+    label = '全部元素' if field=='元素' else f'图层「{field}」'
+    hide = '隐藏全部元素，只保留底色。' if field=='元素' else f'隐藏{label}，其他不变。'
+    if note == hide:
+        return dict(kind='hide',name=field)
+    move = re.fullmatch(re.escape(label)+r'向([上下左右])移动([1-9][0-9]{0,3})像素，其他不变。',note)
+    if move:
+        dx,dy = {'上':(0,-1),'下':(0,1),'左':(-1,0),'右':(1,0)}[move[1]]
+        return dict(kind='move',name=field,dx=dx*int(move[2]),dy=dy*int(move[2]))
+    scale = re.fullmatch(re.escape(label)+r'以中心为准缩放到([1-9][0-9]{0,2})%，其他不变。',note)
+    if scale and int(scale[1])!=100:
+        return dict(kind='scale',name=field,percent=int(scale[1]))
+
+
+def simple_layers(doc, pair):
+    if (doc.depth != 8 or doc.channels != 3 or doc.color_mode.name != 'RGB' or doc.width*doc.height > MAX_PIXELS
+            or len(doc)<2 or doc[0].name!='底色' or not opaque_canvas_layer(doc[0],doc)
+            or (pair and [layer.name for layer in doc] != ['底色','元素'])
+            or len({layer.name for layer in doc})!=len(doc) or len({layer.layer_id for layer in doc})!=len(doc)):
+        return False
+    return all(layer.layer_id>0 and plain_sample_path(layer,doc,allow_root=True) and layer.has_pixels()
+               and 0<=layer.left<layer.right<=doc.width and 0<=layer.top<layer.bottom<=doc.height for layer in doc)
+
+
+def layer_box(layer, edit):
+    if edit['kind']=='move':
+        return tuple(x+d for x,d in zip(layer.bbox,(edit['dx'],edit['dy'])*2))
+    if edit['kind']=='scale':
+        x,y,r,b=layer.bbox
+        w,h=(round(n*edit['percent']/100) for n in layer.size)
+        left,top=round((x+r-w)/2),round((y+b-h)/2)
+        return left,top,left+w,top+h
+    return layer.bbox
+
+
+def layer_art(doc):
+    art=Image.new('RGBA',doc.size)
+    for layer in list(doc)[1:]:
+        if layer.is_visible():
+            art.alpha_composite(layer.topil(apply_icc=False).convert('RGBA'),(layer.left,layer.top))
+    return art
+
+
+def verify_layer_edit(prior, result, edit, target, box):
+    if [(l.layer_id,l.name) for l in prior] != [(l.layer_id,l.name) for l in result]:
+        raise Manual('返修图层结构变化，未送审')
+    for before,after in zip(prior,result):
+        selected = before.layer_id==target.layer_id
+        kind = edit['kind'] if selected else 'keep'
+        if after.visible != (before.visible and kind!='hide'):
+            raise Manual('返修图层可见性不符，未送审')
+        pixels=after.topil(apply_icc=False).convert('RGBA')
+        if kind=='scale':
+            # Photoshop's bicubic edge support can add a pixel around the transformed bounds.
+            if any(abs(x-y)>2 for x,y in zip(after.bbox,box)) or after.bbox==before.bbox:
+                raise Manual('元素缩放比例或中心位置不符，未送审')
+            continue
+        if after.bbox!=(box if selected else before.bbox):
+            raise Manual('元素位置不符，未送审')
+        if kind=='base':
+            if pixels.getextrema()!=tuple((v,v) for v in [*edit['rgb'],255]):
+                raise Manual('底色色值不符，未送审')
+        elif ImageChops.difference(before.topil(apply_icc=False).convert('RGBA'),pixels).getbbox(alpha_only=False):
+            raise Manual('返修改变了原图层像素或透明度，未送审')
+
+
+def edit_prior_psd(work, source, template, previous, brief, edit, workflow, lease, updates, progress, wait):
+    from PIL import ImageCms
+    pair = two_layer_template(brief,template)
+    prior = PSDImage.open(previous['previousPsdUrl'])
+    if not simple_layers(prior,pair) or template_format(template) != ('.psd',prior.size):
+        return None
+    target = next((layer for layer in prior if layer.name==edit['name']),None)
+    if target is None or not target.is_visible() or (not pair and edit['name'] in ('元素','底色')):
+        return None
+    box = layer_box(target,edit)
+    if not (0<=box[0]<box[2]<=prior.width and 0<=box[1]<box[3]<=prior.height):
+        return None
+    if edit['kind']=='scale' and box==target.bbox:
+        return None
+    if edit['kind']=='hide' and not pair and not any(l.visible and l!=target for l in list(prior)[1:]):
+        return None
+    base = prior[0].topil(apply_icc=False).convert('RGBA')
+    if edit['kind']=='base' and (any(lo!=hi for lo,hi in base.getextrema()) or list(base.getpixel((0,0))[:3])==edit['rgb']):
+        return None
+    def same_pixels(a,b):
+        return a.size == b.size and not ImageChops.difference(a,b).getbbox(alpha_only=False)
+
+    metadata = plate_metadata(prior)
+    if not metadata[3] or not metadata[4] or plate_metadata(PSDImage.open(template))[4] != metadata[4]:
+        return None
+    profile = ImageCms.getProfileDescription(ImageCms.getOpenProfile(io.BytesIO(metadata[3]))).strip()
+    if profile not in ('sRGB built-in','sRGB IEC61966-2.1'):
+        return None
+    original = raster(previous['previousEffectUrl'])
+    preview = prior.topil(apply_icc=False)
+    art = layer_art(prior)
+    if (art.getchannel('A').getextrema() != (0,255) or preview is None or not same_pixels(preview.convert('RGBA'),original)
+            or not same_pixels(Image.alpha_composite(base,art),original)):
+        return None
+    check_native_template(prior,template,delivery_pair=pair)
+    def current():
+        lease()
+        if updates() or requested_edit(brief) != edit:
+            raise Manual('图层返修要求已变化，请按最新要求重新核对')
+
+    # Only the worker constructs this operation; never pass fields through from a model action.
+    attempt = work/('photoshop-'+edit['kind'])
+    attempt.mkdir()
+    shutil.copyfile(previous['previousPsdUrl'],attempt/'prior.psd')
+    spec = dict(work=str(attempt),size=list(prior.size),existing=True,deliveryPair=pair,twoLayers=False,
+                hollow=False,hideForInk=[prior[0].layer_id])
+    if edit['kind']=='base':
+        spec['replaceBaseRGB']=edit['rgb']
+    else:
+        spec['layerEdit']=dict(edit,id=target.layer_id,index=list(reversed(prior)).index(target))
+    deadline = time.monotonic()+PLATE_WAIT_SECONDS
+    while True:
+        current()
+        try:
+            with artist_usage.measure_stage('plating',detail='plateAssembly'):
+                ink,effect,checks = photoshop(attempt,spec,progress,project_review=True)
+            break
+        except (PhotoshopBusy,PlateSpaceLow) as error:
+            progress('photoshop_wait')
+            remaining = deadline-time.monotonic()
+            with artist_usage.measure_stage('photoshopWait'):
+                if remaining <= 0 or wait(min(30,remaining)):
+                    raise PhotoshopUnavailable('图层返修等待制版中止，请保留原稿重试') from error
+    current()
+    result = PSDImage.open(attempt/'draft.psd')
+    if checks.get('photoshopReopened') is not True or plate_metadata(result) != metadata or not simple_layers(result,pair):
+        raise Manual('返修 PSD 结构或画布属性不符，未送审')
+    verify_layer_edit(prior,result,edit,target,box)
+    art = layer_art(result)
+    if visible_difference(art,ink).getbbox(alpha_only=False):
+        raise Manual('返修元素或透明度不符，未送审')
+    expected = Image.alpha_composite(result[0].topil(apply_icc=False).convert('RGBA'),art)
+    merged = result.topil(apply_icc=False)
+    if merged is None or not same_pixels(merged.convert('RGBA'),effect) or not same_pixels(effect,expected):
+        raise Manual('返修 PSD 合成与预期效果不符，未送审')
+    proof,_ = revision_proof(original,effect,{'regions':[[0,0,*prior.size]]})
+    proof.save(work/'revision-proof.png')
+    compare(work,raster(source),effect,ink,False)
+    for filename in ('draft.psd','ink.png'):
+        shutil.copyfile(attempt/filename,work/filename)
+    effect.save(work/'effect.png')
+    summary = '复用原 PSD：'+brief['roundRevisionNote']+' Photoshop 重开核对图层、未改像素、关底及合成图。'
+    checks.update(singleReview=True,reusedPsd=True,layerEdit=edit,revisionRegions=1,
+                  generation=[],hollow=False,templateApplied=True,templateName=brief.get('templateName') or 'template.psd',
+                  templateSha256=hashlib.sha256(template.read_bytes()).hexdigest(),
+                  previousPsdSha256=hashlib.sha256(previous['previousPsdUrl'].read_bytes()).hexdigest(),
+                  flatSha256=hashlib.sha256((work/'effect.png').read_bytes()).hexdigest(),
+                  visualPassed=True,requiresVisualAttention=False,visualReview=summary,flatVisualReview=summary,
+                  buyerReview=[],notes='原 PSD 图层返修 · 自动像素核验')
+    if pair:
+        checks['twoLayerVerified']=True
+    if workflow:
+        checks['workflowVersion'] = workflow[:16]
+    (work/'checks.json').write_text(json.dumps(checks,ensure_ascii=False,indent=2),encoding='utf-8')
+    return checks
+
+
 def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None, wait=time.sleep, on_blocked=None):
     single_review = brief.get('singleReview') is True
     layer_revision = brief.get('revisionMode') == 'layers'
     two_layers = two_layer_template(brief, template)
     resident = resident_acceptance()
     production = os.environ.get('DISPATCH_PRODUCTION_STATION') == '1'
+    pinned_layers = layer_revision and (production or os.environ.get('DISPATCH_SITE_URL') in
+                                        ('http://127.0.0.1:5001', 'http://localhost:5001'))
     if single_review and (brief.get('flatStage') != 'preview' or brief.get('imageOnly')):
         raise Manual('合并送审只适用于待制作的 PSD 订单')
     if single_review and revision_images:
@@ -3115,6 +3352,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         workflow, modified = None, 0
     if workflow:
         (work/"workflow-version.txt").write_text(workflow, encoding='ascii')
+    if (sys.platform == 'win32' and template and not attachments and not revision_images
+            and set(previous) == {'previousPsdUrl','previousEffectUrl'} and (edit := requested_edit(brief))):
+        checks = edit_prior_psd(work,sources[0],template,previous,brief,edit,workflow,lease,updates,progress,wait)
+        if checks:
+            return checks
     generations = []
     last_generation = ''
     evidence = {}
@@ -3148,7 +3390,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     if single_review:
         key = lock_key(brief)
         locked = resume_self_check(work,key,question.get('digest'),confirmed=question.get('confirmed'),origin=origin)
-        if production and layer_revision and not locked:
+        if pinned_layers and not locked:
             # require_layer_reference validated the site's pinned PNG, PSD and canvas.
             # This is a source lock, not a new visual verdict or an approval.
             shutil.copyfile(previous['previousEffectUrl'],work/'effect.png')
@@ -3181,7 +3423,17 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         instructions += (f"附有分层模板时，先读 template-layers.json 并打开模板检查各层实际内容、蒙版、分区与叠放顺序。{mapping}有组时逐组指定 templateGroupId，无组时按原图层用途分组。直接替换旧图，程序仅保留目标组及祖先，禁止 templateVisible。需要的刀线、白墨等工艺内容单独重建，无法判断时标明待核。通用位置示意不能作为生产刀线。"
                          "pathReference 为 true 的组按完整路径匹配，render 的 templateGroupId 仍填表中的 id，不作原生 Photoshop 图层 ID。"
                          "订单附带的 PSD 是分层依据，优先使用买家上传的模板，核对其画布、原有分组和参考层，示例图与定位线不印刷。"
-                         "不能把示例机型当成印刷边界。全屏图对应菲林壳，背面按线稿定位，图案连续延展至四边及转角。")
+                         "不能把示例机型当成印刷边界。")
+        if brief.get('customTemplate'):
+            instructions += '按客户模板的实际印刷区、蒙版和最新要求对位。'
+        elif brief.get('material') == '通用':
+            instructions += ('本单为非全屏图。完整画布不等于扩画，不因示意框缩小构图或另加四周出血。'
+                             '按原照可见设计面核对主体占比、位置和边距，保留原有留白和有意出画。'
+                             '区分遮挡补绘和画面外延；实际印刷区及客户指定改位优先。')
+        elif brief.get('material') == '全屏图':
+            instructions += '本单为全屏图（菲林壳），背面按线稿定位，图案连续延展至四边及转角。'
+        else:
+            instructions += '按订单及模板判断印刷范围。'
         if two_layers:
             instructions += ('本单为通用模板，交付只需底色、元素两层，不必逐个拆图案。优先直接制作一张透明元素图。'
                              '实底用 base 单独铺满底色，镂空用 substrate 预览底材、white 保留白墨。'
@@ -3228,6 +3480,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             and brief.get('customTemplate') and use_previous_srgb(PSDImage.open(template),previous['previousPsdUrl'],brief)):
         placement = locked_revision_parts(work,directory,key,locked['flatSha256'])
         placement_source = directory/'locked-parts'
+    if pinned_layers and locked and two_layers and not saved_plate and not proof_record:
+        saved_plate = prior_two_layer_plan(brief, directory)
     reused_placement = False
     first_turn = True
     render_repairs = Counter()
@@ -3386,7 +3640,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 prompt += (f"\n先核对本轮 brief.roundRevisionNote、最新标注和 {files['previousEffectUrl']}。"
                            '以本轮要求为准，不回查以往会话。能在原稿定位的修改直接处理，保留无关区域。')
             # Don't replay drawing and repair history just to inspect the reopened PSD.
-            proof_review = bool(production and locked and stage == 'verify' and review_image and checks)
+            proof_review = bool((production or pinned_layers) and locked and stage == 'verify' and review_image and checks)
             flat_review = bool(production and single_review and phase == 'preview' and review_image and not candidate_image
                                and not (question or layers_only or brief.get('templateChanged')))
             turn_session = artist_session
@@ -3413,7 +3667,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 if locked:
                     prompt += '当前只制版、核验分层；以 flatReference.png 为准，禁止 generate 或重新提交 flat。'
             ink_only = reuse_ink_reply(brief)
-            if phase == 'preview' and not (layer_revision or layers_only or question or ink_only) and (not resident or single_review):
+            if brief.get('noPaidGeneration'):
+                prompt += '\n本次为免生图派修，只在已有原稿、分件或 PSD 上按最新要求局部处理。禁止 generate，无法完成时用 blocked 交管理员。'
+            elif phase == 'preview' and not (layer_revision or layers_only or question or ink_only) and (not resident or single_review):
                 prompt += ('\n自行判断局部修复、整幅重绘或组合制作。需要生图时自主选谷歌 nano-banana-3 或 GPT gpt-image-2.5，mode=single，示例不限定选型。'
                            '逐张对照原图和最新要求。质量不足可针对问题调整参考、提示或模型按需付费重画，不限次数。'
                            '相同请求复用已有回图。服务异常不自动换通道或重试，回执或费用不明先停止核对。')
@@ -3502,6 +3758,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         if production and single_review:
             action = with_inspection_summary(action)
         kind=action["action"]
+        if kind == 'generate' and brief.get('noPaidGeneration'):
+            raise Manual('免生图派修需要人工处理，未发送生图请求')
         if resident:
             if kind == 'generate' and not single_review:
                 raise Manual('第二笔验收只使用现有素材，禁止付费生图，未发送请求')
@@ -3768,6 +4026,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     canvas = previous['previousPsdUrl'], brief
                 with artist_usage.measure_stage('plating',detail='plateAssembly'):
                     ink,effect,checks=render(source_dir,attempt,action,template,bool(brief.get("hollow")),progress,two_layers,canvas)
+                if kind == 'proof_psd' and pinned_layers and action.get('file') == 'previousPsdUrl.psd' and filecmp.cmp(
+                        directory/'previousPsdUrl.psd', previous['previousPsdUrl'], shallow=False):
+                    checks['reusedPsd'] = True
                 if kind == 'proof_psd' and source_dir != directory and locked:
                     if brief.get('hollow'):
                         check_white_plate(source_dir/'white.png',attempt/'white.png')
@@ -3896,7 +4157,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                         continue
                     raise problem
                 checks.update(singleReview=True,flatSha256=locked['flatSha256'],flatVisualReview=locked['visualReview'])
-                if layer_revision and production:
+                if pinned_layers:
                     shutil.copyfile(attempt/'comparison.jpg',work/'comparison.jpg')
                 for name in ('revisionRegions','resumedRevision','layersOnlyRevision','revisionException','questionDraftSha256'):
                     if name in locked:

@@ -35,6 +35,7 @@ test('worker rejects ambiguous claims and refuses scoped work outside the local 
   assert.equal((await request({ action: 'claim', twoStage:true, singleReview:'yes' })).status, 400);
   assert.equal((await request({ action: 'claim', station:'windows', twoStage:true })).status, 400);
   assert.equal((await request({ action: 'claim', layerRevision:true, twoStage:true })).status, 400);
+  assert.equal((await request({ action: 'claim', localRepair:true, twoStage:true })).status, 400);
   assert.equal((await request({ ...target, layerRevision:true })).status, 400);
   assert.equal((await request({ action: 'claim', station:'legacy', twoStage:true, singleReview:true })).status, 400);
   assert.equal((await request({ ...target, station:'windows' })).status, 400);
@@ -61,19 +62,20 @@ test('worker rejects ambiguous claims and refuses scoped work outside the local 
   assert.equal((await request({action: 'claim', slots: 2, twoStage: true, singleReview: true})).status, 200);
   assert.equal((await request({action: 'claim', slots: 2, twoStage: true, singleReview: true, station:'windows'})).status, 200);
   assert.equal((await request({action: 'claim', slots: 1, twoStage:true, singleReview:true, station:'windows', layerRevision:true})).status,200);
+  assert.equal((await request({action: 'claim', slots: 1, twoStage:true, singleReview:true, station:'windows', layerRevision:true, localRepair:true})).status,200);
   assert.deepEqual(globalClaim.mock.calls.map(call => call.arguments), [
-    [2, true, false, undefined, false], [2, true, true, undefined, false], [2, true, true, 'windows', false], [1,true,true,'windows',true],
+    [2, true, false, undefined, false,false], [2, true, true, undefined, false,false], [2, true, true, 'windows', false,false], [1,true,true,'windows',true,false], [1,true,true,'windows',true,true],
   ]);
   t.mock.method(process, 'cwd', () => '/tmp/zm-orders.test/preview5001.test');
   for (const scope of [{}, {jobId}, {jobId, approvedOnly: true}, {jobId, approvedOnly:true, expectedFlatVersion:2}, {jobId, singleReview:true}, {jobId,singleReview:true,layerRevision:true}]) {
     assert.equal((await request({...target, ...scope})).status, 200);
   }
   assert.deepEqual(scopedClaim.mock.calls.map(call => call.arguments), [
-    [target.orderNumber, undefined, undefined, undefined, false, false], [target.orderNumber, undefined, jobId, undefined, false, false],
-    [target.orderNumber, true, jobId, undefined, false, false], [target.orderNumber, true, jobId, 2, false, false],
-    [target.orderNumber, undefined, jobId, undefined, true, false], [target.orderNumber,undefined,jobId,undefined,true,true],
+    [target.orderNumber, undefined, undefined, undefined, false, false,false], [target.orderNumber, undefined, jobId, undefined, false, false,false],
+    [target.orderNumber, true, jobId, undefined, false, false,false], [target.orderNumber, true, jobId, 2, false, false,false],
+    [target.orderNumber, undefined, jobId, undefined, true, false,false], [target.orderNumber,undefined,jobId,undefined,true,true,false],
   ]);
-  assert.equal(globalClaim.mock.callCount(), 4);
+  assert.equal(globalClaim.mock.callCount(), 5);
 });
 
 test('a claim that did not return a lease must not fail or repeat a possibly running job', async t => {

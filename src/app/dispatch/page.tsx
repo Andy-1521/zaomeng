@@ -201,10 +201,14 @@ function hasActiveTicket(order: DispatchOrder) {
     (order.hasOpenTickets ?? (!!order.hasAfterSale && !order.revisionAwaitingReview));
 }
 
-function TicketProgress({order, now}: {order: DispatchOrder; now: number}) {
+function TicketProgress({order, now, staff}: {order: DispatchOrder; now: number; staff:boolean}) {
   if (order.intervention || !hasActiveTicket(order)) return null;
   const job = order.artworkReview;
   const ticket = order.ticketProgress;
+  if (!staff && ticket) return <div role="group" aria-label="售后进度" className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+    <span className={dispatchStyle.statusBadge} data-tone="active">{ticketProgressLabel(ticket,true)}</span>
+    <span className={dispatchStyle.statusMeta}>工单 #{ticket.ticketNo}</span>
+  </div>;
   const active = job && job.status !== 'approved' ? job : undefined;
   const minutes = active?.progressAt ? Math.max(0, Math.floor((now - Date.parse(active.progressAt)) / 60000)) : NaN;
   const tone = active?.connectionWarning || active?.status === 'failed' || ticket?.stage === 'paused' ? 'danger'
@@ -1048,7 +1052,7 @@ function DispatchPageContent() {
                         <span>{order.resolvedTicketNo ? `工单 #${order.resolvedTicketNo} 已解决` : '售后已解决'}</span>
                         {(order.resolvedTicketCount ?? 0)>1 && <span> · 共 {order.resolvedTicketCount} 张已解决</span>}
                         {hasActiveTicket(order) && <p>{order.intervention ? '另有工单未结' : '另有工单处理中'}</p>}
-                      </> : (staff || order.ticketProgress) && hasActiveTicket(order) ? <TicketProgress order={order} now={clockNow}/> :
+                      </> : (staff || order.ticketProgress) && hasActiveTicket(order) ? <TicketProgress order={order} now={clockNow} staff={!!staff}/> :
                         <p title={order.note || undefined}>{order.note || <>{format} · {latestHollow(order) ? "镂空" : "实底"}</>}</p>}
                     </div>
                     <OrderTiming order={order} now={clockNow}/>
@@ -1084,7 +1088,7 @@ function DispatchPageContent() {
             </header>
             <div className={`${modal.body} ${dispatchStyle.detailBody}`}>
             {selectedOrderIsMine && !selectedOrder.intervention && <DispatchRequirements key={selectedOrder.id + '-requirements'} order={selectedOrder} images={sourceImages} />}
-            {((reviewStaff && view === 'hall') || !!selectedOrder.ticketProgress) && <TicketProgress order={selectedOrder} now={clockNow}/>}
+            {((reviewStaff && view === 'hall') || !!selectedOrder.ticketProgress) && <TicketProgress order={selectedOrder} now={clockNow} staff={!!reviewStaff && view==='hall'}/>}
             {compareImages && earlierVersions.some(v => v.comparisonImageUrl) && <label className={dispatchStyle.compareSource}>
               左侧对照
               <WorkspaceSelect label="左侧对照" value={String(previousImage ? previousVersionIndex : -1)}

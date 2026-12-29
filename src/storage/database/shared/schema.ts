@@ -269,6 +269,8 @@ export const dispatchOrders = mysqlTable(
     material: varchar("material", { length: 40 }).notNull(),
     materialTemplate: json("material_template").$type<import("@/lib/dispatchTemplates").MaterialTemplate>(),
     requirementsRevision: varchar("requirements_revision", { length: 64 }).default("0").notNull(),
+    serviceState: json('service_state').$type<import('@/lib/dispatchReception').ReceptionState>(),
+    serviceDue: datetime('service_due', {mode:'string',fsp:3}),
     interventionMessageId: varchar('intervention_message_id', {length:36}),
     finishConfirmed: boolean('finish_confirmed').default(false).notNull(),
     customMaterial: varchar("custom_material", { length: 60 }),

@@ -66,6 +66,8 @@ async function runQueue(parent:TestContext, db:mysql.Pool, token:string, objects
     for (const name of ['DISPATCH_TRIAL_BUYER_ID','DISPATCH_TRIAL_LIMIT','DISPATCH_TRIAL_FROM','DISPATCH_TRIAL_UNTIL']) {
       delete process.env[name];
     }
+    // The pilot scope is assigned at order creation, before the worker starts.
+    if (trial || pilot) t.mock.method(process,'cwd',() => '/tmp/zm-orders.test/preview5001.test');
     if (pilot) Object.assign(process.env, {NODE_ENV:'development',DISPATCH_TRIAL_BUYER_ID:buyer});
     else delete process.env.DISPATCH_TRIAL_BUYER_ID;
     const {dispatchOrderManager,normalizeDispatchOrderInput} = await import('@/storage/database/dispatchOrderManager');
@@ -111,7 +113,6 @@ async function runQueue(parent:TestContext, db:mysql.Pool, token:string, objects
     const charged = {ordinary_cents:0,vip_cents:0,charges:2};
     assert.deepEqual(await wallet(),charged);
 
-    if (trial) t.mock.method(process,'cwd',() => '/tmp/zm-orders.test/preview5001.test');
     const child = spawn(process.env.DISPATCH_TEST_WORKER_PYTHON || 'python3',
       ['-I','-B','-X','utf8','scripts/verification/dispatch-trial-queue.py',mode], {
         cwd:workspace, timeout:30_000, env:{NODE_ENV:'test', PATH:process.env.PATH, DISPATCH_WORKER_TOKEN:token},
@@ -130,7 +131,7 @@ async function runQueue(parent:TestContext, db:mysql.Pool, token:string, objects
         const input = contentType.startsWith('multipart/form-data') ? {action:'upload'} : JSON.parse(payload.toString());
         const action = input.action;
         assert.ok(['archivedDeliveries',claim,'renew','brief','upload','submit','flat','station'].includes(action),action);
-        if (action === claim) assert.deepEqual(input,trial || pilot ? {action} : {action,slots:1,twoStage:true,singleReview:true,layerRevision:true,
+        if (action === claim) assert.deepEqual(input,trial || pilot ? {action} : {action,slots:1,twoStage:true,singleReview:true,layerRevision:true,localRepair:true,
           ...(managed && {station:'windows'})});
         if (action === 'station') {
           assert.ok(managed || pilot);

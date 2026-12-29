@@ -21,8 +21,8 @@ const briefNoteHash = z.string().regex(/^[a-f0-9]{64}$/).optional();
 const schema = z.discriminatedUnion("action", [
   stationReport,
   z.strictObject({ action: z.literal("claim"), slots: z.number().int().min(1).max(maxProductionSlots).optional(),
-    twoStage: z.boolean().optional(), singleReview: z.boolean().optional(), layerRevision:z.boolean().optional(), station: z.literal('windows').optional() })
-    .refine(input => !input.layerRevision || input.singleReview === true)
+    twoStage: z.boolean().optional(), singleReview: z.boolean().optional(), layerRevision:z.boolean().optional(), localRepair:z.boolean().optional(), station: z.literal('windows').optional() })
+    .refine(input => !(input.layerRevision || input.localRepair) || input.singleReview === true)
     .refine(input => !input.station || input.singleReview === true)
     .refine(input => !input.singleReview || input.twoStage === true),
   z.strictObject({ action: z.literal("claimTrial") }),
@@ -31,8 +31,8 @@ const schema = z.discriminatedUnion("action", [
     orderNumber: z.string().regex(/^DP[A-Za-z0-9_-]{1,48}$/), jobId: z.uuid() }),
   z.strictObject({ action: z.literal("claimOrder"), orderNumber: z.string().regex(/^DP[A-Za-z0-9_-]{1,48}$/),
     approvedOnly: z.literal(true).optional(), jobId: z.uuid().optional(), expectedFlatVersion: z.number().int().positive().optional(),
-    singleReview: z.boolean().optional(), layerRevision:z.boolean().optional() })
-    .refine(input => !input.layerRevision || input.singleReview === true)
+    singleReview: z.boolean().optional(), layerRevision:z.boolean().optional(), localRepair:z.boolean().optional() })
+    .refine(input => !(input.layerRevision || input.localRepair) || input.singleReview === true)
     .refine(input => !(input.singleReview && input.approvedOnly))
     .refine(input => input.expectedFlatVersion === undefined || !!(input.approvedOnly && input.jobId)),
   z.object({ action: z.literal("archivedDeliveries"), jobIds: z.array(z.uuid()).min(1).max(100) }),
@@ -147,8 +147,8 @@ export async function POST(request: NextRequest) {
           ? await dispatchAutomation.claimDevelopmentPilotOrder(input.orderNumber,input.jobId)
           : await dispatchAutomation.claimDevelopmentPilot()
         : input.action === "claimTrial" ? await dispatchAutomation.claimTrial() : {job: input.action === "claimOrder"
-          ? await dispatchAutomation.claimOrder(input.orderNumber, input.approvedOnly, input.jobId, input.expectedFlatVersion, input.singleReview === true, input.layerRevision === true)
-          : await dispatchAutomation.claim(input.slots, input.twoStage === true, input.singleReview === true, input.station, input.layerRevision === true)};
+          ? await dispatchAutomation.claimOrder(input.orderNumber, input.approvedOnly, input.jobId, input.expectedFlatVersion, input.singleReview === true, input.layerRevision === true,input.localRepair===true)
+          : await dispatchAutomation.claim(input.slots, input.twoStage === true, input.singleReview === true, input.station, input.layerRevision === true,input.localRepair===true)};
       const { job } = result;
       if (!job) return reviewJson(pilotClaim ? { pilot: result.pilot === true, job: null } : { ...trial, ...result, job: null });
       const pilotJob = await dispatchAutomation.workerOrderIsDevelopmentPilot(job.jobId, job.lease);
@@ -170,6 +170,7 @@ export async function POST(request: NextRequest) {
       const { template, preset, templateKey, sources, attachments, templateUrl, previousEffectUrl, previousPsdUrl, flatReferenceUrl } = files;
       const jobResponse = { jobId: job.jobId, lease: job.lease, attempt: job.attempt, version: job.version,
         singleReview:job.singleReview,revisionMode:job.revisionMode,
+        requirements:job.requirements,noPaidGeneration:job.noPaidGeneration,
         flatStage:job.flatStage,flatReferenceKey:job.flatReferenceKey,flatReferenceUrl,templateChanged:job.templateChanged,
         flatComparisonKey:job.flatComparisonKey,flatVersion:job.flatVersion,flatSha256:job.flatSha256,
         order: { id: order.id, orderNumber: order.orderNumber, title: order.title, ...activeMaterialFields(order),
@@ -185,15 +186,16 @@ export async function POST(request: NextRequest) {
     if ("jobId" in input && "lease" in input) await checkPilotLease(request, input);
     if (input.action === "brief") {
       const brief = await dispatchAutomation.workerBrief(input.jobId,input.lease);
+      const policy={requirements:brief.requirements,noPaidGeneration:brief.noPaidGeneration};
       if (brief.version===input.version) {
         // A matching finish changes the note, not the validity of an in-flight flat.
         const changed = brief.flatStage === 'preview' && input.briefNoteHash &&
           input.briefNoteHash !== createHash('sha256').update(brief.note).digest('hex');
-        return reviewJson({version:brief.version,revisionMode:brief.revisionMode,flatStage:brief.flatStage,singleReview:brief.singleReview,...(changed && {note:brief.note})});
+        return reviewJson({...policy,version:brief.version,revisionMode:brief.revisionMode,flatStage:brief.flatStage,singleReview:brief.singleReview,...(changed && {note:brief.note})});
       }
       const attachments=await Promise.all((brief.attachments ?? []).map(image=>"key" in image
         ? signReviewScreenshot(input.jobId,image) : refreshAliyunOSSUrlsInValue(image)));
-      return reviewJson({version:brief.version,revisionMode:brief.revisionMode,note:brief.note,attachments,flatStage:brief.flatStage,singleReview:brief.singleReview});
+      return reviewJson({...policy,version:brief.version,revisionMode:brief.revisionMode,note:brief.note,attachments,flatStage:brief.flatStage,singleReview:brief.singleReview});
     }
     if (input.action === "renew") await dispatchAutomation.renew(input.jobId, input.lease, input.stage, input.usage);
     if (input.action === "fail") {

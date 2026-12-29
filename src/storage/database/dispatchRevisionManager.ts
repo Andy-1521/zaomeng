@@ -1,16 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
+import {enqueueReception,receptionPolicy,productionStage,replyTemplate} from './dispatchReception';
+import {requirementSummary} from '@/lib/dispatchReception';
 import type { PlannedRepair } from './dispatchAfterSaleWork';
 import { and, asc, count, eq, gte, inArray, lt, notExists, sql } from "drizzle-orm";
 import { requireReviewOwner } from "./dispatchReviewer";
 import { productionConversation } from './dispatchRequirements';
 import { isServiceFollowUp, requestsIntervention, serviceTopics } from '@/lib/dispatchTicketMessages';
 import { cancellationPending } from '@/lib/dispatchCancellation';
-import { isImageOnly, orderFormats, requiresInitialPsdPair, reviewTemplate, type MaterialTemplate } from '@/lib/dispatchTemplates';
+import { isImageOnly, requiresInitialPsdPair } from '@/lib/dispatchTemplates';
 import { automaticRepairBrief, revisionHollow } from '@/lib/dispatchRevisionFinish';
 import { suggestServiceReply, type ServiceReplyFacts } from '@/lib/dispatchServiceReply';
 import type { StoredRevisionMessage } from '@/lib/dispatchRevisionConversation';
 import { mayReviewOrder } from "@/lib/dispatchReviewer";
-import { ticketProgressFor, type TicketReview } from "@/lib/dispatchTicketProgress";
+import { buyerTicketProgress, ticketProgressFor, type TicketReview } from "@/lib/dispatchTicketProgress";
 import { deliveryIsoTime } from '@/lib/dispatchDeliveryHistory';
 import { isWorkerInterruption } from '@/lib/dispatchFailure';
 import { reviewRounds, withdrawnRepair } from '@/lib/dispatchReviewRounds';
@@ -26,25 +28,6 @@ import { dispatchOrders, dispatchRevisionMessages, supportTickets, users } from 
 type ReviewRecord = TicketReview & {accountId?:string | null};
 
 type ConversationTx = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>['transaction']>[0]>[0];
-
-function replyTemplate(material:string, selection:MaterialTemplate|null, owner:string):ServiceReplyFacts['template'] {
-  const template = reviewTemplate(material,selection);
-  if (template?.kind === 'preset') return orderFormats.find(format => format === material);
-  if (template?.kind !== 'custom' || typeof template.key !== 'string') return;
-  const prefix = `dispatch-templates/users/${owner}/`;
-  if (template.key.startsWith(prefix) && /^[a-f0-9-]{36}\.psd$/.test(template.key.slice(prefix.length))) return 'custom';
-}
-
-function productionStage(job?: typeof automationJobs.$inferSelect): ServiceReplyFacts['stage'] {
-  if (job?.status === 'queued') return 'assigned';
-  if (job?.status === 'review') return 'review';
-  if (job?.status !== 'processing') return null;
-  if (job.mode === 'manual') return job.workerProgressAt ? 'working' : null;
-  const now = Date.now();
-  return job.lease && job.leaseExpiresAt && Date.parse(deliveryIsoTime(job.leaseExpiresAt)!) > now &&
-    Date.parse(deliveryIsoTime(job.updatedAt)!) > now - 90_000 && job.workerStage !== 'reconnecting' && job.workerStage !== 'capacity_wait'
-    ? 'working' : null;
-}
 
 // The order lock serializes a hold with claims, handoffs and delivery. A hold is not
 // a failed drawing: leave submitted drafts, prior approvals and real failures intact.
@@ -220,6 +203,7 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
     const query = tx.select({
       reviewerId: dispatchOrders.reviewerId, id: dispatchOrders.id, userId: dispatchOrders.userId, orderNumber: dispatchOrders.orderNumber,
       afterSalePreference:dispatchOrders.afterSalePreference,
+      note:dispatchOrders.note,finishConfirmed:dispatchOrders.finishConfirmed,serviceState:dispatchOrders.serviceState,
       createdEpoch:sql`UNIX_TIMESTAMP(${dispatchOrders.createdAt})`.mapWith(Number),
       deliveredAt: dispatchOrders.deliveredAt, confirmedAt: dispatchOrders.confirmedAt, comparisonImageUrl: dispatchOrders.comparisonImageUrl,
       designerName: dispatchOrders.designerName, designerUserId: dispatchOrders.designerUserId, status: dispatchOrders.status,
@@ -229,8 +213,9 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
     // Serialize sends and receipt confirmation on the same order row.
     const [order] = submission || question ? await query.for("update") : await query;
     if (!order) throw new RevisionAccessError(404, "派单不存在");
+    const policy=receptionPolicy(order.createdEpoch);
     if (question) {
-      if (submission || order.reviewerId !== question.reviewerId || order.userId === actor.id || !serviceEnabled(order))
+      if (policy.enabled || submission || order.reviewerId !== question.reviewerId || order.userId === actor.id || !serviceEnabled(order))
         throw new RevisionAccessError(403,'请由当前接待人处理');
       const [history] = await tx.select({id:sql<number>`id`}).from(sql`dispatch_reviewer_history`)
         .where(sql`order_id=${orderId}`).limit(1);
@@ -295,8 +280,11 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
       if (ticket) ticket.ticketState='open';
     }
     const intervention = await handleIntervention(tx,order,stored,!cancelling && role==='admin' && !readOnly && actor.id!==order.userId,added,submission);
+    if (added && policy.enabled) order.serviceState=await enqueueReception(tx,order,added,stored,versions.at(-1)?.version ?? 0,
+      !!(intervention || cancelling || withdrawn || tickets.length));
+    const deferEdit=policy.service && added?.role==='buyer' && !order.serviceState?.human;
     const production = order.status === 'in_progress' && !readOnly && !intervention && !cancelling
-      ? await productionConversation(tx,order,role === 'admin',stored,added,submission?.jobVersion,!!question) : undefined;
+      ? await productionConversation(tx,order,role === 'admin',stored,deferEdit?undefined:added,submission?.jobVersion,!!question) : undefined;
     const productionWait = production?.wait;
     const ticketProgress = job && !withdrawn && !(mayClose && added) ? ticketProgressFor(job) : null;
     if (ticketProgress && intervention) ticketProgress.stage='paused';
@@ -336,7 +324,7 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
       if (choice?.autoRepair) {
         const revision=randomUUID();
         await tx.update(dispatchOrders).set({afterSalePreference:{artistId:choice.artistId,revision}}).where(eq(dispatchOrders.id,order.id));
-        if (process.env.DISPATCH_OPT_IN_REPAIRS==='1' && added.role==='buyer' && added.afterReceipt && added.ticketNo &&
+        if (!policy.enabled && process.env.DISPATCH_OPT_IN_REPAIRS==='1' && added.role==='buyer' && added.afterReceipt && added.ticketNo &&
             !added.quotedTicket && !cancelling && !intervention && !tickets.length && !stored.some(m=>m.ticketNo && m.ticketState!=='resolved')) {
           const note=automaticRepairBrief(added);
           if (note) plannedRepair={...choice.autoRepair,orderId,revision,ticketNo:added.ticketNo,messageId:added.id,note};
@@ -363,9 +351,13 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
       const [row]=await tx.select({numbers:sql.raw(pendingReplyTicketsSql())}).from(dispatchOrders).where(eq(dispatchOrders.id,orderId));
       pendingReplyTickets=typeof row.numbers==='string' ? JSON.parse(row.numbers) : row.numbers ?? [];
     }
-    const serviceQuestion = added?.role === 'buyer' && !added.ticketNo && !added.attachments.length && !cancelling && !intervention &&
+    const serviceQuestion = !policy.enabled && added?.role === 'buyer' && !added.ticketNo && !added.attachments.length && !cancelling && !intervention &&
       serviceEnabled(order) && serviceTopics(added.text) ? {orderId, reviewerId:order.reviewerId, messageId:added.id} : undefined;
-    return { ...data, serviceQuestion, plannedRepair, ...(pendingReplyTickets && {pendingReplyTickets}), ...(replyFacts && {replyFacts}), intervention, ...(cancelling && {cancellationPending:true}), productionWait, ticketProgress, ...(ticketReviews && {ticketReviews}),
+    return { ...data, serviceQuestion, plannedRepair, ...(pendingReplyTickets && {pendingReplyTickets}), ...(replyFacts && {replyFacts}), intervention, ...(cancelling && {cancellationPending:true}), productionWait,
+      ticketProgress:role==='buyer' ? buyerTicketProgress(ticketProgress) : ticketProgress, ...(ticketReviews && {ticketReviews}),
+      ...(policy.enabled && {reception:{summary:requirementSummary(order),pending:!!order.serviceState?.pending,
+        human:!!order.serviceState?.human,canManage:role==='admin' && actor.isAdmin && actor.id!==order.userId && !readOnly,
+        revision:order.serviceState?.revision ?? '0',...(role==='admin' && {reason:order.serviceState?.reason})}}),
       ...(readOnly && {canSend:false,canHandle:false}), ...(role==="admin" ? {workingTask:mayClose && added ? null : workingTask} : {}),
       protectDelivery: role === "buyer" && order.status !== "completed", timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
   });

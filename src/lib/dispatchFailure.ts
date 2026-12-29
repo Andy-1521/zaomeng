@@ -48,6 +48,7 @@ export function dispatchFailure(reason?: string | null, stage?: string | null) {
   if (/Codex 项目任务未完成/.test(text)) return result('画师任务未完成','请管理员按订单号核对制作日志，查明中断原因后再重试。');
   if (/制作服务并发已满/.test(text)) return result('制作服务并发已满','请管理员核对制作服务的并发额度和已有稿件。无需买家重新下单。','有空位后继续制作');
   if (/返修对照|返修画布/.test(text)) return result('返修改动待核实','检查是否沿用旧图、漏改标注位置或改了尺寸。请画师换方法修正并提供局部对照。');
+  if (/提问稿或核稿记录校验失败|已自检平面稿或对照图校验失败/.test(text)) return result('旧稿续作校验未通过','请先核对已保存的原稿和自检记录，确认可复用后继续制作，不要重新生图。','核对旧稿后继续');
   if (/合成与已确认平面稿不一致/.test(text)) return result('PSD 与确认稿不符','请画师按已确认的效果图修正分层，检查透明度、图层顺序和漏底。','保留确认稿，重试分层');
   if (/核稿请求过大/.test(text)) return result('核稿资料过大','请画师精简本轮核对用的图片，保留原图和已有分层。无需买家重新下单。','精简资料后继续核稿');
   if (/NOT_ENOUGH_BALANCE|额度不足/i.test(text)) return result('生图额度待核对','服务提示额度不足，请管理员核对可用额度和模型权限。无需买家重新下单。','额度恢复后重试');

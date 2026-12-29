@@ -9,6 +9,8 @@ REMOTE_APP="${REMOTE_HOME}/zaomeng"
 SERVICE_NAME="zaomeng-web"
 PUBLIC_BASE_URL="https://zaomengai.icu"
 SHA="$(cd "$LOCAL_ROOT" && git rev-parse --short HEAD)"
+START_RECEPTION="${ZAOMENG_START_RECEPTION:-0}"
+[[ "$START_RECEPTION" == 0 || "$START_RECEPTION" == 1 ]] || exit 1
 STAMP="$(date +%Y%m%d%H%M%S)"
 RELEASE_NAME="zaomeng-build-${STAMP}-${SHA}"
 PREVIOUS_NAME="zaomeng-prev-${STAMP}-${SHA}"
@@ -117,6 +119,15 @@ ssh_cmd "set -Eeuo pipefail
   if [ -e '${REMOTE_PREVIOUS}' ]; then
     echo 'previous target already exists' >&2
     exit 1
+  fi
+  if [ '$START_RECEPTION' = 1 ]; then
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?DISPATCH_(RECEPTION|FIRST_REPAIR)_FROM[[:space:]]*=' .env.local; then
+      echo 'reception cutoff already configured' >&2
+      exit 1
+    fi
+    cutoff=\$(date -u -d '+1 second' +%FT%TZ)
+    printf '\nDISPATCH_RECEPTION_FROM=%s\nDISPATCH_FIRST_REPAIR_FROM=%s\n' \"\$cutoff\" \"\$cutoff\" >> .env.local
+    echo \"[deploy] new order reception from \$cutoff\"
   fi
   sudo systemctl stop '${SERVICE_NAME}'
   if ! node scripts/verification/release-idle.mjs; then

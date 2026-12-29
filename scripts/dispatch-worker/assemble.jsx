@@ -187,6 +187,40 @@
         app.displayDialogs = DialogModes.NO;
         var doc, initial = null, originals = {}, hideForInk = [];
         if (spec.existing) {
+            if (spec.replaceBaseRGB || spec.layerEdit) {
+                doc = opened(spec.work + "/prior.psd");
+                var rgb = spec.replaceBaseRGB, edit = spec.layerEdit;
+                var substrate = doc.layers[doc.layers.length - 1];
+                if (spec.hollow || spec.twoLayers || substrate.id != spec.hideForInk[0] ||
+                    substrate.name != "底色" || substrate.isBackgroundLayer || substrate.allLocked ||
+                    (spec.deliveryPair && (doc.layers.length != 2 || doc.layers[0].name != "元素" ||
+                    doc.layers[0].allLocked))) throw Error("Unexpected base layer");
+                doc.activeChannels = doc.componentChannels;
+                if (edit) {
+                    var targetLayer = doc.layers[edit.index];
+                    if (rgb || targetLayer.id != edit.id || targetLayer.name != edit.name || !targetLayer.visible ||
+                        targetLayer.id == substrate.id || targetLayer.allLocked || targetLayer.kind != LayerKind.NORMAL)
+                        throw Error("Unexpected artwork layer");
+                    doc.activeLayer = targetLayer;
+                    doc.selection.deselect();
+                    if (edit.kind == "move") targetLayer.translate(UnitValue(edit.dx,"px"), UnitValue(edit.dy,"px"));
+                    else if (edit.kind == "scale") targetLayer.resize(edit.percent, edit.percent, AnchorPosition.MIDDLECENTER);
+                    else if (edit.kind == "hide") targetLayer.visible = false;
+                    else throw Error("Unknown layer edit");
+                } else {
+                    if (!spec.deliveryPair || rgb.length != 3) throw Error("Unexpected base color");
+                    doc.activeLayer = substrate;
+                    var color = new SolidColor();
+                    color.rgb.red = rgb[0]; color.rgb.green = rgb[1]; color.rgb.blue = rgb[2];
+                    doc.selection.selectAll();
+                    doc.selection.fill(color, ColorBlendMode.NORMAL, 100, false);
+                    doc.selection.deselect();
+                }
+                var options = new PhotoshopSaveOptions();
+                options.layers = true; options.embedColorProfile = true;
+                doc.saveAs(File(spec.work + "/draft.psd"), options, true, Extension.LOWERCASE);
+                doc.close(SaveOptions.DONOTSAVECHANGES);
+            }
             doc = opened(spec.work + "/draft.psd");
             indexLayers(doc, originals);
             if (spec.deliveryPair) originals[spec.hideForInk[0]].visible = true;

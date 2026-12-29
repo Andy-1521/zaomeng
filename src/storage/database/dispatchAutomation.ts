@@ -4,6 +4,7 @@ import { buyerTicketMessages, isBuyerChatNote } from '@/lib/dispatchTicketMessag
 import { inferArtistCheck } from '@/lib/dispatchArtistLearning';
 import { cancellationPending } from '@/lib/dispatchCancellation';
 import { dispatchHeld } from './dispatchHolds';
+import {requirementSummary} from '@/lib/dispatchReception';
 import { queueReceivedDelivery } from "./dispatchMarketSubmission";
 import { requireReviewOwner } from "./dispatchReviewer";
 import type { WorkerStage } from "@/lib/dispatchWorkerStage";
@@ -47,6 +48,17 @@ async function learnFromRevision(tx:Transaction, chosen:Draft, fromVersion:numbe
     if (artistCheck) await tx.update(messages).set({artistCheck})
       .where(and(eq(messages.jobId,chosen.jobId),eq(messages.version,feedback.version),isNull(messages.artistCheck)));
   }
+  // A buyer preference is not a defect. Learn only a known edge correction on
+  // the same artist's delivered original and a different, human-adopted result.
+  if (!fromVersion || !chosen.checks?.visualPassed || !chosen.checks.photoshopReopened || chosen.checks.supersededBeforeReview) return;
+  const [repair]=await tx.select().from(afterSaleWork).where(and(eq(afterSaleWork.jobId,chosen.jobId),
+    eq(afterSaleWork.jobVersion,fromVersion),eq(afterSaleWork.actorId,'system:dispatch-service')));
+  if (!repair || repair.note!=='清理图案边缘的白边，保留原有白色图案和细线，其他区域不变。' || events.some(e=>e.kind!=='revise')) return;
+  const [prior]=await tx.select().from(drafts).where(and(eq(drafts.jobId,chosen.jobId),eq(drafts.version,fromVersion-1)));
+  if (prior?.source==='worker' && prior.submittedById===chosen.submittedById && prior.checks?.flatSha256 && chosen.checks.flatSha256 &&
+      prior.checks.flatSha256!==chosen.checks.flatSha256 && chosen.version>fromVersion)
+    await tx.update(afterSaleWork).set({artistCheck:'edges',checkArtistId:chosen.submittedById})
+      .where(and(eq(afterSaleWork.jobId,chosen.jobId),eq(afterSaleWork.jobVersion,fromVersion),isNull(afterSaleWork.artistCheck)));
 }
 export async function latestOrderBuyerNote(db: Pick<Transaction, 'select'>, orderId: string) {
   const rows = await db.select({id:chat.id, text:chat.text, attachments:chat.attachments, clientId:chat.clientId})
@@ -329,14 +341,14 @@ const digest = (value:string) => createHash('sha256').update(value).digest('hex'
 const layerConflict = () => new DispatchAutomationError(409,'分层原稿、工艺或要求已变化，请核对后再处理，未重新绘图');
 
 // A lease may be renewed or reclaimed; the approved input pair and brief may not change.
-function layerBinding(order: Order, job:Job, note:string) {
+export function layerBinding(order: Order, job:Job, note:string) {
   return digest(JSON.stringify([job.id,job.effectKey,job.psdKey,job.comparisonKey,job.productionArtistId,order.designerUserId,
     order.id,order.requirementsRevision,order.material,order.customMaterial,order.materialTemplate,order.hollow,
     order.hollowDetails,order.hollowAttachments,order.note,order.noteAttachments,order.sourceImageUrl,order.sourceImageUrls,
     revisionHollow(job.checks) ?? order.hollow,note]));
 }
 
-async function layerBase(tx:Transaction, order:Order, job:Job, version:number) {
+export async function layerBase(tx:Transaction, order:Order, job:Job, version:number) {
   if (!job.singleReview || job.mode !== 'automation' || isImageOnly(order.materialTemplate) || job.questionId || job.replyUntil ||
       !job.psdKey || !job.effectKey?.endsWith('.png') || !job.comparisonKey || job.checks?.templateChanged || !Number.isSafeInteger(version))
     throw layerConflict();
@@ -397,8 +409,8 @@ class DispatchAutomation {
       .where(and(eq(jobs.status, "processing"), leaseExpired, sql`${jobs.leaseRound} >= 3`));
   }
 
-  async claim(slots = 1, twoStage = false, singleReview = false, station?: 'windows', layerRevision = false) {
-    return (await this.claimEligible(slots, twoStage, singleReview, undefined, station, layerRevision))?.job ?? null;
+  async claim(slots = 1, twoStage = false, singleReview = false, station?: 'windows', layerRevision = false, localRepair=false) {
+    return (await this.claimEligible(slots, twoStage, singleReview, undefined, station, layerRevision,localRepair))?.job ?? null;
   }
 
   async claimTrial() {
@@ -442,7 +454,7 @@ class DispatchAutomation {
     return Boolean(row);
   }
 
-  async claimOrder(orderNumber: string, approvedOnly?: true, jobId?: string, expectedFlatVersion?: number, singleReview = false, layerRevision = false) {
+  async claimOrder(orderNumber: string, approvedOnly?: true, jobId?: string, expectedFlatVersion?: number, singleReview = false, layerRevision = false,localRepair=false) {
     if (expectedFlatVersion !== undefined) {
       if (!approvedOnly || !jobId || !Number.isSafeInteger(expectedFlatVersion) || expectedFlatVersion < 1)
         throw new DispatchAutomationError(400, '请指定本单已提审的画面版本');
@@ -456,13 +468,13 @@ class DispatchAutomation {
       if (current.status !== 'queued' || current.version !== expectedFlatVersion + 1 ||
           current.checks?.flatStage !== 'approved' || current.checks.flatVersion !== expectedFlatVersion) throw conflict();
     }
-    return (await this.claimEligible(1, true, singleReview, { orderNumber, approvedOnly, jobId, expectedFlatVersion }, undefined, layerRevision))?.job ?? null;
+    return (await this.claimEligible(1, true, singleReview, { orderNumber, approvedOnly, jobId, expectedFlatVersion }, undefined, layerRevision,localRepair))?.job ?? null;
   }
 
   private async claimEligible(slots: number, twoStage: boolean, singleReview: boolean, scope?:
     { orderNumber: string; approvedOnly?: true; jobId?: string; expectedFlatVersion?:number } | { trial: DispatchTrial } |
     { developmentPilot: {buyerId:string}; target?:{orderNumber:string; approvedOnly?:true; jobId?:string; expectedFlatVersion?:number} },
-    station?: 'windows', layerRevision = false) {
+    station?: 'windows', layerRevision = false,localRepair=false) {
     const target = scope && 'orderNumber' in scope ? scope : scope && 'target' in scope ? scope.target : undefined;
     const trial = scope && 'trial' in scope ? scope.trial : undefined;
     const developmentPilot = scope && 'developmentPilot' in scope ? scope.developmentPilot : undefined;
@@ -587,7 +599,10 @@ class DispatchAutomation {
       const residentLimit = recovery && !residentImageOnly ? and(residentOrders,eq(orders.status,'in_progress'),eq(orders.id,recovery.orderId)) : resident ? and(residentOrders,
         eq(orders.status,'pending_assignment'), residentImageOnly ? imageOnly : sql`NOT (${imageOnly})`,
         sql`NOT EXISTS (SELECT 1 FROM ${jobs} WHERE ${jobs.orderId} = ${orders.id})`) : undefined;
-      const [order] = await tx.select().from(orders).where(and(sql`NOT ${dispatchHeld}`,target && eq(orders.orderNumber, target.orderNumber), eligibleOrders, residentLimit))
+      const [order] = await tx.select().from(orders).where(and(sql`NOT ${dispatchHeld}`,
+        sql`NOT (JSON_EXTRACT(${orders.serviceState}, '$.pending.hold') <=> TRUE)`,
+        singleReview && localRepair ? undefined : sql`JSON_EXTRACT(${orders.serviceState}, '$.freeRepair') IS NULL`,
+        target && eq(orders.orderNumber, target.orderNumber), eligibleOrders, residentLimit))
         .orderBy(...(target ? [] : generalQueuePriority),asc(orders.deliveryHours),asc(orders.createdAt),asc(orders.id))
         .limit(1).for("update",{skipLocked:true});
       // MySQL's default collation may also match a different case.
@@ -710,6 +725,7 @@ class DispatchAutomation {
       if (trial && Date.now() >= trial.until) throw trialUnavailable();
       if (recovery && Date.now() >= recovery.until) throw conflict();
       return { job: { jobId: job.id, order: {...order, ...productionFinish(order,job.checks)}, artistChecks, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
+        ...(order.serviceState && {requirements:requirementSummary(order)}),...(order.serviceState?.freeRepair && {noPaidGeneration:true}),
         roundRevisionNote, revisionMode:revisionMode(job.checks),
         singleReview:job.singleReview || undefined,
         templateChanged:job.checks?.templateChanged === true && job.checks.flatStage === 'preview',
@@ -739,10 +755,11 @@ class DispatchAutomation {
 
   async workerBrief(jobId:string, lease:string) {
     const db = await getDb();
-    const [brief] = await db.select({version:jobs.version, note:jobs.revisionNote, attachments:jobs.revisionAttachments,checks:jobs.checks,singleReview:jobs.singleReview})
-      .from(jobs).where(activeLease(jobId,lease));
+    const [brief] = await db.select({order:orders,version:jobs.version, note:jobs.revisionNote, attachments:jobs.revisionAttachments,checks:jobs.checks,singleReview:jobs.singleReview})
+      .from(jobs).innerJoin(orders,eq(orders.id,jobs.orderId)).where(activeLease(jobId,lease));
     if (!brief) throw conflict();
-    return {...brief, revisionMode:revisionMode(brief.checks), singleReview:brief.singleReview || undefined, flatStage:brief.checks?.flatStage === "approved" ? "approved" : "preview"};
+    const {order,...fields}=brief;
+    return {...fields,...(order.serviceState && {requirements:requirementSummary(order)}),...(order.serviceState?.freeRepair && {noPaidGeneration:true}), revisionMode:revisionMode(brief.checks), singleReview:brief.singleReview || undefined, flatStage:brief.checks?.flatStage === "approved" ? "approved" : "preview"};
   }
 
   async submitFlat(jobId:string, lease:string, version:number, effectKey:string, comparisonKey:string, checks?:Record<string,unknown>, usage?:ArtistUsage) {
@@ -784,7 +801,11 @@ class DispatchAutomation {
     return db.transaction(async tx => {
       const [job] = await tx.select().from(jobs).where(eq(jobs.id, jobId)).for("update");
       if (!job || job.mode !== 'automation') throw conflict();
-      const selection = await orderSelection(tx, job.orderId);
+      const [policy]=await tx.select({selection:orders.materialTemplate,state:orders.serviceState}).from(orders).where(eq(orders.id,job.orderId));
+      if (!policy) throw conflict();
+      const {selection}=policy;
+      if (policy.state?.freeRepair && (!Array.isArray(input.checks?.generation) || input.checks.generation.length))
+        throw new DispatchAutomationError(409,'免生图派修缺少有效的无生图记录，请人工核对');
       if (isImageOnly(selection)) throw conflict();
       const flatSha256 = input.checks?.flatSha256;
       if (job.singleReview && requiresInitialPsdPair(selection) && input.checks?.templateApplied !== true)
@@ -1027,6 +1048,7 @@ class DispatchAutomation {
       }
       if (job.version !== version || !["in_progress", "delivered", "completed"].includes(order.status)) throw conflict();
       requireNoIntervention(order);
+      if (order.serviceState?.pending?.hold) throw new DispatchAutomationError(409,'买家刚补充了要求，请稍后核对');
       if (job.replyUntil && Date.parse(deliveryIsoTime(job.replyUntil)!) > Date.now())
         throw new DispatchAutomationError(409,'正在等待买家回复，请稍后再审稿');
       const confirming = action === 'plate' || action === 'approve' || layers;
@@ -1147,7 +1169,8 @@ class DispatchAutomation {
       const [chosen] = await tx.select().from(drafts).where(and(eq(drafts.jobId, jobId),eq(drafts.version,selectedVersion)));
       if (!chosen || Boolean(chosen.psdKey) !== requiresPsd || chosen.checks?.flatStage === "preview" || chosen.checks?.supersededBeforeReview === true || chosen.version > version) throw conflict();
       const [superseded] = await tx.select({version:messages.version}).from(messages).where(and(eq(messages.jobId,jobId),
-        eq(messages.kind,'buyer'),sql`${messages.version} >= ${selectedVersion}`)).limit(1);
+        or(eq(messages.kind,'buyer'),and(eq(messages.kind,'revise_layers'),eq(messages.reviewerId,'system:dispatch-service'))),
+        sql`${messages.version} >= ${selectedVersion}`)).limit(1);
       if (superseded) throw new DispatchAutomationError(409,'买家已更新要求，旧稿仅供对照，请选择新稿');
       const {effectKey,psdKey,comparisonKey} = chosen;
       const checks = chosen.source === "replacement" && psdKey && legacyPsdReport(chosen.checks)
@@ -1172,6 +1195,7 @@ class DispatchAutomation {
       await tx.insert(approvals).values({ orderId: order.id, version, selectedVersion, deliveryVersion, effectKey, reviewerId, approvedAt: now });
       if (order.status==='in_progress' || brief) await learnFromRevision(tx,chosen,brief?.jobVersion ?? 0);
       await tx.update(orders).set({ status: order.status === "completed" ? "completed" : "delivered", sourceFileKey: psdKey, comparisonImageUrl: effectUrl,
+        ...(order.serviceState?.freeRepair && {serviceState:{...order.serviceState,freeRepair:undefined}}),
         deliveredAt: now, updatedAt: now }).where(eq(orders.id, order.id));
       if (order.status === "completed") {
         await queueReceivedDelivery(tx, { ...order, sourceFileKey: psdKey, comparisonImageUrl: effectUrl }, deliveryVersion, order.designerUserId);

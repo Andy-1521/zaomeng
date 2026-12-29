@@ -16,6 +16,7 @@ import { previewRevisionConversation } from "@/lib/localPreviewRevisionMessages"
 import { answerServiceQuestion, databaseRevisionConversation } from "@/storage/database/dispatchRevisionManager";
 import { dispatchPlannedRepair } from '@/storage/database/dispatchAfterSaleWork';
 import { getDb } from '@/storage/database/client';
+import { setReception } from '@/storage/database/dispatchReception';
 import { latestOrderBuyerNote, latestTicketBuyerMessage } from '@/storage/database/dispatchAutomation';
 
 type Context = { params: Promise<{ id: string }> };
@@ -53,6 +54,12 @@ async function handleConversation(request: NextRequest, context: Context) {
     if (request.method === "POST") {
       if (request.headers.get("sec-fetch-site")==="cross-site") throw new RevisionAccessError(403,"请在站内操作");
       const body = await request.json().catch(() => null);
+      if (body?.action==='reception') {
+        if (!actor.isAdmin || actor.preview || typeof body.human!=='boolean' || typeof body.revision!=='string')
+          throw new RevisionAccessError(403,'仅管理员可切换接待方式');
+        await setReception(id,actor.id,body.human,body.revision);
+        return NextResponse.json({success:true});
+      }
       try {
         submission = normalizeDispatchRevisionSubmission(body, actor.id, isConfiguredAliyunOSSUrl);
       } catch (error) {

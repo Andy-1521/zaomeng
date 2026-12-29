@@ -2317,6 +2317,10 @@ class FlatWorkflow(unittest.TestCase):
         _,_,_,prompts = self.combined_produce(self.combined_actions())
         self.assertIn('平面稿不单独送审',prompts[0])
 
+    def test_free_repair_refuses_generation_before_provider_call(self):
+        with self.assertRaisesRegex(artist.Manual, '免生图派修'):
+            self.combined_produce([dict(action='generate')], order={'noPaidGeneration':True})
+
     def test_ordinary_flat_review_allows_new_generations_and_local_redraws(self):
         flat, _, render, finish = self.combined_actions()
         request = dict(action='generate',references=['photo-0.png'],size=[48,64],mode='single')
@@ -2338,6 +2342,28 @@ class FlatWorkflow(unittest.TestCase):
         self.assertNotIn('不限次数',prompts[-1])
         self.assertTrue(checks['visualPassed'])
         renderer.assert_called_once()
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_first_draft_uses_order_print_area_not_template_margins(self):
+        for i,(material,custom,expected) in enumerate([
+            ('通用',False,'非全屏图'), ('全屏图',False,'连续延展至四边及转角'),
+            ('通用',True,'客户模板的实际印刷区'), ('透明壳',False,'按订单及模板判断印刷范围')]):
+            with self.subTest(material=material,custom=custom):
+                self.work=self.root/f'area-{i}'
+                self.work.mkdir()
+                actions=self.combined_actions()
+                for action in actions:
+                    if 'inspection' in action:
+                        action['inspection']['buyer']=['按客户模板左上方红色图案与镂空位置核对完成']
+                _,_,_,prompts=self.combined_produce(actions,hollow=True,
+                    order={'material':material,'customTemplate':custom})
+                self.assertIn(expected,prompts[0])
+                self.assertIn('可见像素在目标画布上的左上角',prompts[0])
+                self.assertIn('可见像素在目标画布上的左上角',prompts[2])
+                if material!='全屏图':
+                    self.assertNotIn('连续延展至四边及转角',prompts[0])
+                if material=='通用' and not custom:
+                    self.assertIn('原有留白和有意出画',prompts[0])
 
     def test_production_first_draft_prefers_generation_without_requiring_it(self):
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
@@ -2600,6 +2626,30 @@ class FlatWorkflow(unittest.TestCase):
         self.assertEqual(checks['generation'],[])
         renderer.assert_called_once()
         generate.assert_not_called()
+
+    @patch.dict(os.environ, {'DISPATCH_SITE_URL':'http://127.0.0.1:5001'})
+    def test_development_layer_return_locks_the_pinned_png(self):
+        self.check_pinned_layer_revision()
+
+    def test_prior_two_layer_plan_requires_unambiguous_background_and_instruction(self):
+        note = '底色与元素分为两层，保持平面稿不变。'
+        brief = dict(revisionMode='layers', roundRevisionNote=note)
+        def plan():
+            return artist.prior_two_layer_plan(brief, self.root)
+        path = self.root/'previousPsdUrl.psd'
+        doc = artist.PSDImage.new('RGB', (24,24))
+        bg = doc.create_pixel_layer(Image.new('RGB',doc.size,'white'), name='base')
+        from psd_tools.constants import Tag
+        bg.name = '底色'
+        bg._record.tagged_blocks.set_data(Tag.LAYER_ID, 5)
+        doc.create_pixel_layer(Image.new('RGB',(10,10),'red'), name='art')
+        doc.save(path)
+        self.assertEqual(plan()[1]['hideForInk'],[5])
+        for change in (dict(hollow=True),dict(roundRevisionNote='只改分层'),dict(revisionMode='artwork')):
+            self.assertIsNone(artist.prior_two_layer_plan(brief | change,self.root))
+        bg.opacity=100
+        doc.save(path)
+        self.assertIsNone(plan())
 
     def test_explicit_layer_revision_preserves_original_png_bytes_even_when_reencoded(self):
         options = self.layer_revision_fixture()

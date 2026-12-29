@@ -23,19 +23,17 @@ type Conversation = {
   messages:Pick<RevisionMessage,'id'|'role'|'isOwn'|'text'|'attachments'|'beforeDelivery'|'afterReceipt'|'ticketNo'|'ticketState'|'quotedTicket'>[];
 };
 
-function replyText(topic:NonNullable<ReturnType<typeof serviceTopics>>[number], facts:ServiceReplyFacts, ticket?:TicketProgress|null) {
+export function replyText(topic:NonNullable<ReturnType<typeof serviceTopics>>[number], facts:ServiceReplyFacts, ticket?:TicketProgress|null) {
   if (topic==='progress') {
     if (!facts.stage) return null;
-    const subject=ticket ? '修改稿' : '这张图';
-    if (facts.stage==='assigned') return `${subject}已排进制作队列，正在等画师接手。`;
-    if (facts.stage==='working') return `${subject}正在制作，还没交付。`;
-    if (facts.stage==='review') return `${subject}已提交，目前待审核。`;
+    const subject=ticket || ['completed','delivered'].includes(facts.status) ? '修改稿' : '这张图';
+    if (facts.stage==='assigned') return '您的需求已收到，还没开始制作。';
+    if (facts.stage==='working') return `${subject}正在制作中。`;
+    if (facts.stage==='review') return `${subject}还在处理中，完成后会发给您。`;
   }
-  if (ticket) {
-    if (topic==='submissions' && Number.isSafeInteger(ticket.reviewCount) && ticket.reviewCount>0)
-      return `这张工单已提审 ${ticket.reviewCount} 次。`;
-    return null;
-  }
+  if (topic==='submissions' && (ticket || facts.status==='completed' || facts.status==='delivered') && facts.stage)
+    return '您可以在订单里查看已收到的稿件。';
+  if (ticket) return null;
   if (topic==='delivery') {
     if (facts.delivery==='image') return '这单选的是仅高清成稿，不含分层 PSD。';
     if (facts.delivery==='psd') return '这单选的是高清成稿和分层 PSD。';

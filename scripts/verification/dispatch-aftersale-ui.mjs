@@ -700,7 +700,7 @@ async function run(browser,width) {
     await expect.poll(()=>readIds.has('m2')).toBe(true);
     await button(ticket,'关闭工单窗口').click();
 
-    // Use the active ticket's actual submissions, not its internal job version or the delivery number.
+    // Counts still invalidate a draft but must not be exposed in a customer reply.
     const beforeQuestions = {...thread};
     thread.messages = [messages[0],{...messages[1],text:'补齐花纹。'},buyerNote('how-many',2,'提审了几次？修改稿改好了吗？',0)];
     thread.timeline = [...thread.timeline.slice(0,4),{kind:'message',id:'how-many',version:1}];
@@ -709,19 +709,19 @@ async function run(browser,width) {
     await button(ticket,'沟通记录').click();
     const proposed = button(ticket,'采用拟答');
     await expect(proposed).toBeVisible();
-    await expect(ticket).toContainText('这张工单已提审 3 次');
+    await expect(ticket).toContainText('您可以在订单里查看已收到的稿件');
     await capture('当前工单提审次数拟答');
     await proposed.click();
     const msg = ticket.getByRole('textbox',{name:'消息'});
-    await expect(msg).toHaveValue(/已提审 3 次.*待审核/);
+    await expect(msg).toHaveValue(/已收到的稿件.*还在处理中/);
     thread.replyFacts.revision='e'.repeat(64);
     thread.ticketProgress={...thread.ticketProgress,reviewCount:4};
     await refresh();
     await expect(button(ticket,'发送')).toBeDisabled();
-    await expect(msg).toHaveValue(/已提审 3 次/);
+    await expect(msg).not.toHaveValue(/提审|审核/);
     await button(ticket,'核对后自行回复').click();
     await msg.fill('');
-    await expect(ticket).toContainText('这张工单已提审 4 次');
+    await expect(ticket).toContainText('您可以在订单里查看已收到的稿件');
     await button(ticket,'关闭工单窗口').click();
     delete thread.replyFacts;
     Object.assign(thread,beforeQuestions);
@@ -908,7 +908,7 @@ async function run(browser,width) {
     await field.fill('');
     await expect(adopt).toBeVisible();
     await expect(sendReply).toBeDisabled();
-    const combinedReply='这张图正在制作，还没交付。这单选的是高清成稿和分层 PSD。';
+    const combinedReply='这张图正在制作中。这单选的是高清成稿和分层 PSD。';
     await expect(chat.getByText(combinedReply,{exact:true})).toBeVisible();
     await capture('连续咨询合并拟答',chat);
     await adopt.click();
@@ -932,12 +932,12 @@ async function run(browser,width) {
     await expect(field).toHaveValue(earlierDraft);
     await expect(chat.getByRole('alert')).toContainText('拟答草稿已保留');
     await field.fill('');
-    await expect(chat).toContainText('已提交，目前待审核');
+    await expect(chat).toContainText('还在处理中，完成后会发给您');
     await adopt.click();
     appendChat('more','画稿上的字还需要改。');
     await refresh();
     await expect(sendReply).toBeDisabled();
-    await expect(field).toHaveValue(/待审核/);
+    await expect(field).toHaveValue(/还在处理中/);
     await button(chat,'核对后自行回复').click();
     await expect(chat.locator('[data-message-id="more"]')).toBeFocused();
     await field.fill('');

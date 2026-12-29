@@ -50,7 +50,7 @@ function withoutPendingQuestion(job:typeof jobs.$inferSelect, question?:StoredRe
 
 // Call only after locking the order. Any revision must invalidate older delivery
 // candidates, even when a running preview can absorb it without a new lease.
-async function reviseJob(tx: Transaction, order: {id:string;userId:string}, text: string, hollow?: boolean, templateChanged = false,
+export async function reviseJob(tx: Transaction, order: {id:string;userId:string}, text: string, hollow?: boolean, templateChanged = false,
   answer?: StoredRevisionMessage, question?: StoredRevisionMessage) {
   const [job] = await tx.select().from(jobs).where(eq(jobs.orderId, order.id)).for('update');
   if (!job) return;

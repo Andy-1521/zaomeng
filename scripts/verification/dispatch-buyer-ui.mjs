@@ -302,11 +302,11 @@ try {
       })),comparisonImageUrl:revised,revisionInProgress:true,ticketProgress:{ticketNo:4,stage:'working',reviewCount:1}});
     await page.goto(new URL('/dispatch?view=mine',origin).href);
     await expect(button('查看需求原图 '+order.title).locator('img')).toHaveAttribute('src',photo);
-    await expect(rowProgress).toContainText('画师已接手');
-    await expect(rowProgress).toContainText('工单 #4 · 已提审 1 次');
+    await expect(rowProgress).toContainText('修改中');
+    await expect(rowProgress).not.toContainText(/审核|提审|接手/);
     await button('查看上次交付').click();
-    await expect(detailProgress).toContainText('画师已接手');
-    await expect(detailProgress).toContainText('工单 #4 · 已提审 1 次');
+    await expect(detailProgress).toContainText('修改中');
+    await expect(detailProgress).not.toContainText(/审核|提审|接手/);
     await expect(effect).toContainText('上次交付');
     await expect(effect).toContainText('第 2 次返稿');
     await expect(effect).toContainText('工单 #3');
@@ -366,17 +366,15 @@ try {
     await capture('旧工单待交付');
     legacyThread = false;
     // Buyers receive ticketProgress, never the internal artworkReview job.
-    for (const [stage,label] of [['assigned','待画师接手'],['paused','待平台跟进'],['review','修改稿待审核']]) {
+    for (const [stage,label] of [['assigned','已收到'],['paused','待跟进'],['review','修改中']]) {
       order.hasOpenTickets = true;
       order.ticketProgress = {ticketNo:5,stage,reviewCount:stage === 'review' ? 2 : 0};
       await page.goto(new URL('/dispatch?view=mine',origin).href);
       await expect(rowProgress).toContainText(label);
-      if (stage === 'review') await expect(rowProgress).toContainText('工单 #5 · 第 2 次提审');
-      else await expect(rowProgress).not.toContainText('提审');
+      await expect(rowProgress).not.toContainText(/提审|审核|接手/);
       await button('查看上次交付').click();
       await expect(detailProgress).toContainText(label);
-      if (stage === 'review') await expect(detailProgress).toContainText('工单 #5 · 第 2 次提审');
-      else await expect(detailProgress).not.toContainText('提审');
+      await expect(detailProgress).not.toContainText(/提审|审核|接手/);
       await expect(effect).toContainText('上次交付');
     }
     const waitForComparison = async () => {

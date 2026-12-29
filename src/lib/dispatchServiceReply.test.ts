@@ -38,10 +38,10 @@ test('states the template selection without guessing the format of an uploaded P
 });
 
 test('progress follows the recorded stage, without an ETA or a claim of delivery',()=>{
-  for (const [stage,expected] of [['assigned',/等画师接手/],['working',/正在制作/],['review',/待审核/]] as const) {
+  for (const [stage,expected] of [['assigned',/需求已收到/],['working',/正在制作/],['review',/还在处理中/]] as const) {
     const proposed=suggestServiceReply(conversation('请问还需要多久？',{stage}),'in_progress');
     assert.match(proposed!.text,expected);
-    assert.doesNotMatch(proposed!.text,/马上|小时|分钟|已经交付|已通过|保证|今天|明天/);
+    assert.doesNotMatch(proposed!.text,/审核|提审|队列|接手|马上|小时|分钟|已经交付|已通过|保证|今天|明天/);
   }
   assert.equal(suggestServiceReply(conversation('进度怎么样？',{stage:null}),'in_progress'),null);
 });
@@ -51,7 +51,7 @@ test('only the current unambiguous after-sale ticket can get a progress suggesti
   const last={...message('修改稿做好了吗？'),beforeDelivery:false,quotedTicket:2};
   const ctx={canSend:true,messages:[ticket,last],workingTask:{ticketNo:2,status:'review'},
     replyFacts:{...facts,status:'completed',stage:'review' as const},ticketProgress:{ticketNo:2,stage:'review' as const,reviewCount:1}};
-  assert.match(suggestServiceReply(ctx,'completed')!.text,/修改稿.*待审核/);
+  assert.match(suggestServiceReply(ctx,'completed')!.text,/修改稿.*处理中/);
   assert.equal(suggestServiceReply({...ctx,messages:[ticket,{...last,text:'有 PSD 吗？'}]},'completed'),null);
   assert.equal(suggestServiceReply({...ctx,messages:[ticket,{...last,quotedTicket:1}]},'completed'),null);
   assert.equal(suggestServiceReply({...ctx,messages:[{...ticket,ticketNo:1},ticket,last]},'completed'),null);
@@ -59,20 +59,20 @@ test('only the current unambiguous after-sale ticket can get a progress suggesti
   assert.equal(suggestServiceReply({...ctx,workingTask:null},'completed'),null);
 });
 
-test('repair replies report submissions for this ticket, never inferred edits or deliveries',()=>{
+test('repair replies do not disclose internal submissions or imply delivery',()=>{
   const ticket={...message('保留原字'),id:'ticket',beforeDelivery:false,ticketNo:2,ticketState:'working' as const};
   const ctx={canSend:true,workingTask:{ticketNo:2,status:'review'},replyFacts:{...facts,status:'completed',stage:'review' as const}};
   const answer=(text:string,reviewCount=2,quotedTicket=2)=>suggestServiceReply({...ctx,
     messages:[ticket,{...message(text),beforeDelivery:false,quotedTicket}],ticketProgress:{ticketNo:2,stage:'review',reviewCount}},'completed');
   const question='这张工单提审了几次？';
-  assert.equal(answer(question+'改好了吗？')?.text,'这张工单已提审 2 次。修改稿已提交，目前待审核。');
-  assert.equal(answer(question,0),null);
+  assert.equal(answer(question+'改好了吗？')?.text,'您可以在订单里查看已收到的稿件。修改稿还在处理中，完成后会发给您。');
+  assert.equal(answer(question,0)?.text,answer(question,2)?.text);
   assert.equal(answer(question,2,1),null);
   assert.equal(suggestServiceReply(conversation(question),'in_progress'),null);
   for (const text of ['第几次了？','画师改了几次？','审核通过了吗？','已经交付了几次？','改好了吗？不要镂空'])
     assert.equal(answer(text),null,text);
-  assert.match(answer('修改稿已交付了吗？')!.text,/待审核/);
-  assert.match(suggestServiceReply(conversation('画师接手了吗？',{stage:'assigned'}),'in_progress')!.text,/等画师接手/);
+  assert.match(answer('修改稿已交付了吗？')!.text,/处理中/);
+  assert.match(suggestServiceReply(conversation('画师接手了吗？',{stage:'assigned'}),'in_progress')!.text,/还没开始制作/);
 });
 
 test('mixed requests suppress suggestions and recommendations never repeat the previous answer',()=>{
@@ -103,7 +103,7 @@ test('combines up to three consecutive answerable buyer questions, once per answ
   const latest=ctx.messages[0];
   const recommend=(messages:typeof ctx.messages)=>suggestServiceReply({...ctx,messages},'in_progress');
   const two=recommend([progress,files]);
-  assert.deepEqual(two,{text:'这张图正在制作，还没交付。这单选的是高清成稿和分层 PSD。',
+  assert.deepEqual(two,{text:'这张图正在制作中。这单选的是高清成稿和分层 PSD。',
     replyToMessageId:'files',replyFactsRevision:facts.revision});
   assert.deepEqual(recommend([progress,files,latest]),{text:two.text+'工艺选的是实底，不镂空。',
     replyToMessageId:'latest',replyFactsRevision:facts.revision});
@@ -141,7 +141,7 @@ test('after-sale progress can only combine buyer questions on the same active ti
   const latest={...message('修改稿做好了吗？'),beforeDelivery:false,quotedTicket:2};
   const ctx={canSend:true,workingTask:{ticketNo:2,status:'review'},replyFacts:{...facts,status:'delivered',stage:'review' as const},
     ticketProgress:{ticketNo:2,stage:'review' as const,reviewCount:1}};
-  const expected={text:'修改稿已提交，目前待审核。',replyToMessageId:latest.id,replyFactsRevision:facts.revision};
+  const expected={text:'修改稿还在处理中，完成后会发给您。',replyToMessageId:latest.id,replyFactsRevision:facts.revision};
   assert.deepEqual(suggestServiceReply({...ctx,messages:[ticket,first,latest]},'delivered'),expected);
   assert.deepEqual(suggestServiceReply({...ctx,messages:[ticket,{...first,quotedTicket:null},latest]},'delivered'),expected);
   for (const change of [{quotedTicket:1},{text:'含PSD吗？'},{beforeDelivery:true},{afterReceipt:true},{text:'请把字放大些'}])

@@ -13,7 +13,7 @@ import { matchesDispatchFilters, readDispatchFilters } from '@/lib/dispatchOrder
 import { previewDeskTickets } from '@/lib/localPreviewRevisionMessages';
 import { isAllowedDispatchAssetUrl } from "@/lib/dispatchAccess";
 import { activeRevisionJobs, dispatchOrderManager, normalizeDispatchOrderInput } from "@/storage/database/dispatchOrderManager";
-import { ticketProgressFor } from '@/lib/dispatchTicketProgress';
+import { buyerTicketProgress, ticketProgressFor } from '@/lib/dispatchTicketProgress';
 import { latestResolvedTicket } from '@/lib/dispatchTicketMessages';
 import { createPreviewDispatchOrder, previewPublishedVersions, previewDeliverySummaries, isLocalDispatchPreviewRequest, listPreviewDispatchOrders, previewAfterSaleAssignmentIds, previewDispatchAssignmentMode } from "@/lib/localPreviewDispatchOrders";
 
@@ -154,7 +154,8 @@ export async function GET(request: NextRequest) {
       sourceThumbnailUrl: await getAliyunOSSThumbnailUrlFromUrl(order.sourceImageUrl, 256, 1800 - Math.floor(Date.now() / 1000) % 900),
       ...dispatchOrderFields(order), ...assignments?.get(order.id),
       ...participantFields(order, revisions.get(order.id)),
-      ...(mayViewConversation && ['delivered','completed'].includes(order.status) && {ticketProgress: revisions.get(order.id)?.ticketProgress ?? null}),
+      ...(mayViewConversation && ['delivered','completed'].includes(order.status) && {ticketProgress: order.userId===actor.id
+        ? buyerTicketProgress(revisions.get(order.id)?.ticketProgress) : revisions.get(order.id)?.ticketProgress ?? null}),
       ...((order.userId === actor.id || staff) && {cancellationHistory:order.cancellationHistory?.map(({action,reason,at})=>({action,reason,at}))}),
       ...(staff && {reviewOwnership:reviewOwnership(order,actor,names.get(order.reviewerId || "")),
         canAssign:!!assignments?.get(order.id)?.canAssign && mayReviewOrder(order,actor),

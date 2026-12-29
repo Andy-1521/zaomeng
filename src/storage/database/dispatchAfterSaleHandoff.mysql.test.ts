@@ -63,7 +63,8 @@ test("staff can route a new ticket or its existing queued manual job to automati
     const progress = async(order:string,stage:string|null,reviewCount=0,ticketNo=1) => {
       const expected = stage && {ticketNo,stage,reviewCount};
       const buyer = await thread(order,'buyer');
-      assert.deepEqual(buyer.ticketProgress,expected);
+      const visible=stage && {ticketNo,stage:stage==='review'?'working':stage,reviewCount:0};
+      assert.deepEqual(buyer.ticketProgress,visible);
       assert.ok(!('workingTask' in buyer));
       assert.deepEqual((await thread(order,'staff')).ticketProgress,expected);
       assert.deepEqual((await list(order)).ticketProgress,expected);

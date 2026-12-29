@@ -519,6 +519,16 @@ export async function initializeDatabase() {
   await ensureColumn('dispatch_orders', 'requirements_revision', "ALTER TABLE dispatch_orders ADD COLUMN requirements_revision VARCHAR(64) NOT NULL DEFAULT '0'");
   await ensureColumn('dispatch_orders', 'finish_confirmed', 'ALTER TABLE dispatch_orders ADD COLUMN finish_confirmed BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn('dispatch_orders', 'intervention_message_id', 'ALTER TABLE dispatch_orders ADD COLUMN intervention_message_id VARCHAR(36) NULL');
+  await ensureColumn('dispatch_orders','service_state','ALTER TABLE dispatch_orders ADD COLUMN service_state JSON NULL');
+  await ensureColumn('dispatch_orders','service_due','ALTER TABLE dispatch_orders ADD COLUMN service_due DATETIME(3) NULL');
+  await ensureIndex('dispatch_orders','dispatch_service_due','CREATE INDEX dispatch_service_due ON dispatch_orders(service_due)');
+  // With both consumers disabled no timer can retire a pending turn. Leave
+  // it for staff without touching the separate stop or refund holds.
+  if (!process.env.DISPATCH_RECEPTION_FROM && !process.env.DISPATCH_FIRST_REPAIR_FROM) {
+    await db.execute(sql`UPDATE dispatch_orders SET service_due=NULL,
+      service_state=JSON_SET(JSON_REMOVE(service_state,'$.pending'),'$.human',CAST('true' AS JSON),'$.revision',UUID())
+      WHERE service_due IS NOT NULL`);
+  }
   await ensureColumn('dispatch_orders', 'source_image_urls', 'ALTER TABLE dispatch_orders ADD COLUMN source_image_urls JSON NULL');
   await ensureColumn('dispatch_orders', 'designer_user_id', 'ALTER TABLE dispatch_orders ADD COLUMN designer_user_id VARCHAR(36) NULL');
   await ensureColumn('dispatch_orders', 'after_sale_preference', 'ALTER TABLE dispatch_orders ADD COLUMN after_sale_preference JSON NULL');

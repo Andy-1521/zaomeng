@@ -66,7 +66,7 @@ test("manual after-sale work starts explicitly and only for the current assignme
     await assert.rejects(handoffQueuedAfterSaleWork("o",staff,{deliveryVersion:0,jobVersion:task.version,...ticket}),{status:409});
     await assert.rejects(submitManualAfterSaleDraft("o",staff,task.version,identity(),upload,ticket),{status:409});
     const draft = await submitManualAfterSaleDraft("o",artist,current.version,identity(),upload);
-    assert.equal((await progress())?.stage,"review");
+    assert.equal((await progress())?.stage,"working");
     assert.equal((await action(artist.id,current.version)).status,409);
     const returned = await dispatchAutomation.decide(jobId,draft.version,"revise","边缘再调整",undefined,staff.id);
     assert.equal((await progress())?.stage,"assigned");
@@ -86,7 +86,7 @@ test("manual after-sale work starts explicitly and only for the current assignme
     assert.deepEqual(state.automationHandoff,{ticketNo:1,jobVersion:fresh,queued:true,note:'改边缘\n边缘再调整',attachmentCount:0,plate:false});
     const ownDraft = await submitManualAfterSaleDraft("o",staff,fresh,identity(),upload,ticket);
     assert.equal(ownDraft.status,"review");
-    assert.deepEqual(await progress(),{ticketNo:1,stage:"review",reviewCount:2});
+    assert.deepEqual(await progress(),{ticketNo:1,stage:"working",reviewCount:0});
     const next = await dispatchAutomation.decide(jobId,ownDraft.version,"revise","再改一次",undefined,staff.id);
     const acknowledged = await action("other",next.version);
     assert.equal(acknowledged.status,200);

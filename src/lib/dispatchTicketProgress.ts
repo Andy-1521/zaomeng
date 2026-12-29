@@ -43,6 +43,12 @@ export function ticketProgressFor(job: TicketJob): TicketProgress | null {
   return {ticketNo: job.ticketNo, stage, reviewCount: job.reviewCount};
 }
 
-export function ticketProgressLabel(progress: TicketProgress) {
+export function buyerTicketProgress(progress?: TicketProgress|null): TicketProgress|null {
+  if (!progress) return null;
+  return {ticketNo:progress.ticketNo,stage:progress.stage==='review'?'working':progress.stage,reviewCount:0};
+}
+
+export function ticketProgressLabel(progress: TicketProgress, buyer=false) {
+  if (buyer) return {assigned:'已收到',working:'修改中',review:'修改中',paused:'待跟进'}[progress.stage];
   return {assigned: '待画师接手', working: '画师已接手', paused: '待平台跟进', review: '修改稿待审核'}[progress.stage];
 }

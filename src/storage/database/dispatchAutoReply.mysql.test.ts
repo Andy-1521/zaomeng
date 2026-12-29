@@ -149,7 +149,7 @@ test('deferred service replies respect first contact, human takeover and dedicat
   await Promise.all([...pending,replay,replayBeforeClaim].map(run=>run()));
   const first = await replies('unclaimed');
   assert.equal(first.length,1);
-  assert.match(first[0].text,/等画师接手.*实底/);
+  assert.match(first[0].text,/需求已收到.*实底/);
   assert.equal(first[0].sender.name,'客服');
   const [owned] = await pool.query<mysql.RowDataPacket[]>("SELECT reviewer_id FROM dispatch_orders WHERE id='unclaimed'");
   assert.equal(owned[0].reviewer_id,null);
@@ -162,7 +162,7 @@ test('deferred service replies respect first contact, human takeover and dedicat
   assert.deepEqual((await replies('manual')).map(m=>m.text),['我在核对']);
   const combined = await replies('combined');
   assert.equal(combined.length,1);
-  assert.match(combined[0].text,/等画师接手.*不含分层 PSD/);
+  assert.match(combined[0].text,/需求已收到.*不含分层 PSD/);
   assert.equal(combined[0].sender.name,'客服');
   assert.equal((await call('combined')).length,3);
   const [senders] = await pool.query<mysql.RowDataPacket[]>("SELECT sender_id FROM dispatch_revision_messages WHERE order_id='combined' AND sender_role='admin'");
@@ -170,7 +170,7 @@ test('deferred service replies respect first contact, human takeover and dedicat
   for (const id of ['disabled','legacy-service','other','transfer',...Object.keys(followUps)]) assert.deepEqual(await replies(id),[],id);
   assert.deepEqual(await replies('own',service),[]);
   assert.deepEqual((await replies('human')).map(m=>m.text),['我来核对一下。']);
-  assert.match((await replies('updated'))[0].text,/待审核/);
+  assert.match((await replies('updated'))[0].text,/还在处理中/);
   assert.deepEqual(await replies('repair'),[]);
   assert.equal(tasks.length,0,'系统回复与读取不能递归触发回复');
 

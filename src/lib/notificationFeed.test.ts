@@ -111,6 +111,7 @@ test('local production failures take precedence over the last model stage and ke
     ['Windows 凭据管理器中的凭据编码无效：private-detail', '制作端凭据不可用'],
     ['制作步骤异常（FileNotFoundError），请检查本机工作目录或重新排队', '制作文件未找到'],
     ['制作文件名无效', '制作文件名无效'],
+    ['提问稿或核稿记录校验失败，请核对原稿，禁止重复生图 private-detail', '旧稿续作校验未通过'],
     ['Codex 未提交 action.json；请检查制作日志中的最终回复', '画师未提交制作步骤'],
     ['生图服务返回 HTTP 401', '制作端授权待查'],
     ['未知问题', '生图未完成'],

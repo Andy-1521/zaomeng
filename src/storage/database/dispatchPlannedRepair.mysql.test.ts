@@ -173,7 +173,7 @@ test('only a one-use, staff-approved repair may start without a second staff cli
   assert.equal((await read('success')).ticketProgress.stage,'working');
   const file=(kind:string)=>`dispatch-review/${work.jobId}/${kind}-${randomUUID()}.png`;
   await jobs.submitFlat(work.jobId,work.lease,work.version,file('effect'),file('comparison'),{hollow:false});
-  assert.equal((await read('success')).ticketProgress.stage,'review');
+  assert.equal((await read('success')).ticketProgress.stage,'working');
   assert.equal((await jobs.get(work.jobId))?.status,'review');
   assert.equal(await jobs.claimOrder('DPsuccess'),null);
   const plate=await jobs.claimOrder('DPpsd');

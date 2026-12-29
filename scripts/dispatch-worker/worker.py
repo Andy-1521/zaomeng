@@ -142,6 +142,7 @@ class Site:
         # Only the project workflow enforces the server's no-generation revision lock.
         if action in ('claim', 'claimOrder') and values.get('singleReview') is True:
             values['layerRevision'] = True
+            values['localRepair'] = True
         response = self.client.post(ENDPOINT, json={"action": action, **values},
                                     timeout=8 if action in ('renew', 'station') else self.client.timeout)
         response.raise_for_status()
@@ -428,6 +429,12 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         if job.get("artistChecks"):
             brief["artistChecks"] = job["artistChecks"]
         brief["revision"] = job.get("revisionNote") or ""
+        if job.get('noPaidGeneration') is True:
+            if not single_review:
+                raise Manual('当前制作模式不支持免生图派修')
+            brief['noPaidGeneration'] = True
+        if job.get('requirements'):
+            brief['requirements'] = job['requirements']
         if single_review and not revision_images and not template_changed:
             current = job.get('roundRevisionNote')
             if isinstance(current,str) and current and (brief['revision'] == current or brief['revision'].endswith('\n'+current)):
@@ -466,6 +473,10 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
                         raise
                     time.sleep(2 ** attempt)
                     check_lease()
+            if bool(result.get('noPaidGeneration')) != bool(brief.get('noPaidGeneration')):
+                raise Manual('派修权限已变更，请人工核对')
+            if result.get('requirements'):
+                brief['requirements'] = result['requirements']
             if plate_only and (brief_version is None or result.get('version') != brief_version or result.get('flatStage') != 'approved'):
                 raise Manual('制作要求已更新或画面确认已失效，本次仅制版，已停止。请重新进行人工画面预审')
             if single_review and (result.get('singleReview') is not True or result.get('flatStage') != 'preview'
