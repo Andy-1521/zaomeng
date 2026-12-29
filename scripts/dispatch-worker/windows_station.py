@@ -43,7 +43,7 @@ def _journal(path):
     return path.read_bytes()
 
 
-def _refusal_digest(root, label, failed_work=None):
+def _failure_evidence(root, label, failed_work=None):
     from image_channels import ALIASES
     if not re.fullmatch('[a-f0-9]{16}', label):
         raise ValueError('任务标记异常')
@@ -70,29 +70,67 @@ def _refusal_digest(root, label, failed_work=None):
     if aliases is None:
         from runninghub_images import TOOLS
         aliases = (record['model'],) if record['model'] in TOOLS else ()
-    if ('taskId' in receipt or receipt['model'] not in aliases or type(status) is not int or
-            status not in (200, 400, 403, 422, 451) or
-            not (code in ('copyright', 'content-policy') or (status == 451 and code in ('restricted', 'http-error')))):
-        raise ValueError('不能确认为单笔拒绝')
-    return hashlib.sha256(b'\0'.join((label.encode(), claim, billing, pending.name.encode(), raw))).hexdigest()
+    if ('taskId' in receipt or 'task_id' in receipt or receipt['model'] not in aliases or type(status) is not int):
+        raise ValueError('生图回执异常')
+    digest = hashlib.sha256(b'\0'.join((label.encode(), claim, billing, pending.name.encode(), raw))).hexdigest()
+    if status in (200, 400, 403, 422, 451) and (
+            code in ('copyright', 'content-policy') or (status == 451 and code in ('restricted', 'http-error'))):
+        return {'failedReceiptSha256': digest}
+    # A synchronous HTTP 400 is NOT a refusal or proof of zero cost. Only an operator
+    # can bind it to a failed site attempt. This evidence can never unlock localRetry.
+    from image_channels import IMAGE_MODEL, _receipt_id
+    if (record['model'] == IMAGE_MODEL and status == 400 and code == 'http-error' and
+            set(receipt) == {'model', 'requestedModel', 'httpStatus', 'requestId', 'errorCode'} and
+            receipt['requestedModel'] == receipt['model'] and _receipt_id(receipt['requestId']) and
+            not os.path.lexists(pending.with_suffix('.response.json')) and
+            not any(work.glob('paid-*.json')) and not any(work.glob('generated-*.png'))):
+        return {'heldHttp400Sha256': digest, 'requestId': receipt['requestId']}
+    raise ValueError('不能确认单笔失败记录')
 
 
-def isolate_refusal(root, label, failed_work):
-    # Only after the site confirms failure for this lease. Do not clear either money guard.
-    digest = _refusal_digest(root, label, failed_work)
+def _write_isolation(root, label, evidence):
     with (root / f'isolated-review-{label}.json').open('x', encoding='ascii') as out:
-        json.dump({'failedReceiptSha256': digest}, out)
+        json.dump(evidence, out)
         out.flush()
         os.fsync(out.fileno())
     print(f'{label} 网站已确认报停，本单待核账，其他订单继续', flush=True)
 
 
-def _isolated(root, label):
+def isolate_refusal(root, label, failed_work):
+    evidence = _failure_evidence(root, label, failed_work)
+    if 'failedReceiptSha256' not in evidence:
+        raise ValueError('不能确认为单笔拒绝')
+    _write_isolation(root, label, evidence)
+
+
+def isolate_failed_http400(root, failed_work, site, request_id):
+    """Offline operator action after matching the site row and provider request. Never called by claim/make."""
+    label = failed_work.name.partition('-')[0]
+    if (failed_work.parent != root or root.name != 'jobs' or root.parent.name != 'production' or
+            not (root / 'stop').is_file() or
+            site != dict(label=label, status='failed', attempt=1, stage='model',
+                         leaseCleared=True, noAssets=True, unknownImages=1) or
+            site['leaseCleared'] is not True or site['noAssets'] is not True or
+            type(site['attempt']) is not int or type(site['unknownImages']) is not int):
+        raise ValueError('网站失败记录不符')
+    evidence = _failure_evidence(root, label, failed_work)
+    if 'heldHttp400Sha256' not in evidence or evidence['requestId'] != request_id:
+        raise ValueError('待核请求号不符')
+    _write_isolation(root, label, evidence)
+
+
+def _isolation_kind(root, label):
     try:
-        expected = _refusal_digest(root, label)
-        return _journal(root / f'isolated-review-{label}.json') == json.dumps({'failedReceiptSha256': expected}).encode()
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
-        return False
+        expected = _failure_evidence(root, label)
+        if _journal(root / f'isolated-review-{label}.json') == json.dumps(expected).encode():
+            return 'refusal' if 'failedReceiptSha256' in expected else 'billing'
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return None
+
+
+def _isolated(root, label):
+    return _isolation_kind(root, label) == 'refusal'
 
 
 def interrupted(root, *, production=False):
@@ -108,7 +146,7 @@ def interrupted(root, *, production=False):
                 labels.add(match[1])
     except OSError:
         return True
-    return any(not _isolated(root, label) for label in labels)
+    return any(not _isolation_kind(root, label) for label in labels)
 
 
 def require_clear(root, *, production=False):
@@ -261,16 +299,18 @@ class Station:
             if self.production and os.path.lexists(self.root / f'isolated-review-{label}.json'):
                 from image_channels import production_option
                 from worker import stop_before_production
-                if not _isolated(self.root, label):
+                kind = _isolation_kind(self.root, label)
+                if not kind:
                     raise ValueError('隔离记录与原账证不符')
                 # Keep the original claim and money guard immutable. A second, unacknowledged
                 # lease must still block restart even when the first one was isolated.
-                if production_option('localRetry'):
+                if kind == 'refusal' and production_option('localRetry'):
                     named = self.root / f'claim-review-local-{label}.json'
                     if os.path.lexists(named):
                         raise ValueError('本单已有未确认的本地续作')
                 else:
-                    if stop_before_production(self.site, job, '本单上次生图被拒，费用待核，未重复生图。请核对原回执和账单'):
+                    reason = '上次生图被拒' if kind == 'refusal' else '上次生图返回 HTTP 400'
+                    if stop_before_production(self.site, job, f'本单{reason}，费用待核，未重复生图。请核对原回执和账单'):
                         marker.unlink()
                         self.report('ready')
                     else:

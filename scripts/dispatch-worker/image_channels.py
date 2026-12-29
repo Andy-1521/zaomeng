@@ -660,6 +660,11 @@ def _small_error(response):
 
 def _check_refusal(data, receipt):
     reason = _refusal(data, receipt['httpStatus'])
+    if (reason or receipt['httpStatus'] != 200) and any(
+            isinstance(part, dict) and ('taskId' in part or 'task_id' in part)
+            for part in (data, data.get('data'), data.get('error'))):
+        receipt['errorCode'] = 'possible-task'
+        raise Manual('生图回执含任务字段，请核对任务和费用')
     if reason:
         receipt['errorCode'] = reason
         raise Manual(f"生图服务返回 HTTP {receipt['httpStatus']}（{REFUSALS[reason]}），本单待核账")

@@ -495,6 +495,75 @@ class WindowsBilling(unittest.TestCase):
         self.assertNotIn('版权', self.reason)
         self.assertTrue(windows_station.interrupted(self.jobs, production=True))
 
+    def hold_http400(self, **changes):
+        site = dict(label=self.prefix, status='failed', attempt=1, stage='model',
+                    leaseCleared=True, noAssets=True, unknownImages=1)
+        site.update(changes)
+        stop = self.jobs / 'stop'
+        stop.touch(exist_ok=False)
+        try:
+            windows_station.isolate_failed_http400(self.jobs, self.pending.parent, site, 'gateway-1234')
+        finally:
+            stop.unlink()
+
+    def test_reviewed_http400_blocks_even_local_retry_but_next_job_runs(self):
+        self.rejected_job(400)
+        self.assertTrue(self.station.hold)
+        self.assertTrue(windows_station.interrupted(self.jobs, production=True))
+        self.options(localRetry=True)
+        originals = {f:f.read_bytes() for f in self.jobs.rglob('*') if f.is_file()}
+        self.hold_http400()
+        self.assertFalse(windows_station._isolated(self.jobs, self.prefix))
+        self.assertTrue(windows_station.interrupted(self.jobs))
+        failures = []
+        queue = iter([self.job_data, dict(self.job_data, jobId='next')])
+
+        def reply(action, **fields):
+            if action == 'claim':
+                return {'job':next(queue)}
+            if action == 'fail':
+                failures.append(fields['reason'])
+            return {'success':True}
+
+        self.site.action.side_effect = reply
+        after = windows_station.Station(self.site, self.jobs, 10, threading.Event())
+        with after.running():
+            self.assertFalse(after.hold)
+            self.assertEqual(after.claim(), (None,None))
+            reason, = failures
+            self.assertIn('待核', reason)
+            self.assertNotIn('被拒', reason)
+            self.assertTrue(after.make(Mock(return_value=True), *after.claim()))
+        self.assertEqual(originals, {f:f.read_bytes() for f in originals})
+        with self.assertRaisesRegex(artist.Manual,'核对'):
+            self.generate('nano-banana-3', 'different prompt')
+        self.assertEqual(len(self.calls), 1)
+        for f in (self.pending,self.marker,next(self.jobs.glob('isolated-review-*'))):
+            data = f.read_bytes()
+            f.write_bytes(data+b' ')
+            self.assertTrue(windows_station.interrupted(self.jobs, production=True))
+            f.write_bytes(data)
+
+    def test_reviewed_http400_requires_matching_site_and_receipt(self):
+        self.rejected_job(400)
+        for change in (dict(leaseCleared=False),dict(noAssets=False),dict(label='f'*16),
+                       dict(attempt=2),dict(unknownImages=0),dict(status='processing'),dict(stage='psd')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.hold_http400(**change)
+        receipt = json.loads(self.pending.read_bytes())
+        for change in (dict(requestId='wrong-request'),dict(taskId='1234567'),dict(usage={}),
+                       dict(httpStatus=401),dict(httpStatus=403),dict(httpStatus=429),dict(httpStatus=503)):
+            self.pending.write_text(json.dumps(dict(receipt, **change)))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.hold_http400()
+        self.assertTrue(windows_station.interrupted(self.jobs, production=True))
+
+    def test_primary_http400_task_is_not_a_confirmed_refusal(self):
+        self.rejected_job(400, {'task_id':'12345678','error':{'code':'copyright_violation'}})
+        self.assertTrue(self.station.hold)
+        with self.assertRaises(ValueError):
+            self.hold_http400()
+
     def test_receipt_currency_must_match_the_amount_source(self):
         for first, second in [({'cost': 5}, {'currency': 'USD'}),
                               ({'currency': 'USD'}, {'cost': 5}),
