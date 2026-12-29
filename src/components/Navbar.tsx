@@ -65,7 +65,7 @@ export default function Navbar({ showUserMenu = true, alertHost, alertView, onHo
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const accountButton = useRef<HTMLButtonElement | null>(null);
-  const orderLinks = user && alertView ? dispatchWorkLinks(user).filter(link => link.href !== `/dispatch?view=${alertView}`)
+  const orderLinks = user ? dispatchWorkLinks(user).filter(link => link.href !== `/dispatch?view=${alertView}`)
     : [{ href: "/dispatch", label: DISPATCH_TITLE }];
 
   const compareVersions = (left: string, right: string) => {

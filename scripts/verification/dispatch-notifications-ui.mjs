@@ -145,8 +145,11 @@ try {
     const internal = event('internal','review-failed','仅限接单大厅');
     active = [internal];
     await go('/dispatch?view=mine');
-    await expect(page).toHaveURL(new URL('/dispatch?view=hall',origin).href);
+    await expect(page.getByRole('heading',{name:'临摹画图'})).toBeVisible();
     await expect(bell).toHaveAccessibleName(/1 需我处理/);
+    await expect(alert).toHaveCount(0);
+    await page.getByRole('link',{name:'审核工作台',exact:true}).click();
+    await expect(page).toHaveURL(new URL('/dispatch?view=hall',origin).href);
     await expect(alert).toContainText(internal.title);
     const statusTabs = page.getByRole('group',{name:'大厅订单状态'});
     for (const name of ['待接单','制作中','待审稿','售后']) {

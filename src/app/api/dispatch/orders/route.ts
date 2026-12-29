@@ -96,7 +96,7 @@ export async function GET(request: NextRequest) {
   if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) {
     return NextResponse.json({ success: false, message: "页码无效" }, { status: 400 });
   }
-  const staff = actor.isAdmin;
+  const staff = actor.isAdmin && dispatchView !== 'mine';
   const adminHall = dispatchView === "hall" && staff;
   const mayViewConversation = dispatchView === "mine" || staff;
   const params = request.nextUrl.searchParams;

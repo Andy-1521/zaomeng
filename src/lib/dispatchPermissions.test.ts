@@ -75,10 +75,23 @@ test("a suspended reviewer remains a buyer without hall or review permissions", 
   assert.equal(canDeliverDispatchOrders(reviewer), false);
 });
 
-test("each role gets one order entry while old view permissions remain independent", () => {
-  for (const role of [{}, {isDesigner:true}, {isReviewer:true}, {isDesigner:true,isReviewer:true}, {isAdmin:true}]) {
-    const hall = role.isDesigner || role.isAdmin;
+test("only administrators have a separate review workbench", () => {
+  for (const role of [{}, {isDesigner:true}, {isReviewer:true}, {isDesigner:true,isReviewer:true}]) {
+    const hall = role.isDesigner;
     assert.equal(dispatchLandingView(role), hall ? "hall" : "mine");
+    assert.equal(dispatchLandingView(role, new URLSearchParams('view=hall&status=artwork')), hall ? 'hall' : 'mine');
     assert.deepEqual(dispatchWorkLinks(role), [{ href: hall ? "/dispatch?view=hall" : "/dispatch?view=mine", label: "临摹画图" }]);
+  }
+  assert.deepEqual(dispatchWorkLinks(admin), [{href:'/dispatch?view=mine', label:'临摹画图'}, {href:'/dispatch?view=hall', label:'审核工作台'}]);
+});
+
+test('admin personal orders and publishing stay separate from staff links', () => {
+  for (const role of [admin, {...admin,isDesigner:true}]) {
+    for (const query of ['', 'view=mine&order=id&chat=1', 'view=hall&batch=1', 'view=hall&compose=1', 'view=mine&group=review']) {
+      assert.equal(dispatchLandingView(role, new URLSearchParams(query)), 'mine');
+    }
+    for (const query of ['view=hall', 'view=accepted&order=id','view=hall&status=reply','panel=reviews&job=id']) {
+      assert.equal(dispatchLandingView(role, new URLSearchParams(query)), 'hall');
+    }
   }
 });

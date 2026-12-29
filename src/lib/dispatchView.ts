@@ -1,6 +1,7 @@
 export type DispatchView = "mine" | "hall" | "accepted";
 
 export const DISPATCH_TITLE = "临摹画图";
+export const DISPATCH_REVIEW_TITLE = "审核工作台";
 export const DISPATCH_HALL_HREF = "/dispatch?view=hall";
 export const DISPATCH_HALL_HINT = "制作订单由系统或人工指派";
 

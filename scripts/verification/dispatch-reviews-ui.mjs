@@ -1736,7 +1736,10 @@ async function checkReviews(browser) {
     const page = await context.newPage();
     const {items:[item],sent,errors} = await createFixtures(context,page,account);
     if (account.isAdmin) {
-      await page.goto(new URL('/dispatch?view=mine&order=order-a',origin).href);
+      await page.goto(new URL('/dispatch?view=mine',origin).href);
+      await expect(page.getByRole('button',{name:'发布需求'})).toBeVisible();
+      await expect(page.getByRole('link',{name:'审核工作台'})).toBeVisible();
+      await page.goto(new URL('/dispatch?view=hall&order=order-a',origin).href);
       await expect(page).toHaveURL(new URL('/dispatch?view=hall&order=order-a',origin).href);
       const details = page.getByRole('dialog',{name:item.title});
       await details.getByRole('button',{name:'审核记录'}).click();

@@ -51,8 +51,8 @@ import { showToast } from "@/lib/toast";
 import { toUserFacingErrorMessage } from "@/lib/userFacingError";
 import { dispatchGroupLabels, dispatchPages, dispatchPageSize, getDispatchGroup, parseDispatchGroup, type DispatchCounts, type DispatchOrderGroup } from "@/lib/dispatchOrderGroup";
 import { useDispatchChatUnread } from "@/lib/useDispatchChatUnread";
-import { DISPATCH_HALL_HINT, DISPATCH_TITLE, dispatchListParams } from "@/lib/dispatchView";
-import { canAccessDispatchView, dispatchLandingView, canReviewDispatchOrders, dispatchDeliveryAccess, getDispatchHallFilter, isAssignedDispatchArtist, type DispatchHallFilter } from "@/lib/dispatchPermissions";
+import { DISPATCH_HALL_HINT, DISPATCH_REVIEW_TITLE, DISPATCH_TITLE, dispatchListParams } from "@/lib/dispatchView";
+import { dispatchLandingView, canReviewDispatchOrders, dispatchDeliveryAccess, getDispatchHallFilter, isAssignedDispatchArtist, type DispatchHallFilter } from "@/lib/dispatchPermissions";
 import { DISPATCH_COMPARISON_FOLDER, MAX_DISPATCH_COMPARISON_BYTES } from "@/lib/dispatchPublishImages";
 import { dispatchDeadlineSpan, dispatchTimestamp, estimateServerClockOffset, formatDispatchWaitTime, getDispatchStatusLabel } from "@/lib/dispatchCardState";
 import DispatchAccount, { type DispatchProfile } from "@/components/DispatchAccount";
@@ -65,7 +65,7 @@ import DispatchRequirements from "@/components/DispatchRequirements";
 import { activeMaterialFields, formatLabel, isImageOnly, orderFormats, requiresInitialPsdPair, type MaterialTemplate } from "@/lib/dispatchTemplates";
 
 const deskFilters: [DispatchHallFilter,string][] = [
-  ['all','全部订单'], ['pending_assignment','待接单'], ['producing','制作中'], ['delivered','待确认'], ['aftersale','售后'],
+  ['all','全部订单'], ['pending_assignment','待接单'], ['producing','制作中'], ['artwork','待审稿'], ['delivered','待确认'], ['aftersale','售后'],
 ];
 const artistFilters: [DispatchHallFilter,string][] = [
   ['all','全部订单'], ['pending_assignment','待接单'], ['in_progress','制作中'], ['delivered','已交付'], ['aftersale','售后'],
@@ -422,15 +422,15 @@ function DispatchPageContent() {
   const searchParams = useSearchParams();
   const { user, workspaceIdentity, isLoading, refreshUser } = useUserOnPageEntry();
   const [alertHost,setAlertHost] = useState<HTMLDivElement | null>(null);
-  const publishOpen = user && canAccessDispatchView(user, "mine") && (searchParams.get("compose") === "1" || !!searchParams.get("image"));
+  const view = dispatchLandingView(user ?? {}, searchParams);
+  const publishOpen = view === 'mine' && (searchParams.get("compose") === "1" || !!searchParams.get("image"));
   const [orderRows, setOrders] = useState<DispatchOrder[]>([]);
-  const view = dispatchLandingView(user ?? {});
   const listParams = dispatchListParams(searchParams.toString(), view);
-  const batchOpen = !publishOpen && searchParams.get('batch')==='1' && user && canAccessDispatchView(user,'mine');
+  const batchOpen = view === 'mine' && !publishOpen && searchParams.get('batch')==='1';
   const batchRetries = useState<BatchRetries>(() => new Map());
   const isAdmin = Number(user?.isAdmin) === 1;
   const isDesigner = Number(user?.isDesigner) === 1;
-  const reviewStaff = canReviewDispatchOrders({isAdmin});
+  const reviewStaff = view === 'hall' && canReviewDispatchOrders({isAdmin});
   const reviewJob = reviewStaff && searchParams.get("panel") === "reviews" ? searchParams.get("job") : null;
   const hallStatus = getDispatchHallFilter(reviewStaff, listParams.get("status") ?? (searchParams.get('panel')==='reviews' ? 'artwork' : null));
   const reviewing = reviewStaff && hallStatus==='artwork';
@@ -500,7 +500,7 @@ function DispatchPageContent() {
   const versionQuery = latestDelivery?.version != null ? `?version=${deliveryVersion}` : '';
   const deliveryHollow = selectedOrder && latestHollow(selectedOrder);
   const selectedOrderIsMine = selectedOrder?.userId === user?.id;
-  const selectedOrderIsClaimedByMe = !!(selectedOrder && user && isAssignedDispatchArtist(selectedOrder, user));
+  const selectedOrderIsClaimedByMe = view === 'hall' && !!(selectedOrder && user && isAssignedDispatchArtist(selectedOrder, user));
 
   const deliveryFilesButton = (order: DispatchOrder) => {
     if (!user || !(order.hasSourceFile || order.comparisonImageUrl) || !dispatchDeliveryAccess(order, user)) return null;
@@ -934,7 +934,7 @@ function DispatchPageContent() {
       {job && job.status !== 'approved' && job.status !== 'review' && <HallReviewButton job={job} compact open={setReviewJob}/>}
       {chatAction(order, '处理工单')}
     </>;
-    if (job?.status==='review') return <Button type="button" onClick={()=>openOrder(order.id)}>查看详情</Button>;
+    if (job?.status==='review') return <HallReviewButton job={job} open={setReviewJob}/>;
     if (job?.status==='failed') return <HallReviewButton job={job} open={setReviewJob}/>;
     if (unreadByOrder[order.id] || order.hasOpenTickets || (order.hasOpenTickets == null && order.hasAfterSale && !order.revisionAwaitingReview))
       return chatAction(order, "处理工单");
@@ -964,26 +964,22 @@ function DispatchPageContent() {
   return (
     <>
       <Navbar alertHost={!filterSuffix && filter==='all' ? alertHost : null} alertView={view} />
-      <Sidebar activeTab="dispatch" />
+      <Sidebar activeTab={desk ? 'reviews' : 'dispatch'} />
       <main onKeyDown={cycleDialogFocus} className={dispatchStyle.workspace}>
         <div className={getDispatchOrderListClassName()}>
           <div className={dispatchStyle.toolbar}>
-            <h1>{reviewing ? '稿件审核' : DISPATCH_TITLE}</h1>
-            {desk && <nav className={dispatchStyle.views} aria-label="临摹画图工作区">
-              <a href="/dispatch?view=hall" aria-current={!reviewing ? 'page':undefined}>订单</a>
-              <a href="/dispatch?view=hall&status=artwork" aria-current={reviewing ? 'page':undefined}>审稿{counts && <span>{counts.artwork}</span>}</a>
-            </nav>}
-            {view === "hall" && !reviewing && (isAdmin ? <DispatchAutoClaimSwitch/> : <span className="text-xs text-white/55">{DISPATCH_HALL_HINT}</span>)}
+            <h1>{desk ? DISPATCH_REVIEW_TITLE : DISPATCH_TITLE}</h1>
+            {view === "hall" && (desk ? <DispatchAutoClaimSwitch/> : <span className="text-xs text-white/55">{DISPATCH_HALL_HINT}</span>)}
             <div className={dispatchStyle.filters}>
               <DispatchOrderFilters key={view} value={filters} staff={desk} completed={filter==="completed"} onChange={changeFilters}/>
-              {view==='hall' && !reviewing && <div className={dispatchStyle.more} data-active={!!secondary}>
+              {view==='hall' && <div className={dispatchStyle.more} data-active={!!secondary}>
                 <WorkspaceSelect label="更多订单状态" value={secondary ? secondary[0] : ''}
                   options={[{value:'',label:'更多状态',disabled:true},...moreStatuses
                     .map(([value,name])=>({value,label:name+(counts ? ` ${counts[value]}` : '')}))]}
                   onChange={value=>{ const next=otherStatuses.find(([status])=>status===value); if (next) changeGroup(next[0]); }}/>
               </div>}
             </div>
-            {!reviewing && canAccessDispatchView(user,"mine") && <div className={dispatchStyle.publishActions}>
+            {view === 'mine' && <div className={dispatchStyle.publishActions}>
               <Button variant="primary" type="button" onClick={()=>openOverlay("publish",{compose:"1"})} className="min-h-9 px-3 text-sm"><Plus size={16}/>发布需求</Button>
             </div>}
           </div>
@@ -992,8 +988,8 @@ function DispatchPageContent() {
             订单不存在或当前账号无权查看
             <CloseButton aria-label="关闭订单提示" onClick={dismissMissingOrder}/>
           </div>}
-          <section data-desk={desk} className={dispatchStyle.list} aria-label={reviewing ? '待审核稿件' : DISPATCH_TITLE}>
-            {!reviewing && <div className={dispatchStyle.tabRow}>
+          <section data-desk={desk} className={dispatchStyle.list} aria-label={desk ? DISPATCH_REVIEW_TITLE : DISPATCH_TITLE}>
+            <div className={dispatchStyle.tabRow}>
             <div role="group" aria-label={view==="hall" ? "大厅订单状态" : "订单状态"} className={dispatchStyle.tabs}>
               {groups.map(([key,label])=><Button key={key} type="button" aria-pressed={filter===key || (service && key==='aftersale')} onClick={()=>changeGroup(key)}>
                 {label}{counts && <span>{counts[key] ?? 0}</span>}
@@ -1003,7 +999,7 @@ function DispatchPageContent() {
               {taskFilters.map(([key,label])=><Button key={key} type="button" aria-pressed={filter===key} data-active={!!counts?.[key]}
                 onClick={()=>changeGroup(filter===key ? 'all' : key)}>{label} {counts?.[key] ?? 0}</Button>)}
             </div>}
-            </div>}
+            </div>
             {service && <div className={dispatchStyle.service} role="group" aria-label="售后进度筛选">
               {serviceFilters.map(([key,name])=><Button key={key} type="button" aria-pressed={filter===key} onClick={()=>changeGroup(key)}>{name} {counts?.[key]}</Button>)}
             </div>}
@@ -1147,7 +1143,7 @@ function DispatchPageContent() {
                     {deliveryHollow !== selectedOrder.hollow && `（下单时为${selectedOrder.hollow ? '镂空' : '实底'}）`}</dd></div>
                 </dl>
 
-                {isAdmin && <AdminArtistUsage orderId={selectedOrder.id}/>}
+                {desk && <AdminArtistUsage orderId={selectedOrder.id}/>}
                 <DispatchMaterialTemplate key={selectedOrder.requirementsRevision} images={sourceImages} material={selectedOrder.material} value={selectedOrder.materialTemplate} orderId={selectedOrder.id}
                   allowDownload={reviewStaff || selectedOrderIsMine || selectedOrderIsClaimedByMe} onPreview={openImagePreview} />
                   {selectedOrder.hollow && (selectedOrder.hollowDetails || !!selectedOrder.hollowAttachments?.length) ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-xs font-medium text-white/80">下单时的镂空说明</p>{selectedOrder.hollowDetails && <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.hollowDetails}</p>}{selectedOrder.hollowAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.hollowAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}
@@ -1163,7 +1159,7 @@ function DispatchPageContent() {
               }} />}
             {(selectedOrderIsMine || isAdmin) && <DispatchCancellationReview key={selectedOrder.id + '-review'} id={selectedOrder.id}
               history={selectedOrder.cancellationHistory} active={selectedOrder.status === 'in_progress' && !selectedOrder.deliveredAt && !selectedOrder.confirmedAt}
-              buyer={!!selectedOrderIsMine} staff={isAdmin} onChanged={()=>{void refreshUser();window.dispatchEvent(new Event('dispatchOrdersChanged'));}} />}
+              buyer={!!selectedOrderIsMine} staff={desk} onChanged={()=>{void refreshUser();window.dispatchEvent(new Event('dispatchOrdersChanged'));}} />}
             {selectedOrder.status === "pending_assignment" && selectedOrderIsMine && !selectedOrder.designerName && !selectedOrder.designerUserId &&
               <DispatchCancelOrder key={selectedOrder.id} id={selectedOrder.id} onChanged={cancelled => {
                 if (cancelled) {
@@ -1248,7 +1244,7 @@ function DispatchPageContent() {
 
         {/* Keep the draft, but stop the underlying ticket's polling and read receipts during review. */}
         {revisionOrder && <Activity mode={reviewJob ? 'hidden' : 'visible'}>
-          <DispatchAfterSaleDialog onReview={setReviewJob} key={revisionOrder.id} order={revisionOrder}
+          <DispatchAfterSaleDialog onReview={desk ? setReviewJob : undefined} key={revisionOrder.id} order={revisionOrder}
             initialTab={service && !revisionOrder.intervention && !searchParams.get('message') ? 'progress' : 'chat'}
             preferResolved={service && hallStatus==='resolved' && !searchParams.get('message')}
             messageId={linkedChat && linkedOrder === revisionOrder.id ? searchParams.get("message") : null}
@@ -1271,7 +1267,7 @@ function DispatchPageContent() {
         {imagePreview && <FeedbackImagePreview image={imagePreview} zoomable closeLabel="关闭图片预览" close={() => setImagePreview(null)} />}
 
         {batchOpen && <DispatchGalleryPicker retries={batchRetries} close={()=>closeOverlay('batch',['batch'])}/>}
-        {canAccessDispatchView(user,'mine') && <DispatchPublishDialog key={user.id} open={!!publishOpen} close={closePublish}
+        {view === 'mine' && <DispatchPublishDialog key={user.id} open={!!publishOpen} close={closePublish}
           initialImage={searchParams.get('image')} initialName={searchParams.get('name')} upload={uploadImage}/>}
       </main>
     </>

@@ -1,4 +1,4 @@
-import { DISPATCH_TITLE, type DispatchView } from "./dispatchView";
+import { DISPATCH_HALL_HREF, DISPATCH_REVIEW_TITLE, DISPATCH_TITLE, type DispatchView } from "./dispatchView";
 
 export type DispatchRole = { isAdmin?: boolean; isDesigner?: boolean; isReviewer?: boolean };
 
@@ -16,13 +16,19 @@ export function canReviewDispatchOrders(role: DispatchRole) {
   return !!role.isAdmin;
 }
 
-export function dispatchLandingView(role: DispatchRole): DispatchView {
-  return canAccessDispatchView(role, "hall") ? "hall" : "mine";
+export function dispatchLandingView(role: DispatchRole, params?: Pick<URLSearchParams, 'get'>): DispatchView {
+  if (!canAccessDispatchView(role, 'mine')) return 'hall';
+  if (!canReviewDispatchOrders(role)) return 'mine';
+  if (params?.get('compose') === '1' || params?.get('batch') === '1' || params?.get('image')) return 'mine';
+  const view = params?.get('view');
+  return view === 'hall' || view === 'accepted' || params?.get('panel') === 'reviews' ? 'hall' : 'mine';
 }
 
 export function dispatchWorkLinks(role: DispatchRole) {
   const view = dispatchLandingView(role);
-  return [{ href: `/dispatch?view=${view}`, label: DISPATCH_TITLE }];
+  const links = [{ href: `/dispatch?view=${view}`, label: DISPATCH_TITLE }];
+  if (canReviewDispatchOrders(role)) links.push({href: DISPATCH_HALL_HREF, label: DISPATCH_REVIEW_TITLE});
+  return links;
 }
 
 export const hallStatuses = ["all", "pending_assignment", "in_progress", "delivered", "aftersale", "completed", "cancelled"] as const;

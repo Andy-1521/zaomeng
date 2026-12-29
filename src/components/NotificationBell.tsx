@@ -119,7 +119,7 @@ export default function NotificationBell({ onOpen, alertHost, alertView }: { onO
     const candidate = notificationAlert(item, now);
     if (candidate && alertView && item.href.startsWith('/dispatch?')) {
       const target = new URLSearchParams(item.href.slice('/dispatch?'.length)).get('view');
-      if (target && (!user || !canAccessDispatchView(user, getDispatchView(target)))) continue;
+      if (target && (!user || !canAccessDispatchView(user, getDispatchView(target)) || (target === 'mine') !== (alertView === 'mine'))) continue;
     }
     if (candidate && !dismissed.has(candidate.key) && (!alert || compareNotificationPriority(item, alert.item, now) < 0)) alert = candidate;
   }
