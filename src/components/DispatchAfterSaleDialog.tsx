@@ -682,7 +682,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
       </header>}
       {inConversation && reception && <div className="shrink-0 border-b border-white/10 px-4 py-2 text-xs text-white/75">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span role="status">{!staffView ? '订单助手' : reception.human ? reception.reason || '人工接待' : reception.pending ? '正在整理留言' : '订单助手'}</span>
+          {staffView && <span role="status">{reception.human ? reception.reason || '人工接待' : reception.pending ? '正在整理留言' : '订单助手'}</span>}
           {reception.canManage && !readOnly && <Button type="button" variant="secondary" disabled={!!action || (!!intervention && reception.human)}
             onClick={()=>void toggleReception()}>{reception.human?'恢复自动接待':'人工接管'}</Button>}
         </div>
@@ -695,7 +695,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
         </details>
       </div>}
       {intervention && <div className={styles.intervention}>
-        <span role="status">已暂停，等待人工处理</span>
+        <span role="status">{staffView ? '已暂停，等待处理' : '订单已暂停，正在跟进'}</span>
         <Button type="button" onClick={()=>showMessage(intervention.messageId)}>查看原留言</Button>
         {intervention.messageId !== intervention.buyerMessageId && <Button type="button" onClick={()=>showMessage(intervention.buyerMessageId)}>最新留言</Button>}
       </div>}

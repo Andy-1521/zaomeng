@@ -49,6 +49,30 @@ test("customer service preserves legacy replies, scopes conversations and append
     assert.equal((await POST(req("buyer", "", initial))).status, 200);
     assert.equal((await POST(req("buyer", "", initial))).status, 200);
     assert.equal((await POST(req("other", "", initial))).status, 404);
+    const hello={clientId:randomUUID(),text:'在吗？'};
+    await Promise.all([POST(req('buyer','',hello)),POST(req('buyer','',hello))]);
+    const live='ticket='+hello.clientId;
+    const chat=async()=> (await (await GET(req('buyer',live))).json()).messages as {body:string;role:string}[];
+    const say=async(text:string)=>{
+      const turn={clientId:randomUUID(),text};
+      await Promise.all([POST(req('buyer',live,turn)),POST(req('buyer',live,turn))]);
+      return (await chat()).at(-1)!;
+    };
+    assert.equal((await chat()).length,2);
+    assert.match((await chat())[1].body,/在的/);
+    assert.match((await say('怎么下单？')).body,/发布需求/);
+    assert.match((await say('进度怎么样了？')).body,/完整订单号/);
+    await pool.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,material_template)
+      VALUES ('owned','DP00001','buyer','图片','/image','通用',24,'delivered',JSON_OBJECT('imageOnly',true)),
+      ('other','DP00002','staff','私密','/private','通用',24,'completed',NULL)`);
+    assert.match((await say('DP00001')).body,/已交付/);
+    assert.match((await say('有PSD吗？')).body,/不含分层/);
+    assert.match((await say('DP00002 进度怎么样了？')).body,/没查到/);
+    assert.equal((await chat()).length,12);
+    assert.match((await say('申请退款')).body,/跟进/);
+    assert.equal((await say('在吗')).role,'customer');
+    await POST(req('staff',live+'&desk=1',{clientId:randomUUID(),text:'收到'}));
+    assert.equal((await say('怎么下单？')).role,'customer');
     await pool.query("UPDATE support_tickets SET status='closed' WHERE id='old'");
     const again = { clientId: randomUUID(), text: "重新咨询" };
     assert.equal((await POST(req("buyer", query, again))).status, 200);

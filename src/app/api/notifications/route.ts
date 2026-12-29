@@ -109,6 +109,7 @@ function toDispatchNotification(order: DispatchNotificationSource, designer: boo
     status: label, tone: dispatchTone(status), createdAt: (status === 'completed' && order.confirmedAt) || order.updatedAt || order.createdAt || null,
     alertType: designer && status === 'in_progress' ? 'design-due' : !designer && group === 'review' ? 'delivery-ready' : undefined,
     deadline: designer && status === 'in_progress' ? orderDeadline(order.createdAt, order.deliveryHours) : undefined,
+    ...(group==='completed' && {handled:true}),
     actionable: Boolean(actionLabel), actionLabel, reviewDelivery: !designer && group === 'review', deliveryVersion: history?.revisionCount,
   };
 }
@@ -253,11 +254,13 @@ async function listPendingAssignmentNotifications(request: NextRequest, userId: 
 }
 
 async function listDeliveryRevisionNotifications(request: NextRequest, userId: string): Promise<NotificationItem[]> {
-  type RevisionEvent = { orderId: string; title: string; version: number; deliveredAt: string; ticketId?: string };
+  type RevisionEvent = { orderId: string; title: string; version: number; deliveredAt: string; ticketId?: string; handled?:number };
   let events: RevisionEvent[];
   try {
     [events] = await (await getMysqlPool()).query<(RowDataPacket & RevisionEvent)[]>(
-      `SELECT d.id AS orderId, d.title, v.version, v.delivered_at AS deliveredAt, t.id AS ticketId
+      `SELECT d.id AS orderId, d.title, v.version, v.delivered_at AS deliveredAt, t.id AS ticketId,
+        ((d.status='completed' AND t.id IS NULL) OR EXISTS (SELECT 1 FROM dispatch_delivery_versions newer
+          WHERE newer.order_id=d.id AND newer.version>v.version)) AS handled
        FROM dispatch_orders d JOIN dispatch_delivery_versions v ON d.id = v.order_id
        LEFT JOIN dispatch_revision_messages t ON t.order_id=d.id AND t.ticket_delivery=v.version AND t.after_receipt=TRUE
        WHERE d.user_id = ? AND v.version > 0 ORDER BY v.delivered_at DESC, v.version DESC LIMIT 24`, [userId]);
@@ -272,7 +275,7 @@ async function listDeliveryRevisionNotifications(request: NextRequest, userId: s
     orderId: row.orderId, orderTitle: row.title, deliveryVersion: row.version, id: `dispatch-delivery-${row.orderId}-${row.version}`, kind: 'dispatch', title: '画师已交付修改稿',
     description: `${row.title} · 第 ${row.version} 次修改交付`, href: '/dispatch?view=mine&order=' + encodeURIComponent(row.orderId) +
       (row.ticketId ? '&message=' + encodeURIComponent(row.ticketId) : ''),
-    createdAt: new Date(row.deliveredAt).toISOString(), tone: 'info',
+    createdAt: new Date(row.deliveredAt).toISOString(), tone: 'info', ...(row.handled && {handled:true}),
   }));
 }
 

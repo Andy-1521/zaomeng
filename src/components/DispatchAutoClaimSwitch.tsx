@@ -1,7 +1,7 @@
 "use client";
 
 import Button from "@/components/ui/Button";
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Layers, MonitorCheck, MonitorOff, TriangleAlert } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from "react";
 import { describeAutoClaimActivity, type AutoClaimActivity, type ClaimOwner } from "@/lib/dispatchAutoClaimStatus";
 import { showToast } from "@/lib/toast";
@@ -108,6 +108,8 @@ export default function DispatchAutoClaimSwitch() {
     }
     void save({owner,previous});
   }
+  const detail = [station?.label, station?.load, station?.detail, status?.leased && '全站有自动单在制'].filter(Boolean).join(' · ');
+  const Indicator = station?.warning ? TriangleAlert : station?.load ? MonitorCheck : MonitorOff;
   return <>
     {failed ? <Button type="button" className="text-xs text-amber-200 underline" onClick={refresh}>重新读取接单设置</Button> :
       <Button type="button" role="switch" aria-label="自动接单" aria-checked={enabled === true} disabled={enabled === null || busy}
@@ -117,15 +119,18 @@ export default function DispatchAutoClaimSwitch() {
           <span className="h-3 w-3 rounded-full bg-white" />
         </span>{enabled === null ? "读取接单设置…" : "自动接单"}
       </Button>}
-    <div role="group" aria-label="取单状态" className="order-1 flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/65 tabular-nums">
+    <div role="group" aria-label="取单状态" className={'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-white/65 tabular-nums' + (expanded ? ' order-1 basis-full' : '')}>
       {status ? <>
         <Button type="button" aria-label="取单详情" aria-expanded={expanded} aria-controls="dispatch-station-details"
-          className="inline-flex min-h-8 items-center gap-1 whitespace-nowrap text-white/85 hover:text-white"
+          title={detail || '取单详情'} aria-description={detail}
+          className={'inline-flex min-h-8 items-center gap-1.5 whitespace-nowrap hover:text-white ' + (station?.warning ? 'text-amber-200' : station?.load ? 'text-emerald-300' : 'text-white/65')}
           onClick={()=>setExpanded(value=>!value)}>
-          {control?.owner === 'paused' ? '已停领' : enabled === false ? '暂停接新单' : control?.owner === 'legacy' ? '原画师取单' : '取单详情'}
+          <Indicator size={17} aria-hidden/>
+          {control?.owner === 'paused' ? '已停领' : enabled === false ? '暂停接新单' : control?.owner === 'legacy' ? '原画师取单' : station?.warning ? station.detail || '离线' : !station?.load ? '状态未知' : null}
+          {station?.load && <><Layers size={14} aria-hidden/>{station.load.replace(/^在制 /,'')}</>}
           <ChevronDown size={14} aria-hidden className={expanded ? 'rotate-180' : undefined}/>
         </Button>
-        {station && <>
+        {expanded && station && <>
           <span className={station.warning ? 'text-amber-200' : station.load ? 'text-emerald-300' : 'text-white/80'}>
             {station.label}{control?.windowsReady && control.owner !== 'windows' && ' · 待命'}{station.load && ` · ${station.load}`}
           </span>
@@ -133,7 +138,7 @@ export default function DispatchAutoClaimSwitch() {
         </>}
         {!expanded && enabled && control?.owner !== 'paused' && !station?.warning && !status.leased && status.ordinary !== '近90秒有轮询' &&
           <span className="text-amber-200">普通：{status.ordinary}</span>}
-        {status.leased && <span className="whitespace-nowrap text-sky-200"
+        {expanded && status.leased && <span className="whitespace-nowrap text-sky-200"
           title="按网站的有效自动制作租约判断，包含普通单和试单，不代表已出图或已完成">全站有自动单在制</span>}
         <div id="dispatch-station-details" hidden={!expanded} className="basis-full">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/10 pt-1">

@@ -49,6 +49,7 @@ try {
     await page.getByRole('button',{name:'选择原图 1'}).click();
     await page.getByRole('button',{name:'下一步'}).click();
     await expect(page.getByLabel('备注 1',{exact:true})).toBeVisible();
+    await page.screenshot({path:`${out}/批量下单-${width}.png`});
     assert.deepEqual(checks.at(-1),['1']);
     const note=page.getByLabel('备注 1',{exact:true});
     const retry=page.getByRole('button',{name:/重试原批次/});

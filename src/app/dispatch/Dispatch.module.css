@@ -11,6 +11,10 @@
 }
 .toolbar, .filters, .tabs, .actions, .timing, .empty, .publishActions, .reviewHead, .reviewHead nav, .reviewHead nav button { display:flex; align-items:center; }
 .toolbar { flex-wrap:wrap; gap:12px; margin-bottom:18px; }
+.views { display:flex; align-items:center; background:#25252b; border-radius:7px; padding:3px; font-size:13px; }
+.views a { display:flex; align-items:center; gap:6px; padding:6px 12px; color:var(--muted); border-radius:5px; }
+.views a[aria-current], .views a:hover { color:white; background:#414149; }
+.views span { font-variant-numeric:tabular-nums; color:var(--zm-action); }
 .toolbar h1 { font-size:25px; font-weight:650; margin-right:auto; line-height:1.4; }
 .publishActions, .filters { gap:8px; min-width:0; }
 .filters > div:first-child { width:331px; }

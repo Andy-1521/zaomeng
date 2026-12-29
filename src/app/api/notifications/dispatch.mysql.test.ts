@@ -141,7 +141,8 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     const history = colleague.filter(item => item.kind === 'admin-artwork');
     assert.equal(history.length, 2);
     assert.ok(history.every(item => item.handled && item.read && !item.actionable));
-    assert.ok(colleague.some(item => item.chat?.messageId === 'question' && !item.read));
+    assert.ok(colleague.some(item => item.chat?.messageId === 'question' && item.handled && item.read));
+    assert.ok(!(await inbox('second-admin',true)).some(item=>item.chat?.messageId==='question'));
     assert.ok((await inbox('buyer')).some(item=>item.alertType==='delivery-ready' && item.orderId==='work' && item.actionable));
     await pool.query("UPDATE dispatch_automation_jobs SET status='review',version=10 WHERE id='job'");
     for (const status of ['completed','delivered']) {
@@ -176,6 +177,14 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     assert.match((await intakeForWork())!.title, /1 张/);
     assert.deepEqual(await buyerActions(), []);
     await send("staff", {resolvesTicket:1, quotedTicket:1, description:"第一个问题已说明",buyerMessageId:firstMessageId});
+    assert.equal(await intakeForWork(), undefined);
+    await send('buyer',{description:'谢谢！'});
+    assert.equal(await intakeForWork(), undefined);
+    assert.ok(!(await inbox('second-admin',true)).some(item=>item.chat?.orderId==='work'));
+    await send('buyer',{description:'还有一处需要调整，能改吗？',quotedTicket:1});
+    assert.ok((await intakeForWork())?.actionable);
+    assert.equal((await inbox('second-admin',true)).filter(item=>item.chat?.orderId==='work').length,1);
+    await send('staff',{description:'可以，请标记一下位置',quotedTicket:1});
     assert.equal(await intakeForWork(), undefined);
     const ready = await buyerActions();
     assert.deepEqual(ready.map(item => item.actionLabel), ["确认交付"]);
@@ -311,7 +320,7 @@ test("dispatch inbox preserves active tasks, review decisions and unread chat fo
     const activeBody = await activeResponse.text();
     const allItems: InboxItem[] = JSON.parse(historyBody).data.items;
     const activeItems: InboxItem[] = JSON.parse(activeBody).data.items;
-    assert.equal(allItems.filter(item => item.handled).length, 100);
+    assert.equal(allItems.filter(item => item.handled && item.kind==='admin-artwork').length, 100);
     assert.deepEqual(activeItems, allItems.filter(item => !item.handled && (!item.read || item.actionable)));
     const conditionalActive = request('admin', undefined, true);
     conditionalActive.headers.set('if-none-match', activeResponse.headers.get('etag')!);

@@ -162,8 +162,7 @@ export function revisionConversation(
     const { id, senderId, role: senderRole, text, attachments, createdAt, beforeDelivery, afterReceipt, ticketNo, ticketState, ticketDelivery, resolvesTicket, quotedTicket } = message;
     const reviewNote = role === 'admin' && beforeDelivery && senderRole === 'buyer' && isBuyerChatNote(message);
     const fallbackName = senderRole === "buyer" ? "买家" : senderRole === "admin" ? "客服" : senderId === order.designerUserId && order.designerName ? order.designerName : "画师";
-    const author = senderRole === 'admin' && senderId==='system:dispatch-service' &&
-      (message.clientId?.startsWith('service:v2:') || (role==='admin' && message.clientId?.startsWith('service:')))
+    const author = showStaff && senderRole === 'admin' && senderId==='system:dispatch-service' && message.clientId?.startsWith('service:')
       ? {...serviceSender,name:'订单助手'}
       : !showStaff && (senderRole === "admin" || (role === "buyer" && senderRole !== "buyer")) ? serviceSender : sender(senderId, fallbackName);
     messages.push({ id, ...(reviewNote && {reviewNote:true}), ...(beforeDelivery && {beforeDelivery:true}), ...(afterReceipt ? {afterReceipt:true} : {}), ...(quotedTicket ? {quotedTicket} : {}), ...(ticketNo ? {ticketNo, ticketDelivery, ticketState:added?.resolvesTicket === ticketNo ? "resolved" : ticketState} : {}), ...(resolvesTicket ? {resolvesTicket} : {}), role: senderRole, isOwn: senderId === actor.id, sender: author, text, attachments, createdAt: utcTimestamp(createdAt) });

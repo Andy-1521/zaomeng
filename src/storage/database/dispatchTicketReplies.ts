@@ -5,14 +5,32 @@ export function currentQuestionSql(table:'d'|'dispatch_orders') {
     OR m.created_at>=${table}.confirmed_at + INTERVAL 1 SECOND)`;
 }
 
-// A later action on another ticket can hide a still-unanswered message in the
-// order-wide timestamps. Only multi-ticket orders need the extra grouped pass.
-// Ticket numbers increase on application. A quote affects only that message
-// and its immediate reply, never the next unquoted buyer follow-up.
-export function pendingTicketReplyAt(table:'d'|'dispatch_orders') {
-  return `IF(EXISTS (SELECT 1 FROM dispatch_revision_messages t WHERE t.order_id=${table}.id
-      AND t.ticket_no>1 AND t.before_delivery=FALSE),
-    ${unansweredTickets(table,'MAX(thread.asked)')},NULL)`;
+type Orders = 'd'|'dispatch_orders';
+
+// Only standalone acknowledgements after delivery are silent. An image, a new
+// ticket, a production confirmation or a message with more text needs attention.
+export const needsAnswer = `(m.before_delivery OR m.ticket_no IS NOT NULL OR COALESCE(JSON_LENGTH(m.attachments),0)>0
+  OR TRIM(m.message_text) NOT REGEXP '^(谢谢[您你]?|多谢|辛苦了|收到[了]?|好的|知道了|明白了|已解决|没问题了)[。！!~～ ]*$')`;
+
+export function replyTimes(table:Orders) {
+  const support=`t.page_url='/dispatch' AND t.user_id=${table}.user_id AND t.related_order_number=${table}.order_number`;
+  const asked=`GREATEST(
+    COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=${table}.id
+      AND m.sender_role='buyer' AND COALESCE(m.ticket_state,'open')='open' AND ${currentQuestionSql(table)} AND ${needsAnswer}
+      AND (m.client_id IS NULL OR m.client_id NOT LIKE 'requirements:%') AND m.before_delivery=(${table}.status='in_progress')), '1970-01-01'),
+    COALESCE((SELECT MAX(t.created_at) FROM support_tickets t WHERE ${support}
+      AND (${table}.confirmed_at IS NULL OR t.created_at>${table}.confirmed_at) AND t.status IN ('pending','processing')
+      AND COALESCE(t.admin_note,'')=''), '1970-01-01'))`;
+  const handled=`GREATEST(
+    COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=${table}.id
+      AND (m.sender_role<>'buyer' OR m.ticket_state IN ('working','resolved'))), '1970-01-01'),
+    COALESCE((SELECT MAX(COALESCE(t.handled_at,t.updated_at,t.created_at)) FROM support_tickets t WHERE ${support}
+      AND COALESCE(t.admin_note,'')<>''), '1970-01-01'),
+    COALESCE((SELECT MAX(w.created_at) FROM dispatch_after_sale_work w WHERE w.order_id=${table}.id), '1970-01-01'),
+    ${latestDeliveryAtSql(table)})`;
+  const ticketAsked=`IF(${table}.status IN ('delivered','completed') AND EXISTS (SELECT 1 FROM dispatch_revision_messages t
+    WHERE t.order_id=${table}.id AND t.ticket_no>1 AND t.before_delivery=FALSE),${unansweredTickets(table,'MAX(thread.asked)')},NULL)`;
+  return {asked,handled,ticketAsked};
 }
 
 export function pendingReplyTicketsSql() {
@@ -26,7 +44,7 @@ function unansweredTickets(table:'d'|'dispatch_orders', aggregate:'MAX(thread.as
         MAX(IF(sender_role<>'buyer' OR ticket_state IN ('working','resolved'),created_at,NULL)) AS answered,
         MAX(ticket_delivery) AS delivery
       FROM (
-        SELECT m.order_id,m.sender_role,m.created_at,m.ticket_state,m.ticket_delivery,${currentQuestionSql(table)} AS current_question,
+        SELECT m.order_id,m.sender_role,m.created_at,m.ticket_state,m.ticket_delivery,(${currentQuestionSql(table)} AND ${needsAnswer}) AS current_question,
           COALESCE(m.resolves_ticket,m.quoted_ticket,
             IF(m.sender_role<>'buyer',LAG(IF(m.sender_role='buyer',m.quoted_ticket,NULL)) OVER history,NULL),
             MAX(m.ticket_no) OVER history) AS ticket

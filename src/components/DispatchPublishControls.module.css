@@ -20,7 +20,16 @@
   .fields .title input, .note textarea { font-size:16px; }
   .note textarea::placeholder { font-size:13px; }
 }
-.template { min-width:0; font-size:14px; }
+.template { min-width:0; font-size:14px; container-type:inline-size; }
+.layout { display:grid; grid-template-columns:minmax(0,1fr); }
+.hint { padding-left:23px; color:var(--muted); font-size:12px; line-height:1.6; }
+@container (min-width:600px) {
+  .layout { grid-template-columns:118px minmax(0,1fr) auto; align-items:center; }
+  .layout .toolbar { display:contents; }
+  .layout .tools { grid-column:3; grid-row:1; }
+  .layout :is(.presets,.custom) { grid-column:2; grid-row:1; padding:0 12px 0 0; gap:16px; }
+  .layout > p { grid-column:2/-1; padding:0; }
+}
 .toolbar, .tools, .custom, .presets, .toggle, .tools :is(button,label), .custom button, .presets label, .tiers label {
   display:flex; align-items:center; gap:7px;
 }
@@ -56,6 +65,6 @@
 @media(max-width:375px){
   .tools, .tiers, .presets { font-size:12px; }
   .tools label::before { margin-right:0; }
-  .presets { padding-left:0; }
+  .presets, .hint { padding-left:0; }
   .tiers label { gap:3px; }
 }

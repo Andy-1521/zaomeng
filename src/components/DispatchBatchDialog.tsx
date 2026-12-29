@@ -188,10 +188,10 @@ export default function DispatchBatchDialog({photos, retries, onClose}: {
       </section> : <>
         <div className={`${modal.body} px-[var(--dialog-inset)]`}>
           <fieldset disabled={locked} className="min-w-0">
-            <div className="grid items-start gap-3 border-b border-white/10 py-3 sm:grid-cols-2 sm:gap-x-6">
+            <div className="grid min-w-0 grid-cols-1 items-start gap-2 border-b border-white/10 py-3">
               <DeliveryTierField hours={hours} onChange={setHours} />
               <TemplateField template={template} images={photos.filter((_,i)=>rows[i]?.included).map(p=>p.imageUrl)} disabled={locked}/>
-              <div className="sm:col-span-2">
+              <div>
                 <div className="flex items-center justify-between text-sm">
                   <label htmlFor="batch-note">统一备注</label>
                   <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs"><input className="size-4" type="checkbox" checked={sharedHollow} onChange={e=>setSharedHollow(e.target.checked)}/>统一镂空</label>

@@ -67,7 +67,14 @@ export function reviewTemplate(material: string, template: MaterialTemplate | nu
   if (preset?.object.endsWith('.psd')) return { kind: 'preset', key: 'dispatch-templates/catalog/' + preset.object } as const;
   return null;
 }
-export const maxTemplateBytes = 120 * 1024 * 1024;
+const maxTemplateMB = 60;
+export const maxTemplateBytes = maxTemplateMB * 1024 * 1024;
+export const templateSizeLimit = `${maxTemplateMB} MB`;
+
+export function templateUploadError(file: Pick<File, 'name' | 'size'> | null) {
+  if (!file || !/^.{1,150}\.psd$/i.test(file.name) || !file.size) return '请选择有效的 PSD 模板文件';
+  return file.size > maxTemplateBytes ? `PSD 模板不能超过 ${templateSizeLimit}` : '';
+}
 
 export function normalizeMaterialTemplate(material: string, input: unknown, userId?: string): MaterialTemplate | null {
   if (input == null) {

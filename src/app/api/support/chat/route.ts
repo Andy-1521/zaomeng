@@ -7,6 +7,7 @@ import { supportMessages, supportTickets } from "@/storage/database/shared/schem
 import { isConfiguredAliyunOSSUrl } from "@/lib/aliyunOSS";
 import { normalizeFeedbackAttachments } from "@/lib/dispatchRevision";
 import { MAX_SUPPORT_ATTACHMENTS, readSupportTicketContent } from "@/lib/supportTicketContent";
+import { receiveSupportMessage } from '@/storage/database/supportReception';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail = (message: string, status: number) => NextResponse.json({ message }, { status });
@@ -63,18 +64,21 @@ export async function POST(request: NextRequest) {
   if (!text && !attachments.length) return fail("请输入消息或添加图片", 400);
   const db = await getDb();
   const ticketId = request.nextUrl.searchParams.get("ticket");
+  const receive = (id:string,clientId:string|null) => receiveSupportMessage(id,actor.userId,clientId)
+    .catch(()=>console.warn('[Support] 咨询已保存，等待客服跟进'));
   if (!ticketId) {
     if (actor.staff) return fail("请选择会话", 400);
     const id = body.clientId;
-    await db.insert(supportTickets).values({
+    const [created] = await db.insert(supportTickets).values({
       id, userId: actor.userId, title: (text || "图片咨询").slice(0, 100),
       type: normalizeSupportTicketType(body.type), description: text, attachments, pageUrl: typeof body.page === "string" ? body.page.slice(0, 500) : null,
     }).onDuplicateKeyUpdate({ set: { id: sql`id` } });
     const [own] = await db.select({ id: supportTickets.id }).from(supportTickets).where(scope(id, actor));
+    if (own && created.affectedRows===1) await receive(id,null);
     return own ? NextResponse.json({ ticket: id }) : missing();
   }
 
-  return db.transaction(async tx => {
+  const result = await db.transaction(async tx => {
     const condition = scope(ticketId, actor);
     const [ticket] = await tx.select().from(supportTickets).where(condition).for("update");
     if (!ticket) return missing();
@@ -90,6 +94,9 @@ export async function POST(request: NextRequest) {
         ...(actor.staff ? { adminNote: text || "发来一张图片", handledBy: actor.userId, handledAt: sql`UTC_TIMESTAMP()` } : {}),
       }).where(condition);
     }
-    return NextResponse.json({ ticket: ticketId });
+    return {send: !duplicate && !actor.staff};
   });
+  if (result instanceof Response) return result;
+  if (result.send) await receive(ticketId,body.clientId);
+  return NextResponse.json({ ticket: ticketId });
 }

@@ -65,13 +65,13 @@ import DispatchRequirements from "@/components/DispatchRequirements";
 import { activeMaterialFields, formatLabel, isImageOnly, orderFormats, requiresInitialPsdPair, type MaterialTemplate } from "@/lib/dispatchTemplates";
 
 const deskFilters: [DispatchHallFilter,string][] = [
-  ['all','全部订单'], ['pending_assignment','待接单'], ['producing','制作中'], ['artwork','待审稿'], ['aftersale','售后'],
+  ['all','全部订单'], ['pending_assignment','待接单'], ['producing','制作中'], ['delivered','待确认'], ['aftersale','售后'],
 ];
 const artistFilters: [DispatchHallFilter,string][] = [
   ['all','全部订单'], ['pending_assignment','待接单'], ['in_progress','制作中'], ['delivered','已交付'], ['aftersale','售后'],
 ];
 const taskFilters = [['reply','待回复'], ['intervention','异常']] as const;
-const otherStatuses: [DispatchHallFilter,string][] = [['delivered','待确认'], ['completed','已完成'], ['cancelled','已取消'], ['in_progress','制作及待审']];
+const otherStatuses: [DispatchHallFilter,string][] = [['completed','已完成'], ['cancelled','已取消'], ['in_progress','制作及待审']];
 const serviceFilters = [['aftersale','处理中'],['resolved','已解决']] as const;
 
 const ArtworkReviews = dynamic(() => import("@/components/AdminArtworkReviews"), {
@@ -402,7 +402,7 @@ function ArtworkReviewDialog({ jobId, orders, loadingOrders, listRevision, now, 
 function DispatchStatusBadge({ status, afterSale = false, revisionAwaitingReview, progress, intervention }: { status: string; afterSale?: boolean; revisionAwaitingReview?: boolean; progress?: string; intervention?:boolean }) {
   let label = getDispatchStatusLabel(status);
   let tone: 'active' | 'attention' | 'success' | 'info' | 'service' | 'neutral' = 'neutral';
-  if (intervention) { label = '待人工处理'; tone = 'attention'; }
+  if (intervention) { label = '待跟进'; tone = 'attention'; }
   else if (progress === '待平台跟进') { label = progress; tone = 'attention'; }
   else if (progress || status === 'in_progress') { label = '处理中'; tone = 'active'; }
   else if (status === 'delivered' && revisionAwaitingReview) { label = '修改稿待验收'; tone = 'info'; }
@@ -432,7 +432,8 @@ function DispatchPageContent() {
   const isDesigner = Number(user?.isDesigner) === 1;
   const reviewStaff = canReviewDispatchOrders({isAdmin});
   const reviewJob = reviewStaff && searchParams.get("panel") === "reviews" ? searchParams.get("job") : null;
-  const hallStatus = getDispatchHallFilter(reviewStaff, listParams.get("status"));
+  const hallStatus = getDispatchHallFilter(reviewStaff, listParams.get("status") ?? (searchParams.get('panel')==='reviews' ? 'artwork' : null));
+  const reviewing = reviewStaff && hallStatus==='artwork';
   const filters = readDispatchFilters(searchParams);
   const filterParams = new URLSearchParams();
   writeDispatchFilters(filterParams, filters);
@@ -899,6 +900,8 @@ function DispatchPageContent() {
   const changeGroup = (nextGroup: DispatchOrderGroup | DispatchHallFilter, nextPage = 1) => {
     const params = new URLSearchParams(window.location.search);
     params.set("view", view);
+    params.delete('panel');
+    params.delete('job');
     const key = view === "hall" ? "status" : "group";
     if (nextGroup === "all") params.delete(key); else params.set(key, nextGroup);
     if (nextPage === 1) params.delete("page"); else params.set("page", String(nextPage));
@@ -913,7 +916,7 @@ function DispatchPageContent() {
     : otherStatuses.filter(([value])=>value==='completed' || value==='cancelled');
   const service = desk && (filter==='aftersale' || filter==='resolved');
   const secondary = view==='hall' && moreStatuses.find(([status])=>status===filter);
-  const filterName = filter==='resolved' ? '已解决的售后' : secondary ? secondary[1] : [...groups,...taskFilters].find(([key])=>key===filter)?.[1];
+  const filterName = reviewing ? '待审核' : filter==='resolved' ? '已解决的售后' : secondary ? secondary[1] : [...groups,...taskFilters].find(([key])=>key===filter)?.[1];
   const setReviewJob = (jobId: string | null) => {
     if (jobId) openOverlay("review", { panel: "reviews", job: jobId });
     else closeOverlay("review", ["panel", "job"]);
@@ -924,13 +927,15 @@ function DispatchPageContent() {
     if (order.intervention) return chatAction(order, '处理留言');
     if (hallStatus==='reply') return chatAction(order, '回复买家');
     if (hallStatus==='resolved') return chatAction(order, '查看工单');
+    if (job?.status==='review' && reviewing) return <HallReviewButton job={job} open={setReviewJob}/>;
     if (order.manualRevision && order.manualRevision !== 'review' && user && isAssignedDispatchArtist(order, user))
       return artistAction(order);
     if (hasActiveTicket(order)) return <>
-      {job && job.status !== 'approved' && <HallReviewButton job={job} compact open={setReviewJob}/>}
+      {job && job.status !== 'approved' && job.status !== 'review' && <HallReviewButton job={job} compact open={setReviewJob}/>}
       {chatAction(order, '处理工单')}
     </>;
-    if (job && (job.status === "review" || job.status === "failed")) return <HallReviewButton job={job} open={setReviewJob}/>;
+    if (job?.status==='review') return <Button type="button" onClick={()=>openOrder(order.id)}>查看详情</Button>;
+    if (job?.status==='failed') return <HallReviewButton job={job} open={setReviewJob}/>;
     if (unreadByOrder[order.id] || order.hasOpenTickets || (order.hasOpenTickets == null && order.hasAfterSale && !order.revisionAwaitingReview))
       return chatAction(order, "处理工单");
     if (job && job.status !== "approved") return <HallReviewButton job={job} open={setReviewJob}/>;
@@ -963,18 +968,22 @@ function DispatchPageContent() {
       <main onKeyDown={cycleDialogFocus} className={dispatchStyle.workspace}>
         <div className={getDispatchOrderListClassName()}>
           <div className={dispatchStyle.toolbar}>
-            <h1>{DISPATCH_TITLE}</h1>
-            {view === "hall" && (isAdmin ? <DispatchAutoClaimSwitch/> : <span className="text-xs text-white/55">{DISPATCH_HALL_HINT}</span>)}
+            <h1>{reviewing ? '稿件审核' : DISPATCH_TITLE}</h1>
+            {desk && <nav className={dispatchStyle.views} aria-label="临摹画图工作区">
+              <a href="/dispatch?view=hall" aria-current={!reviewing ? 'page':undefined}>订单</a>
+              <a href="/dispatch?view=hall&status=artwork" aria-current={reviewing ? 'page':undefined}>审稿{counts && <span>{counts.artwork}</span>}</a>
+            </nav>}
+            {view === "hall" && !reviewing && (isAdmin ? <DispatchAutoClaimSwitch/> : <span className="text-xs text-white/55">{DISPATCH_HALL_HINT}</span>)}
             <div className={dispatchStyle.filters}>
               <DispatchOrderFilters key={view} value={filters} staff={desk} completed={filter==="completed"} onChange={changeFilters}/>
-              {view==='hall' && <div className={dispatchStyle.more} data-active={!!secondary}>
+              {view==='hall' && !reviewing && <div className={dispatchStyle.more} data-active={!!secondary}>
                 <WorkspaceSelect label="更多订单状态" value={secondary ? secondary[0] : ''}
                   options={[{value:'',label:'更多状态',disabled:true},...moreStatuses
                     .map(([value,name])=>({value,label:name+(counts ? ` ${counts[value]}` : '')}))]}
                   onChange={value=>{ const next=otherStatuses.find(([status])=>status===value); if (next) changeGroup(next[0]); }}/>
               </div>}
             </div>
-            {canAccessDispatchView(user,"mine") && <div className={dispatchStyle.publishActions}>
+            {!reviewing && canAccessDispatchView(user,"mine") && <div className={dispatchStyle.publishActions}>
               <Button variant="primary" type="button" onClick={()=>openOverlay("publish",{compose:"1"})} className="min-h-9 px-3 text-sm"><Plus size={16}/>发布需求</Button>
             </div>}
           </div>
@@ -983,8 +992,8 @@ function DispatchPageContent() {
             订单不存在或当前账号无权查看
             <CloseButton aria-label="关闭订单提示" onClick={dismissMissingOrder}/>
           </div>}
-          <section data-desk={desk} className={dispatchStyle.list} aria-label={DISPATCH_TITLE}>
-            <div className={dispatchStyle.tabRow}>
+          <section data-desk={desk} className={dispatchStyle.list} aria-label={reviewing ? '待审核稿件' : DISPATCH_TITLE}>
+            {!reviewing && <div className={dispatchStyle.tabRow}>
             <div role="group" aria-label={view==="hall" ? "大厅订单状态" : "订单状态"} className={dispatchStyle.tabs}>
               {groups.map(([key,label])=><Button key={key} type="button" aria-pressed={filter===key || (service && key==='aftersale')} onClick={()=>changeGroup(key)}>
                 {label}{counts && <span>{counts[key] ?? 0}</span>}
@@ -994,7 +1003,7 @@ function DispatchPageContent() {
               {taskFilters.map(([key,label])=><Button key={key} type="button" aria-pressed={filter===key} data-active={!!counts?.[key]}
                 onClick={()=>changeGroup(filter===key ? 'all' : key)}>{label} {counts?.[key] ?? 0}</Button>)}
             </div>}
-            </div>
+            </div>}
             {service && <div className={dispatchStyle.service} role="group" aria-label="售后进度筛选">
               {serviceFilters.map(([key,name])=><Button key={key} type="button" aria-pressed={filter===key} onClick={()=>changeGroup(key)}>{name} {counts?.[key]}</Button>)}
             </div>}
@@ -1018,7 +1027,7 @@ function DispatchPageContent() {
                     if (cancellationPending(order.cancellationHistory)) return openOrder(order.id);
                     if (order.intervention && (staff || order.userId === user.id)) return openOverlay('ticket',{order:order.id,chat:'1'});
                     if (staff && (hallStatus==='reply' || service)) return openOverlay('ticket',{order:order.id,chat:'1'});
-                    if (staff && (order.artworkReview?.status==='review' || order.artworkReview?.status==='failed')) return setReviewJob(order.artworkReview.id);
+                    if (staff && ((reviewing && order.artworkReview?.status==='review') || order.artworkReview?.status==='failed')) return setReviewJob(order.artworkReview.id);
                     if (staff && hasActiveTicket(order)) return openOverlay('ticket',{order:order.id,chat:'1'});
                     openOrder(order.id);
                   };
@@ -1046,7 +1055,7 @@ function DispatchPageContent() {
                       {(order.intervention || (!(staff && (service || (order.artworkReview && order.artworkReview.status!=="approved") || hasActiveTicket(order))) && !order.ticketProgress)) &&
                         <DispatchStatusBadge status={order.status} intervention={order.intervention} progress={order.productionProgress} afterSale={order.hasOpenTickets ?? order.hasAfterSale} revisionAwaitingReview={order.revisionAwaitingReview}/>}
                       {cancellationPending(order.cancellationHistory) && <span className="text-xs text-amber-200">申请取消</span>}
-                      {staff && !order.intervention && hallStatus!=='resolved' && !!unreadByOrder[order.id] && <span className="text-xs text-amber-200">待回复 · {unreadByOrder[order.id]} 条新消息</span>}
+                      {staff && !order.intervention && hallStatus!=='resolved' && !!unreadByOrder[order.id] && <span className="text-xs text-amber-200">{unreadByOrder[order.id]} 条新消息</span>}
                       {!staff && order.note && <small className="ml-2 text-xs text-white/60">{format} · {latestHollow(order) ? '镂空' : '实底'}</small>}
                       {staff && hallStatus==='resolved' ? <>
                         <span>{order.resolvedTicketNo ? `工单 #${order.resolvedTicketNo} 已解决` : '售后已解决'}</span>

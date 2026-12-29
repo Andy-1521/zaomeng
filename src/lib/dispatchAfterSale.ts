@@ -1,6 +1,7 @@
 import type { RowDataPacket } from "mysql2/promise";
 import { getMysqlPool } from "@/storage/database/client";
 import { pendingCancellationSql } from '@/storage/database/dispatchHolds';
+import { needsAnswer, replyTimes } from '@/storage/database/dispatchTicketReplies';
 import { listPreviewDispatchOrders } from "./localPreviewDispatchOrders";
 import { listLegacyDispatchPreviewTickets } from "./devPreviewSupportTickets";
 import { listPreviewRevisionMessages } from "./localPreviewRevisionMessages";
@@ -37,6 +38,7 @@ type Event = {
   messageId: string;
   beforeDelivery?: boolean;
   intervention?: boolean;
+  handled?: boolean;
   title: string;
   view: "mine" | "hall";
   text: string;
@@ -56,6 +58,7 @@ export function dispatchChatNotification(event: Event): NotificationItem {
     orderId: event.orderId,
     orderTitle: event.title,
     actionable: !!event.intervention,
+    ...(event.handled && {handled:true}),
     ...(event.intervention && {status:'待介入',actionLabel:'处理留言'}),
   };
 }
@@ -87,6 +90,7 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
     return sorted;
   }
 
+  const {asked,handled,ticketAsked}=replyTimes('d');
   const [rows] = await (await getMysqlPool()).query<(RowDataPacket & Event)[]>(`
     WITH scoped AS (
       SELECT id, user_id, order_number, title,
@@ -97,16 +101,18 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
         ${orderId ? "AND id = ?" : ""}
     ), events AS (
       SELECT m.id, m.id AS messageId, d.id AS orderId, d.title, d.view, m.message_text AS text, m.created_at AS createdAt, m.before_delivery AS beforeDelivery,
-        (d.view='hall' AND d.intervention_message_id=m.id) AS intervention
+        (d.view='hall' AND d.intervention_message_id=m.id) AS intervention,
+        (${needsAnswer} AND COALESCE(m.ticket_state,'open')='open') AS needsAnswer
       FROM scoped d JOIN dispatch_revision_messages m ON m.order_id = d.id
       WHERE m.sender_id <> ? AND (m.client_id IS NULL OR m.client_id NOT LIKE 'requirements:%')
         AND ((d.view = 'mine' AND m.sender_role IN ('admin','designer')) OR (d.view = 'hall' AND m.sender_role = 'buyer'))
       UNION ALL
-      SELECT CONCAT('legacy-', t.id), CONCAT('ticket-', t.id), d.id, d.title, d.view, t.description, t.created_at, FALSE, FALSE
+      SELECT CONCAT('legacy-', t.id), CONCAT('ticket-', t.id), d.id, d.title, d.view, t.description, t.created_at, FALSE, FALSE,
+        (t.status IN ('pending','processing') AND COALESCE(t.admin_note,'')='')
       FROM scoped d JOIN support_tickets t ON t.related_order_number = d.order_number AND t.user_id = d.user_id
       WHERE t.page_url = '/dispatch' AND d.view = 'hall'
       UNION ALL
-      SELECT CONCAT('legacy-reply-', t.id), CONCAT('note-', t.id), d.id, d.title, d.view, t.admin_note, COALESCE(t.handled_at,t.updated_at,t.created_at), FALSE, FALSE
+      SELECT CONCAT('legacy-reply-', t.id), CONCAT('note-', t.id), d.id, d.title, d.view, t.admin_note, COALESCE(t.handled_at,t.updated_at,t.created_at), FALSE, FALSE, FALSE
       FROM scoped d JOIN support_tickets t ON t.related_order_number = d.order_number AND t.user_id = d.user_id
       WHERE t.page_url = '/dispatch' AND d.view = 'mine' AND COALESCE(t.admin_note,'') <> ''
         AND (t.handled_by IS NULL OR t.handled_by <> ?)
@@ -114,12 +120,24 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
     , recent AS (
       SELECT id FROM events ORDER BY createdAt DESC, id LIMIT 24
     )
-    SELECT id,messageId,orderId,title,view,text,createdAt,beforeDelivery,intervention FROM events
+    , candidates AS (SELECT * FROM events
     WHERE NOT EXISTS (SELECT 1 FROM notification_reads r
       WHERE r.user_id = ? AND r.event_key = SHA2(CONCAT('dispatch-chat-', events.id), 256))
       ${includeHolds ? 'OR intervention=TRUE' : ''}
       ${unreadOnly ? "" : "OR id IN (SELECT id FROM recent)"}
-    ORDER BY createdAt DESC, id`,
+    ), state AS (
+      SELECT d.id,d.status,d.confirmed_at,d.intervention_message_id,
+        ${asked} AS asked,${handled} AS answered,${ticketAsked} AS ticketAsked
+      FROM (SELECT DISTINCT orderId FROM candidates WHERE view='hall') c JOIN dispatch_orders d ON d.id=c.orderId
+    )
+    SELECT c.*,CASE WHEN c.intervention THEN FALSE
+      WHEN c.view='mine' THEN o.status='cancelled' OR (o.status='completed' AND c.createdAt<=o.confirmed_at)
+      WHEN s.intervention_message_id IS NOT NULL THEN FALSE
+      WHEN NOT c.needsAnswer OR s.status NOT IN ('in_progress','delivered','completed') THEN TRUE
+      ELSE NOT ((c.createdAt>s.answered AND c.createdAt<=s.asked) OR (s.ticketAsked IS NOT NULL AND c.createdAt=s.ticketAsked))
+      END AS handled
+    FROM candidates c JOIN dispatch_orders o ON o.id=c.orderId LEFT JOIN state s ON s.id=c.orderId
+    ORDER BY c.createdAt DESC, c.id`,
     [actor.id, actor.id, actor.isAdmin, ...(orderId ? [orderId] : []), actor.id, actor.id, actor.id]);
   return rows.map(row => dispatchChatNotification({ ...row, createdAt: new Date(row.createdAt).toISOString() }));
 }

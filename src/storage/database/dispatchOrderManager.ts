@@ -8,7 +8,7 @@ import { queueReceivedDelivery } from "./dispatchMarketSubmission";
 import { dispatchPricing } from "@/lib/diamondWallet";
 import { canCancelPendingOrder, cancellationPending, checkCancellationChange, DispatchCancellationError, type CancellationChange, type CancellationEntry } from "@/lib/dispatchCancellation";
 import { dispatchHeld } from './dispatchHolds';
-import { currentQuestionSql, latestDeliveryAtSql, pendingTicketReplyAt } from './dispatchTicketReplies';
+import { replyTimes } from './dispatchTicketReplies';
 import type { DispatchActor } from "@/lib/dispatchActor";
 import { postDiamonds, payDiamonds, walletBalance } from "./diamondWallet";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
@@ -195,25 +195,8 @@ type OrderScope = {
 };
 
 // Use the order-wide timestamps for ordinary chat, then check for parallel tickets.
-const pendingReply = sql`GREATEST(
-  COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=dispatch_orders.id
-    AND m.sender_role='buyer' AND COALESCE(m.ticket_state,'open')='open'
-    AND ${sql.raw(currentQuestionSql('dispatch_orders'))}
-    AND (m.client_id IS NULL OR m.client_id NOT LIKE 'requirements:%')
-    AND m.before_delivery=(dispatch_orders.status='in_progress')), '1970-01-01'),
-  COALESCE((SELECT MAX(t.created_at) FROM support_tickets t WHERE t.page_url='/dispatch'
-    AND t.user_id=dispatch_orders.user_id AND t.related_order_number=dispatch_orders.order_number
-    AND (dispatch_orders.confirmed_at IS NULL OR t.created_at>dispatch_orders.confirmed_at)
-    AND t.status IN ('pending','processing')), '1970-01-01')
-) > GREATEST(
-  COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=dispatch_orders.id
-    AND (m.sender_role<>'buyer' OR m.ticket_state IN ('working','resolved'))), '1970-01-01'),
-  COALESCE((SELECT MAX(COALESCE(t.handled_at,t.updated_at,t.created_at)) FROM support_tickets t WHERE t.page_url='/dispatch'
-    AND t.user_id=dispatch_orders.user_id AND t.related_order_number=dispatch_orders.order_number
-    AND COALESCE(t.admin_note,'')<>''), '1970-01-01'),
-  COALESCE((SELECT MAX(w.created_at) FROM dispatch_after_sale_work w WHERE w.order_id=dispatch_orders.id), '1970-01-01'),
-  ${sql.raw(latestDeliveryAtSql('dispatch_orders'))}
-) OR (dispatch_orders.status IN ('delivered','completed') AND ${sql.raw(pendingTicketReplyAt('dispatch_orders'))} IS NOT NULL)`;
+const {asked,handled,ticketAsked} = replyTimes('dispatch_orders');
+const pendingReply = sql.raw(`${asked} > ${handled} OR ${ticketAsked} IS NOT NULL`);
 
 function taskPredicates(staff: NonNullable<OrderScope['desk']>, { reviewJobJoined = false } = {}) {
   const visible = sql`(${staff.isAdmin})`;

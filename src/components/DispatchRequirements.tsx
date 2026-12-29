@@ -99,10 +99,13 @@ export default function DispatchRequirements({ order, images }: { order: Order; 
         onChange={event=>{
           const file = event.currentTarget.files?.[0]; event.currentTarget.value='';
           if (!file || busy) return;
-          if (!edit) setEdit({kind:'template', revision, hollow:order.hollow});
-          setSaved(''); setError(''); void template.upload(file);
+          void template.upload(file, () => {
+            if (!edit) setEdit({kind:'template', revision, hollow:order.hollow});
+            setSaved(''); setError('');
+          });
         }}/>}
     </>}
+    {template.limitDialog}
     {edit && <FormDialog titleId={titleId} close={close} className={`${modal.panel} ${modal.publish} flex w-[480px] flex-col text-sm`}>
       <FormDialogHeader title={replacing ? '更换 PSD 模板' : '补充制作要求'} titleId={titleId} close={close} closeLabel="关闭更新窗口" disabled={busy}/>
       <div className={modal.body}>

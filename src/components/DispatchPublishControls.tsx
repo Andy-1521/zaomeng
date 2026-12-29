@@ -3,11 +3,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Eye, Layers, RotateCcw, Upload } from 'lucide-react';
 import { formatDiamonds } from "@/lib/diamondWallet";
-import { formatLabel, orderFormats, standardMaterialTemplate, type MaterialTemplate } from "@/lib/dispatchTemplates";
+import { formatLabel, maxTemplateBytes, orderFormats, standardMaterialTemplate, templateSizeLimit, type MaterialTemplate } from "@/lib/dispatchTemplates";
 import { uploadDispatchTemplate, useTemplateGuide } from './DispatchMaterialTemplate';
 import DispatchPositionPreview from './DispatchPositionPreview';
 import styles from './DispatchPublishControls.module.css';
 import Button from "./ui/Button";
+import FormDialog from './FormDialog';
+import modal from './FormDialog.module.css';
 
 type TemplateChoice = {
   enabled: boolean;
@@ -22,6 +24,15 @@ export function usePublishTemplate(initial?: TemplateChoice) {
   const [custom, setCustom] = useState<TemplateChoice['custom']>(initial?.custom);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState(initial?.error ?? '');
+  const [oversized, setOversized] = useState(false);
+  const limitTitle = useId();
+  const closeLimit = () => setOversized(false);
+  const limitDialog = oversized && <FormDialog titleId={limitTitle} close={closeLimit}
+    className={`${modal.panel} ${modal.workspace} w-[min(360px,92vw)] p-5`}>
+    <h2 id={limitTitle} className="text-base font-semibold">模板文件过大</h2>
+    <p className="my-4 text-sm text-white/75">PSD 模板不能超过 {templateSizeLimit}，请重新选择文件。</p>
+    <div className="flex justify-end"><Button type="button" variant="primary" onClick={closeLimit}>知道了</Button></div>
+  </FormDialog>;
   const materialTemplate: MaterialTemplate = !enabled ? {imageOnly:true} : custom ?? {id:standardMaterialTemplate(format)!.id};
   const selection = enabled && custom
     ? {material:'自定义', materialTemplate, customMaterial:custom.name.slice(0,60)}
@@ -29,14 +40,16 @@ export function usePublishTemplate(initial?: TemplateChoice) {
   const preview = useTemplateGuide({material:selection.material, value:custom ?? materialTemplate});
   function restore() { setCustom(undefined); setError(''); }
   function reset() { restore(); setEnabled(true); setFormat(orderFormats[0]); }
-  async function upload(file: File) {
+  async function upload(file: File, onStart?: () => void) {
+    if (file.size > maxTemplateBytes) { setOversized(true); return; }
+    onStart?.();
     setUploading(true);
     restore();
     try { setCustom(await uploadDispatchTemplate(file)); }
     catch (err) { setError(err instanceof Error ? err.message : '模板上传失败，请重新上传'); }
     finally { setUploading(false); }
   }
-  return {enabled, setEnabled, format, setFormat, custom, uploading, error, upload, restore, reset, selection, preview,
+  return {enabled, setEnabled, format, setFormat, custom, uploading, error, upload, restore, reset, selection, preview, limitDialog,
     blocked: uploading || (enabled && (Boolean(error) || preview.loading || preview.failed))};
 }
 
@@ -49,6 +62,7 @@ export function TemplateField({ template, images, disabled }: {
   const group = useId();
   const name = custom?.name ?? formatLabel(format);
   return <fieldset className={styles.template} disabled={disabled || uploading}>
+    <div className={styles.layout}>
     <div className={styles.toolbar}>
       <label className={styles.toggle}><input type="checkbox" checked={enabled} onChange={e=>template.setEnabled(e.target.checked)}/>分层 PSD</label>
       {enabled && <div className={styles.tools}>
@@ -71,7 +85,9 @@ export function TemplateField({ template, images, disabled }: {
       {orderFormats.map(value=><label key={value}><input type="radio" name={group} value={value} checked={format===value}
         onChange={()=>template.setFormat(value)}/>{formatLabel(value)}</label>)}
     </div>)}
-    {enabled && !custom && !error && !uploading && <p className="text-xs text-white/70">通用模板交付 2 层 PSD：底色、元素各一层</p>}
+    {enabled && !custom && !error && !uploading && <p className={styles.hint}>通用模板交付 2 层 PSD，底色、元素各一层</p>}
+    </div>
+    {template.limitDialog}
     {open && guide && <DispatchPositionPreview guide={guide} images={images} title={name} download={download} close={()=>setOpen(false)}/>}
   </fieldset>;
 }

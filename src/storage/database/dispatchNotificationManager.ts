@@ -1,7 +1,7 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { getMysqlPool } from './client';
 import { notificationHeld, pendingCancellationSql } from './dispatchHolds';
-import { currentQuestionSql, latestDeliveryAtSql, pendingTicketReplyAt } from './dispatchTicketReplies';
+import { currentQuestionSql, replyTimes } from './dispatchTicketReplies';
 import { dispatchDraftLabel } from '@/lib/dispatchDraftLabel';
 import { dispatchReviewsHref } from '@/lib/dispatchView';
 import { dispatchTimestamp } from '@/lib/dispatchCardState';
@@ -117,23 +117,14 @@ export async function listArtistRevisionTasks(artistId: string): Promise<Notific
 
 export async function listAfterSaleIntake(staff:Staff): Promise<NotificationItem[]> {
   if (!staff.isAdmin) return [];
+  const {asked,handled,ticketAsked}=replyTimes('d');
   const db = await getMysqlPool();
   const [rows] = await db.query<RowDataPacket[]>(`
     WITH conversation AS (
       SELECT d.id,d.title,(SELECT COUNT(*) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.ticket_state='open'
-        AND ${currentQuestionSql('d')}) AS pendingTickets, GREATEST(
-        COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.before_delivery=FALSE AND m.sender_role='buyer'
-          AND ${currentQuestionSql('d')}),'1970-01-01'),
-        COALESCE((SELECT MAX(t.created_at) FROM support_tickets t WHERE t.page_url='/dispatch' AND t.related_order_number=d.order_number AND t.user_id=d.user_id
-          AND (d.confirmed_at IS NULL OR t.created_at>d.confirmed_at)),'1970-01-01')
-      ) AS asked, GREATEST(
-        COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.before_delivery=FALSE AND m.sender_role IN ('admin','designer')),'1970-01-01'),
-        COALESCE((SELECT MAX(COALESCE(t.handled_at,t.updated_at)) FROM support_tickets t WHERE t.page_url='/dispatch' AND t.related_order_number=d.order_number AND t.user_id=d.user_id AND COALESCE(t.admin_note,'')<>''),'1970-01-01'),
-        COALESCE((SELECT MAX(w.created_at) FROM dispatch_after_sale_work w WHERE w.order_id=d.id),'1970-01-01'),
-        ${latestDeliveryAtSql('d')}
-      ) AS handled, ${pendingTicketReplyAt('d')} AS ticketAsked FROM dispatch_orders d WHERE d.intervention_message_id IS NULL AND d.user_id<>? AND (d.status='delivered'
-        OR (d.status='completed' AND EXISTS (SELECT 1 FROM dispatch_revision_messages m WHERE m.order_id=d.id AND m.before_delivery=FALSE
-          AND m.sender_role='buyer' AND ${currentQuestionSql('d')})))
+        AND ${currentQuestionSql('d')}) AS pendingTickets,
+        ${asked} AS asked, ${handled} AS handled, ${ticketAsked} AS ticketAsked
+      FROM dispatch_orders d WHERE NOT ${notificationHeld} AND d.user_id<>? AND d.status IN ('delivered','completed')
     ) SELECT id,title,pendingTickets,CAST(IF(asked>handled OR pendingTickets>0,asked,ticketAsked) AS DATETIME(3)) AS askedAt
       FROM conversation WHERE asked>handled OR pendingTickets>0 OR ticketAsked IS NOT NULL`, [staff.id]);
   return rows.map(row => {
