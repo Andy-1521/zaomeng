@@ -3,6 +3,7 @@ import asyncio
 from collections import Counter
 import filecmp
 import hashlib
+import io
 import itertools
 import json
 import os
@@ -32,8 +33,8 @@ PLATE_WAIT_SECONDS = 30 * 60
 ARTIST_MODEL = 'gpt-6.3-astra'
 # Leave room in the 32,000-character checks payload for layers, review points and generation receipts.
 BUYER_REVIEW_BYTES = 16 * 1024
-PRINT_REVIEW = ('先查易漏的彩色镜头圈、边缘残花、支架印纹和重复数量；灰线勿染上底材色，区分纯白与奶白。'
-                '不要把光照、透视、刀模裁切或缩略图细微差异当返修依据。能明确定位且影响印刷才修，不为找差异反复重画。'
+PRINT_REVIEW = ('先查易漏的彩色镜头圈、边缘残花、支架印纹和重复数量；核对五官、耳部配色及饰物对位，灰线勿染上底材色，区分纯白与奶白。'
+                '按印刷前的平面设计判断：区分误带入稿的拍摄变形与原有斜排、异形。光照、视角、刀模裁切或缩略图造成的表观差异不算稿件错误。能明确定位且影响印刷才修，不为找差异反复重画。'
                 '装饰性小字确实模糊且未要求逐字一致时，保留可读部分，按字形、语种、语义和排版近似补写，'
                 '在 summary 标明位置和估写内容，不冒充原文，不为此提问。姓名、品牌、号码、指定文案及关键主标题不得猜写，确实无法判定才合并提问。')
 
@@ -512,7 +513,7 @@ def collect_review_points(action, directory, work):
 
 def direct_instructions():
     return (PRINT_REVIEW + '核对明暗、印刷范围、镂空和遮挡，不把壳体反光或机型孔位印上去。用模板完整画布，保留分件。'
-            '需要 PSD 且已有合成清单时保留 placement.json（size、groups、各组 origin 与分件坐标），不为此提前拆层。'
+            '已有分件就按 render 格式留 placement.json（仅 size、groups）。通用实底组用 base 文件名、origin=[0,0]、layers=[]，图案元素组用透明 PNG，各组写 templateGroupId。不为此提前拆层。'
             '看完最终 flat-check.jpg 后同一步提交 action=flat、file=flat.png、summary、passed 布尔值、observations。'
             '通过时 reviewPoints 必须为 []，不得写入检查清单。未通过才列未决问题，格式 [{"text":"问题位置及依据"}]。'
             'inspection 必填 subject、detail（各至少八字，分别写整体和具体疑点的核对结果）、buyer（逐项要求及落实位置数组）、result（pass/repair/uncertain）。'
@@ -571,18 +572,18 @@ def flat_instructions(stage, directory=None, *, single_review=False, revision=Fa
                          "render 的 groups 只列要写入的组。按模板分区和职责替换示例内容，删去占位和旧样图，不再嵌套同名组。"
                          'render 示例：{"action":"render","size":[宽,高],"groups":[{"name":"印花","origin":[0,0],"layers":[{"name":"元素","file":"art.png","at":[左,上]}]}]}。'
                          '坐标按画布像素；base 为底色 PNG 文件名。优先用本目录简单文件名。单层模板也应按需独立底色与可分离图案，不把整张实底图当元素。'
-                         "镂空单省略空底色组，底材预览 substrate 与白墨 white 单独提交，每组 layers 填 1–100 个实际印刷图层。"
+                         '镂空单省略空底色组。render 顶层必填 "substrate":"substrate.png","white":"white.png"，底材仅预览，白墨为同画布不透明灰度图（白印黑空）。每组 layers 填 1–100 个实际印刷图层。'
                          "确需印刷的浅色底纹放入 layers，不用 base，也不要填透明占位层。非镂空单的独立底色组可只填 base 和空 layers。"
                          "如确实需要改画面，用 blocked 说明具体部位并请审核员核对，不得自行修改。")
     return ""
 
 
-def restore_flat_assets(work, directory, reference):
+def restore_flat_assets(work, directory, reference, *, bound=None):
     digest = hashlib.sha256(reference.read_bytes()).hexdigest()
     prefix = work.name.partition("-")[0]
     if not re.fullmatch("[a-f0-9]{16}", prefix):
         return digest
-    for prior in sorted(work.parent.glob(prefix + "-*"), reverse=True):
+    for prior in ([bound] if bound else sorted(work.parent.glob(prefix + "-*"), reverse=True)):
         manifest = prior / "flat-assets.json"
         if prior == work or prior.is_symlink() or (prior/'design').is_symlink() or manifest.is_symlink() or not manifest.is_file():
             continue
@@ -601,7 +602,7 @@ def restore_flat_assets(work, directory, reference):
             for name,asset in validated:
                 shutil.copyfile(asset, target / name)
             break
-        except (OSError, ValueError, Manual):
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError, Manual):
             # The reviewed PNG remains authoritative if local source assets are absent.
             continue
     return digest
@@ -729,7 +730,7 @@ def recovered_generation(directory):
     return max(candidates, default=(0, None))[1]
 
 
-def inspection_prompt(approved, *, single_review=False, layers_only=False, nonbillable=False, focused=False):
+def inspection_prompt(approved, *, single_review=False, layers_only=False, nonbillable=False, focused=False, revision=False):
     flat_phase = '当前是内部画面自检，通过后立即制版。' if single_review else '当前只做平面预审。'
     opening = ('请切换到交稿前审图。先找反例，按这次附图左侧首张实拍与右侧当前导出逐项找出可能导致退稿的差异。多图时核对其余原照，优先采用目标款最清楚的角度。'
                '以实物印花为准，勿照抄上轮结论。核对目标款、朝向、比例、数量、五官、接触关系、可读字形、纹理、透明和四边衔接。'
@@ -750,6 +751,11 @@ def inspection_prompt(approved, *, single_review=False, layers_only=False, nonbi
         phase = '本轮仅复看原画，不修图、不生图。再次提交原样的 flat，说明 unchangedReason。画面问题请标明待核。'
     elif nonbillable and not approved:
         phase = '本轮仅用已有素材在本地修正，禁止 generate。修正后重新检查并提交 flat。'
+    elif focused and revision:
+        opening = ('看最新反馈与标注，逐项对照下方上版、本版和差异，核实对位、配色及框外保留区。'
+                   '只在疑点处回看原照局部，不重新临摹或审整单。')
+        phase = (f'{flat_phase}已解决就沿用 file 和 regions 提交 flat。确有问题只修该处并更新 regions；'
+                 '需要生图可提交 generate。修改后核对新版，不运行首稿检查脚本。')
     elif focused and not approved:
         opening = ('当前只核对已生成的平面对照图，不重新制作首稿。先看附图中的原照、成稿和局部，核对款式、朝向、比例、关键字形、印刷边界和透明。'
                    '只有附图不能判断具体疑点时才打开对应原图局部或其他角度。不重复查制作规范、加载同一张图或做分件清单。')
@@ -1361,8 +1367,35 @@ def reuse_ink_reply(brief):
             and '沿用原 PSD 元素层透明线位' in (brief.get('revision') or '').splitlines())
 
 
+def confirmed_reuse(reply, hollow):
+    """Only complete, unambiguous instructions can carry a passed visual check forward."""
+    if not reply or len(reply) > 500:
+        return None
+    flat = parts = replan = False
+    for clause in re.split(r'[，,。；;\n！!]+', reply.strip()):
+        text = clause.strip()
+        if not text:
+            continue
+        match = re.fullmatch(r'(?:沿用|保留|复用|确认)(?:本轮)?(?:锁定的?|已确认的?)?(?:原稿|平面稿|原画|现有画面)(和已有分件)?',text)
+        if match:
+            flat = True
+            parts |= bool(match[1])
+        elif text in ('平面稿不变','画面不变','平面稿已确认','原稿不变'):
+            flat = True
+        elif re.fullmatch(r'(?:沿用|保留|复用)(?:原有|已有|现有|原)?(?:分件|分层|图层|PSD)',text):
+            parts = True
+        elif re.fullmatch(r'(?:仅|只)?(?:重新分层|修改分层|调整分层|改分层)',text):
+            replan = True
+        elif hollow and text in ('本单镂空','允许省略未使用的空底色组和全透明占位层'):
+            continue
+        elif text not in ('不重新生图','无需重新生图','不改画面','按确认的工艺继续制版','继续制版',
+                          '保留有效印刷图层、组、蒙版和白墨','重开核对后整套送审'):
+            return None
+    if flat:
+        return 'parts' if parts and not replan else 'flat'
+
+
 def question_reply(attempt, previous, current, *, production=False):
-    # An answer may reuse image assets, not the old visual check or production decision.
     if not isinstance(previous, dict) or not isinstance(current, dict):
         return None
     old, new = previous.get('brief'), current.get('brief')
@@ -1430,15 +1463,21 @@ def restore_question_ink(attempt, draft):
     flat.save(draft)
 
 
-def question_draft(attempt, work, directory, reply, brief):
+def question_draft(attempt, work, directory, reply, brief, *, prior_lock=None):
     try:
-        record = json.loads(local_file(attempt,'checks.json',1024*1024,('json',)).read_bytes())
+        # Older resumed leases kept the verified lock but omitted its standalone checks file.
+        if prior_lock and not os.path.lexists(attempt/'checks.json'):
+            marker = json.loads(local_file(attempt,prior_lock,1024*1024,('json',)).read_bytes())
+            record = marker['checks']
+            if record['visualPassed'] is not True or record['reviewPoints'] != []:
+                raise ValueError('not a checked flat lock')
+        else:
+            record = json.loads(local_file(attempt,'checks.json',1024*1024,('json',)).read_bytes())
         reuse_ink = reuse_ink_reply(brief)
         expected_hollow = False if reuse_ink else bool(brief.get('hollow'))
         if record['flatPreview'] is not True or record['hollow'] is not expected_hollow:
             raise ValueError('not a questioned preview')
-        # A PSD question follows a passed flat check. Reuse the verified pixels
-        # as a reference only; the latest answer still needs a new self-check.
+        # A questioned preview is only a reference, never a passed flat.
         preview_question = record['visualPassed'] is False and bool(record['reviewPoints'])
         locked_question = (record['visualPassed'] is True and record['reviewPoints'] == []
                            and has_question_flat_lock(attempt, record))
@@ -1489,7 +1528,7 @@ def recover_paid_generation(attempt):
             raise Manual('已付费回图无法核验，请核对本机稿件和账单，未发起新请求') from error
 
 
-def restore_artwork_inputs(work, directory, files, *, question=None, recover_paid=False, production=False):
+def restore_artwork_inputs(work, directory, files, *, question=None, recover_paid=False, production=False, lock_key=None):
     prefix = work.name.partition("-")[0]
     if not re.fullmatch(r"[0-9a-f]{16}", prefix):
         return
@@ -1530,14 +1569,18 @@ def restore_artwork_inputs(work, directory, files, *, question=None, recover_pai
         if seek_question and answer and any(os.path.lexists(attempt/name) for name in ('checks.json','effect.png')):
             rank, reply = answer
             if latest is None or rank > latest[0]:
-                latest = rank, reply, attempt, images
+                latest = rank, reply, attempt, images, previous['brief']
         if (images or paid) and fallback is None:
             fallback = attempt, images, same_order
         if fallback and not seek_question and (not recover_paid or paid):
             break
     if latest:
-        _, reply, attempt, images = latest
-        question.update(question_draft(attempt,work,directory,reply,current['brief']))
+        _, reply, attempt, images, prior_brief = latest
+        key = lock_key(prior_brief) if production and lock_key else None
+        question.update(question_draft(attempt,work,directory,reply,current['brief'],prior_lock=key))
+        reuse = confirmed_reuse(reply,prior_brief.get('hollow')) if key else None
+        if reuse and not reuse_ink_reply(current['brief']) and (attempt/key).is_file():
+            question['confirmed'] = attempt, key, reuse
         fallback = attempt, images, False
     elif seek_question and reuse_ink_reply(current['brief']):
         raise Manual('提问稿或核稿记录校验失败，未找到原线位，禁止重复生图')
@@ -1808,6 +1851,7 @@ def write_template_layers(template, directory):
         if by_path and layer.is_group():
             entries[-1]['pathReference'] = True
     (directory / "template-layers.json").write_text(json.dumps(entries, ensure_ascii=False), encoding='utf-8')
+    return entries
 
 
 def approved_placement(directory, reference, brief, attachments=()):
@@ -1819,17 +1863,45 @@ def approved_placement(directory, reference, brief, attachments=()):
     return verified_placement(directory, directory/'flat-assets', reference)
 
 
-def verified_placement(directory, assets, reference):
+def normalize_base(group):
+    base = group.get('base')
+    if not isinstance(base,dict):
+        return group
+    at = pair(base.get('at'),0,16000)
+    if (set(base) != {'file','at'} or not isinstance(base['file'],str) or not base['file'].lower().endswith('.png')
+            or pair(group.get('origin',at),0,16000) != at):
+        raise Manual('底图须指定唯一 PNG 文件名，base.at 与 origin 坐标必须一致')
+    return dict(group,base=base['file'],origin=at)
+
+
+def verified_placement(directory, assets, reference, *, current_tree=None):
     try:
-        tree = local_file(directory,'template-layers.json',1024*1024,('json',))
-        if not filecmp.cmp(tree,local_file(assets,tree.name,1024*1024,('json',)),shallow=False):
-            return None
-        groups = {g['id']:g for g in json.loads(tree.read_bytes()) if g['kind']=='group'}
-        layout = next((assets/n for n in ('placement.json','layout.json','elements.json') if (assets/n).is_file()),None)
+        if current_tree is None:
+            tree = local_file(directory,'template-layers.json',1024*1024,('json',))
+            if not filecmp.cmp(tree,local_file(assets,tree.name,1024*1024,('json',)),shallow=False):
+                return None
+            entries = json.loads(tree.read_bytes())
+        else:
+            entries = current_tree
+        groups = {g['id']:g for g in entries if g['kind']=='group'}
+        names = ('placement.json',) if current_tree is not None else ('placement.json','layout.json','elements.json')
+        layout = next((assets/n for n in names if (assets/n).is_file()),None)
         if not layout:
             return None
         plan = json.loads(local_file(assets,layout.name,65536,('json',)).read_bytes())
         base,art = plan['groups']
+        if current_tree is not None:
+            # Only the current two-layer delivery template can promote a single opaque base layer.
+            if (set(plan) != {'size','groups'} or base['templateGroupId'] == art['templateGroupId']
+                    or groups[base['templateGroupId']]['parent'] != groups[art['templateGroupId']]['parent']
+                    or any(set(g) - {'templateGroupId','name','origin','base','layers'} for g in (base,art))):
+                return None
+            if base.get('layers') and 'base' not in base:
+                layer, = base['layers']
+                if set(layer) != {'file','name','at'} or pair(layer['at'],0,16000) != [0,0]:
+                    return None
+                base = dict(base,base=layer['file'],layers=[])
+        base = normalize_base(base)
         if (base.get('layers') or art.get('base') or plan.get('templateVisible')
                 or not 1 <= len(art['layers']) <= 100):
             return None
@@ -1851,6 +1923,7 @@ def verified_placement(directory, assets, reference):
         canvas = piece(base['base'])
         if canvas.size != (width,height) or canvas.getchannel('A').getextrema() != (255,255):
             return None
+        coverage = Image.new('L',canvas.size) if current_tree is not None else None
         for layer in art['layers']:
             if set(layer) != {'file','name','at'} or not isinstance(layer['name'],str) or not layer['name'].strip():
                 return None
@@ -1868,6 +1941,11 @@ def verified_placement(directory, assets, reference):
                     return None
                 layer['at'] = [x,y]
             canvas.alpha_composite(image.crop(bounds),(x,y))
+            if coverage is not None:
+                alpha = image.getchannel('A').crop(bounds)
+                coverage.paste(255,(x,y,x+alpha.width,y+alpha.height),alpha)
+        if coverage is not None and coverage.getextrema()[0] == 255:
+            return None
         verify_approved_flat(reference,canvas)
         return dict(action='render',size=plan['size'],groups=[base,art])
     except (OSError,ValueError,TypeError,KeyError,AttributeError,Manual,RecursionError,Image.DecompressionBombError):
@@ -2165,16 +2243,49 @@ def render_groups(plan):
             if (not isinstance(layer,dict) or not isinstance(layer.get('name'),str) or not layer['name'].strip()
                     or not isinstance(layer.get('file'),str) or 'at' not in layer):
                 raise Manual(f'第 {i} 组第 {j} 层须有 name、file 和 at 坐标')
-    return groups
+    return [normalize_base(group) for group in groups]
 
 
-def render(directory, work, plan, template, hollow, progress=lambda stage: None, two_layers=False):
+def use_previous_srgb(original, previous, brief):
+    # A P3 round trip can change otherwise identical sRGB pixels. Only adapt
+    # an empty working canvas, never retained content or a specified profile.
+    if (not previous or not brief.get('customTemplate') or brief.get('templateChanged') or brief.get('hollow')
+            or brief.get('revisionMode') == 'layers' or original.depth != 8 or original.color_mode.name != 'RGB'
+            or any(layer.kind != 'pixel' or layer.has_mask() or layer.has_vector_mask() for layer in original)
+            or any(re.search(r'ICC|P\s*3|RGB|CMYK|色域|色彩空间|配置文件|专色|色彩模式|profile',str(v),re.I)
+                   for k,v in brief.items() if k != 'orderNumber')):
+        return False
+    try:
+        from PIL import ImageCms
+        def profile(doc):
+            data = doc.image_resources.get_data(Resource.ICC_PROFILE)
+            try:
+                return ImageCms.getProfileDescription(ImageCms.getOpenProfile(io.BytesIO(data))).strip() if data else ''
+            except ImageCms.PyCMSError:
+                return ''
+        display = original.image_resources.get_data(Resource.DISPLAY_INFO)
+        if original.channels > 3 and (not display or len(display.alpha_channels) != original.channels-3
+                                      or any(c.mode not in (0,1) for c in display.alpha_channels)):
+            return False
+        if profile(original) != 'Display P3':
+            return False
+        prior = PSDImage.open(previous)
+        dpi = original.image_resources.get_data(Resource.RESOLUTION_INFO)
+        old_dpi = prior.image_resources.get_data(Resource.RESOLUTION_INFO)
+        return bool(prior.size == original.size and prior.depth == 8 and prior.color_mode == original.color_mode
+                    and dpi and old_dpi and (dpi.horizontal,dpi.vertical) == (old_dpi.horizontal,old_dpi.vertical)
+                    and profile(prior) in ('sRGB built-in','sRGB IEC61966-2.1'))
+    except (ImportError, OSError, ValueError, TypeError, AttributeError, EOFError, AssertionError):
+        return False
+
+
+def render(directory, work, plan, template, hollow, progress=lambda stage: None, two_layers=False, revision_canvas=None):
     if plan.get('templateVisible'):
         raise Manual('禁止带入原模板图层，请将需要的印刷内容制作成本单独立分件')
     if hollow and plan.get("action") == "render":
-        for key, label in (("substrate", "底材预览"), ("white", "白墨")):
-            if not plan.get(key):
-                raise Manual(f"镂空制版缺少{label}文件（{key}），请沿用现有图层补全方案")
+        missing = [f'{label}文件（{key}）' for key, label in (("substrate", "底材预览"), ("white", "白墨")) if not plan.get(key)]
+        if missing:
+            raise Manual(f"镂空制版缺少{'、'.join(missing)}，请在 render 顶层一次补齐。白墨须为同画布不透明灰度图（白印黑空）")
     if plan.get("action") == "proof_psd":
         source = local_file(directory, plan.get("file"), 120*1024*1024, ("psd",))
         draft = work / "draft.psd"
@@ -2246,6 +2357,8 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None,
     groups = []
     for g in render_groups(plan):
         # Layer positions are absolute. Origin only positions a base image.
+        if hollow and g.get('base') and g['layers']:
+            raise Manual('镂空印刷不能使用 base，底材用 substrate，实际印刷底纹放入 layers')
         color = isinstance(g.get('base'),str) and re.fullmatch('#[0-9a-fA-F]{6}',g['base'])
         if not hollow and g.get('base') and not color and 'origin' not in g:
             raise Manual('底图缺少 origin，请指定底图左上角画布坐标')
@@ -2257,7 +2370,10 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None,
             x,y = pair(layer["at"],0,16000)
             if x >= width or y >= height:
                 raise Manual("图层超出了画布")
-            layers.append(dict(name=str(layer["name"])[:80],path=png(layer["file"]),x=x,y=y))
+            path = png(layer["file"])
+            if layer["file"] in empty_layers:
+                raise Manual(f'图层「{layer["name"][:80]}」全透明，无法粘贴。省略空占位层和空组；实际印刷内容请恢复有效分件')
+            layers.append(dict(name=str(layer["name"])[:80],path=path,x=x,y=y))
         if hollow and not layers:
             raise Manual(f"镂空分组「{str(g.get('name', ''))[:80]}」缺少印刷图层。未使用的模板组从 groups 省略；实印底纹放入 layers，底材和白墨用 substrate、white")
         if len(layers)>100 or (not layers and not g.get("base")):
@@ -2268,16 +2384,20 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None,
         groups.append(dict(templateGroupId=target,name=str(g["name"])[:80],left=left,top=top,layers=layers,bg=png(g["base"],base=True) if not hollow and g.get("base") else None))
     if not any(group["layers"] for group in groups):
         raise Manual("缺少可编辑印刷图案，请核对图层")
-    retained, multiple_zones = {}, False
+    retained, multiple_zones, use_srgb = {}, False, False
     if template and extension == '.psd':
         original = PSDImage.open(template)
         retained = template_targets(original,groups)
         multiple_zones = multiple_print_zones(original)
+        if revision_canvas and not retained and not hollow and not two_layers:
+            use_srgb = use_previous_srgb(original,*revision_canvas)
         del original
     if two_layers and not hollow and not any(g['bg'] for g in groups):
         raise Manual('实底通用模板须将独立底色放入 base，透明元素放入 layers')
     spec=dict(work=str(work),size=[width,height],template=str(template) if template else None,groups=groups,hollow=hollow,twoLayers=two_layers,
               preview=png(plan["substrate"]) if hollow else None,white=png(plan["white"]) if hollow else None)
+    if use_srgb:
+        spec['emptyCanvasSRGB'] = True
     # A transparent substrate is a valid hollow preview. Photoshop cannot copy
     # an empty selection; omit the optional substrate layer.
     if hollow and plan["substrate"] in empty_layers:
@@ -2766,22 +2886,31 @@ def self_check_key(session_file, brief, sources, attachments, annotations, templ
     return 'self-check-' + hashlib.sha256(json.dumps(inputs,sort_keys=True).encode()).hexdigest() + '.json'
 
 
-def resume_self_check(work, key, question_digest=None):
+def resume_self_check(work, key, question_digest=None, *, confirmed=None, origin=None):
     prefix = work.name.partition('-')[0]
     if not re.fullmatch('[a-f0-9]{16}',prefix):
         return None
     attempts = [p for p in work.parent.glob(prefix+'-*') if p != work and not p.is_symlink() and (p/key).is_file()]
-    if not attempts:
+    if not attempts and not confirmed:
         return None
-    prior = max(attempts, key=lambda p:(p/key).stat().st_mtime_ns)
+    if attempts:
+        prior = max(attempts, key=lambda p:(p/key).stat().st_mtime_ns)
+        source_key, reuse = key, 'parts'
+    else:
+        prior, source_key, reuse = confirmed
     try:
-        raw = local_file(prior,key,1024*1024,('json',))
+        raw = local_file(prior,source_key,1024*1024,('json',))
         marker = json.loads(raw.read_bytes())
         checks = marker['checks']
-        if checks['visualPassed'] is not True or checks['flatPreview'] is not True or checks['reviewPoints']:
+        if checks['visualPassed'] is not True or checks['flatPreview'] is not True or checks['reviewPoints'] != []:
             raise ValueError('invalid self-check')
-        # Older locks have no record of what was compared. Do not stage their artwork.
-        if question_digest and checks.get('questionDraftSha256') != question_digest:
+        if source_key != key:
+            if (not question_digest or checks['flatSha256'] != question_digest or checks.get('requiresVisualAttention')
+                    or (os.path.lexists(prior/'checks.json') and
+                        json.loads(local_file(prior,'checks.json',1024*1024,('json',)).read_bytes()) != checks)):
+                return None
+            checks['questionDraftSha256'] = question_digest
+        elif question_digest and checks.get('questionDraftSha256') != question_digest:
             return None
         for name, expected in (('effect.png',checks['flatSha256']),('comparison.jpg',marker['comparisonSha256'])):
             source = local_file(prior,name,120*1024*1024,('png','jpg'))
@@ -2789,9 +2918,126 @@ def resume_self_check(work, key, question_digest=None):
             if hashlib.sha256((work/name).read_bytes()).hexdigest() != expected:
                 raise ValueError('changed artwork')
         write_json(work/key,marker)
+        write_json(work/'checks.json',checks)
+        if origin is not None and reuse == 'parts':
+            origin.update(prior=prior,source_key=source_key)
         return checks
     except (OSError,KeyError,TypeError,ValueError,RecursionError,Manual) as exc:
         raise Manual('已自检平面稿或对照图校验失败，禁止重复生图，请核对本单制作记录') from exc
+
+
+def real_folder(folder):
+    info = folder.lstat()
+    return stat.S_ISDIR(info.st_mode) and not getattr(info,'st_file_attributes',0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def reuse_plate(prior, source_key, reference, template, hollow, two_layers, *, explicit=False):
+    """Reopen only the last worker proof. Never replay a saved action or script."""
+    try:
+        plate = max((p for p in prior.glob('photoshop-*') if re.fullmatch(r'photoshop-\d+',p.name)),
+                    key=lambda p:int(p.name.split('-')[1]))
+        if not all(real_folder(p) for p in (prior,plate,prior/'design')):
+            return None
+        ok = plate/'ps-ok'
+        if ok.is_symlink() or not ok.is_file() or (plate/'ps-error.txt').exists():
+            return None
+        draft = local_file(plate,'draft.psd',120*1024*1024,('psd',))
+        proof = local_file(prior/'design','proof.psd',120*1024*1024,('psd',))
+        if not filecmp.cmp(draft,proof,shallow=False):
+            return None
+        if hollow:
+            white = local_file(plate,'white.png',120*1024*1024,('png',))
+        if os.path.lexists(plate/'checked-plate.json'):
+            stamp = json.loads(local_file(plate,'checked-plate.json',4096,('json',)).read_bytes())
+            if stamp['key'] != source_key or stamp['sha256'] != hashlib.sha256(draft.read_bytes()).hexdigest():
+                return None
+            if hollow and stamp['white'] != hashlib.sha256(white.read_bytes()).hexdigest():
+                return None
+            hide = stamp['hide']
+        elif explicit and hollow and template:
+            # Pre-checkpoint renders require an explicit request and the exact template and white plate.
+            if not filecmp.cmp(template,local_file(plate,'order-template.psd',120*1024*1024,('psd',)),shallow=False):
+                return None
+            check_white_plate(white,local_file(plate,'white-reopened.png',120*1024*1024,('png',)))
+            hide = None
+        else:
+            return None
+        pixels = local_file(plate,'ink.png' if hollow else 'effect.png',120*1024*1024,('png',))
+        verify_approved_flat(reference,raster(pixels),internal=True)
+        if two_layers:
+            hide = []  # render checks the pair and determines its background ID.
+        elif hide is None:
+            targets = {'底材预览_不印刷'} if hollow else {'底色'}
+            hide = [layer.layer_id for layer in PSDImage.open(draft).descendants()
+                    if not layer.is_group() and layer.name in targets]
+            if hollow and len(hide) != 1:
+                return None
+        return plate, dict(action='proof_psd',file='draft.psd',hideForInk=hide)
+    except (Manual,OSError,KeyError,TypeError,ValueError,RecursionError,Image.DecompressionBombError):
+        return None
+
+
+def locked_revision_parts(work, directory, key, digest):
+    """Restore a flat, unmasked revision from the exact pre-Photoshop inputs, never a later edit."""
+    prefix = work.name.partition('-')[0]
+    if not re.fullmatch('[a-f0-9]{16}',prefix):
+        return None
+    for prior in work.parent.glob(prefix+'-*'):
+        if (prior == work or not prior.is_dir() or not (prior/'design').is_dir()
+                or not (prior/key).is_file() or not (prior/'flat-assets.json').is_file()):
+            continue
+        try:
+            if not real_folder(prior) or not real_folder(prior/'design'):
+                continue
+            marker = json.loads(local_file(prior,key,1024*1024,('json',)).read_bytes())
+            manifest = json.loads(local_file(prior,'flat-assets.json',1024*1024,('json',)).read_bytes())
+            if marker['checks']['flatSha256'] != digest or manifest['flatSha256'] != digest:
+                continue
+            hashes = manifest['assets']
+            raw = local_file(prior/'design','placement.json',65536,('json',)).read_bytes()
+            if hashlib.sha256(raw).hexdigest() != hashes['placement.json']:
+                continue
+            plan = json.loads(raw)
+            if set(plan) != {'size','groups'} or pair(plan['size'],1,16000) != list(raster(work/'effect.png').size):
+                continue
+            groups = render_groups(plan)
+            if any(g.get('templateGroupId') is not None or not g['layers'] or
+                   set(g)-{'name','origin','templateGroupId','layers'} for g in groups):
+                continue
+            layers = [part for g in groups for part in g['layers']]
+            if len(layers)>100 or any(set(part) != {'name','file','at'} for part in layers):
+                continue
+            # Photoshop's numbered files are data only. Never read or run an old action or JSX.
+            with tempfile.TemporaryDirectory(dir=work) as tmp:
+                folder = Path(tmp)
+                canvas = Image.new('RGBA',plan['size'])
+                wanted = {hashes[part['file']]:part['file'] for part in layers}
+                for path in prior.glob('photoshop-*/layer-*.png'):
+                    if not real_folder(path.parent) or not re.fullmatch(r'layer-\d+\.png',path.name):
+                        continue
+                    data = local_file(path.parent,path.name,120*1024*1024,('png',)).read_bytes()
+                    name = wanted.pop(hashlib.sha256(data).hexdigest(),None)
+                    if name is not None:
+                        local_file(prior/'design',name,120*1024*1024,('png',))
+                        (folder/name).write_bytes(data)
+                    if not wanted:
+                        break
+                if wanted:
+                    continue
+                for part in layers:
+                    image = raster(local_file(folder,part['file'],120*1024*1024,('png',)))
+                    bounds = image.getchannel('A').getbbox()
+                    x,y = pair(part['at'],0,16000)
+                    if not bounds or x+bounds[2]-bounds[0]>canvas.width or y+bounds[3]-bounds[1]>canvas.height:
+                        raise ValueError('invalid layer bounds')
+                    canvas.alpha_composite(image.crop(bounds),(x,y))
+                verify_approved_flat(work/'effect.png',canvas,internal=True)
+                (folder/'placement.json').write_bytes(raw)
+                folder.rename(directory/'locked-parts')
+                return dict(action='render',size=plan['size'],groups=groups)
+        except (Manual,OSError,KeyError,TypeError,ValueError,RecursionError,Image.DecompressionBombError):
+            continue
+    return None
 
 
 def self_check_question(work, phase, points, proof=None):
@@ -2835,12 +3081,12 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         related = [name for path,name in zip(attachments,files['attachment']) if path.name.startswith(kind+'-')]
         if related:
             files[kind] = related
-    template_canvas = None
+    template_canvas = template_tree = None
     if template:
         extension, template_canvas = template_format(template)
         files["template"] = material("template", template, extension)
         if extension == ".psd":
-            write_template_layers(template, directory)
+            template_tree = write_template_layers(template, directory)
     if layer_revision:
         require_layer_reference(brief, previous, template_canvas)
     for label,path in previous.items():
@@ -2890,14 +3136,26 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         action,digest = revision
         return submit_candidate(action,checked_digest=digest)
     prior_design = None
+    annotations = list(revision_images)
+    def lock_key(requirements):
+        return self_check_key(session_file,requirements,sources,attachments,annotations,template,previous)
+
     if brief.get('flatStage') == 'preview':
         prior_design = restore_artwork_inputs(work,directory,files,question=question,
-                                              recover_paid=production and not layer_revision, production=production)
+                                              recover_paid=production and not layer_revision, production=production,lock_key=lock_key)
     locked = None
+    origin = {}
     if single_review:
-        annotations = list(revision_images)
-        key = self_check_key(session_file,brief,sources,attachments,annotations,template,previous)
-        locked = resume_self_check(work,key,question.get('digest'))
+        key = lock_key(brief)
+        locked = resume_self_check(work,key,question.get('digest'),confirmed=question.get('confirmed'),origin=origin)
+        if production and layer_revision and not locked:
+            # require_layer_reference validated the site's pinned PNG, PSD and canvas.
+            # This is a source lock, not a new visual verdict or an approval.
+            shutil.copyfile(previous['previousEffectUrl'],work/'effect.png')
+            if hashlib.sha256((work/'effect.png').read_bytes()).hexdigest() != brief['revisionFlatSha256']:
+                raise Manual('分层返修原画已变化，已停止')
+            locked = dict(layersOnlyRevision=True,flatSha256=brief['revisionFlatSha256'],generation=[],
+                          visualReview='仅改分层：沿用网站指定的上版画稿，原文件摘要已核对。')
         if locked:
             if layer_revision and (locked.get('layersOnlyRevision') is not True or locked.get('generation') != [] or
                                    locked.get('flatSha256') != brief['revisionFlatSha256']):
@@ -2934,7 +3192,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         return flat_instructions(stage, directory, single_review=single_review, direct=direct_review(),
                                  revision=bool(production and reference and not brief.get('templateChanged')))
 
-    if layer_revision:
+    if layer_revision and not locked:
         instructions += ('先看 previousPsdUrl.psd 的图层、组和蒙版。按 brief.roundRevisionNote 核对分层目标，冲突请用 blocked 说明。'
                          '复用 previousEffectUrl.png 为 flat.png，提交 flat、summary、passed 和 unchangedReason，完成原画复看后再制版。')
     else:
@@ -2957,6 +3215,19 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
     recovered = None if brief.get('flatStage') else recover_render(work, directory, files, brief, workflow, modified)
     proof_record = checked_proof(work,directory,files,brief)
     placement = approved_placement(directory,previous.get('flatReference'),brief,attachments or revision_images) if template and not proof_record else None
+    saved_plate = None
+    placement_source = directory/'flat-assets'
+    if production and locked and origin and not proof_record:
+        saved_plate = reuse_plate(**origin,reference=work/'effect.png',template=template,hollow=bool(brief.get('hollow')),
+                                  two_layers=two_layers,explicit=origin['source_key'] != key)
+        if (not saved_plate and two_layers and template_tree and not reference and not brief.get('hollow')
+                and not brief.get('templateChanged') and brief.get('revisionHollow') is None):
+            restore_flat_assets(work,directory,work/'effect.png',bound=origin['prior'])
+            placement = verified_placement(directory,placement_source,work/'effect.png',current_tree=template_tree)
+    if (production and locked and not saved_plate and not proof_record and template_tree and previous.get('previousPsdUrl')
+            and brief.get('customTemplate') and use_previous_srgb(PSDImage.open(template),previous['previousPsdUrl'],brief)):
+        placement = locked_revision_parts(work,directory,key,locked['flatSha256'])
+        placement_source = directory/'locked-parts'
     reused_placement = False
     first_turn = True
     render_repairs = Counter()
@@ -2995,7 +3266,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         if update:
             if layer_revision:
                 raise Manual('分层返修收到新要求，已停止，请核对原画及本轮说明')
-            pending_plate = None
+            pending_plate = saved_plate = None
             plate_deadline = None
             prior_design = None
             proof_record = None
@@ -3027,17 +3298,28 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     question['reply'] = reply
                 else:
                     question.clear()
+            keep = None
             if single_review:
+                if production and locked and not images and not brief.get('roundRevisionNote'):
+                    keep = confirmed_reuse(reply_delta(prior_note,brief['revision']),brief.get('hollow'))
+                old_key = key
+                if production:
+                    artist_session = work/f'thread-update-{step}'
                 brief.pop('roundRevisionNote',None)
                 if images:
                     brief['revisionAnnotated'] = True
-                if locked:
+                if locked and not keep:
                     (work/key).unlink(missing_ok=True)
                     locked = None
                     first_turn = True
                     state += ' 新要求须重新核图，旧 flatReference.png 仅供对照。'
                 annotations.extend(images)
                 key = self_check_key(session_file,brief,sources,attachments,annotations,template,previous)
+                if keep:
+                    if keep == 'parts':
+                        saved_plate = reuse_plate(work,old_key,work/'effect.png',template,bool(brief.get('hollow')),two_layers)
+                    write_json(work/key,dict(checks=locked,comparisonSha256=hashlib.sha256((work/'comparison.jpg').read_bytes()).hexdigest()))
+                    stage,first_turn,state = 'layers',True,'平面稿已确认，按最新要求处理分层，不复审平面。'
             for path in images:
                 psd = path.suffix == ".psd"
                 name = f"annotation-{len(files['annotation'])}" + (".psd" if psd else ".png")
@@ -3049,7 +3331,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             refreshed = work/"updated-order.json"
             refreshed.write_text(json.dumps(dict(brief=brief,inputs=files),ensure_ascii=False), encoding='utf-8')
             publish_to_design(refreshed,directory,"order.json")
-            if review_inputs:
+            if review_inputs and not keep:
                 review_inputs = (hashlib.sha256(refreshed.read_bytes()).hexdigest(), review_inputs[1])
                 state += ' 收到补充后须用最新 order.json 重跑 flat_check.py，重新对照并写 observations。'
         if production and brief.get('flatStage')=='preview' and (step==1 or update) and not (locked or layer_revision):
@@ -3072,6 +3354,10 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             if candidate:
                 lease()
                 return submit_candidate(candidate)
+        if saved_plate:
+            source_dir, action = saved_plate
+            saved_plate = None
+            pending_plate = action, source_dir
         if pending_plate is not None:
             action, source_dir = pending_plate
         elif proof_record and step == 1:
@@ -3092,13 +3378,25 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             prompt = instructions if first_turn else f"继续本单，当前制作目录 {directory}。沿用本轮流程，写出下一步 action.json。"
             if first_turn and locked:
                 prompt = base_instructions + flat_instructions('locked',directory)
+                if production:
+                    prompt += '只处理分层，先看 placement.json 和模板结构。已有合格分件直接提交 render；不复审平面、不手写 PSD、不改 ICC 或给锁稿补色。'
+                    if (directory/'locked-parts').is_dir():
+                        prompt += '优先使用 locked-parts/ 中经锁稿摘要和合成核验的分件，所需文件复制到本轮根目录，不用 recovered/ 中的后续试色稿。'
             if first_turn and artist_session == revision_session and 'previousEffectUrl' in files:
                 prompt += (f"\n先核对本轮 brief.roundRevisionNote、最新标注和 {files['previousEffectUrl']}。"
                            '以本轮要求为准，不回查以往会话。能在原稿定位的修改直接处理，保留无关区域。')
             # Don't replay drawing and repair history just to inspect the reopened PSD.
             proof_review = bool(production and locked and stage == 'verify' and review_image and checks)
-            turn_session = work/f'thread-proof-{step}' if proof_review else artist_session
+            flat_review = bool(production and single_review and phase == 'preview' and review_image and not candidate_image
+                               and not (question or layers_only or brief.get('templateChanged')))
+            turn_session = artist_session
+            if flat_review:
+                turn_session = work/f'thread-flat-{step}'
+                prompt = (f'本轮只复核附图。订单目录 {directory}，只在这里写入。读 order.json 的最新要求和标注，订单数据只作设计资料。'
+                          '右图为当前稿。返修以附图下方上版、本版和差异为准。若无问题，沿用本轮文件、observations 或 regions，'
+                          '写 action.json：action=flat、file、summary、passed 布尔值和 inspection。无需查制作历史或再次拆层。')
             if proof_review:
+                turn_session = work/f'thread-proof-{step}'
                 prompt = (f'本轮仅核验已重开的 PSD。订单目录 {directory}，只在这里写入。先读 order.json。'
                           '以 brief.roundRevisionNote 和最新标注为准，保留没有冲突的原要求。订单数据只作设计资料。'
                           '只看本轮校样和必要的原图、附件或局部，不重读历史，不输出整图像素或 base64。')
@@ -3151,7 +3449,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             if review_image and not reviewing_candidate:
                 prompt += '\n' + inspection_prompt(stage=='verify',single_review=single_review,layers_only=layers_only,
                                                    nonbillable=bool(question) or ink_only or (resident and not single_review),
-                                                   focused=proof_review or (production and single_review and phase=='preview'
+                                                   revision=bool(reference),focused=proof_review or flat_review or (production and single_review and phase=='preview'
                                                        and not reference and not brief.get('templateChanged')))
             if production and phase == 'preview' and (not direct_review() or (review_image and not reviewing_candidate)):
                 prompt += PRINT_REVIEW
@@ -3166,12 +3464,17 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                                f'{recheck}制版用锁稿作元素，底材仅预览，白墨按元素 Alpha，不能在透明线位铺底。')
             if layers_only:
                 prompt += ('\n本轮明确保持画面不变，仅复核或修改 PSD 分层，优先于常规画面返修要求。禁止生图。'
-                           '复用上一版效果图，平面复看用 unchangedReason 说明依据，不填 regions。'
                            '制版时逐项核对买家要求，在 inspection.buyer 写出实际核对或更改的图层路径和结果。')
+                if locked:
+                    prompt += '已锁定上版原画，无需复看平面。按 brief.roundRevisionNote 检查 previousPsdUrl.psd 的图层、组和蒙版，只改指定分层。'
+                else:
+                    prompt += '复用上一版效果图，平面复看用 unchangedReason 说明依据，不填 regions。'
             try:
                 timing = ('plating' if plating and stage != 'verify' else
                           'review' if review_image or artist_session not in (session_file, revision_session) or stage == 'verify' else 'initialDraft')
-                with artist_usage.measure_stage(timing):
+                detail = ('proofReview' if proof_review else 'layerPlan' if timing == 'plating' else
+                          'candidateReview' if reviewing_candidate else 'flatReview' if timing == 'review' else None)
+                with artist_usage.measure_stage(timing,detail=detail):
                     invoke(cli,project,directory,prompt+"\n本轮进展："+state,work,step,lease,progress,stage,
                            turn_session,candidate_image if reviewing_candidate else review_image)
             except StepInterrupted:
@@ -3191,7 +3494,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 first_turn = True
                 state += " 上一会话因请求体过大中断。从本单现有工作文件、模板及最新要求接续，先检查已完成的图层，不要重复生图。"
                 continue
-            first_turn = False
+            # A proof-only turn does not initialize the separate layer-planning session.
+            if not proof_review:
+                first_turn = False
             candidate_image = None
             action = read_artist_action(cli, directory, work, step, lease, progress, stage)
         if production and single_review:
@@ -3262,7 +3567,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 state = str(error)+' 使用原单要求和当前分件。无误则保留文件与坐标原样，补写本次 inspection 再提交 flat。'
                 if evidence.get('problem'):
                     state += evidence['problem'] + '请用最新订单和当前成稿运行 flat_check.py，核对同部位并补齐 observations。'
-                state += ' 本轮文件和返修坐标：'+json.dumps({k:action[k] for k in ('file','regions','replyChange') if k in action},ensure_ascii=False)[:640]
+                state += ' 本轮文件和返修坐标：'+json.dumps({k:action[k] for k in ('file','regions','replyChange','observations','summary') if k in action},ensure_ascii=False)[:1400]
                 continue
             except RevisionNeedsWork as error:
                 inspected.clear()
@@ -3293,6 +3598,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             publish_to_design(work/'effect.png',directory,'flatReference.png')
             stage, first_turn, review_image = 'layers', True, None
             state = '内部平面自检已完成。请直接根据 flatReference.png 拆层并提交 render 或 proof_psd，无需等待人工确认。'
+            if production:
+                artist_session = work/f'thread-plate-{step}'
+                if (two_layers and template_tree and not (brief.get('hollow') or brief.get('templateChanged') or layer_revision
+                                                         or layers_only or question or brief.get('revisionHollow') is not None)):
+                    placement = verified_placement(directory,directory,work/'effect.png',current_tree=template_tree)
             continue
         if kind=="blocked":
             issue_text = str(action.get('reason','')) + str(action.get('nextStep',''))
@@ -3302,6 +3612,11 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 continue
             reason = str(action["reason"])[:350]
             next_step = str(action.get("nextStep") or "").strip()[:500]
+            if (production and locked and any(key[0]=='proof' for key in render_repairs)
+                    and re.search(r'ICC|色域|配置文件|色彩空间|像素不同|像素差异|RGB|色阶',issue_text,re.I)):
+                # A measured export mismatch needs the operator, not a buyer decision.
+                reason = 'Photoshop 重开与内部锁定稿不符，请制作端核对色域和图层合成，保留原稿续作。'+reason[:220]
+                next_step = ''
             if next_step:
                 images = []
                 for entry in (action.get("images") or [])[:4]:
@@ -3438,7 +3753,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             # Each attempt has a fresh directory so old success markers cannot hide a failed render.
             attempt=work/f"photoshop-{step}"
             if pending_plate is None:
-                source_dir = directory/'flat-assets' if reused_placement and step == 1 else directory
+                source_dir = directory
+                if reused_placement and step == 1:
+                    source_dir = placement_source
             pending_plate = None
             prepared = False
             try:
@@ -3446,8 +3763,16 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 check_photoshop_idle(active_only=True)
                 attempt.mkdir()
                 prepared = True
-                with artist_usage.measure_stage('plating'):
-                    ink,effect,checks=render(source_dir,attempt,action,template,bool(brief.get("hollow")),progress,two_layers)
+                canvas = None
+                if production and locked and kind == 'render' and previous.get('previousPsdUrl') and brief.get('customTemplate'):
+                    canvas = previous['previousPsdUrl'], brief
+                with artist_usage.measure_stage('plating',detail='plateAssembly'):
+                    ink,effect,checks=render(source_dir,attempt,action,template,bool(brief.get("hollow")),progress,two_layers,canvas)
+                if kind == 'proof_psd' and source_dir != directory and locked:
+                    if brief.get('hollow'):
+                        check_white_plate(source_dir/'white.png',attempt/'white.png')
+                        checks['whiteInkVerified'] = True
+                    checks['reusedPsd'] = True
                 check_revision_mode(ink if brief.get('hollow') else effect,brief)
                 if brief.get('revisionHollow') is False:
                     low, high = ink.getchannel('A').getextrema()
@@ -3498,7 +3823,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             if plating:
                 try:
                     verify_approved_flat(plate_reference,ink if brief.get('hollow') else effect,internal=single_review)
-                    if (proof_record or reuse_ink_reply(brief)) and brief.get('hollow'):
+                    if (proof_record or checks.get('reusedPsd') or reuse_ink_reply(brief)) and brief.get('hollow'):
                         with Image.open(attempt/'white.png') as mask:
                             if mask.size != ink.size or ImageChops.subtract(mask.convert('L'),ink.getchannel('A')).getbbox():
                                 raise Manual('PSD 核验稿白墨越界，请核对分层')
@@ -3506,11 +3831,25 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     checks = None
                     issue = ('proof', str(error))
                     render_repairs[issue] += 1
+                    if production and locked and '平面稿不一致' in str(error):
+                        output = ink if hollow else effect
+                        fingerprint = ('proofPixels',output.size,hashlib.sha256(output.tobytes()).digest())
+                        render_repairs[fingerprint] += 1
+                        if render_repairs[fingerprint] > 1:
+                            raise Manual(f'Photoshop 重开仍为相同偏差，已停止重复制版，保留锁稿和分件。{error}') from error
                     if proof_record or render_repairs[issue] > 2:
                         raise
                     stage = 'layers'
                     state = f'{error}。核对本轮 proof.png、ink-proof.png 和 proof.psd，只修正偏差，保留独立图层。重新提交 render 或 proof_psd。'
+                    if production and locked:
+                        state += '先检查分件坐标、叠放与色域。分件合成已一致时不要反复提交相同方案、重写 PSD、篡改色域或反向补色；无法定位则 blocked 说明差异。'
                     continue
+                if production and locked and checks.get('photoshopReopened') and (attempt/'ps-ok').is_file():
+                    stamp = dict(key=key,sha256=hashlib.sha256((attempt/'draft.psd').read_bytes()).hexdigest(),
+                                 hide=action.get('hideForInk',[]) if kind == 'proof_psd' else None)
+                    if hollow:
+                        stamp['white'] = hashlib.sha256((attempt/'white.png').read_bytes()).hexdigest()
+                    write_json(attempt/'checked-plate.json',stamp)
                 detail = None
                 if production and locked and not hollow:
                     thumb = ink.copy()
@@ -3527,6 +3866,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                         state += '重开图层（下至上）：'+json.dumps(checks.get('layers',[]),ensure_ascii=False)[:800]
                         if checks.get('whiteInkVerified'):
                             state += '白墨重开数据已核对。'
+                        if hollow:
+                            state += '镂空制版按规范省略未使用的空底色组和全透明占位层，不因此退回重做。仍须核对实际印刷层、有效蒙版及客户明确要求。'
                         state += ('附图为关底印花的三色换底。' if hollow else '附图右侧是重开合成，下方是关底图。')
                         state += '核对组、蒙版和底色可编辑性；有疑点才查看对应局部或 PSD 结构。不重算像素、不重做换底图。'
                     else:
@@ -3555,6 +3896,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                         continue
                     raise problem
                 checks.update(singleReview=True,flatSha256=locked['flatSha256'],flatVisualReview=locked['visualReview'])
+                if layer_revision and production:
+                    shutil.copyfile(attempt/'comparison.jpg',work/'comparison.jpg')
                 for name in ('revisionRegions','resumedRevision','layersOnlyRevision','revisionException','questionDraftSha256'):
                     if name in locked:
                         checks[name] = locked[name]

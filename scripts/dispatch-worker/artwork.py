@@ -26,6 +26,8 @@ import numpy as np
 from PIL import Image, ImageChops, ImageOps, ImageStat, UnidentifiedImageError
 from psd_tools import PSDImage
 
+import artist_usage
+
 HERE = Path(__file__).resolve().parent
 IMAGE_MODEL = "gpt-image-2.5"
 VISION_MODEL = "openai/gpt-5.4-mini"
@@ -765,7 +767,9 @@ def photoshop(work, spec, progress=lambda stage: None, *, project_review=False):
     jsx = work/"assemble.jsx"
     jsx.write_text("var spec = "+json.dumps(spec,ensure_ascii=True)+";\n"+(HERE/"assemble.jsx").read_text(encoding="utf-8"),
                    encoding="utf-8-sig" if sys.platform == "win32" else "utf-8")
+    queued = time.monotonic_ns()
     with photoshop_lock(photoshop_lock_path(), on_wait=lambda: progress("photoshop_wait")):
+        artist_usage.record_duration('photoshopQueue',time.monotonic_ns()-queued)
         # A different order may have consumed the remaining space while we queued.
         if project_review:
             check_plate_space(work)
@@ -777,7 +781,11 @@ def photoshop(work, spec, progress=lambda stage: None, *, project_review=False):
         busy = work/'ps-busy'
         busy.unlink(missing_ok=True)
         progress("photoshop")
-        completed = execute_photoshop_jsx(jsx, timeout=620)
+        started = time.monotonic_ns()
+        try:
+            completed = execute_photoshop_jsx(jsx, timeout=620)
+        finally:
+            artist_usage.record_duration('photoshopRun',time.monotonic_ns()-started)
         if completed and spec['protectOpenDocuments'] and busy.is_file():
             if (work/'ps-ok').exists() or (work/'ps-error.txt').exists() or busy.read_bytes() not in (b'busy', b'\xef\xbb\xbfbusy'):
                 raise PhotoshopUnavailable('Photoshop 制版状态不明确，请人工核查')

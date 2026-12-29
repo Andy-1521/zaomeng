@@ -228,6 +228,16 @@
             prune(doc, keep);
             for (var id in keep) if (keep.hasOwnProperty(id)) reveal(originals[id]);
             doc.activeLayer = initial;
+            if (spec.emptyCanvasSRGB) {
+                templateStage = "template-profile";
+                if (doc.layers.length != 1 || doc.activeLayer.id != initial.id || doc.mode != DocumentMode.RGB ||
+                    doc.bitsPerChannel != BitsPerChannelType.EIGHT) throw Error("Expected empty RGB canvas");
+                for (var ch = 0; ch < doc.channels.length; ch++) {
+                    if (doc.channels[ch].kind == ChannelType.SPOTCOLOR) throw Error("Unexpected spot color");
+                }
+                doc.convertProfile("sRGB IEC61966-2.1", Intent.RELATIVECOLORIMETRIC, true, false);
+                initial = doc.activeLayer;
+            }
         } else {
             doc = app.documents.add(spec.size[0], spec.size[1], 300, "Dispatch artwork", NewDocumentMode.RGB, DocumentFill.TRANSPARENT, 1, BitsPerChannelType.EIGHT, "sRGB IEC61966-2.1");
             owned.push(doc);

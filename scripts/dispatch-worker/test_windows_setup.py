@@ -31,6 +31,8 @@ class Package(unittest.TestCase):
         for name in (*setup.worker_names('development'), 'windows_acceptance.py', 'windows_guided.py', 'windows_resident.py'):
             (self.code / name).write_bytes(b'fixture')
         (self.code / 'windows_setup.py').write_bytes(Path(setup.__file__).read_bytes())
+        for name in ('print_alignment.py', 'print_alignment.md'):
+            (self.code / name).write_bytes(Path(setup.__file__).with_name(name).read_bytes())
         self.wheel = self.wheels / 'fixture-1-py3-none-any.whl'
         self.wheel.write_bytes(b'offline')
         hashes = {'wheels/' + self.wheel.name: sha256(self.wheel.read_bytes()).hexdigest()}
@@ -56,6 +58,32 @@ class Package(unittest.TestCase):
 
     def stage(self):
         return setup.stage(self.source, self.parent)
+
+    def test_artist_techniques_are_optional_and_available_in_both_packages(self):
+        for mode in ('development', 'production'):
+            with self.subTest(mode=mode):
+                self.zip = self.base / (mode + '.zip')
+                self.build(mode)
+                with ZipFile(self.zip) as archive:
+                    guide = archive.read('project/AGENTS.md').decode()
+                    skill = archive.read(f'project/{builder.SKILL}/SKILL.md').decode()
+                    entry = archive.read(f'project/{builder.SKILL}/references/订单制作入口.md').decode()
+                    self.assertIn('print_alignment.md', guide)
+                    self.assertIn('印刷前的平面设计', guide)
+                    reference = archive.read(f'project/{builder.SKILL}/references/print_alignment.md').decode()
+                    for concept in ('长宽比', '刻意倾斜', '异形', '证据不足'):
+                        self.assertIn(concept, reference)
+                    for path in ('scripts/print_alignment.py', 'references/print_alignment.md'):
+                        self.assertEqual(archive.read(f'project/{builder.SKILL}/{path}'),
+                                         (self.code / Path(path).name).read_bytes())
+                self.assertIn('技法参考', guide)
+                self.assertNotIn('回图只按实拍差异局修', skill)
+                self.assertEqual(entry.count('## 技法参考'), 1)
+                if mode == 'development':
+                    self.assertTrue(entry.startswith('example'))
+                self.assertNotIn('新旧位置', guide)
+                for technique in ('透视', '新旧位置', '缩小20%', '白墨'):
+                    self.assertIn(technique, entry.split('## 技法参考')[1])
 
     def test_single_install_entry_then_local_menu(self):
         self.extract()

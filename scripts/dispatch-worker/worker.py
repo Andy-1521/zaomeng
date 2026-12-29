@@ -111,6 +111,13 @@ def download(url, path, site, hosts, limit):
     raise Manual("下载附件发生过多跳转，请重新上传")
 
 
+def check_review_size(kind, path):
+    limit = 120 if kind in ('psd', 'effect') else 15
+    size = path.stat().st_size
+    if size > limit * MIB:
+        raise Manual(f'审稿文件超过网站大小限制：{kind} {size / MIB:.2f} MiB，上限 {limit} MiB。请复用原稿无损精简后再传')
+
+
 class Site:
     def __init__(self, origin, token, hosts, *, trial_cert=None):
         self.origin = urlsplit(origin.rstrip("/"))
@@ -148,10 +155,11 @@ class Site:
                 path = path.with_name(kind + "-preview.webp")
                 preview.save(path, "WEBP", quality=93, method=5)
             mime = "image/webp"
-        if path.stat().st_size > (120 if kind in ("psd","effect") else 15)*MIB:
-            raise Manual("审稿文件超过网站大小限制，请精简图层或效果图后重交")
+        check_review_size(kind, path)
         with path.open("rb") as handle:
             response = self.client.post(ENDPOINT, data={"kind": kind, **ownership}, files={"file": (path.name, handle, mime)})
+        if response.status_code == 413:
+            raise Manual(f'审稿文件上传 HTTP 413：{kind} {path.stat().st_size / MIB:.2f} MiB，核对网关及网站上传上限，保留原稿')
         response.raise_for_status()
         return response.json()["key"]
 
@@ -534,6 +542,9 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
             wire_checks = submission_checks(wire_checks)
         with usage.measure('upload'):
             progress("upload")
+            # A combined submission stages the effect first; reject an oversized PSD before that upload.
+            if single_review and not flat:
+                check_review_size('psd', work / 'draft.psd')
             for kind, name in outputs:
                 keys[kind+"Key"] = upload_artifact(site, kind, work / name, ownership, check_lease)
             if os.environ.get("DISPATCH_CODEX_PROJECT") and (not flat or image_only):

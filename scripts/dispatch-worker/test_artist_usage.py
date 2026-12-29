@@ -50,14 +50,14 @@ class Usage(unittest.TestCase):
             lease = self.lease()
             lease.identify('DPabc-123')
             with lease.collect():
-                with artist_usage.measure_stage('review'):
+                with artist_usage.measure_stage('review',detail='candidateReview'):
                     artist_usage.record_turn(self.session, None, 'main', tokens(3, cost_usd=0.01), model='gpt-6.3-astra')
                     artist_usage.record_turn(self.root/'review-thread', None, 'review', tokens(2))
                 with artist_usage.measure_stage('generation'):
                     artist_usage.record_image('gpt', {'usage': {'cost_usd': 0.05}})
                     artist_usage.record_image('google', {}, unknown=True)
                     artist_usage.record_image('google', {}, reused=True)
-                with self.assertRaises(RuntimeError), artist_usage.measure_stage('review'):
+                with self.assertRaises(RuntimeError), artist_usage.measure_stage('review',detail='proofReview'):
                     artist_usage.record_turn(self.root/'repair-thread', None, 'repair', tokens(1))
                     raise RuntimeError('fixture')
             lease.finish('localFailure')
@@ -66,6 +66,9 @@ class Usage(unittest.TestCase):
         self.assertEqual(report['orderNumber'], 'DPabc-123')
         self.assertEqual(report['elapsedMs'], 260)
         self.assertEqual(report['stageMs'], {'review': 88, 'generation': 101})
+        self.assertEqual(report['detailMs'], {'candidateReview':60, 'proofReview':28})
+        self.assertEqual(report['detailUsage']['candidateReview']['inputTokens'],500)
+        self.assertEqual(report['detailUsage']['proofReview']['inputTokens'],100)
         self.assertEqual(report['status'], 'localFailure')
         self.assertEqual(report['usage'], lease.payload()['usage'])
         self.assertEqual(report['usage']['inputTokens'], 600)
@@ -80,6 +83,16 @@ class Usage(unittest.TestCase):
             'image': {'status': 'pending', 'knownUsdMicros': 50_000, 'pendingCount': 1},
         })
         self.assertNotIn('main', lease.report_path.read_text())
+
+    def test_photoshop_queue_and_runtime_do_not_double_count_plating(self):
+        with patch.object(artist_usage,'monotonic_ns',side_effect=[0,1_000_000,14_000_000]):
+            lease = self.lease()
+            with lease.collect(), artist_usage.measure_stage('plating',detail='plateAssembly'):
+                artist_usage.record_duration('photoshopQueue',3_000_000)
+                artist_usage.record_duration('photoshopRun',7_000_000)
+        report = json.loads(lease.report_path.read_bytes())
+        self.assertEqual(report['detailMs'],dict(plateAssembly=13,photoshopQueue=3,photoshopRun=7))
+        self.assertEqual(report['stageMs'],dict(plating=13))
 
     def test_report_keeps_missing_price_distinct_from_explicit_zero_and_no_use(self):
         lease = self.lease()

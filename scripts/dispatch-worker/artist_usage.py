@@ -45,6 +45,9 @@ class LeaseUsage:
         self.started_utc = datetime.now(timezone.utc).isoformat()
         self.stage_ns = {}
         self.stage_usage = {}
+        self.detail_ns = {}
+        self.detail_usage = {}
+        self.detail = None
         self.stage = None
         self.model = None
 
@@ -53,16 +56,20 @@ class LeaseUsage:
             self.order_number = order_number
 
     @contextmanager
-    def measure(self, stage):
+    def measure(self, stage, detail=None):
         if stage not in _STAGES:
             raise ValueError('unknown artist timing stage')
         started = monotonic_ns()
         previous, self.stage = self.stage, stage
+        previous_detail, self.detail = self.detail, detail
         try:
             yield
         finally:
             self.stage = previous
+            self.detail = previous_detail
             ended = monotonic_ns()
+            if detail:
+                self.detail_ns[detail] = self.detail_ns.get(detail, 0) + ended - started
             self.stage_ns[stage] = self.stage_ns.get(stage, 0) + ended - started
             self._report('running', ended)
 
@@ -78,6 +85,7 @@ class LeaseUsage:
                 stageMs={name: value//1_000_000 for name, value in self.stage_ns.items()}, usage=totals,
                 startedAt=self.started_utc, recordedAt=datetime.now(timezone.utc).isoformat(),
                 artistModel=self.model, stageUsage=self.stage_usage,
+                detailMs={name: value//1_000_000 for name, value in self.detail_ns.items()}, detailUsage=self.detail_usage,
                 billing=dict(artist=artist, image=image),
             ))
         except OSError:
@@ -98,9 +106,12 @@ class LeaseUsage:
     def add(self, **increments):
         values = self.totals.copy()
         counters = self.stage_usage.setdefault(self.stage or 'other', {})
+        details = self.detail_usage.setdefault(self.detail, {}) if self.detail else None
         for key, value in increments.items():
             values[key] = min(_MAX, values[key] + value)
             counters[key] = min(_MAX, counters.get(key, 0) + value)
+            if details is not None:
+                details[key] = min(_MAX, details.get(key, 0) + value)
         # Publish one immutable snapshot to the heartbeat thread and final request.
         self.totals = values
         try:
@@ -129,13 +140,20 @@ def _cost_report(totals):
 
 
 @contextmanager
-def measure_stage(stage):
+def measure_stage(stage, *, detail=None):
     lease = _CURRENT.get()
     if lease is None:
         yield
     else:
-        with lease.measure(stage):
+        with lease.measure(stage,detail):
             yield
+
+
+def record_duration(name, duration_ns):
+    # Subtimings are part of plateAssembly, never added to stage totals again.
+    lease = _CURRENT.get()
+    if lease is not None and lease.detail == 'plateAssembly':
+        lease.detail_ns[name] = lease.detail_ns.get(name, 0) + duration_ns
 
 
 def _valid_totals(data):
