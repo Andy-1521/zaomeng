@@ -17,7 +17,7 @@ import httpx
 from PIL import Image, ImageOps
 
 import artwork
-from artwork import IMAGE_MODEL, Manual
+from artwork import IMAGE_MODEL, Manual, NotSubmitted
 
 
 BASE = 'https://yanzu.org'
@@ -25,12 +25,44 @@ CATALOG_TIMEOUT = 15
 GPT = 'visual-design.yanzu.gpt-image'
 GOOGLE = 'visual-design.yanzu.google-image'
 RH = 'visual-design.runninghub.api'
+FLUX = 'flux-3-image'
+FLUX_CHANNEL = 'runninghub-flux'
+RH_CHANNEL = 'runninghub-image'
 LABELS = {GPT: 'GPT 生图', GOOGLE: '谷歌生图', RH: 'RunningHub'}
 PROFILES = ('primary', 'rh-gpt', 'rh-google', 'rh-both')
 # Only map recognized aliases for the requested model. Never substitute another generation.
 ALIASES = {IMAGE_MODEL: (IMAGE_MODEL, 'gpt-image-2.5-sunburst'), 'nano-banana-3': ('gemini-nano-banana-3', 'nano-banana-3'),
-           'nano-banana-pro': ('gemini-3-pro-image', 'gemini-3-pro-image-preview', 'nano-banana-pro')}
+           'nano-banana-pro': ('gemini-3-pro-image', 'gemini-3-pro-image-preview', 'nano-banana-pro'), FLUX: (FLUX,)}
 _verified = {}
+
+
+def production_option(name):
+    # Only an operator outside the project and order sandboxes can enable these.
+    from windows_service import validate_file
+    if os.environ.get('DISPATCH_PRODUCTION_STATION') != '1':
+        return False
+    path = Path(__file__).resolve().parents[2] / 'production-artwork.json'
+    try:
+        validate_file(path)
+        if path.stat().st_size > 256:
+            return False
+        options = json.loads(path.read_bytes())
+        return (isinstance(options, dict) and set(options) <= {'localRetry', FLUX, 'runninghubImages'} and
+                all(type(v) is bool for v in options.values()) and options.get(name) is True)
+    except (OSError, RuntimeError, ValueError, RecursionError):
+        return False
+
+
+def flux_available():
+    return (production_option(FLUX) or production_option('runninghubImages')) and profile() == 'primary' and present(RH)
+
+
+def station_models():
+    models = [key for key in ('nano-banana-3', IMAGE_MODEL) if key in _verified]
+    if flux_available():
+        from runninghub_images import TOOLS
+        models.extend(TOOLS if production_option('runninghubImages') else (FLUX,))
+    return models
 
 
 def check_production_station():
@@ -62,6 +94,10 @@ def profile():
 
 
 def provider(model):
+    if model == FLUX or model not in ALIASES:
+        if model not in station_models():
+            raise NotSubmitted('所选图片工具未启用或缺少独立凭据，未提交请求')
+        return FLUX_CHANNEL if model == FLUX else RH_CHANNEL
     family = 'gpt' if model == IMAGE_MODEL else 'google'
     if profile() in ('rh-both', 'rh-' + family):
         return 'runninghub'
@@ -70,13 +106,15 @@ def provider(model):
 
 def route(model, mode):
     channel = provider(model)
+    if channel in (FLUX_CHANNEL, RH_CHANNEL) and mode == 'single':
+        return channel, model
     if ('DISPATCH_RESIDENT_TEST' in os.environ or 'DISPATCH_PRODUCTION_STATION' in os.environ) and (
             mode != 'single' or model not in (IMAGE_MODEL, 'nano-banana-3')):
-        raise Manual('常驻画师仅使用谷歌或 GPT 主通道单图绘制，分层由 Photoshop 完成')
+        raise Manual('常驻画师仅使用已启用的图片工具单图绘制，分层由 Photoshop 完成')
     if mode == 'layers' or channel == 'runninghub':
         return 'runninghub', model
     if model not in _verified:
-        raise Manual('所选生图模型尚未通过本次通道核验，未提交生成')
+        raise NotSubmitted('所选生图模型尚未通过本次通道核验，未提交生成')
     return channel, _verified[model]
 
 
@@ -240,16 +278,23 @@ def headers(service):
     return {'Authorization': 'Bearer ' + value} if service == GPT else {'x-goog-api-key': value}
 
 
-def response_json(response, limit):
-    if response.status_code != 200:
-        raise Manual(f'服务返回 HTTP {response.status_code}')
+def _bounded_object(response, limit):
     body = bytearray()
     for chunk in response.iter_bytes():
         if len(body) + len(chunk) > limit:
             raise Manual('服务回执超出大小限制')
         body.extend(chunk)
     data = json.loads(body)
-    if not isinstance(data, dict) or data.get('error'):
+    if not isinstance(data, dict):
+        raise Manual('服务回执无效')
+    return data
+
+
+def response_json(response, limit):
+    if response.status_code != 200:
+        raise Manual(f'服务返回 HTTP {response.status_code}')
+    data = _bounded_object(response, limit)
+    if data.get('error'):
         raise Manual('服务回执无效')
     return data
 
@@ -358,11 +403,18 @@ def _catalog_issue(error):
     return 'invalid'
 
 
-def check_models(diagnostics=None):
+def check_models(diagnostics=None, *, independent=False, missing_only=False):
     """Read only the two selected model catalogs, never issue a generation or list other accounts."""
-    reset_models()
+    if missing_only:
+        if not independent:
+            raise ValueError('Only independent production catalogs can be refreshed')
+        check_production_station()
+    else:
+        reset_models()
     ready = True
     for model, service, endpoint in ((IMAGE_MODEL, GPT, '/v1/models'), ('nano-banana-3', GOOGLE, '/v1beta/models')):
+        if missing_only and model in _verified:
+            continue
         family = 'gpt' if service == GPT else 'google'
         if provider(model) == 'runninghub':
             try:
@@ -395,6 +447,9 @@ def check_models(diagnostics=None):
                 'not-json': '模型列表不是有效 JSON', 'invalid': '模型列表解析失败'}.get(issue, '检查失败')
             print(LABELS[service] + '：' + reason)
             ready = False
+    if independent:
+        check_production_station()
+        return bool(station_models())
     if not ready:
         reset_models()
     return ready
@@ -655,8 +710,79 @@ def _resident_response(response, pending, receipt, actual):
     return data
 
 
+def valid_rh_task(task):
+    return isinstance(task, str) and re.fullmatch(r'[1-9][0-9]{5,31}', task) is not None
+
+
+def station_rh_edit(model, refs, prompt, pending, receipt, billing):
+    """One operator-enabled RunningHub task; never substitute a Yanzu key or retry a POST."""
+    from project_files import write_json
+    from runninghub_images import TOOLS
+    if model not in TOOLS or route(model, 'single')[0] not in (FLUX_CHANNEL, RH_CHANNEL):
+        raise NotSubmitted('图片工具未启用，未提交生成')
+    tool = TOOLS[model]
+    try:
+        tool.payload(prompt, refs)
+    except ValueError as exc:
+        raise NotSubmitted(str(exc)) from None
+    api = 'https://www.runninghub.ai/openapi/v2'
+    auth = {'Authorization': 'Bearer ' + artwork.keychain(RH)}
+    urls = []
+    with httpx.Client(trust_env=False, timeout=90, follow_redirects=False) as client:
+        for ref in refs:
+            content = reference_png(ref)
+            if len(content) > tool.max_mb * (1 << 20):
+                raise NotSubmitted(f'单张参考图超过 {tool.max_mb} MB，请裁剪后再选，未提交生成')
+            try:
+                with client.stream('POST', api + '/media/upload/binary', headers=auth,
+                                   files={'file': ('reference.png', content, 'image/png')}) as response:
+                    upload = response_json(response, 64 << 10)
+                url = upload['data']['download_url']
+                if not isinstance(url, str) or not url.startswith('https://'):
+                    raise ValueError('invalid url')
+            except (httpx.HTTPError, Manual, ValueError, KeyError, TypeError, RecursionError):
+                raise NotSubmitted('参考图上传失败，未提交生成') from None
+            urls.append(url)
+        payload = tool.payload(prompt, urls)
+        billing.reserve()
+        pending.touch(exist_ok=False)
+        with client.stream('POST', api + '/' + tool.endpoint, headers=auth, json=payload) as response:
+            receipt.update(model=model, requestedModel=model, httpStatus=response.status_code)
+            # A malformed body may hide a task ID. Never classify it as a confirmed rejection.
+            data = _bounded_object(response, 128 << 10)
+        task = data.get('taskId', data.get('task_id'))
+        if task in (None, '') and data.get('task_id') in (None, ''):
+            _check_refusal(data, receipt)
+        if not valid_rh_task(task) or data.get('task_id', task) != task:
+            raise Manual('RunningHub 未返回可核对的任务号')
+        receipt['taskId'] = task
+        write_json(pending, receipt)
+        if receipt['httpStatus'] != 200 or data.get('error'):
+            raise Manual('RunningHub 已有任务号，提交状态异常')
+        deadline = time.monotonic() + 600
+        while True:
+            if (data.get('taskId', data.get('task_id')) != task or data.get('task_id', task) != task or
+                    data.get('errorCode') not in (None, '', 0, '0')):
+                raise Manual('RunningHub 任务回执不一致或报错')
+            if data.get('status') == 'SUCCESS':
+                results = data.get('results')
+                if not isinstance(results, list) or len(results) != 1:
+                    raise Manual('RunningHub 回图数量异常')
+                _usage_receipt(receipt, data)
+                return artwork.Models._runninghub_result(results[0]['url'], png_only=False, redirects=False)
+            if data.get('status') not in ('QUEUED', 'RUNNING', 'PENDING', None) or time.monotonic() >= deadline:
+                raise Manual('RunningHub 未取得可用回图，保留任务号待核')
+            time.sleep(4)
+            with client.stream('POST', api + '/query', headers=auth, json={'taskId': task}) as response:
+                data = response_json(response, 128 << 10)
+                if not data.get('status') or data.get('error'):
+                    raise Manual('RunningHub 查询状态异常，保留原任务号待核')
+
+
 def edit(model, refs, prompt, size, background, thinking, pending, *, receipt=None):
     channel, actual = route(model, 'single')
+    if channel in (FLUX_CHANNEL, RH_CHANNEL):
+        raise Manual('RunningHub 必须通过独立的计费任务提交')
     if channel == 'runninghub':
         raise Manual('选定的备用通道不能使用主通道凭据')
     journaled = 'DISPATCH_RESIDENT_TEST' in os.environ or 'DISPATCH_PRODUCTION_STATION' in os.environ

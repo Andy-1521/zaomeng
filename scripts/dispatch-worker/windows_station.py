@@ -66,7 +66,11 @@ def _refusal_digest(root, label, failed_work=None):
     raw = _journal(pending)
     receipt = json.loads(raw)
     status, code = receipt['httpStatus'], receipt['errorCode']
-    if (receipt['model'] not in ALIASES[record['model']] or type(status) is not int or
+    aliases = ALIASES.get(record['model'])
+    if aliases is None:
+        from runninghub_images import TOOLS
+        aliases = (record['model'],) if record['model'] in TOOLS else ()
+    if ('taskId' in receipt or receipt['model'] not in aliases or type(status) is not int or
             status not in (200, 400, 403, 422, 451) or
             not (code in ('copyright', 'content-policy') or (status == 451 and code in ('restricted', 'http-error')))):
         raise ValueError('不能确认为单笔拒绝')
@@ -255,18 +259,25 @@ class Station:
             label = hashlib.sha256(job['jobId'].encode()).hexdigest()[:16]
             named = self.root / ('claim-review-' + label + '.json')
             if self.production and os.path.lexists(self.root / f'isolated-review-{label}.json'):
+                from image_channels import production_option
                 from worker import stop_before_production
                 if not _isolated(self.root, label):
                     raise ValueError('隔离记录与原账证不符')
-                # A manual retry can issue a new lease while the original fee remains unresolved.
-                if stop_before_production(self.site, job, '本单上次生图被拒，费用待核，未重复生图。请核对原回执和账单'):
-                    marker.unlink()
-                    self.report('ready')
+                # Keep the original claim and money guard immutable. A second, unacknowledged
+                # lease must still block restart even when the first one was isolated.
+                if production_option('localRetry'):
+                    named = self.root / f'claim-review-local-{label}.json'
+                    if os.path.lexists(named):
+                        raise ValueError('本单已有未确认的本地续作')
                 else:
-                    self.hold = True
-                    self.changed.set()
-                return None, None
-            if named.exists() or windows_billing_pending(self.root, job['jobId']):
+                    if stop_before_production(self.site, job, '本单上次生图被拒，费用待核，未重复生图。请核对原回执和账单'):
+                        marker.unlink()
+                        self.report('ready')
+                    else:
+                        self.hold = True
+                        self.changed.set()
+                    return None, None
+            elif named.exists() or windows_billing_pending(self.root, job['jobId']):
                 raise ValueError('已有待核对的制作记录')
             marker.rename(named)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
@@ -289,8 +300,18 @@ class Station:
         clear = False
         try:
             callbacks = {'on_failed_lease': failed.append} if self.production else {}
+            local_only = self.production and marker.name.startswith('claim-review-local-')
+            if local_only:
+                label = hashlib.sha256(job['jobId'].encode()).hexdigest()[:16]
+                if marker.name != f'claim-review-local-{label}.json' or not _isolated(self.root, label):
+                    raise Manual('本地续作凭据与原账证不符')
+                callbacks['local_only'] = True
             ok = produce(self.site, job, self.root, on_settled=settled.set, **callbacks)
-            if (ok is True or settled.is_set()) and not windows_billing_pending(self.root, job['jobId']):
+            if local_only:
+                if (ok is True or settled.is_set()) and _isolated(self.root, label):
+                    marker.unlink()
+                    clear = True
+            elif (ok is True or settled.is_set()) and not windows_billing_pending(self.root, job['jobId']):
                 marker.unlink()
                 clear = True
             elif self.production and ok is False and settled.is_set() and len(failed) == 1:

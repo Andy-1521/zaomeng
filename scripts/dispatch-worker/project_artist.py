@@ -26,17 +26,18 @@ from psd_tools.constants import BlendMode, ChannelID, Resource
 import artist_usage
 import flat_check
 from artwork import ArtworkQuestion, GenerationFailed, Manual, Models, PhotoshopUnavailable, compare, generation_size, photoshop, raster, MAX_PIXELS, IMAGE_MODEL
-from artwork import PhotoshopBusy, PlateSpaceLow, check_photoshop_idle, check_plate_space, check_white_plate
+from artwork import NotSubmitted, PhotoshopBusy, PlateSpaceLow, check_photoshop_idle, check_plate_space, check_white_plate
 from project_files import write_json
 
 PLATE_WAIT_SECONDS = 30 * 60
 ARTIST_MODEL = 'gpt-6.3-astra'
 # Leave room in the 32,000-character checks payload for layers, review points and generation receipts.
 BUYER_REVIEW_BYTES = 16 * 1024
-PRINT_REVIEW = ('先查易漏的彩色镜头圈、边缘残花、支架印纹和重复数量；核对五官、耳部配色及饰物对位，灰线勿染上底材色，区分纯白与奶白。'
+PRINT_REVIEW = ('按本款疑点选查：镜头区残纹和彩色镜头圈、四边点阵首末列、支架各层印纹、五官及耳部配色与饰物对位；文字看描边或实心，底色区分纯白与奶白，灰线勿染上底材色。'
+                '抠图有疑点时可按原尺寸换深浅底看字腔、细绳和内弧，局修毛刺，不抹掉细线和半透明。'
                 '按印刷前的平面设计判断：区分误带入稿的拍摄变形与原有斜排、异形。光照、视角、刀模裁切或缩略图造成的表观差异不算稿件错误。能明确定位且影响印刷才修，不为找差异反复重画。'
                 '装饰性小字确实模糊且未要求逐字一致时，保留可读部分，按字形、语种、语义和排版近似补写，'
-                '在 summary 标明位置和估写内容，不冒充原文，不为此提问。姓名、品牌、号码、指定文案及关键主标题不得猜写，确实无法判定才合并提问。')
+                '不拿随机符号凑字；纯装饰纹样可按轮廓临摹。在 summary 标明位置和估写内容，不冒充原文，不为此提问。姓名、品牌、号码、指定文案及关键主标题不得猜写，确实无法判定才合并提问。')
 
 def configuration():
     project = Path(os.environ["DISPATCH_CODEX_PROJECT"]).expanduser().resolve(strict=True)
@@ -492,6 +493,8 @@ def collect_review_points(action, directory, work):
     if not isinstance(entries, list) or action.get("passed") is not False:
         return points
     for entry in entries[:8]:
+        if isinstance(entry, str):
+            entry = {'text':entry}
         if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
             continue
         text = entry["text"].strip()[:120]
@@ -564,7 +567,8 @@ def flat_instructions(stage, directory=None, *, single_review=False, revision=Fa
                          '"passed":false,"reviewPoints":[{"text":"待决定部位与可选处理","file":"evidence.png"}],'
                          '"regions":[[左,上,右,下]]}。无待确认项才 passed:true。PNG 必须原尺寸，镂空必须真实透明。'
                          '已有模板时平面稿使用模板完整画布像素尺寸，避免制版改变比例。'
-                         '有上版时 regions 必填，按最新反馈逐项框紧实际修正位置，用本版像素坐标，最多8处。同类可合并，不能用无关改动代替。'
+                         '有上版时 regions 必填，按最新反馈逐项框紧实际修正位置，用本版像素坐标。分散毛刺可列多个框（最多32处），相邻可合并，不能用无关改动代替。'
+                         '明确整版改底色时加整幅框 [0,0,宽,高]，局部改图另留小框；只改局部时禁止用大框掩盖误改。'
                          '写完 action.json 立即结束本轮，不查找或等待系统对照图。系统只在本轮结束后生成对照图，下轮收到通知再打开核对。禁止为通过检查挪动无关像素。'
                          '只要求查验、修改分层而明确要保留画面，或本轮必须改变画布尺寸时，写 unchangedReason 说明依据，交审核员确认。推测和未知文字须附局部图。')
     if stage in ('approved','locked'):
@@ -911,19 +915,26 @@ def require_layer_reference(brief, previous, template_canvas):
 def revision_proof(old, flat, action):
     # Premultiply alpha: changing hidden RGB is not a change to the print.
     regions = action.get('regions')
-    if not isinstance(regions, list) or not 1 <= len(regions) <= 8:
-        raise RevisionNeedsWork('返修缺少有效对照区域，请按本轮反馈标出 1 至 8 处实际修改位置')
+    if not isinstance(regions, list) or not 1 <= len(regions) <= 32:
+        raise RevisionNeedsWork('返修缺少有效对照区域，请按本轮反馈标出 1 至 32 处实际修改位置，相邻区域可合并')
     if old.size != flat.size:
         raise RevisionNeedsWork('返修画布尺寸已变，无法原位对照，请核对订单模板和上一版')
-    proof = Image.new('RGB', (1200, 320 * len(regions)), '#27272b')
-    draw = ImageDraw.Draw(proof)
+    # Keep the original eight-row pixel budget while fitting scattered edge repairs.
+    columns = 1 if len(regions) <= 8 else 2
+    proof = Image.new('RGB', (1200, (320//columns) * ((len(regions)+columns-1)//columns)), '#27272b')
     subtle = []
+    area = 0
     for i, box in enumerate(regions):
         if not isinstance(box,list) or len(box) != 4 or any(type(v) is not int for v in box):
             raise RevisionNeedsWork('返修对照区域必须是四个整数坐标')
         x,y,r,b = box
         if not (0 <= x < r <= flat.width and 0 <= y < b <= flat.height):
             raise RevisionNeedsWork(f'返修对照第 {i+1} 处超出画布')
+        area += (r-x)*(b-y)
+        if box in regions[:i] or area > 8*flat.width*flat.height:
+            raise RevisionNeedsWork('返修框重复或过度重叠，请合并同一部位的对照区域')
+        row = Image.new('RGB',(1200,320),'#27272b')
+        draw = ImageDraw.Draw(row)
         a, z = old.crop(box), flat.crop(box)
         delta = ImageChops.difference(a.convert('RGBa'),z.convert('RGBa'))
         red, green, blue, alpha = delta.split()
@@ -939,20 +950,41 @@ def revision_proof(old, flat, action):
         size = (max(1,round(a.width*scale)), max(1,round(a.height*scale)))
         for col, image in enumerate((a,z,highlight)):
             tile = image.resize(size, Image.Resampling.LANCZOS)
-            left,top = 400*col,320*i
+            left,top = 400*col,0
             draw.text((left+6,top+6), f'{i+1} '+('BEFORE','AFTER','DIFF')[col],fill='white')
             target = (left+5,top+26,left+5+size[0],top+26+size[1])
-            proof.paste('#72747b', target)
-            proof.paste(tile,target,tile.getchannel('A') if col < 2 else None)
+            row.paste('#72747b', target)
+            row.paste(tile,target,tile.getchannel('A') if col < 2 else None)
+        if columns == 2:
+            row = row.resize((600,160), Image.Resampling.LANCZOS)
+        proof.paste(row,((i%columns)*row.width,(i//columns)*row.height))
     return proof, subtle
 
 
-def changed_outside(old, flat, regions):
+def changed_outside(old, flat, regions, locations=None):
     # Compare visible pixels only. Keep the saved per-region proof reproducible.
     delta = ImageChops.difference(old.convert('RGBa'), flat.convert('RGBa'))
     for box in regions:
         delta.paste((0,0,0,0), box)
-    return delta.point(([0]*8+[255]*248)*4).getbbox(alpha_only=False)
+    mask = delta.point(([0]*8+[255]*248)*4)
+    bounds = mask.getbbox(alpha_only=False)
+    if bounds and locations is not None:
+        # A single bounding box hides scattered edge defects. Locate them without accepting any edits.
+        x,y,r,b = bounds
+        dx,dy = (r-x+3)//4,(b-y+4)//5
+        for top in range(y,b,dy):
+            for left in range(x,r,dx):
+                tile = mask.crop((left,top,min(left+dx,r),min(top+dy,b)))
+                box = tile.getbbox(alpha_only=False)
+                if box:
+                    locations.append([left+box[0],top+box[1],left+box[2],top+box[3]])
+    return bounds
+
+
+def background_revision(brief):
+    # Only suggest a full-canvas comparison. The artist must still declare and review it.
+    note = brief.get('roundRevisionNote') or brief.get('revision') or ''
+    return isinstance(note,str) and bool(re.search('底色|背景色|换底|改底|整体调色',note))
 
 
 MISSING_LOCAL_PROOF = '首稿缺少有效的局部对照，请对照原照核对成稿细节。'
@@ -1163,7 +1195,8 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
     elif before:
         old = raster(before)
         proof, subtle = revision_proof(old,flat,action)
-        outside = changed_outside(old, flat, action['regions'])
+        locations = []
+        outside = changed_outside(old, flat, action['regions'], None if background_revision(brief) else locations)
         proof.save(work/'revision-check.jpg', quality=95, subsampling=0)
         publish_to_design(work/'revision-check.jpg',directory,'revision-check.jpg')
         if checked_digest is not None and hashlib.sha256((work/'revision-check.jpg').read_bytes()).hexdigest() != checked_digest:
@@ -1171,6 +1204,11 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
         warning = '已生成 revision-check.jpg。逐项核实反馈确已解决。'
         if outside:
             warning += f'标注以外也有变化，范围 {outside}。还原误改处，有依据的修改需补充对应标注。'
+            if background_revision(brief):
+                warning += (f'若确实要求整版改底色，在原局部框之外加 [0,0,{flat.width},{flat.height}] 复看整版差异；'
+                            '只改坐标不用重画。核实未要求的图案和位置没有变化。')
+            elif len(locations) > 1:
+                warning += '框外差异分区定位（非修改授权，勿照抄为返修框）：'+json.dumps(locations,separators=(',',':'))+'。'
     # A design app may re-encode identical pixels. Keep the original PNG, including its color profile.
     output = before if brief.get('revisionMode') == 'layers' else path
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
@@ -1513,13 +1551,20 @@ def recover_paid_generation(attempt):
             record = json.loads(local_file(attempt, receipt.name, 65536, ('json',)).read_bytes())
             step = record['step']
             name = f'generated-{step}.png'
+            if record['channel'] in ('runninghub-flux', 'runninghub-image'):
+                from image_channels import FLUX, FLUX_CHANNEL, RH_CHANNEL, valid_rh_task
+                from runninghub_images import TOOLS
+                if (record['model'] not in TOOLS or not valid_rh_task(record['provider'].get('taskId')) or
+                        record['channel'] != (FLUX_CHANNEL if record['model'] == FLUX else RH_CHANNEL)):
+                    raise ValueError('invalid RunningHub receipt')
+            elif record['channel'] not in ('yanzu-google', 'yanzu-gpt'):
+                raise ValueError('unknown image channel')
             if (type(step) is not int or step <= 0 or record['files'] != [name]
-                    or record['channel'] not in ('yanzu-google', 'yanzu-gpt')
                     or record['provider']['httpStatus'] != 200 or record['provider']['model'] != record['model']):
                 raise ValueError('unexpected image receipt')
             if latest is None or step > latest[0]:
                 latest = step, name, record['sha256']
-        except (Manual, OSError, KeyError, TypeError, ValueError, RecursionError) as error:
+        except (Manual, OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError) as error:
             raise Manual('已有生图回执无法核验，请核对账单与已存稿件，未发起新请求') from error
     if latest:
         _, name, expected = latest
@@ -2328,7 +2373,42 @@ def use_previous_srgb(original, previous, brief):
         return False
 
 
-def render(directory, work, plan, template, hollow, progress=lambda stage: None, two_layers=False, revision_canvas=None):
+def cmyk_control(work, reference, groups, size):
+    # Flatten the actual RGB inputs at their visible origins before any press conversion.
+    # A color-space proof cannot excuse a changed design, missing layer or misplaced cutout.
+    canvas = Image.new('RGBA',tuple(size))
+    for group in groups:
+        for layer in group['layers']:
+            with Image.open(layer['path']) as part:
+                if part.info.get('icc_profile'):
+                    return None
+                box = part.getchannel('A').getbbox()
+                if not box or layer['x']+box[2]-box[0]>canvas.width or layer['y']+box[3]-box[1]>canvas.height:
+                    return None
+                canvas.alpha_composite(part.crop(box),(layer['x'],layer['y']))
+    with Image.open(reference) as locked:
+        if locked.size != canvas.size or locked.info.get('icc_profile'):
+            return None
+        if visible_difference(locked.convert('RGBA'),canvas).getbbox(alpha_only=False):
+            return None
+    bounds = canvas.getchannel('A').getbbox()
+    if not bounds:
+        return None
+    path = work/'control-rgb.png'
+    canvas.save(path)
+    return dict(path=str(path),x=bounds[0],y=bounds[1])
+
+
+def verify_plate(reference, pixels, checks, attempt, internal):
+    if checks.get('cmykProofVerified'):
+        verify_approved_flat(reference,raster(attempt/'control-rgb.png'),internal=True)
+        verify_approved_flat(attempt/'control-proof.png',pixels,internal=True)
+    else:
+        verify_approved_flat(reference,pixels,internal=internal)
+
+
+def render(directory, work, plan, template, hollow, progress=lambda stage: None, two_layers=False, revision_canvas=None,
+           *, locked_ink=None):
     if plan.get('templateVisible'):
         raise Manual('禁止带入原模板图层，请将需要的印刷内容制作成本单独立分件')
     if hollow and plan.get("action") == "render":
@@ -2434,10 +2514,15 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None,
     if not any(group["layers"] for group in groups):
         raise Manual("缺少可编辑印刷图案，请核对图层")
     retained, multiple_zones, use_srgb = {}, False, False
+    control = None
     if template and extension == '.psd':
         original = PSDImage.open(template)
         retained = template_targets(original,groups)
         multiple_zones = multiple_print_zones(original)
+        template_profile = original.image_resources.get_data(Resource.ICC_PROFILE)
+        if (locked_ink and hollow and not two_layers and original.color_mode.name == 'CMYK' and original.depth == 16
+                and template_profile):
+            control = cmyk_control(work,locked_ink,groups,[width,height])
         if revision_canvas and not retained and not hollow and not two_layers:
             use_srgb = use_previous_srgb(original,*revision_canvas)
         del original
@@ -2447,6 +2532,8 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None,
               preview=png(plan["substrate"]) if hollow else None,white=png(plan["white"]) if hollow else None)
     if use_srgb:
         spec['emptyCanvasSRGB'] = True
+    if control:
+        spec['cmykControl'] = control
     # A transparent substrate is a valid hollow preview. Photoshop cannot copy
     # an empty selection; omit the optional substrate layer.
     if hollow and plan["substrate"] in empty_layers:
@@ -2466,6 +2553,17 @@ def render(directory, work, plan, template, hollow, progress=lambda stage: None,
     result = photoshop(work,spec,progress,project_review=True)
     if template:
         check_replacement(work/'draft.psd',spec,retained,multiple_zones=multiple_zones)
+    if control:
+        output = PSDImage.open(work/'draft.psd')
+        if (output.color_mode.name != 'CMYK' or output.depth != 16 or
+                output.image_resources.get_data(Resource.ICC_PROFILE) != template_profile):
+            raise Manual('客户模板色域、位深或 ICC 已变化，未通过校样')
+        if result[2].get('whiteInkVerified') and result[2].get('photoshopReopened'):
+            expected = raster(work/'control-proof.png')
+            if (expected.size == result[0].size and not ImageChops.difference(
+                    expected.getchannel('A'),raster(locked_ink).getchannel('A')).getbbox()
+                    and not visible_difference(expected,result[0]).getbbox(alpha_only=False)):
+                result[2]['cmykProofVerified'] = True
     return finish_two_layers(work, result, hollow) if two_layers else result
 
 
@@ -2494,13 +2592,61 @@ def publish_plate_proofs(attempt, directory, checks, transparent_delivery=None):
         publish_to_design(attempt/'two-white.png', directory, 'white-proof.png')
 
 
+def plate_detail(attempt, checks, reference, ink):
+    # Supplement the internal review only. Never infer masked or blended artwork from raw pixels.
+    if checks.get('cmykProofVerified'):
+        panels = [raster(reference),ink.copy()]
+    else:
+        names = checks.get('layers',[])
+        if not any('支架' in n for n in names) or not any('壳' in n for n in names):
+            return None
+        doc = PSDImage.open(attempt/'draft.psd')
+        if (doc.depth != 8 or doc.color_mode.name != 'RGB' or not 2 <= len(doc) <= 4 or
+                not all(g.is_group() and len(g) for g in doc) or
+                not any('支架' in g.name for g in doc) or not any('壳' in g.name for g in doc)):
+            return None
+        leaves = [layer for group in doc for layer in group]
+        if (sum(l.width*l.height for l in leaves) > MAX_PIXELS or
+                any(not plain_sample_path(l,doc) or not l.is_visible() or not l.has_pixels() or
+                    l.left < 0 or l.top < 0 or l.right > doc.width or l.bottom > doc.height for l in leaves)):
+            return None
+        panels = []
+        for group in doc:
+            panel = Image.new('RGBA',group.size)
+            for layer in group:
+                image = layer.topil(apply_icc=False)
+                if image is None:
+                    return None
+                panel.alpha_composite(image.convert('RGBA'),(layer.left-group.left,layer.top-group.top))
+            panel.thumbnail((1200//len(doc)-12,640),Image.Resampling.LANCZOS)
+            panels.append(panel)
+    width = 1200//len(panels)
+    sheet = Image.new('RGB',(1200,684),'#44494e')
+    for i,panel in enumerate(panels):
+        panel.thumbnail((width-12,640),Image.Resampling.LANCZOS)
+        sheet.paste(panel,(width*i+(width-panel.width)//2,36+(640-panel.height)//2),panel.getchannel('A'))
+        title = ('RGB','CMYK / PSD')[i] if checks.get('cmykProofVerified') else f'PSD / {i+1}'
+        ImageDraw.Draw(sheet).text((width*i+12,6),title,fill='white',font_size=20)
+    return sheet
+
+
+def save_plate_comparison(work, detail):
+    # Keep the flat checkpoint hash stable for interrupted uploads.
+    with Image.open(work/'comparison.jpg') as board:
+        combined = review_board(board,detail,revision=False)
+    path = work/'plate-comparison.jpg'
+    combined.save(path,quality=93,subsampling=0)
+    return path.stat().st_size <= 15*1024*1024
+
+
 def project_workflow(project):
     snapshot = trial_snapshot(project, __file__)
     if snapshot:
         # The launcher verified this entire snapshot, including code and all skills.
         return snapshot.name.removeprefix('dev-'), snapshot.stat().st_mtime_ns
     docs = {project/name for name in ("AGENTS.md","README.md","交接/项目交接.md")}
-    for directory in (".agents/skills/phone-case-print-extraction", ".agents/skills/model-intelligence", "视觉设计/手机壳项目资料"):
+    for directory in (".agents/skills/phone-case-print-extraction", ".agents/skills/model-intelligence",
+                      ".agents/skills/runninghub-images", "视觉设计/手机壳项目资料"):
         docs.update((project/directory).rglob("*.md"))
     digest = hashlib.sha256()
     newest = 0
@@ -2732,7 +2878,11 @@ class _WindowsBilling:
 
 def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_MODEL,
                        mode="single", background="auto", thinking_level="medium", failed_requests=None, evidence=None):
-    if model not in (IMAGE_MODEL, "nano-banana-pro", "nano-banana-3"):
+    tool = None
+    if os.environ.get('DISPATCH_PRODUCTION_STATION') == '1':
+        from runninghub_images import TOOLS
+        tool = TOOLS.get(model) if isinstance(model, str) else None
+    if not tool and model not in (IMAGE_MODEL, "nano-banana-pro", "nano-banana-3"):
         raise Manual("未知的临摹模型")
     if mode not in ("single", "layers") or (mode == "layers" and model != "nano-banana-3"):
         raise Manual("当前临摹模型不支持该输出模式")
@@ -2750,7 +2900,12 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
         # Bill by what the gateway receives, not the local export name or compression.
         refs = [raster(path) for path in references]
         hashes = [hashlib.sha256(image_channels.reference_png(ref)).hexdigest() for ref in refs]
-        target = size if model == IMAGE_MODEL else image_channels.google_aspect_ratio(model, size)
+        if tool:
+            target = 'auto-2k' if model == image_channels.FLUX else [tool.endpoint, tool.options]
+            if not tool.prompt_limit:
+                prompt = ''  # Enhancement sends no prompt. Different notes are the same paid request.
+        else:
+            target = size if model == IMAGE_MODEL else image_channels.google_aspect_ratio(model, size)
     else:
         hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in references]
         target = size
@@ -2762,16 +2917,25 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
         return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
     channel = None
     request_id = digest(request)
+    if production and evidence is not None:
+        # Identify corrected inputs even when the artist overwrites a crop at the same path.
+        evidence['requestSha256'] = request_id
     if primary or 'DISPATCH_IMAGE_CHANNELS' in os.environ:
         import image_channels
         channel, actual = image_channels.route(model, mode)
-        if primary and channel != ('yanzu-gpt' if model == IMAGE_MODEL else 'yanzu-google'):
+        expected = 'yanzu-gpt' if model == IMAGE_MODEL else 'yanzu-google'
+        if tool:
+            expected = image_channels.FLUX_CHANNEL if model == image_channels.FLUX else image_channels.RH_CHANNEL
+        if primary and channel != expected:
             raise Manual('常驻画师生图通道与模型不匹配，未提交请求')
         # Keep the existing RH Google keys so outstanding task ids remain resumable.
-        if channel != 'runninghub' or model == IMAGE_MODEL:
+        if tool:
+            # Neither local export size nor the desired alpha mode changes this API payload.
+            request.extend([channel, actual, 'station-flux-v1' if model == image_channels.FLUX else 'station-image-v1'])
+        elif channel != 'runninghub' or model == IMAGE_MODEL:
             request.extend([channel, actual, background, 'station-edit-v1'])
     key = digest(request)
-    family = 'gpt' if model == IMAGE_MODEL else 'google'
+    family = ('flux' if model.startswith('flux-') else 'runninghub') if tool else ('gpt' if model == IMAGE_MODEL else 'google')
     receipt_name = "paid-" + key + ".json"
     prefix = work.name.partition("-")[0]
     billing = None
@@ -2780,7 +2944,7 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
         billing = _WindowsBilling(work, prefix, key, model)
         if production and not (work.parent / f'claim-review-{prefix}.json').is_file():
             raise Manual('正式站未确认本单领取记录，未提交生图请求')
-        if billing.path.exists():
+        if billing.path.exists() or (production and os.path.lexists(work.parent / f'isolated-review-{prefix}.json')):
             raise Manual('本单已有未确认的生图费用，请核对上游任务和账单，未重复提交')
     candidates = [work]
     if re.fullmatch(r"[0-9a-f]{16}", prefix):
@@ -2808,6 +2972,7 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
                         raise Manual('相同请求的上游回执缺失，请核对账单，未重复提交')
                     if production and (record.get('channel') != channel or record.get('model') != actual or
                                        not isinstance(record.get('provider'), dict) or
+                                       (tool and not image_channels.valid_rh_task(record['provider'].get('taskId'))) or
                                        record['provider'].get('httpStatus') != 200 or record['provider'].get('model') != actual):
                         raise ValueError('上游回执不符')
                     if primary and evidence is not None:
@@ -2844,14 +3009,17 @@ def generate_for_order(work, step, scope, references, prompt, size, model=IMAGE_
     received = False
     try:
         if channel and channel != 'runninghub':
-            if primary:
+            if primary and not tool:
                 billing.reserve()
             try:
-                images = [image_channels.edit(model, refs, prompt, size, background, thinking_level, pending,
-                                              **({'receipt': provider_receipt} if primary else {}))]
+                if tool:
+                    images = [image_channels.station_rh_edit(model, refs, prompt, pending, provider_receipt, billing)]
+                else:
+                    images = [image_channels.edit(model, refs, prompt, size, background, thinking_level, pending,
+                                                  **({'receipt': provider_receipt} if primary else {}))]
                 received = True
             finally:
-                if primary:
+                if primary and billing.reserved:
                     artist_usage.record_image(family, provider_receipt, unknown=not received)
                 # Preserve the upstream ID for reconciliation even if decoding or local storage fails.
                 if primary and provider_receipt:
@@ -3285,12 +3453,17 @@ def edit_prior_psd(work, source, template, previous, brief, edit, workflow, leas
     return checks
 
 
-def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None, wait=time.sleep, on_blocked=None):
+def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None, wait=time.sleep, on_blocked=None, local_only=False):
     single_review = brief.get('singleReview') is True
     layer_revision = brief.get('revisionMode') == 'layers'
     two_layers = two_layer_template(brief, template)
     resident = resident_acceptance()
     production = os.environ.get('DISPATCH_PRODUCTION_STATION') == '1'
+    available_models = []
+    not_submitted = set()
+    if production and not (local_only or brief.get('noPaidGeneration') or layer_revision):
+        from image_channels import station_models
+        available_models = station_models()
     pinned_layers = layer_revision and (production or os.environ.get('DISPATCH_SITE_URL') in
                                         ('http://127.0.0.1:5001', 'http://localhost:5001'))
     if single_review and (brief.get('flatStage') != 'preview' or brief.get('imageOnly')):
@@ -3456,6 +3629,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                      '每步含重连最多 60 分钟。先保存可复核稿和分件位置，再做局部修正。'
                      '最后预留 10 分钟核对并写 action.json，未解决处如实列入待核项。')
     checks=None
+    extra=None
     stage = 'layers' if locked or brief.get('flatStage') == 'approved' else 'codex'
     state="请以当前目录的 order.json 和输入文件为准，重新核对项目当前流程、模板和本轮要求。此前会话里的文件路径属于历史轮次。"
     if (directory/'recovered').is_dir():
@@ -3637,7 +3811,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     if (directory/'locked-parts').is_dir():
                         prompt += '优先使用 locked-parts/ 中经锁稿摘要和合成核验的分件，所需文件复制到本轮根目录，不用 recovered/ 中的后续试色稿。'
             if first_turn and artist_session == revision_session and 'previousEffectUrl' in files:
-                prompt += (f"\n先核对本轮 brief.roundRevisionNote、最新标注和 {files['previousEffectUrl']}。"
+                note_field = 'brief.roundRevisionNote' if brief.get('roundRevisionNote') else 'brief.revision'
+                prompt += (f"\n先核对本轮 {note_field}、最新标注和 {files['previousEffectUrl']}。"
                            '以本轮要求为准，不回查以往会话。能在原稿定位的修改直接处理，保留无关区域。')
             # Don't replay drawing and repair history just to inspect the reopened PSD.
             proof_review = bool((production or pinned_layers) and locked and stage == 'verify' and review_image and checks)
@@ -3667,13 +3842,30 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 if locked:
                     prompt += '当前只制版、核验分层；以 flatReference.png 为准，禁止 generate 或重新提交 flat。'
             ink_only = reuse_ink_reply(brief)
-            if brief.get('noPaidGeneration'):
+            if local_only:
+                prompt += ('\n上次生图被拒，本次仅用本单有权使用的原照、已有分件和 PSD，不调用任何生图模型，禁止 generate。'
+                           '可用亮度分离、轮廓蒙版、局部描摹等方法还原清晰印花。保留原字形和排版，换底检查边缘和镂空。'
+                           '无法确认授权或关键内容时用 blocked 说明，不降低审稿标准。')
+            elif brief.get('noPaidGeneration'):
                 prompt += '\n本次为免生图派修，只在已有原稿、分件或 PSD 上按最新要求局部处理。禁止 generate，无法完成时用 blocked 交管理员。'
+            elif production and not available_models and not layer_revision:
+                prompt += '\n本轮无可用图片工具，使用原图、分件或 PSD 本地制作，禁止 generate。无法完成时用 blocked 说明原因。'
             elif phase == 'preview' and not (layer_revision or layers_only or question or ink_only) and (not resident or single_review):
-                prompt += ('\n自行判断局部修复、整幅重绘或组合制作。需要生图时自主选谷歌 nano-banana-3 或 GPT gpt-image-2.5，mode=single，示例不限定选型。'
+                choices = ['谷歌 nano-banana-3', 'GPT gpt-image-2.5']
+                if production:
+                    choices = [title for title, key in zip(choices, ('nano-banana-3', IMAGE_MODEL)) if key in available_models]
+                    if 'flux-3-image' in available_models:
+                        choices.append('RunningHub flux-3-image')
+                    if any(m not in ('nano-banana-3', IMAGE_MODEL, 'flux-3-image') for m in available_models):
+                        choices.append('RunningHub 其他图生图、局修与增强工具（按需查 .agents/skills/runninghub-images/SKILL.md）')
+                prompt += ('\n自行判断局部修复、整幅重绘或组合制作。本轮自主选用：' + '、'.join(choices) + '。model 写所选标识，mode=single，不用依次尝试。'
                            '逐张对照原图和最新要求。质量不足可针对问题调整参考、提示或模型按需付费重画，不限次数。'
                            '相同请求复用已有回图。服务异常不自动换通道或重试，回执或费用不明先停止核对。')
                 if production:
+                    preferred = [name for name, key in (('谷歌','nano-banana-3'),('GPT',IMAGE_MODEL)) if key in available_models]
+                    if preferred:
+                        prompt += '常规需求优选' + '或'.join(preferred) + '，特殊需求可直接选更合适的工具，无需先试主选。'
+                    prompt += '局修说明区域及需保留的细节，透明度需另核。不得用换模型重发被拒请求。'
                     prompt += 'generate 须写 references（本轮参考图文件名数组）、prompt（非空文字）、size（目标画布 [宽,高] 整数像素）。'
                 if resident:
                     prompt += '隔离站首单使用 Yanzu 主通道，须至少完成一次真实生图。'
@@ -3683,8 +3875,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 elif production and step == 1 and not (reviewing_candidate or previous or brief.get('revisionMode') or brief.get('templateChanged')
                                                        or (directory/'recovered').is_dir() or session_file.is_file()):
                     prompt += ('\n正式新单首稿：快速确认参考、方向、工艺和最新要求。已有清晰平面素材、简单图案或可直接提取时，本地处理。'
-                               '复杂实拍需要重建时，默认先在 action.json 提交 generate，让谷歌或 GPT 出首稿；'
-                               '首轮只需拟定提示词和准备必要裁图，不要先用脚本逐元素重绘。回图后对照实拍，保留正确区域，只改不一致处。')
+                               '复杂实拍可直接提交 generate，也可局修或组合制作。按还原需求自主选工具，无固定先后。'
+                               '避免不必要的逐元素重绘。回图后对照实拍，保留正确区域，只改不一致处。')
             elif resident or ink_only:
                 prompt += '\n本阶段只用已有素材和本地制作，禁止 generate。'
             prompt += ('\n这是网站派单。以本单 order.json 为准，无需重复查迁移交接、历史模板或选型。'
@@ -3704,11 +3896,18 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     prompt += '全幅换底时用全画布 regions=[[0,0,宽,高]] 核对前后差异，不用 unchangedReason；局部返修仍按实际范围标注。'
             if review_image and not reviewing_candidate:
                 prompt += '\n' + inspection_prompt(stage=='verify',single_review=single_review,layers_only=layers_only,
-                                                   nonbillable=bool(question) or ink_only or (resident and not single_review),
+                                                   nonbillable=local_only or bool(brief.get('noPaidGeneration')) or bool(question)
+                                                   or ink_only or (resident and not single_review),
                                                    revision=bool(reference),focused=proof_review or flat_review or (production and single_review and phase=='preview'
                                                        and not reference and not brief.get('templateChanged')))
             if production and phase == 'preview' and (not direct_review() or (review_image and not reviewing_candidate)):
                 prompt += PRINT_REVIEW
+            if production and phase == 'preview' and not layers_only and not layer_revision:
+                if files['annotation'] or files.get('noteAttachments'):
+                    prompt += ('\n区分下单附件和返修标注：annotation 用于定位，不把截图中所有旧内容都视为被否定。'
+                               '逐项核对原始附件和本次反馈的差异。指定文字以清晰文字依据为准，明确冲突时保留候选、说明具体矛盾，不反复换猜法。')
+                if reference and background_revision(brief) and not question:
+                    prompt += '整版底色与局部同时修改时，regions 同时列整幅框和局部框，不只截一块底色样区。'
             if question and phase == 'preview':
                 recheck = '重跑 flat_check.py 并逐项复看。' if review_inputs else '提交 flat 后复看系统对照图。'
                 prompt += ('\n本次为提问稿续作，覆盖常规生图提示，禁止 generate。先看 questionDraft.png 和当前目录或 recovered/ 中的已有分件。'
@@ -3758,6 +3957,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
         if production and single_review:
             action = with_inspection_summary(action)
         kind=action["action"]
+        if local_only and kind == 'generate':
+            raise Manual('本单需使用本地素材续作，未提交新生图请求，原账单仍待核')
         if kind == 'generate' and brief.get('noPaidGeneration'):
             raise Manual('免生图派修需要人工处理，未发送生图请求')
         if resident:
@@ -3822,7 +4023,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     raise problem from error
                 stage = 'codex'
                 review_image = work/'inspection.jpg'
-                state = str(error)+' 使用原单要求和当前分件。无误则保留文件与坐标原样，补写本次 inspection 再提交 flat。'
+                state = str(error)+' 使用原单要求和当前分件。画面和范围均无误才沿用文件与坐标，补写本次 inspection 再提交 flat。'
                 if evidence.get('problem'):
                     state += evidence['problem'] + '请用最新订单和当前成稿运行 flat_check.py，核对同部位并补齐 observations。'
                 state += ' 本轮文件和返修坐标：'+json.dumps({k:action[k] for k in ('file','regions','replyChange','observations','summary') if k in action},ensure_ascii=False)[:1400]
@@ -3916,7 +4117,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 raise Manual('生图缺少目标尺寸 size，未发送请求')
             checks=None
             progress("model")
-            model = action.get("model", "nano-banana-3")
+            model = action.get('model', '' if production else 'nano-banana-3')
             mode = action.get("mode", "single")
             background = action.get("background", "auto")
             thinking_level = action.get("thinkingLevel", "medium")
@@ -3925,10 +4126,25 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 raise Manual("连续两个生图方案失败，请管理员核对原图和处理方式")
             generation_evidence = {}
             try:
+                if production and not model:
+                    raise NotSubmitted('请自主选择图片工具并填写 model，未发送请求')
+                if production and model not in available_models:
+                    raise NotSubmitted('本轮未开放该工具，未发送请求')
                 with artist_usage.measure_stage('generation'):
                     generated, reused = generate_for_order(work, step, str(session_file.resolve()), refs,
                         str(action["prompt"])[:12000], size, model, mode, background, thinking_level, failed_requests=failed_requests,
                         **({'evidence': generation_evidence} if primary else {}))
+            except NotSubmitted as error:
+                # Only pre-submit errors can return to the artist without reconciliation.
+                if not production or not isinstance(model, str):
+                    raise
+                failure = (model, generation_evidence.get('requestSha256'), str(error))
+                if failure in not_submitted:
+                    raise
+                not_submitted.add(failure)
+                stage = 'codex'
+                state = f'{error}。未发起计费。按需修正参数、自主选择本轮其他工具或用原素材继续，勿重复原动作。'
+                continue
             except GenerationFailed as error:
                 if primary:
                     raise Manual('主通道生图失败，已停止，请核对生图回执和账单，未自动重试') from error
@@ -3937,6 +4153,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                          "如果订单的要求确实无法完成，指出具体部位和需要的资料，交回审核员。")
                 continue
             failed_requests.clear()
+            not_submitted.clear()
             generated_files = generated if isinstance(generated, list) else [generated]
             if production:
                 if reused:
@@ -4025,7 +4242,10 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 if production and locked and kind == 'render' and previous.get('previousPsdUrl') and brief.get('customTemplate'):
                     canvas = previous['previousPsdUrl'], brief
                 with artist_usage.measure_stage('plating',detail='plateAssembly'):
-                    ink,effect,checks=render(source_dir,attempt,action,template,bool(brief.get("hollow")),progress,two_layers,canvas)
+                    proof_options = {}
+                    if production and locked and kind == 'render' and brief.get('customTemplate') and brief.get('hollow'):
+                        proof_options['locked_ink'] = plate_reference
+                    ink,effect,checks=render(source_dir,attempt,action,template,bool(brief.get("hollow")),progress,two_layers,canvas,**proof_options)
                 if kind == 'proof_psd' and pinned_layers and action.get('file') == 'previousPsdUrl.psd' and filecmp.cmp(
                         directory/'previousPsdUrl.psd', previous['previousPsdUrl'], shallow=False):
                     checks['reusedPsd'] = True
@@ -4083,7 +4303,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             stage="verify"
             if plating:
                 try:
-                    verify_approved_flat(plate_reference,ink if brief.get('hollow') else effect,internal=single_review)
+                    verify_plate(plate_reference,ink if hollow else effect,checks,attempt,single_review)
                     if (proof_record or checks.get('reusedPsd') or reuse_ink_reply(brief)) and brief.get('hollow'):
                         with Image.open(attempt/'white.png') as mask:
                             if mask.size != ink.size or ImageChops.subtract(mask.convert('L'),ink.getchannel('A')).getbbox():
@@ -4111,14 +4331,20 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     if hollow:
                         stamp['white'] = hashlib.sha256((attempt/'white.png').read_bytes()).hexdigest()
                     write_json(attempt/'checked-plate.json',stamp)
-                detail = None
-                if production and locked and not hollow:
+                extra = plate_detail(attempt,checks,plate_reference,ink) if production and locked and brief.get('customTemplate') else None
+                detail = extra
+                if production and locked and not hollow and detail is None:
                     thumb = ink.copy()
                     thumb.thumbnail((640,480), Image.Resampling.LANCZOS)
                     detail = Image.new('RGB',thumb.size,'#8493a0')
                     detail.paste(thumb,mask=thumb.getchannel('A'))
                 review_image = inspection_image(work,board,detail)
                 state = 'Photoshop 已重开，系统已逐像素核实锁定稿的可见颜色和透明度一致，无需重复计算。'
+                if checks.get('cmykProofVerified'):
+                    state = ('原始分件与锁稿一致。模板保留 16 位 CMYK 和原 ICC，关底稿与同色域独立校样逐像素一致，透明度和白墨已核对。'
+                             '目审 RGB 原稿与印刷校样的实际色差是否影响交付，明显偏色仍需标明，不做反向补色。')
+                elif extra is not None:
+                    state += '附图下方按 PSD 顶层组从下到上分别预览。按原照核对合成中被遮住的壳面和支架各片，不将遮挡当作缺件。'
                 if checks.get('twoLayerVerified'):
                     state += (f"通用模板已核实两层可编辑：下方底色{'隐藏' if hollow else '可见'}，上方元素可见。"
                               '关底图与工作稿一致。目审 proof.png 和 ink-proof.png；无矛盾时无需再解析 proof.psd。')
@@ -4129,7 +4355,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                             state += '白墨重开数据已核对。'
                         if hollow:
                             state += '镂空制版按规范省略未使用的空底色组和全透明占位层，不因此退回重做。仍须核对实际印刷层、有效蒙版及客户明确要求。'
-                        state += ('附图为关底印花的三色换底。' if hollow else '附图右侧是重开合成，下方是关底图。')
+                        state += '附图为关底印花的三色换底。' if hollow else '附图右侧是重开合成。'
+                        if not hollow and extra is None:
+                            state += '下方是关底图。'
                         state += '核对组、蒙版和底色可编辑性；有疑点才查看对应局部或 PSD 结构。不重算像素、不重做换底图。'
                     else:
                         state += ('打开 proof.png、ink-proof.png 目审并检查 proof.psd 的可编辑分层、模板归属、底材和适用的白墨通道。'
@@ -4146,7 +4374,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                    "能确定的问题先修正。finish 未通过时，reviewPoints 逐项写 {text:部位和仍需确认什么,file:对应原照或成稿局部截图文件名}，每项一句。局部图包含位置框及放大细节，无法附图时只写 text。summary 保存完整核对记录。")
         elif kind=="finish" and checks and type(action.get("passed")) is bool and str(action.get("summary") or "").strip():
             if plating:
-                verify_approved_flat(plate_reference,ink if brief.get('hollow') else effect,internal=single_review)
+                verify_plate(plate_reference,ink if brief.get('hollow') else effect,checks,attempt,single_review)
             if locked:
                 if checks.get('photoshopReopened') is not True:
                     raise Manual('缺少 Photoshop 重开核验，不能合并送审')
@@ -4159,6 +4387,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 checks.update(singleReview=True,flatSha256=locked['flatSha256'],flatVisualReview=locked['visualReview'])
                 if pinned_layers:
                     shutil.copyfile(attempt/'comparison.jpg',work/'comparison.jpg')
+                if extra is not None and save_plate_comparison(work,extra):
+                    checks['plateComparison'] = True
                 for name in ('revisionRegions','resumedRevision','layersOnlyRevision','revisionException','questionDraftSha256'):
                     if name in locked:
                         checks[name] = locked[name]

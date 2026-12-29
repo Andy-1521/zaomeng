@@ -188,7 +188,7 @@ def manage(action, root, mode, desktop, service, user, worker):
         if not capacity:
             raise RuntimeError('正式画师并发配置异常，未启动')
         print(f'{LABELS[mode]}站 {SITES[mode]}。本账号登录后自动启动，网站切换到 Windows 后可自动接单。'
-              f'当前并发 {capacity} 单，上限 {maximum} 单。谷歌、GPT 双主通道，可能多次付费生图，仅送审。')
+              f'当前并发 {capacity} 单，上限 {maximum} 单。按订单自主选用可用图片工具，可能多次付费生图，仅送审。')
     if input('同意启用此画师？输入 YES 确认：').strip() != 'YES':
         print('已取消')
         return 0
@@ -282,19 +282,25 @@ def main():
             return worker.main(['--doctor'])
         # Local installation check: only the enabled station contacts the queue.
         from trial_doctor import inspect_station
-        from image_channels import GPT, GOOGLE, LABELS as channel_labels
+        from image_channels import GPT, GOOGLE, RH, FLUX, production_option, LABELS as channel_labels
         worker.artwork.check_plate_space(root / 'jobs')
         ok = inspect_station(root / 'jobs', {})
-        for key in (GPT, GOOGLE, 'zaomeng.dispatch.worker'):
+        image_keys = [GPT, GOOGLE]
+        if production_option('runninghubImages') or production_option(FLUX):
+            image_keys.append(RH)
+        image_ready = False
+        for key in (*image_keys, 'zaomeng.dispatch.worker'):
             label = channel_labels.get(key, '正式站取单')
             try:
                 worker.keychain(key)
+                image_ready |= key in image_keys
                 print(label, '本机已配置')
             except worker.Manual:
                 print(label, '本机未配置或不可读')
-                ok = False
+                if key not in image_keys:
+                    ok = False
         print('仅检查本机，未接单、未调用付费生图、未注册登录任务。')
-        return 0 if ok else 1
+        return 0 if ok and image_ready else 1
     service = win32com.client.Dispatch('Schedule.Service')
     service.Connect()
     if args.action == 'run':

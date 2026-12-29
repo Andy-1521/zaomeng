@@ -232,7 +232,7 @@ def stop_before_production(site, job, reason):
 
 
 def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_review=None, on_requeued=None,
-            on_settled=None, on_failed_lease=None):
+            on_settled=None, on_failed_lease=None, local_only=False):
     """None distinguishes an unconfirmed pre-production stop from a known failure."""
     ownership = {"jobId": job["jobId"], "lease": job["lease"]}
     label = hashlib.sha256(str(job["jobId"]).encode()).hexdigest()[:16]
@@ -504,6 +504,10 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
 
         options = {}
         make_art = produce
+        if local_only:
+            if not os.environ.get('DISPATCH_CODEX_PROJECT') or os.environ.get('DISPATCH_PRODUCTION_STATION') != '1':
+                raise Manual('本地续作需要独立正式画师，未启动生成')
+            options['local_only'] = True
         if os.environ.get("DISPATCH_CODEX_PROJECT"):
             from project_artist import produce as make_art, trial_snapshot
             sessions = root / ".codex-sessions"
@@ -518,6 +522,9 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         with usage.collect() if options else nullcontext():
             checks = make_art(work, sources, attachments, template, previous, brief, check_lease,
                               revision_images=revision_images, **options)
+        # A restored flat lock may contain prior generations. Only this lease must be local.
+        if local_only and any(usage.totals.get(k) for k in ('googleImages','gptImages','fluxImages','otherRhImages','unknownImages')):
+            raise Manual('本地续作出现新的生图记录，已停止送审')
         if layer_revision:
             if (checks.get('layersOnlyRevision') is not True or checks.get('generation') != [] or
                     checks.get('flatSha256') != job['flatSha256']):
@@ -546,7 +553,8 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
             keys.update(effectKey=job['flatReferenceKey'],comparisonKey=job['flatComparisonKey'])
             outputs = (("psd","draft.psd"),)
         else:
-            outputs = (("effect","effect.png"), ("psd","draft.psd"), ("comparison","comparison.jpg"))
+            comparison = 'plate-comparison.jpg' if single_review and checks.get('plateComparison') is True else 'comparison.jpg'
+            outputs = (("effect","effect.png"), ("psd","draft.psd"), ("comparison",comparison))
         points = checks.get('reviewPoints', [])
         wire_checks = (dict(checks, reviewPoints=[{k:v for k,v in point.items() if k != 'file'} for point in points])
                        if points else checks)
@@ -786,6 +794,7 @@ def run_queue(site, root, capacity, args, windows_project, station=None):
     with concurrent.futures.ThreadPoolExecutor(max_workers=capacity) as pool:
         active = set()
         next_archive = 0
+        next_catalog_check = time.monotonic() + 300
         connected = False
         paused = None
         while not STOP.is_set():
@@ -842,6 +851,12 @@ def run_queue(site, root, capacity, args, windows_project, station=None):
                         future.add_done_callback(job_succeeded)
                         active.add(future)
                         continue
+                    # Only after an empty poll: preserve live orders and already verified routes.
+                    if (not active and station and not args.once and windows_project and
+                            os.environ.get('DISPATCH_PRODUCTION_STATION') == '1' and time.monotonic() >= next_catalog_check):
+                        from image_channels import check_models
+                        next_catalog_check = time.monotonic() + 300
+                        check_models(independent=True, missing_only=True)
                 except (httpx.HTTPError, ValueError) as exc:
                     connected = False
                     status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None

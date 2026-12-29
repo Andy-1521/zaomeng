@@ -31,7 +31,7 @@ class Package(unittest.TestCase):
         for name in (*setup.worker_names('development'), 'windows_acceptance.py', 'windows_guided.py', 'windows_resident.py'):
             (self.code / name).write_bytes(b'fixture')
         (self.code / 'windows_setup.py').write_bytes(Path(setup.__file__).read_bytes())
-        for name in ('print_alignment.py', 'print_alignment.md'):
+        for name in ('print_alignment.py', 'print_alignment.md', 'runninghub_images.py'):
             (self.code / name).write_bytes(Path(setup.__file__).with_name(name).read_bytes())
         self.wheel = self.wheels / 'fixture-1-py3-none-any.whl'
         self.wheel.write_bytes(b'offline')
@@ -117,6 +117,12 @@ class Package(unittest.TestCase):
         self.assertFalse((self.parent / 'development').exists())
         self.assertTrue((root / 'worker/image_channels.py').is_file())
         self.assertTrue((root / 'worker/artist_usage.py').is_file())
+        from runninghub_images import TOOLS
+        content = (root/'project/.agents/skills/runninghub-images/SKILL.md').read_text(encoding='utf8')
+        for name in TOOLS:
+            self.assertIn(f'| {name} |', content)
+        self.assertNotIn('https:',content)
+        self.assertLess(len(content.encode()),2400)
         for module in ('windows_pilot.py', 'trial_auto.py', 'windows_acceptance.py',
                        'windows_guided.py', 'windows_resident.py'):
             self.assertFalse((root / 'worker' / module).exists())
@@ -135,7 +141,7 @@ class Package(unittest.TestCase):
             self.assertNotIn('intake.md',text)
         self.assertIn('inspection.result',builder.PRODUCTION_DOCS['SKILL.md'])
         self.assertNotIn('至少一次真实生图', guide)
-        for policy in ('先用谷歌或 GPT 出首稿', '不限生图次数', '费用或回执不明先停止',
+        for policy in ('自主选择本轮可用模型，无固定顺序', '不限生图次数', '费用或回执不明先停止',
                        '仅修改分层时保留原画，不生图', '只交底色、元素两层', '人工终审'):
             self.assertIn(policy, guide)
         for name in (entry, *(f'project/{builder.SKILL}/{name}' for name in builder.FILES)):

@@ -34,7 +34,7 @@ MENU = command('if not exist "installed" (echo Installation incomplete. Run setu
 
 def worker_names(mode):
     if mode == 'production':
-        return WORKER + ('image_channels.py',)
+        return WORKER + ('image_channels.py', 'runninghub_images.py')
     if mode == 'resident_test':
         return WORKER + ('windows_resident.py', 'image_channels.py')
     if mode == 'guided':

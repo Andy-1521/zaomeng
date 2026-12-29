@@ -39,6 +39,10 @@ Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 class Manual(Exception):
     """Actionable operator message; no exception from a remote client is exposed."""
 
+class NotSubmitted(Manual):
+    """No billable request was sent. The artist may revise the plan."""
+
+
 class GenerationFailed(Manual):
     """The attempt definitively ended without a usable image. Local editing can continue."""
 
@@ -397,13 +401,13 @@ class Models:
         raise Manual('临摹仍在处理，重试时继续查询原任务')
 
     @staticmethod
-    def _runninghub_result(url, *, png_only):
+    def _runninghub_result(url, *, png_only, redirects=True):
         target = httpx.URL(url)
         if target.scheme != 'https' or not target.host or target.userinfo:
             raise Manual('临摹回图地址无效，请核对任务结果')
         # The storage host must not receive API headers or cookies.
         with httpx.Client(trust_env=False, timeout=90) as client:
-            with client.stream('GET', url, follow_redirects=not png_only) as download:
+            with client.stream('GET', url, follow_redirects=redirects and not png_only) as download:
                 download.raise_for_status()
                 result = io.BytesIO()
                 for chunk in download.iter_bytes():

@@ -32,6 +32,18 @@ test('only bounded counters; never prompts, request URLs, tokens as strings or u
   });
 });
 
+test('FLUX costs and counts stay separate when merging older leases in either order', () => {
+  const flux = artistUsageSchema.parse({...usage, googleImages: 0, fluxImages: 1, otherRhImages: 2, unpricedImages: 3});
+  for (const leases of [[usage, flux], [flux, usage]]) {
+    const totals = summarizeUsage(2, leases.map(usage => ({usage, complete:true})));
+    assert.equal(totals?.fluxImages, 1);
+    assert.equal(totals?.googleImages, 1);
+    assert.equal(totals?.otherRhImages, 2);
+    assert.equal(totals?.unpricedImages, 4);
+  }
+  assert.equal(artistUsageSchema.safeParse({...flux, fluxImages: -1}).success, false);
+});
+
 test('artist usage is admin-only and counts each lease once, including retries, missing reports and flat submissions',
   {skip: !socketPath}, async t => {
     const database = 'artist_usage_' + randomUUID().replaceAll('-', '');
@@ -70,7 +82,7 @@ test('artist usage is admin-only and counts each lease once, including retries, 
           body: JSON.stringify({action: 'renew', jobId, lease, ...data}),
         }));
       }
-      const latest = {...usage, outputTokens: 389, googleImages: 2, imageCostMicros: 93750};
+      const latest = {...usage, outputTokens: 389, googleImages: 2, fluxImages: 1, otherRhImages: 2, imageCostMicros: 93750};
       await t.test('legacy heartbeats and untrusted input cannot create a usage record', async () => {
         assert.equal((await post({usage}, 'bad')).status, 401);
         assert.equal((await post({usage, lease:randomUUID()})).status, 409);
@@ -81,6 +93,7 @@ test('artist usage is admin-only and counts each lease once, including retries, 
       await t.test('concurrent, stale and duplicate renewals do not add counts or lose newer reports', async () => {
         const results = await Promise.all([usage,latest,latest,usage].map(value => post({usage:value})));
         assert.deepEqual(results.map(r => r.status), [200,200,200,200]);
+        assert.equal((await post({usage})).status,200);
         await initializeArtistUsage();
         assert.deepEqual(await report(), {...latest, incompleteAttempts:1});
         for (const actor of ['', 'buyer', 'artist', 'reviewer', 'disabled']) assert.equal((await read(actor)).status,403);

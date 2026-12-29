@@ -34,9 +34,15 @@
     function png(doc, filename) {
         var copy = doc.duplicate();
         owned.push(copy);
-        if (copy.mode != DocumentMode.RGB) copy.changeMode(ChangeMode.RGB);
-        if (copy.bitsPerChannel != BitsPerChannelType.EIGHT) copy.bitsPerChannel = BitsPerChannelType.EIGHT;
-        copy.convertProfile("sRGB IEC61966-2.1", Intent.RELATIVECOLORIMETRIC, true, false);
+        if (spec.cmykControl && (filename == "control-proof.png" || filename == "ink.png")) {
+            // Avoid independent dithering on the 16-to-8 bit conversions. Keep the PSD untouched.
+            copy.convertProfile("sRGB IEC61966-2.1", Intent.RELATIVECOLORIMETRIC, true, false);
+            if (copy.mode != DocumentMode.RGB || copy.bitsPerChannel != BitsPerChannelType.SIXTEEN) throw Error("Expected 16-bit RGB proof");
+        } else {
+            if (copy.mode != DocumentMode.RGB) copy.changeMode(ChangeMode.RGB);
+            if (copy.bitsPerChannel != BitsPerChannelType.EIGHT) copy.bitsPerChannel = BitsPerChannelType.EIGHT;
+            copy.convertProfile("sRGB IEC61966-2.1", Intent.RELATIVECOLORIMETRIC, true, false);
+        }
         copy.saveAs(File(spec.work + "/" + filename), new PNGSaveOptions(), true, Extension.LOWERCASE);
         copy.close(SaveOptions.DONOTSAVECHANGES);
         app.activeDocument = doc;
@@ -262,6 +268,19 @@
             prune(doc, keep);
             for (var id in keep) if (keep.hasOwnProperty(id)) reveal(originals[id]);
             doc.activeLayer = initial;
+            if (spec.cmykControl) {
+                // Independent flat proof through the same template profile, without artwork groups or masks.
+                var control = doc.duplicate();
+                owned.push(control);
+                var emptyControl = control.activeLayer;
+                for (var ci = control.layers.length - 1; ci >= 0; ci--) {
+                    if (control.layers[ci].id != emptyControl.id) control.layers[ci].remove();
+                }
+                place(control, spec.cmykControl.path, "control", null, spec.cmykControl.x, spec.cmykControl.y);
+                png(control, "control-proof.png");
+                control.close(SaveOptions.DONOTSAVECHANGES);
+                app.activeDocument = doc;
+            }
             if (spec.emptyCanvasSRGB) {
                 templateStage = "template-profile";
                 if (doc.layers.length != 1 || doc.activeLayer.id != initial.id || doc.mode != DocumentMode.RGB ||

@@ -17,7 +17,7 @@ _FIELDS = ('inputTokens', 'cachedInputTokens', 'outputTokens', 'reasoningOutputT
            'imageTokens', 'imageCostMicros', 'unpricedImages', 'artistCostMicros', 'unpricedTurns')
 _STAGES = ('initialDraft', 'generation', 'review', 'plating', 'photoshopWait', 'actionRepair', 'upload', 'submit')
 # The wire schema also checks that the sum of all counters fits a JS safe integer.
-_MAX = (2**53 - 1) // len(_FIELDS)
+_MAX = (2**53 - 1) // (len(_FIELDS) + 2)  # Optional image counters are omitted on legacy leases.
 
 
 def _count(value):
@@ -108,7 +108,7 @@ class LeaseUsage:
         counters = self.stage_usage.setdefault(self.stage or 'other', {})
         details = self.detail_usage.setdefault(self.detail, {}) if self.detail else None
         for key, value in increments.items():
-            values[key] = min(_MAX, values[key] + value)
+            values[key] = min(_MAX, values.get(key, 0) + value)
             counters[key] = min(_MAX, counters.get(key, 0) + value)
             if details is not None:
                 details[key] = min(_MAX, details.get(key, 0) + value)
@@ -135,7 +135,7 @@ def _cost_report(totals):
         return ({'status': 'pending', 'knownUsdMicros': None, 'pendingCount': None},) * 2
     artist = account(totals['artistCostMicros'], totals['unpricedTurns'], totals['turns'])
     image = account(totals['imageCostMicros'], totals['unpricedImages'] + totals['unknownImages'],
-                    totals['googleImages'] + totals['gptImages'] + totals['unknownImages'])
+                    sum(totals.get(k, 0) for k in ('googleImages','gptImages','fluxImages','otherRhImages','unknownImages')))
     return artist, image
 
 
@@ -240,6 +240,7 @@ def record_image(family, receipt, *, reused=False, unknown=False):
     outgoing = count('output_tokens') if 'output_tokens' in usage else count('candidatesTokenCount') + count('thoughtsTokenCount')
     total = count('total_tokens', 'totalTokenCount') or incoming + outgoing
     charge = _usd(usage)
-    counter = 'unknownImages' if unknown else 'gptImages' if family == 'gpt' else 'googleImages'
+    counter = 'unknownImages' if unknown else {'gpt':'gptImages', 'google':'googleImages', 'flux':'fluxImages',
+                                                'runninghub':'otherRhImages'}[family]
     lease.add(**{counter: 1}, imageInputTokens=incoming, imageOutputTokens=outgoing, imageTokens=total,
               imageCostMicros=charge or 0, unpricedImages=int(not unknown and charge is None))

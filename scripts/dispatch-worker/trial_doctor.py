@@ -50,7 +50,14 @@ def inspect_resident_models():
 def inspect_production_models():
     import image_channels
     image_channels.check_production_station()
-    _inspect_primary_models()
+    if not image_channels.check_models(independent=True):
+        raise artwork.Manual('模型目录未核实且无可用图片工具，暂停接单')
+    for model in image_channels.station_models():
+        if model in (artwork.IMAGE_MODEL, 'nano-banana-3'):
+            expected = 'yanzu-gpt' if model == artwork.IMAGE_MODEL else 'yanzu-google'
+            channel, actual = image_channels.route(model, 'single')
+            if channel != expected or actual not in image_channels.ALIASES[model]:
+                raise artwork.Manual('主通道或模型不符，暂停接单')
 
 
 def _inspect_primary_models():

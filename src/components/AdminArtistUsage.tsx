@@ -50,6 +50,8 @@ function UsageReport({orderId}: {orderId: string}) {
       {usage.missingTurns > 0 && <dd className="text-amber-200">另有 {n(usage.missingTurns)} 次调用未返回用量</dd>}
     </div>
     <div><dt>生图 · 谷歌 {n(usage.googleImages)} 次 · GPT {n(usage.gptImages)} 次</dt>
+      {!!usage.fluxImages && <dd>FLUX {n(usage.fluxImages)} 次</dd>}
+      {!!usage.otherRhImages && <dd>RunningHub 其他工具 {n(usage.otherRhImages)} 次</dd>}
       {usage.reusedImages > 0 && <dd>另复用 {n(usage.reusedImages)} 次，不重复计费</dd>}
       {usage.unknownImages > 0 && <dd className="text-amber-200">另有 {n(usage.unknownImages)} 次生图回执待核</dd>}
       {usage.imageTokens > 0 && <dd>生图 Token · 已记录 {n(usage.imageTokens)}</dd>}

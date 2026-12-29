@@ -13,7 +13,9 @@ export async function saveArtistUsage(tx: Transaction, jobId: string, usage: Art
   // An older heartbeat can arrive after a newer one. A reused image and a cached token are not new spend.
   const merged = {...usage};
   if (job.previous) {
-    for (const key of usageFields) merged[key] = Math.max(job.previous[key], usage[key]);
+    for (const key of usageFields) {
+      if (job.previous[key] !== undefined) merged[key] = Math.max(job.previous[key], usage[key] ?? 0);
+    }
     if (!complete && usageFields.every(key => merged[key] === job.previous![key])) return;
   }
   await tx.insert(artistUsage).values({jobId, attempt: job.attempt, usage: merged, complete})

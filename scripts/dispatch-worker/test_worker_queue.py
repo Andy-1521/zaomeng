@@ -90,7 +90,7 @@ class DesktopQueue(unittest.TestCase):
             self.assertEqual(worker.main(), 0)
         credential.assert_called_once_with('zaomeng.dispatch.worker.dev')
 
-    def test_production_requires_clean_installed_queue_and_both_primary_models(self):
+    def test_production_requires_clean_installed_queue_and_available_models(self):
         base = self.project.parent / 'production'
         os.environ.update(DISPATCH_PRODUCTION_STATION='1', DISPATCH_CONCURRENCY='20',
                           DISPATCH_WORK_DIR=str(base/'jobs'), DISPATCH_CODEX_PROJECT=str(base/'project'))

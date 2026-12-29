@@ -15,8 +15,11 @@ import httpx
 from PIL import Image
 
 import artwork
+import artist_usage
 import image_channels
 import project_artist as artist
+from runninghub_images import TOOLS
+import trial_doctor
 import windows_station
 import worker
 
@@ -34,12 +37,15 @@ class WindowsBilling(unittest.TestCase):
         self.gpt = {'data': [{'b64_json': base64.b64encode(self.photo.read_bytes()).decode()}]}
         self.google = {'candidates': [{'content': {'parts': [{'inlineData': {'data':self.gpt['data'][0]['b64_json']}}]}}]}
         self.calls, self.replies = [], []
+        self.requests = []
         self.attempt = 0
         client = httpx.Client
 
         def respond(request):
             self.calls.append(request.url.path)
-            if request.url.path.endswith(('/edits', '/edit', ':generateContent')):
+            self.requests.append(request)
+            if (request.url.path.endswith(('/edits', '/edit', ':generateContent', '/image-to-image')) or
+                    request.url.path in {'/openapi/v2/'+tool.endpoint for tool in TOOLS.values()}):
                 if sys.platform == 'win32' and 'DISPATCH_DEV_TRIAL' not in os.environ:
                     self.assertTrue(artist.windows_billing_pending(self.jobs, self.job))
                     self.assertNotIn('private', self.marker.read_text())
@@ -92,6 +98,178 @@ class WindowsBilling(unittest.TestCase):
             self.addCleanup(context.stop)
         (self.jobs / f'claim-review-{self.prefix}.json').touch()
 
+    def options(self, **values):
+        (self.jobs.parent.parent/'production-artwork.json').write_text(json.dumps(values))
+
+    def test_independent_catalogs_keep_only_available_choices(self):
+        self.start_production()
+        self.replies.extend([{'data':[{'id':artwork.IMAGE_MODEL}]},httpx.Response(503,json={}),
+                             httpx.Response(503,json={}),{'models':[{'name':'models/nano-banana-3'}]},
+                             {},{},{},{}])
+        trial_doctor.inspect_production_models()
+        self.assertEqual(image_channels.station_models(),[artwork.IMAGE_MODEL])
+        trial_doctor.inspect_production_models()
+        self.assertEqual(image_channels.station_models(),['nano-banana-3'])
+        with self.assertRaisesRegex(artist.Manual,'无可用图片工具'):
+            trial_doctor.inspect_production_models()
+        self.options(runninghubImages=True)
+        trial_doctor.inspect_production_models()
+        self.assertEqual(image_channels.station_models(),list(TOOLS))
+        self.assertTrue(all(r.method=='GET' for r in self.requests))
+
+    def test_idle_catalog_recovery_only_reads_missing_primary(self):
+        self.start_production()
+        self.replies.extend([{'data':[{'id':artwork.IMAGE_MODEL}]},httpx.Response(503,json={}),
+                             httpx.Response(503,json={}),{'models':[{'name':'models/nano-banana-3'}]}])
+        trial_doctor.inspect_production_models()
+        for expected in ([artwork.IMAGE_MODEL],['nano-banana-3',artwork.IMAGE_MODEL],['nano-banana-3',artwork.IMAGE_MODEL]):
+            self.assertTrue(image_channels.check_models(independent=True, missing_only=True))
+            self.assertEqual(image_channels.station_models(),expected)
+        self.assertEqual(self.calls,['/v1/models']+['/v1beta/models']*3)
+        self.assertTrue(all(r.method=='GET' for r in self.requests))
+
+    def test_all_runninghub_contracts_submit_once_and_recover(self):
+        self.start_production()
+        self.options(runninghubImages=True)
+        usage = artist_usage.LeaseUsage(self.jobs)
+        source = 'https://fixture.example/input'
+        with usage.collect():
+            for i,(model,tool) in enumerate(TOOLS.items()):
+                with self.subTest(model=model):
+                    self.replies.extend([{'data':{'download_url':source}},
+                                         dict(taskId=str(123456789+i),status='SUCCESS',results=[{'url':'https://fixture.example/out'}]),
+                                         self.photo.read_bytes()])
+                    image,reused = self.generate(model)
+                    self.assertFalse(reused)
+                    self.assertEqual(artist.recover_paid_generation(image.parent),image)
+                    self.assertEqual(self.generate(model,prompt='private prompt' if tool.prompt_limit else 'changed note'),(image,True))
+                    create = self.requests[-2]
+                    self.assertEqual(create.url.path,'/openapi/v2/'+tool.endpoint)
+                    expected = dict(prompt='private prompt',imageUrls=[source]) if tool.prompt_limit else dict(imageUrl=source)
+                    self.assertEqual(json.loads(create.content),dict(tool.options,**expected))
+                    self.assertFalse(self.marker.exists())
+        self.assertEqual(len(self.calls),3*len(TOOLS))
+        self.assertEqual(usage.totals['fluxImages'],2)
+        self.assertEqual(usage.totals['otherRhImages'],19)
+        self.assertEqual(usage.totals['reusedImages'],21)
+
+    def test_bad_runninghub_input_never_uploads_or_reserves(self):
+        self.start_production()
+        self.options(runninghubImages=True)
+        with self.assertRaises(artwork.NotSubmitted):
+            self.generate('qwen-2.0',prompt='x'*801)
+        with self.assertRaises(artwork.NotSubmitted):
+            image_channels.station_rh_edit('topaz-art',[None,None],'note',None,{},None)
+        with self.assertRaises(artist.Manual):
+            self.generate('https://fixture.example/path')
+        self.assertFalse(self.calls)
+        self.assertFalse(self.marker.exists())
+
+    @patch('image_channels.time.sleep')
+    def test_invalid_query_never_switches_models(self,sleep):
+        self.start_production()
+        self.options(runninghubImages=True)
+        self.replies.extend([{'data':{'download_url':'https://fixture.example/input'}},
+                             {'taskId':'123456789'},{'taskId':'123456789'}])
+        with self.assertRaisesRegex(artist.Manual,'状态'):
+            self.generate('qwen-3.0')
+        for model in (*TOOLS,artwork.IMAGE_MODEL,'nano-banana-3'):
+            with self.assertRaisesRegex(artist.Manual,'未确认的生图费用'):
+                self.generate(model)
+        self.assertEqual(len(self.calls),3)
+        sleep.assert_called_once()
+
+    def test_flux_requires_explicit_switch_production_and_separate_credential(self):
+        self.start_production()
+        for config in (None, {image_channels.FLUX:1}, {'unknown':True, image_channels.FLUX:True}, {'localRetry':True}):
+            if config:
+                self.options(**config)
+            with self.assertRaises(artist.Manual):
+                self.generate(image_channels.FLUX)
+        self.options(**{image_channels.FLUX:True})
+        with patch.object(artwork,'keychain',side_effect=artist.Manual('missing')):
+            with self.assertRaises(artist.Manual):
+                self.generate(image_channels.FLUX)
+        with patch.dict(os.environ, DISPATCH_SITE_URL='http://127.0.0.1:5001'):
+            with self.assertRaises(artist.Manual):
+                self.generate(image_channels.FLUX)
+        with self.assertRaises(artist.Manual):
+            self.generate(image_channels.FLUX,mode='layers')
+        self.assertFalse(self.calls)
+        self.assertFalse(self.marker.exists())
+
+    def enable_flux(self):
+        self.options(**{image_channels.FLUX:True})
+        self.replies.append({'data':{'download_url':'https://fixture.example/input'}})
+
+    @patch('image_channels.time.sleep')
+    def test_flux_single_submission_binds_task_and_image_and_reuses_export_variants(self, sleep):
+        self.start_production()
+        self.enable_flux()
+        self.replies.extend([{'taskId':'123456789','status':'RUNNING'},
+                             {'taskId':'123456789','status':'SUCCESS','results':[{'url':'https://fixture.example/out'}]},
+                             self.photo.read_bytes()])
+        usage = artist_usage.LeaseUsage(self.jobs)
+        with usage.collect():
+            image, reused = self.generate(image_channels.FLUX)
+            self.assertFalse(reused)
+            self.assertEqual(self.generate(image_channels.FLUX,size='1536x1024',background='transparent'),(image,True))
+        self.assertEqual(usage.totals['fluxImages'],1)
+        self.assertEqual(usage.totals['googleImages'],0)
+        self.assertEqual(usage.totals['reusedImages'],1)
+        self.assertEqual(usage.totals['unpricedImages'],1)
+        self.assertEqual(artist.recover_paid_generation(image.parent),image)
+        upload, create, query, download = self.requests
+        self.assertEqual(create.url.path,'/openapi/v2/rhart-image-flux3/image-to-image')
+        self.assertEqual(json.loads(create.content),dict(imageUrls=['https://fixture.example/input'],prompt='private prompt',aspectRatio='auto',resolution='2k'))
+        self.assertEqual(json.loads(query.content),{'taskId':'123456789'})
+        for req in (upload,create,query):
+            self.assertEqual(req.url.host,'www.runninghub.ai')
+            self.assertEqual(req.headers['Authorization'],'Bearer private-key')
+        self.assertNotIn('Authorization',download.headers)
+        self.assertTrue(all(call.args == (image_channels.RH,) for call in artwork.keychain.call_args_list))
+        paid, = self.jobs.glob('*/paid-*.json')
+        record = json.loads(paid.read_bytes())
+        self.assertEqual(record['provider']['taskId'],'123456789')
+        self.assertEqual(record['channel'],'runninghub-flux')
+        self.assertNotIn('private',paid.read_text())
+        self.assertFalse(self.marker.exists())
+        record['provider']['taskId'] = 'invalid'
+        paid.write_text(json.dumps(record))
+        with self.assertRaises(artist.Manual):
+            artist.recover_paid_generation(image.parent)
+        with self.assertRaises(artist.Manual):
+            self.generate(image_channels.FLUX)
+        self.assertEqual(len(self.calls),4)
+
+    def test_flux_failure_before_charge_is_sanitized_and_timeout_after_charge_blocks_all_models(self):
+        self.start_production()
+        self.enable_flux()
+        self.replies.insert(0,httpx.ReadTimeout('private detail'))
+        with self.assertRaisesRegex(artist.Manual,'未提交生成'):
+            self.generate(image_channels.FLUX)
+        self.assertFalse(self.marker.exists())
+        self.replies.append(httpx.ReadTimeout('private detail'))
+        with self.assertRaisesRegex(artist.Manual,'核对'):
+            self.generate(image_channels.FLUX)
+        self.assertTrue(self.marker.is_file())
+        for model in (image_channels.FLUX,artwork.IMAGE_MODEL,'nano-banana-3'):
+            with self.assertRaisesRegex(artist.Manual,'核对'):
+                self.generate(model, 'changed')
+        self.assertEqual(len(self.calls),3)
+
+    @patch('image_channels.time.sleep')
+    def test_flux_mismatched_poll_does_not_lose_original_id_or_resubmit(self, sleep):
+        self.start_production()
+        self.enable_flux()
+        self.replies.extend([{'taskId':'123456789','status':'RUNNING'}, {'taskId':'123456780','status':'SUCCESS'}])
+        with self.assertRaises(artist.Manual):
+            self.generate(image_channels.FLUX)
+        pending, = self.jobs.glob('*/pending-*.txt')
+        self.assertEqual(json.loads(pending.read_bytes())['taskId'],'123456789')
+        self.assertTrue(self.marker.is_file())
+        self.assertEqual(len(self.calls),3)
+
     def test_production_paid_quality_revisions_use_both_primaries_and_only_charge_distinct_requests(self):
         self.start_production()
         self.replies.extend([{**self.google, 'usageMetadata': {'promptTokenCount': 3, 'total_cost_usd': 0.12}},
@@ -138,6 +316,8 @@ class WindowsBilling(unittest.TestCase):
                                    'title':'fixture', 'createdAt':'2026-12-27', 'hollow':False}}
         self.site.action.return_value = {'job': self.job_data}
         first = self.station.claim()
+        if model == image_channels.FLUX:
+            self.enable_flux()
         self.site.action.return_value = {'job': dict(self.job_data, jobId='revision')}
         revision = self.station.claim()
         self.replies.append(httpx.Response(status, json=body or {}, headers={'x-request-id':'gateway-1234'}))
@@ -152,7 +332,85 @@ class WindowsBilling(unittest.TestCase):
         self.reason = self.site.action.call_args.kwargs['reason']
         self.assertTrue(self.station.make(Mock(return_value=True), *revision))
         self.pending, = self.jobs.glob('*/pending-*.txt')
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls), 2 if model == image_channels.FLUX else 1)
+
+    def test_flux_confirmed_refusal_only_isolates_its_own_job(self):
+        self.rejected_job(model=image_channels.FLUX)
+        self.assertFalse(self.station.hold)
+        windows_station.require_clear(self.jobs,production=True)
+        self.assertTrue(self.marker.exists())
+
+    def test_flux_refusal_with_task_id_still_requires_reconciliation(self):
+        self.rejected_job(451, {'taskId':'123456789'}, model=image_channels.FLUX)
+        self.assertTrue(self.station.hold)
+        self.assertTrue(windows_station.interrupted(self.jobs, production=True))
+
+    def test_flux_malformed_refusal_does_not_prove_no_task_was_created(self):
+        self.start_production()
+        self.enable_flux()
+        self.replies.append(httpx.Response(451, content=b'{"taskId":'))
+        with self.assertRaises(artist.Manual):
+            self.generate(image_channels.FLUX)
+        pending, = self.jobs.glob('*/pending-*.txt')
+        self.assertNotIn('errorCode',json.loads(pending.read_bytes()))
+        self.assertTrue(self.marker.exists())
+
+    def test_flux_rejects_multiple_outputs_without_fetching_or_rebilling(self):
+        self.start_production()
+        self.enable_flux()
+        self.replies.append(dict(taskId='123456789',status='SUCCESS',results=[{'url':'https://fixture.example/out'}]*2))
+        with self.assertRaisesRegex(artist.Manual,'数量异常'):
+            self.generate(image_channels.FLUX)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(len(self.calls),2)
+
+    def local_retry(self):
+        self.rejected_job()
+        self.options(localRetry=True)
+        self.site.action.return_value = {'job':dict(self.job_data,lease='new-lease-123456789')}
+        self.original = {f:f.read_bytes() for f in self.jobs.rglob('*') if f.is_file()}
+        job, marker = self.station.claim()
+        self.assertTrue(windows_station.interrupted(self.jobs,production=True))
+        return job, marker
+
+    def test_local_retry_keeps_original_evidence_after_submission_and_allows_next_job(self):
+        job, marker = self.local_retry()
+        make = Mock(return_value=True)
+        self.assertTrue(self.station.make(make,job,marker))
+        self.assertTrue(make.call_args.kwargs['local_only'])
+        self.assertEqual(self.original,{f:f.read_bytes() for f in self.jobs.rglob('*') if f.is_file()})
+        windows_station.require_clear(self.jobs,production=True)
+        self.assertFalse(self.station.hold)
+        self.site.action.return_value = {'job':dict(job,jobId='unrelated')}
+        self.assertTrue(self.station.make(make,*self.station.claim()))
+        self.assertNotIn('local_only',make.call_args.kwargs)
+        self.assertEqual(len(self.calls),1)
+
+    def test_local_retry_forwards_restriction_to_artist_and_keeps_confirmed_failure_isolated(self):
+        job, marker = self.local_retry()
+        self.site.action.return_value = {'success':True}
+        with patch.object(artist,'produce',side_effect=artist.Manual('未完成')) as make, patch.object(worker,'download'):
+            self.assertFalse(self.station.make(worker.run_job,job,marker))
+        self.assertTrue(make.call_args.kwargs['local_only'])
+        self.assertFalse(self.station.hold)
+        windows_station.require_clear(self.jobs,production=True)
+        self.assertTrue(self.marker.exists())
+
+    def test_local_retry_unsettled_lease_blocks_restart(self):
+        job, marker = self.local_retry()
+        self.station.make(Mock(return_value=None),job,marker)
+        self.assertTrue(self.station.hold)
+        self.assertTrue(marker.exists())
+        self.assertTrue(windows_station.interrupted(self.jobs,production=True))
+
+    def test_local_retry_requires_unchanged_evidence_before_starting(self):
+        job, marker = self.local_retry()
+        self.pending.write_bytes(b'{}')
+        make = Mock()
+        with self.assertRaises(artist.Manual):
+            self.station.make(make,job,marker)
+        make.assert_not_called()
+        self.assertTrue(self.station.hold)
 
     def test_confirmed_451_blocks_only_this_job_across_restart_and_admin_retry(self):
         self.rejected_job()

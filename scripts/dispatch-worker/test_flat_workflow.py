@@ -26,6 +26,9 @@ def brief_updates(*replies):
 
 class FlatWorkflow(unittest.TestCase):
     def setUp(self):
+        catalog = patch.dict('image_channels._verified', {artwork.IMAGE_MODEL:artwork.IMAGE_MODEL,'nano-banana-3':'nano-banana-3'}, clear=True)
+        catalog.start()
+        self.addCleanup(catalog.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -47,7 +50,7 @@ class FlatWorkflow(unittest.TestCase):
         return dict(action, inspection={'result':'pass','subject':'左上红色主体的朝向与实拍一致',
                     'detail':'右侧红色边线连续，底部没有白缝'})
 
-    def produce(self, actions, stage="preview", updates=lambda: None, render=None, base=None, paint=None, template=None, brief=None, workflow=None, base_psd=None, reused=False, **options):
+    def produce(self, actions, stage="preview", updates=lambda: None, render=None, base=None, paint=None, template=None, brief=None, workflow=None, base_psd=None, reused=False, generation=None, **options):
         prompts = []
         self.images = []
         self.sessions = []
@@ -66,7 +69,7 @@ class FlatWorkflow(unittest.TestCase):
              patch.object(artist, "project_workflow", return_value=(workflow,0)), \
              patch.object(artist, "invoke", side_effect=invoke), \
              patch.object(artist, "render", side_effect=render) as renderer, \
-             patch.object(artist, "generate_for_order", return_value=(self.photo,reused)) as generate:
+             patch.object(artist, "generate_for_order", side_effect=generation, return_value=(self.photo,reused)) as generate:
             previous = {"flatReference":self.photo} if stage == "approved" else {}
             if base:
                 previous['previousEffectUrl'] = base
@@ -116,6 +119,76 @@ class FlatWorkflow(unittest.TestCase):
         self.assertIsNone(artist.changed_outside(old,new,action['regions']))
         new.putpixel((19,30),(0,0,0,255))
         self.assertEqual(artist.changed_outside(old,new,action['regions']),(19,30,20,31))
+
+    def test_production_many_edge_repairs_keep_all_regions_and_bound_the_proof(self):
+        before = Image.new('RGBA',(80,64),'red')
+        after = before.copy()
+        regions = [[x,y,x+3,y+3] for x in range(0,80,10) for y in range(0,64,16)]
+        for box in regions:
+            after.paste('white',box)
+        proof, subtle = artist.revision_proof(before,after,dict(regions=regions))
+        self.assertEqual(proof.size,(1200,2560))
+        self.assertEqual(subtle,[])
+        self.assertIsNone(artist.changed_outside(before,after,regions))
+        self.assertEqual(artist.changed_outside(before,after,regions[:-1]),tuple(regions[-1]))
+        with self.assertRaises(artist.RevisionNeedsWork):
+            artist.revision_proof(before,after,dict(regions=regions+[regions[0]]))
+
+    def test_production_scattered_outside_edits_report_locations_without_accepting_them(self):
+        before = Image.new('RGBA',(101,151),'red')
+        after = before.copy()
+        after.putpixel((0,0),(0,0,0,255))
+        after.putpixel((100,150),(255,0,0,0))
+        after.putpixel((32,34),(255,7,0,255))
+        after.putpixel((46,75),(0,0,0,255))
+        regions = [[44,74,48,78]]
+        locations = []
+        self.assertEqual(artist.changed_outside(before,after,regions,locations),(0,0,101,151))
+        self.assertEqual(locations,[[0,0,1,1],[100,150,101,151]])
+        self.assertEqual(regions,[[44,74,48,78]])
+
+    def test_production_plate_detail_exposes_covered_groups_without_editing_flat_evidence(self):
+        doc = artist.PSDImage.new('RGB',(48,64))
+        for title,color in [('手机壳','red'),('上支架','blue'),('下支架','green')]:
+            layer = doc.create_pixel_layer(Image.new('RGB',doc.size,color),name='art')
+            doc.create_group([layer],name='plate').name = title
+            layer.visible = True
+        doc.save(self.work/'draft.psd')
+        checks = dict(layers=[g.name for g in doc])
+        sheet = artist.plate_detail(self.work,checks,None,None)
+        self.assertEqual([sheet.getpixel((x,356)) for x in (200,600,1000)],[(255,0,0),(0,0,255),(0,128,0)])
+        original = self.work/'comparison.jpg'
+        Image.new('RGB',(300,120),'white').save(original)
+        prior = original.read_bytes()
+        self.assertTrue(artist.save_plate_comparison(self.work,sheet))
+        self.assertEqual(original.read_bytes(),prior)
+        with Image.open(self.work/'plate-comparison.jpg') as full:
+            self.assertGreater(full.height,sheet.height)
+        layer.opacity = 100
+        doc.save(self.work/'draft.psd')
+        self.assertIsNone(artist.plate_detail(self.work,checks,None,None))
+
+    def test_production_cmyk_proof_requires_exact_rgb_placement_and_independent_export(self):
+        ref = Image.new('RGBA',(48,64))
+        ref.paste('red',(10,12,20,22))
+        ref.save(self.photo)
+        layer = dict(path=str(self.photo),x=10,y=12)
+        groups = [dict(layers=[layer])]
+        self.assertEqual(artist.cmyk_control(self.work,self.photo,groups,ref.size)['y'],12)
+        layer['x'] += 1
+        self.assertIsNone(artist.cmyk_control(self.work,self.photo,groups,ref.size))
+        control = ref.copy()
+        control.paste((202,34,22,255),(10,12,20,22))
+        control.save(self.work/'control-proof.png')
+        checks = {'cmykProofVerified':True}
+        artist.verify_plate(self.photo,control,checks,self.work,True)
+        sheet = artist.plate_detail(self.work,checks,self.photo,control)
+        self.assertNotEqual(sheet.getpixel((290,340)),sheet.getpixel((890,340)))
+        with self.assertRaises(artist.Manual):
+            artist.verify_plate(self.photo,control,{},self.work,True)
+        control.putpixel((12,14),(202,34,23,255))
+        with self.assertRaises(artist.Manual):
+            artist.verify_plate(self.photo,control,checks,self.work,True)
 
     def test_first_draft_requires_visual_turn_with_current_artwork(self):
         def inspect(directory):
@@ -1668,7 +1741,7 @@ class FlatWorkflow(unittest.TestCase):
                     image.putpixel((5,8),(0,0,0,0))
                     image.save(directory/'flat.png')
             flat_check.prepare(directory, [[0,0,0,20,25,2,2,22,27]])
-        def render(directory,attempt,action,*unused):
+        def render(directory,attempt,action,*unused,locked_ink=None):
             ink = artist.raster(attempt.parent/'design/flatReference.png')
             if mismatch:
                 ink.putpixel((1,1),(255,255,255,255))
@@ -2175,6 +2248,35 @@ class FlatWorkflow(unittest.TestCase):
         self.assertFalse(any(self.work.glob('self-check-*.json')))
         self.assertFalse((self.work/'draft.psd').exists())
 
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_production_review_text_becomes_a_question_not_a_format_failure(self):
+        flat = self.combined_actions()[0]
+        question = dict(flat,passed=False,reviewPoints=[' 请确认下方两行英文 ',{'text':'第二处标注不清楚'}])
+        question['inspection'] = dict(flat['inspection'],result='uncertain')
+        with self.assertRaisesRegex(artwork.ArtworkQuestion,'请确认下方两行英文；第二处标注不清楚'):
+            self.combined_produce([flat,question])
+        saved = json.loads((self.work/'checks.json').read_bytes())
+        self.assertFalse(saved['visualPassed'])
+        self.assertEqual(saved['reviewPoints'][0],{'text':'请确认下方两行英文'})
+        self.assertTrue((self.work/'effect.png').is_file())
+        self.assertFalse((self.work/'draft.psd').exists())
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_production_background_revision_rechecks_coverage_without_repainting(self):
+        old = self.root/'prior.png'
+        Image.new('RGBA',(48,64),'yellow').save(old)
+        flat, _, render, finish = self.combined_actions()
+        for action in (flat,finish):
+            action['inspection']['buyer'] = ['已核对全幅底色及左上角的局部图案']
+        first = dict(flat,regions=[[0,0,10,10]])
+        full = dict(flat,regions=[*first['regions'],[0,0,48,64]])
+        checks, _, generate, prompts = self.combined_produce([first,full,full,render,finish],base=old,
+            order={'revision':'补左上图案，底色也不对','revisionMode':'artwork'})
+        self.assertIn('先核对本轮 brief.revision',prompts[0])
+        self.assertIn('[0,0,48,64]',prompts[1])
+        self.assertEqual(checks['revisionRegions'],2)
+        generate.assert_not_called()
+
     def test_malformed_artist_action_repairs_only_the_action_then_proceeds(self):
         actions = self.combined_actions()
         malformed = json.dumps(actions[0], ensure_ascii=False).replace('"', '').encode()
@@ -2365,10 +2467,93 @@ class FlatWorkflow(unittest.TestCase):
                 if material=='通用' and not custom:
                     self.assertIn('原有留白和有意出画',prompts[0])
 
-    def test_production_first_draft_prefers_generation_without_requiring_it(self):
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_local_retry_can_finish_without_advertising_or_calling_an_image_model(self):
+        with patch('image_channels.flux_available',return_value=True) as available:
+            checks, renderer, generate, prompts = self.combined_produce(self.combined_actions(),local_only=True)
+        self.assertTrue(checks['visualPassed'])
+        self.assertEqual(checks['generation'],[])
+        self.assertIn('轮廓蒙版',prompts[0])
+        self.assertIn('本轮仅用已有素材在本地修正',prompts[1])
+        self.assertNotIn('需用生图时写 generate',prompts[1])
+        self.assertNotIn('flux-3-image',''.join(prompts))
+        renderer.assert_called_once()
+        available.assert_not_called()
+        generate.assert_not_called()
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_nonbillable_revision_does_not_suggest_generation_during_inspection(self):
+        _, _, generate, prompts = self.combined_produce(self.combined_actions(),order={'noPaidGeneration':True})
+        self.assertIn('本轮仅用已有素材在本地修正',prompts[1])
+        generate.assert_not_called()
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_local_retry_refuses_even_an_explicit_generate_action(self):
+        with self.assertRaisesRegex(artist.Manual,'未提交新生图'):
+            self.combined_produce([dict(action='generate',model='flux-3-image')],local_only=True)
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_optional_flux_is_a_first_draft_choice_not_a_plating_step(self):
+        with patch('image_channels.flux_available',return_value=True):
+            _, _, _, prompts = self.combined_produce(self.combined_actions())
+        self.assertIn('flux-3-image',prompts[0])
+        self.assertNotIn('flux-3-image',''.join(prompts[2:]))
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_production_missing_model_never_spends_on_a_default(self):
+        req = dict(action='generate',references=['photo-0.png'],size=[48,64],prompt='临摹')
+        actions = [req,dict(req,model=artwork.IMAGE_MODEL),*self.combined_actions()]
+        _, _, generate, prompts = self.combined_produce(actions)
+        generate.assert_called_once()
+        self.assertEqual(generate.call_args.args[6],artwork.IMAGE_MODEL)
+        self.assertIn('自主选择图片工具并填写 model',prompts[1])
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_production_artist_can_reselect_before_submission(self):
+        request = dict(action='generate',references=['photo-0.png'],size=[48,64],prompt='改字')
+        actions = [dict(request,model=model) for model in ('nano-banana-3', artwork.IMAGE_MODEL, 'wan-2.7', 'flux-3-image', 'qwen-3.0')]
+        with patch('image_channels.station_models',return_value=['qwen-3.0']):
+            checks, renderer, generate, prompts = self.combined_produce([*actions,*self.combined_actions()])
+        generate.assert_called_once()
+        self.assertEqual(generate.call_args.args[6],'qwen-3.0')
+        self.assertNotIn('nano-banana-3',prompts[0])
+        self.assertIn('runninghub-images/SKILL.md',prompts[0])
+        self.assertIn('未发起计费',prompts[1])
+        self.assertTrue(checks['visualPassed'])
+        renderer.assert_called_once()
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_production_no_tool_keeps_local_work_possible(self):
+        with patch('image_channels.station_models',return_value=[]):
+            checks, _, generate, prompts = self.combined_produce(self.combined_actions())
+        self.assertIn('本轮无可用图片工具',prompts[0])
+        self.assertNotIn('本轮自主选用',prompts[0])
+        generate.assert_not_called()
+        self.assertTrue(checks['visualPassed'])
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_production_corrected_inputs_can_have_the_same_preflight_error(self):
+        def generate(*args,evidence,**kwargs):
+            evidence['requestSha256'] = hashlib.sha256(args[4].encode()).hexdigest()
+            raise artwork.NotSubmitted('请缩短提示词')
+        req = dict(action='generate',references=['photo-0.png'],size=[48,64],model='qwen-2.0')
+        with patch('image_channels.station_models',return_value=['qwen-2.0']):
+            actions = [dict(req,prompt='x'*length) for length in (1000,900,850,801)]
+            checks, _, attempts, _ = self.combined_produce([*actions,*self.combined_actions()],generation=generate)
+        self.assertEqual(attempts.call_count,4)
+        self.assertTrue(checks['visualPassed'])
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_production_identical_unavailable_tool_cannot_loop(self):
+        req = dict(action='generate',references=['photo-0.png'],size=[48,64],model='nano-banana-3',prompt='临摹')
+        with patch('image_channels.station_models',return_value=[artwork.IMAGE_MODEL]), self.assertRaises(artwork.NotSubmitted):
+            self.combined_produce([req,req])
+
+    def test_production_first_draft_leaves_method_to_artist(self):
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
             checks, renderer, generate, prompts = self.combined_produce(self.combined_actions())
-        self.assertIn('复杂实拍需要重建时，默认先在 action.json 提交 generate', prompts[0])
+        self.assertIn('按还原需求自主选工具，无固定先后', prompts[0])
+        self.assertIn('常规需求优选谷歌或GPT', prompts[0])
         self.assertIn('简单图案或可直接提取时，本地处理', prompts[0])
         self.assertNotIn('正式新单首稿', ''.join(prompts[1:]))
         self.assertIn('当前只核对已生成的平面对照图', prompts[1])
@@ -2414,7 +2599,7 @@ class FlatWorkflow(unittest.TestCase):
     def test_production_revision_starts_fresh_without_changing_paid_receipt_scope(self):
         stable = self.root/'order-session'
         stable.write_text('prior-artwork-session')
-        request = dict(action='generate', references=['photo-0.png'], size=[48,64], prompt='重新绘制指定局部')
+        request = dict(action='generate', model=artwork.IMAGE_MODEL, references=['photo-0.png'], size=[48,64], prompt='重新绘制指定局部')
         previous = self.root/'before.png'
         Image.new('RGBA',(48,64),'blue').save(previous)
         actions = self.combined_actions()
@@ -2432,7 +2617,7 @@ class FlatWorkflow(unittest.TestCase):
         self.assertEqual(stable.read_text(),'prior-artwork-session')
 
     def test_production_revision_cached_image_still_gets_a_fresh_review(self):
-        request = dict(action='generate', references=['photo-0.png'], size=[48,64], prompt='按要求调整比例')
+        request = dict(action='generate', model=artwork.IMAGE_MODEL, references=['photo-0.png'], size=[48,64], prompt='按要求调整比例')
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
             with self.assertRaisesRegex(artist.Manual, '相同生图请求已多次复用，未再次付费'):
                 self.combined_produce([request,request],reused=True,base=self.photo,
@@ -2442,7 +2627,7 @@ class FlatWorkflow(unittest.TestCase):
     def test_production_generation_returns_into_fresh_review_with_a_bounded_comparison(self):
         actions = self.combined_actions()
         request = dict(action='generate', references=['photo-0.png'], size=[48,64], mode='single',
-                       prompt='根据实拍复原版面')
+                       model=artwork.IMAGE_MODEL, prompt='根据实拍复原版面')
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
             checks, renderer, generate, prompts = self.combined_produce([request, *actions])
         self.assertIn('AGENTS.md', prompts[0])
@@ -2465,7 +2650,7 @@ class FlatWorkflow(unittest.TestCase):
 
     def test_production_resume_reviews_saved_candidate_without_a_new_paid_call(self):
         actions = self.combined_actions()
-        request = dict(action='generate', references=['photo-0.png'], size=[48,64], prompt='还原')
+        request = dict(action='generate', model=artwork.IMAGE_MODEL, references=['photo-0.png'], size=[48,64], prompt='还原')
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
             # End the simulated first lease after the image was received but before lock.
             with self.assertRaises(StopIteration):
@@ -2482,7 +2667,7 @@ class FlatWorkflow(unittest.TestCase):
         renderer.assert_called_once()
 
     def test_production_resumes_host_receipt_before_design_copy_with_new_review_hints(self):
-        request = dict(action='generate', references=['photo-0.png'], size=[48,64], prompt='还原')
+        request = dict(action='generate', model=artwork.IMAGE_MODEL, references=['photo-0.png'], size=[48,64], prompt='还原')
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
             with self.assertRaises(StopIteration):
                 self.combined_produce([request])
@@ -2502,14 +2687,14 @@ class FlatWorkflow(unittest.TestCase):
         renderer.assert_called_once()
 
     def test_production_same_cached_request_cannot_loop_over_the_same_image(self):
-        request = dict(action='generate', references=['photo-0.png'], size=[48,64], prompt='还原')
+        request = dict(action='generate', model=artwork.IMAGE_MODEL, references=['photo-0.png'], size=[48,64], prompt='还原')
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
             with self.assertRaisesRegex(artist.Manual, '相同生图请求已多次复用，未再次付费'):
                 self.combined_produce([request, request], reused=True)
         self.assertEqual(self.sessions, [self.work/'thread-id', self.work/'thread-review-1'])
 
     def test_production_distinct_quality_revisions_do_not_have_a_call_limit(self):
-        requests = [dict(action='generate', references=['photo-0.png'], size=[48,64], prompt=f'改第{i}处')
+        requests = [dict(action='generate', model=artwork.IMAGE_MODEL, references=['photo-0.png'], size=[48,64], prompt=f'改第{i}处')
                     for i in range(1, 7)]
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
             checks, _, generate, _ = self.combined_produce([*requests, *self.combined_actions()])
