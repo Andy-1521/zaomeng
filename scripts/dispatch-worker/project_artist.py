@@ -34,7 +34,7 @@ ARTIST_MODEL = 'gpt-6.3-astra'
 # Leave room in the 32,000-character checks payload for layers, review points and generation receipts.
 BUYER_REVIEW_BYTES = 16 * 1024
 PRINT_REVIEW = ('按本款疑点选查：镜头区残纹和彩色镜头圈、四边点阵首末列、支架各层印纹、五官及耳部配色与饰物对位；文字看描边或实心，底色区分纯白与奶白，灰线勿染上底材色。'
-                '抠图有疑点时可按原尺寸换深浅底看字腔、细绳和内弧，局修毛刺，不抹掉细线和半透明。'
+                '按成稿原尺寸判断清晰度。低清抠图只作定位参考，可借清晰同款或局部重建，不靠放大锐化交稿。换底查平切漏抠、残边、字腔和断笔，保留细线、柔边和半透明。'
                 '按印刷前的平面设计判断：区分误带入稿的拍摄变形与原有斜排、异形。光照、视角、刀模裁切或缩略图造成的表观差异不算稿件错误。能明确定位且影响印刷才修，不为找差异反复重画。'
                 '装饰性小字确实模糊且未要求逐字一致时，保留可读部分，按字形、语种、语义和排版近似补写，'
                 '不拿随机符号凑字；纯装饰纹样可按轮廓临摹。在 summary 标明位置和估写内容，不冒充原文，不为此提问。姓名、品牌、号码、指定文案及关键主标题不得猜写，确实无法判定才合并提问。')
@@ -3874,7 +3874,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                                    '第一张请使用谷歌 nano-banana-3，以实拍重新分析要求，不重发旧 GPT 请求。')
                 elif production and step == 1 and not (reviewing_candidate or previous or brief.get('revisionMode') or brief.get('templateChanged')
                                                        or (directory/'recovered').is_dir() or session_file.is_file()):
-                    prompt += ('\n正式新单首稿：快速确认参考、方向、工艺和最新要求。已有清晰平面素材、简单图案或可直接提取时，本地处理。'
+                    prompt += ('\n正式新单首稿：快速确认参考、方向、工艺和最新要求。清晰可用的区域可直接提取，模糊或残缺处按印刷尺寸局部重建。'
                                '复杂实拍可直接提交 generate，也可局修或组合制作。按还原需求自主选工具，无固定先后。'
                                '避免不必要的逐元素重绘。回图后对照实拍，保留正确区域，只改不一致处。')
             elif resident or ink_only:

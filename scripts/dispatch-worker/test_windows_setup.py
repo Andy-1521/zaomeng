@@ -82,7 +82,7 @@ class Package(unittest.TestCase):
                 if mode == 'development':
                     self.assertTrue(entry.startswith('example'))
                 self.assertNotIn('新旧位置', guide)
-                for technique in ('透视', '新旧位置', '缩小20%', '白墨'):
+                for technique in ('透视', '新旧位置', '缩小20%', '白墨', '低清处用原照定位', '平切、漏抠'):
                     self.assertIn(technique, entry.split('## 技法参考')[1])
 
     def test_single_install_entry_then_local_menu(self):

@@ -3,9 +3,47 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import sys
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
+
+
+def detail_hints(image, regions):
+    """Flag sampling and mask risks, never decide whether the artwork passes."""
+    hints = []
+    for i, (_, x, y, r, b, u, v, s, t) in enumerate(regions, 1):
+        scale = max((s-u)/(r-x), (t-v)/(b-y))
+        if scale >= 2:
+            hints.append(f'局部{i} 原照{r-x}x{b-y}到成稿{s-u}x{t-v}，单边最大约{scale:.1f}倍；框选和透视也会影响倍率，按实际笔画判断。')
+
+    # Two separated print runs cut off at exactly the same row can indicate
+    # a rectangular mask crossing multiple features. Ignore canvas edges.
+    alpha = image.getchannel('A')
+    if alpha.getextrema()[0] > 80 or alpha.height < 2:
+        return hints
+    run = re.compile(rb'\xff{%d,}' % max(10, image.width//70))
+    best = None
+    # Resampling softens hard cuts, so compare ink to near-clear on both sides.
+    # Work in strips to avoid multiple extra full-size buffers on large PSDs.
+    for top in range(1, image.height, 256):
+        strip = alpha.crop((0,top-1,image.width,min(top+256,image.height)))
+        ink = strip.point(lambda a: 255 if a >= 160 else 0)
+        clear = strip.point(lambda a: 255 if a <= 80 else 0)
+        for before, after in ((clear, ink), (ink, clear)):
+            edges = ImageChops.darker(ImageChops.offset(before,0,1),after).tobytes()
+            for dy in range(1, strip.height):
+                row = edges[dy*image.width:(dy+1)*image.width]
+                spans = [m.span() for m in run.finditer(row) if m.start() and m.end() < image.width]
+                for (left, end), (start, right) in zip(spans, spans[1:]):
+                    if 2 <= start-end <= image.width//5:
+                        candidate = (end-left+right-start, top+dy-1, left, right)
+                        if best is None or candidate > best:
+                            best = candidate
+    if best:
+        _, y, left, right = best
+        hints.append(f'成稿 y={y}、x={left}至{right} 有多段同高透明直边，按原照区分截断和设计直边。')
+    return hints
 
 
 def ink_hint(image):
@@ -68,6 +106,9 @@ def prepare(directory, regions):
     path.write_bytes(build_board(directory,regions,photos,image))
     receipt={name:hashlib.sha256(file.read_bytes()).hexdigest() for name,file in [('order',order),('flat',flat),('board',path)]}
     receipt['photos'] = [hashlib.sha256((directory/name).read_bytes()).hexdigest() for name in photos]
+    hints = detail_hints(image, regions)
+    if hints:
+        receipt['detailHints'] = hints
     hint = ink_hint(image)
     if hint:
         receipt['inkColor'] = hint
@@ -80,5 +121,7 @@ if __name__=='__main__':
     print(prepare(directory,json.loads(sys.argv[1])))
     receipt = json.loads((directory/'flat-check.json').read_bytes())
     print('boardSha256:',receipt['board'])
+    for hint in receipt.get('detailHints', []):
+        print('选查：', hint)
     if receipt.get('inkColor'):
         print('单色线条实测',receipt['inkColor'],'并非中性灰。请区分底材染色和实际印色，detail 记下色值与依据。')

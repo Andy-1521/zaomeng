@@ -25,6 +25,29 @@ def brief_updates(*replies):
 
 
 class FlatWorkflow(unittest.TestCase):
+    def test_optional_detail_hints_do_not_modify_artwork(self):
+        image = Image.new('RGBA',(240,120))
+        box = [[0,0,0,20,20,0,0,60,60]]
+        image.paste('white',(24,30,50,80))
+        self.assertEqual(flat_check.detail_hints(image, []), [])
+        image.paste('white',(70,30,100,87))
+        original = image.tobytes()
+        scale, edge = flat_check.detail_hints(image, box)
+        self.assertIn('3.0倍',scale)
+        self.assertIn('y=30、x=24至100',edge)
+        self.assertEqual(image.tobytes(),original)
+        self.assertEqual(flat_check.detail_hints(Image.new('RGBA',image.size,'white'),box),[scale])
+        self.assertEqual(flat_check.detail_hints(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM),[]),
+                         [edge.replace('y=30','y=90')])
+
+    def test_soft_mask_cut_across_strip_boundary(self):
+        image = Image.new('RGBA',(320,380))
+        for x in (80,140):
+            image.paste((255,255,255,64),(x,256,x+32,257))
+            image.paste((255,255,255,182),(x,257,x+32,258))
+            image.paste('white',(x,258,x+32,380))
+        self.assertIn('y=257、x=80至172',flat_check.detail_hints(image,[])[0])
+
     def setUp(self):
         catalog = patch.dict('image_channels._verified', {artwork.IMAGE_MODEL:artwork.IMAGE_MODEL,'nano-banana-3':'nano-banana-3'}, clear=True)
         catalog.start()
@@ -2554,7 +2577,8 @@ class FlatWorkflow(unittest.TestCase):
             checks, renderer, generate, prompts = self.combined_produce(self.combined_actions())
         self.assertIn('按还原需求自主选工具，无固定先后', prompts[0])
         self.assertIn('常规需求优选谷歌或GPT', prompts[0])
-        self.assertIn('简单图案或可直接提取时，本地处理', prompts[0])
+        self.assertIn('清晰可用的区域可直接提取', prompts[0])
+        self.assertIn('模糊或残缺处按印刷尺寸局部重建', prompts[0])
         self.assertNotIn('正式新单首稿', ''.join(prompts[1:]))
         self.assertIn('当前只核对已生成的平面对照图', prompts[1])
         self.assertIn('仅补记录，不改像素', prompts[1])
