@@ -966,7 +966,7 @@ export default function MarketPage() {
                   <SafeImage src={selectedItem.thumbnailUrl} alt="" fill loading="eager" className="object-contain" />}
                 {!previewUrl ? <p className="text-sm text-slate-400">暂无预览图</p> : previewFailed ?
                   <Button type="button" className="relative bg-black/80 px-3 py-2 text-sm text-white" onClick={()=>setFailedPreview(undefined)}>重新加载整图</Button> :
-                  <SafeImage key={previewUrl} src={previewUrl} alt="整图预览" fill loading="eager" fetchPriority="high" className="object-contain"
+                  <img key={previewUrl} src={previewUrl} alt="整图预览" loading="eager" decoding="async" fetchPriority="high" className="absolute inset-0 size-full object-contain"
                     onLoad={()=>setLoadedPreview(previewUrl)} onError={()=>setFailedPreview(previewUrl)} />}
               </div>
               <figcaption>{previewFailed ? '整图加载失败' : previewUrl && !previewReady ? '正在加载整图…' : '整图预览'}</figcaption>
