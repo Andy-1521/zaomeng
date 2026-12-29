@@ -54,6 +54,15 @@ test('dispatch filters precede pagination, count only matching tasks, and preser
     assert.equal((await list('admin','view=hall&q=%25')).counts.all,1);
     assert.equal((await list('admin','view=hall&q=小白')).counts.all,3);
     assert.equal((await list('admin','view=hall&status=reply')).data[0].id,'b');
+    await db.query(`UPDATE dispatch_revision_messages SET wait_minutes=5 WHERE id='m0'`);
+    await db.query(`UPDATE dispatch_orders SET requirements_revision=SHA2('m2',256) WHERE id='b'`);
+    await db.query(`UPDATE dispatch_automation_jobs SET question_id='m0' WHERE id='jb'`);
+    assert.equal((await list('admin','view=hall&status=reply')).counts.reply,1);
+    await db.query(`INSERT INTO dispatch_automation_drafts(job_id,review_version,source,effect_key,created_at)
+      VALUES ('jb',1,'worker','proof','2026-12-19 17:11:00')`);
+    assert.equal((await list('admin','view=hall&status=reply')).counts.reply,0);
+    await db.query(`UPDATE dispatch_orders SET requirements_revision=SHA2('m1',256) WHERE id='b'`);
+    assert.equal((await list('admin','view=hall&status=reply')).counts.reply,1);
     await list('review','view=hall&status=artwork',403);
     await list('review','view=hall&status=intervention&order=c',403);
     assert.equal((await list('admin','view=hall&status=intervention')).data[0].id,'c');

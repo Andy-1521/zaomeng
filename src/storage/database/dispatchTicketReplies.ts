@@ -21,7 +21,17 @@ export function replyTimes(table:Orders) {
     COALESCE((SELECT MAX(t.created_at) FROM support_tickets t WHERE ${support}
       AND (${table}.confirmed_at IS NULL OR t.created_at>${table}.confirmed_at) AND t.status IN ('pending','processing')
       AND COALESCE(t.admin_note,'')=''), '1970-01-01'))`;
+  // A production clarification is consumed only when the current submitted
+  // version includes the exact buyer answer. A later question stays pending.
+  const acceptedAnswer=`IF(${table}.status='in_progress', (SELECT MAX(a.created_at)
+    FROM dispatch_automation_jobs j JOIN dispatch_revision_messages q ON q.order_id=j.order_id AND q.id=j.question_id
+    JOIN dispatch_revision_messages a ON a.order_id=j.order_id AND a.sender_role='buyer' AND a.before_delivery
+      AND a.created_at>q.created_at AND SHA2(a.id,256)=${table}.requirements_revision
+    JOIN dispatch_automation_drafts draft ON draft.job_id=j.id AND draft.review_version=j.version
+    WHERE j.order_id=${table}.id AND j.status='review' AND j.reply_until IS NULL AND q.wait_minutes IS NOT NULL
+      AND draft.created_at>=a.created_at AND a.message_text NOT REGEXP '[?？]|退款|投诉|取消|多久|什么时候'),NULL)`;
   const handled=`GREATEST(
+    COALESCE(${acceptedAnswer}, '1970-01-01'),
     COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=${table}.id
       AND (m.sender_role<>'buyer' OR m.ticket_state IN ('working','resolved'))), '1970-01-01'),
     COALESCE((SELECT MAX(COALESCE(t.handled_at,t.updated_at,t.created_at)) FROM support_tickets t WHERE ${support}

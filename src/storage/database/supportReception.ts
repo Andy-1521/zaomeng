@@ -38,7 +38,7 @@ async function answer(userId:string, text:string, previous:string, image:boolean
 
   const prior = previous.match(numberPattern) ?? [];
   const number = numbers[0] || (prior.length===1 ? prior[0] : undefined);
-  const inquiry = !key && numbers.length ? previous || '进度怎么样了？' : question;
+  const inquiry = !key && numbers.length ? previous.replace(numberPattern,'').trim() || '进度怎么样了？' : question;
   let intent = receptionIntent([{text:inquiry,attachments:[]}]);
   if (/^(?:查下|查询|看看|查一下)?(?:我的|这单)?(?:订单)?(?:进度|状态|进展|到哪了|好了吗|怎么样了)[?？。]*$/.test(inquiry))
     intent = {kind:'questions',topics:['progress']};
@@ -67,12 +67,13 @@ export async function receiveSupportMessage(id:string,userId:string,clientId:str
   const condition=and(generalFeedback,eq(tickets.id,id),eq(tickets.userId,userId),eq(tickets.status,'pending'));
   const [ticket]=await db.select().from(tickets).where(condition);
   if (!ticket || (ticket.handledBy && ticket.handledBy!==service) || (!ticket.handledBy && ticket.adminNote)) return;
-  const tail=await db.select().from(messages).where(eq(messages.ticketId,id)).orderBy(desc(messages.sequence)).limit(3);
+  const tail=await db.select().from(messages).where(eq(messages.ticketId,id)).orderBy(desc(messages.sequence)).limit(9);
   const latest=tail[0];
   if ((latest?.clientId ?? null)!==clientId || (latest && latest.role!=='customer')) return;
   const previous=latest ? tail.find((m,i)=>i>0 && m.role==='customer')?.body ?? ticket.description : '';
   // A number on its own completes the previous question only if we requested it.
-  const context = ticket.adminNote===askNumber ? previous : (previous.match(numberPattern) ?? []).join(' ');
+  const lastReference=tail.slice(1).find(m=>m.role==='customer' && m.body.match(numberPattern))?.body ?? ticket.description;
+  const context = ticket.adminNote===askNumber ? previous : (lastReference.match(numberPattern) ?? []).join(' ');
   const response=await answer(userId,latest?.body ?? ticket.description,context,!!(latest ?? ticket).attachments?.length);
   await db.transaction(async tx=>{
     const [current]=await tx.select().from(tickets).where(condition).for('update');

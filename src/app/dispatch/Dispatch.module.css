@@ -140,6 +140,8 @@ dialog.detail[open] { display:flex; flex-direction:column; padding:0; overflow:c
 }
 @media(max-width:839px){
   .toolbar { margin-bottom:8px; gap:10px; }
+  .toolbar:has(.views) .publishActions { margin-left:auto; }
+  .toolbar:has(.views) [role=group][aria-label='取单状态'] { max-width:100%; }
   .tabRow { gap:0; }
   .tabs { width:100%; gap:8px; justify-content:space-between; }
   .tasks { width:100%; justify-content:flex-end; gap:18px; font-size:12px; border-top:1px solid #ffffff0f; }

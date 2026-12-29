@@ -22,7 +22,7 @@ export function dispatchListParams(query: string, landing: DispatchView) {
 }
 
 export function dispatchReviewsHref(jobId?: string | null) {
-  if (!jobId) return DISPATCH_HALL_HREF;
+  if (!jobId) return `${DISPATCH_HALL_HREF}&status=artwork`;
   const query = new URLSearchParams({ view: "hall", panel: "reviews", job: jobId });
   return `/dispatch?${query}`;
 }

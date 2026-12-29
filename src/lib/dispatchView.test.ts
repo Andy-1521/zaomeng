@@ -36,7 +36,7 @@ test("uses one canonical route for the dispatch hall", () => {
   assert.equal(DISPATCH_HALL_HREF, "/dispatch?view=hall");
 });
 
-test("review notifications and the hall share the same deep link", () => {
-  assert.equal(dispatchReviewsHref(), "/dispatch?view=hall");
+test("review entry opens the review queue and preserves legacy job links", () => {
+  assert.equal(dispatchReviewsHref(), "/dispatch?view=hall&status=artwork");
   assert.equal(dispatchReviewsHref("a/b"), "/dispatch?view=hall&panel=reviews&job=a%2Fb");
 });
