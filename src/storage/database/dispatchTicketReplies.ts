@@ -7,6 +7,9 @@ export function currentQuestionSql(table:'d'|'dispatch_orders') {
 
 type Orders = 'd'|'dispatch_orders';
 
+// Confirming receipt is visible to the buyer but does not resolve the staff task.
+const notReceipt = `NOT (m.sender_id='system:dispatch-service' AND COALESCE(m.client_id,'') LIKE 'service:ack:%')`;
+
 // Only standalone acknowledgements after delivery are silent. An image, a new
 // ticket, a production confirmation or a message with more text needs attention.
 export const needsAnswer = `(m.before_delivery OR m.ticket_no IS NOT NULL OR COALESCE(JSON_LENGTH(m.attachments),0)>0
@@ -33,7 +36,7 @@ export function replyTimes(table:Orders) {
   const handled=`GREATEST(
     COALESCE(${acceptedAnswer}, '1970-01-01'),
     COALESCE((SELECT MAX(m.created_at) FROM dispatch_revision_messages m WHERE m.order_id=${table}.id
-      AND (m.sender_role<>'buyer' OR m.ticket_state IN ('working','resolved'))), '1970-01-01'),
+      AND ${notReceipt} AND (m.sender_role<>'buyer' OR m.ticket_state IN ('working','resolved'))), '1970-01-01'),
     COALESCE((SELECT MAX(COALESCE(t.handled_at,t.updated_at,t.created_at)) FROM support_tickets t WHERE ${support}
       AND COALESCE(t.admin_note,'')<>''), '1970-01-01'),
     COALESCE((SELECT MAX(w.created_at) FROM dispatch_after_sale_work w WHERE w.order_id=${table}.id), '1970-01-01'),
@@ -59,6 +62,7 @@ function unansweredTickets(table:'d'|'dispatch_orders', aggregate:'MAX(thread.as
             IF(m.sender_role<>'buyer',LAG(IF(m.sender_role='buyer',m.quoted_ticket,NULL)) OVER history,NULL),
             MAX(m.ticket_no) OVER history) AS ticket
         FROM dispatch_revision_messages m WHERE m.order_id=${table}.id AND m.before_delivery=FALSE
+          AND ${notReceipt}
           AND (m.client_id IS NULL OR m.client_id NOT LIKE 'requirements:%')
         WINDOW history AS (ORDER BY m.created_at,m.id)
       ) addressed GROUP BY order_id,ticket

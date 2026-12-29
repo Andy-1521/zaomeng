@@ -185,9 +185,19 @@ async function complete(id:string,revision:string,intent:Intent) {
       }
       if (answer) state.changes=[...(state.changes ?? []).filter(c=>!changes.some(n=>n.field===c.field)),...changes];
     }
+    const ticket = turn.find(m=>m.ticketNo && m.ticketState==='open');
+    const acknowledge = !answer && valid && policy.service && ticket && !ticket.beforeDelivery;
     if (!answer) { state.human=true;state.reason='请人工核对最新留言'; }
-    else if (policy.service && stored.findLast(m=>m.role==='admin')?.text!==answer) {
-      const {added}=revisionConversation(order,actor,'admin',stored,[],{clientId:'service:v2:'+turn.at(-1)!.id,description:answer,attachments:[],quotedTicket:turn[0].ticketNo ?? undefined});
+    if (acknowledge) {
+      const text = turn.map(m=>m.text).join(' ');
+      const received = turn.some(m=>m.attachments.length) ? '收到您发的附件了。' : '收到您的反馈了。';
+      answer = received + (/字|文案/.test(text) && /模糊|看不清|不够清晰|不清楚|不清晰/.test(text)
+        ? '我们会对照原图核对文字清晰度。如果有准确原文，也可以直接发给我。'
+        : '我们会对照订单核实，有进展会在这里回复您。');
+    }
+    if (answer && policy.service && (acknowledge || stored.findLast(m=>m.role==='admin')?.text!==answer)) {
+      const clientId = acknowledge ? 'service:ack:'+ticket.id : 'service:v2:'+turn.at(-1)!.id;
+      const {added}=revisionConversation(order,actor,'admin',stored,[],{clientId,description:answer,attachments:[],quotedTicket:ticket?.ticketNo ?? undefined});
       if (added) await tx.insert(chat).values({...added,createdAt:added.createdAt.replace('T',' ').replace('Z','')});
     }
     await tx.update(orders).set({serviceState:state,serviceDue:null}).where(eq(orders.id,id));

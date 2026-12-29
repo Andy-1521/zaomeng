@@ -155,6 +155,7 @@ async function createFixtures(context, page, account = reviewer) {
           if (row.singleReview) Object.assign(row,{checks:{psdReplaced:true},effectDownload:{url:row.effectUrl,name:'手改稿.jpg'}});
         }
         row.version++;
+        if (action==='revise') return route.fulfill({json:{success:true,status:'queued',version:row.version,deliveryVersion:null}});
         if(action === 'replace') {
           addDraft(row, 'replacement', (row.drafts.filter(d => d.round === row.round).length || 0) + 1);
           return route.fulfill({json:{success:true,status:'review',version:row.version}});
@@ -678,6 +679,17 @@ async function checkReviewQueue(browser,width) {
     await panel.getByRole('button',{name:'关闭审稿'}).click();
     await expect(panel).toHaveCount(0);
     assert.equal(new URL(page.url()).search, '?view=hall&status=artwork');
+    items.splice(0,items.length,makeRow('a',start.title),taken,waiting,makeRow('d',last.title));
+    await page.goto(new URL(queue,origin).href);
+    await open();
+    await panel.getByRole('button',{name:'退回修改',exact:true}).click();
+    const composer = panel.getByRole('form',{name:'画师对话'});
+    await composer.locator('textarea').first().fill('请调整图案位置');
+    await composer.getByRole('button',{name:'退回修改',exact:true}).click();
+    await expect(panel.getByRole('status').filter({hasText:'上一单已退回修改'})).toContainText('K28a');
+    await expect(panel.getByRole('heading',{name:last.title,exact:true})).toBeVisible();
+    assert.equal(sent.at(-1).action,'revise');
+    await page.screenshot({path:`${output}/queue-revise-${width}.png`});
     for (const entry of ['link','detail','ticket','conflict','replace','unavailable']) {
       items.splice(0,items.length,makeRow('a',start.title),makeRow('b',last.title));
       if (entry==='conflict') {
@@ -1738,7 +1750,9 @@ async function checkReviews(browser) {
     if (account.isAdmin) {
       await page.goto(new URL('/dispatch?view=mine',origin).href);
       await expect(page.getByRole('button',{name:'发布需求'})).toBeVisible();
-      await expect(page.getByRole('link',{name:'审核工作台'})).toBeVisible();
+      await expect(page.getByRole('link',{name:'审核工作台'})).toHaveCount(0);
+      await page.getByRole('button',{name:/打开个人菜单/}).click();
+      await expect(page.getByRole('menuitem',{name:'审核工作台'})).toBeVisible();
       await page.goto(new URL('/dispatch?view=hall&order=order-a',origin).href);
       await expect(page).toHaveURL(new URL('/dispatch?view=hall&order=order-a',origin).href);
       const details = page.getByRole('dialog',{name:item.title});
@@ -1826,4 +1840,7 @@ async function checkReviews(browser) {
 }
 
 const browser = await chromium.launch();
-try { await checkReviews(browser); } finally { await browser.close(); }
+try {
+  if (process.env.QUEUE_ONLY) for (const width of [1110,390]) await checkReviewQueue(browser,width);
+  else await checkReviews(browser);
+} finally { await browser.close(); }

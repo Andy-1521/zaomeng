@@ -330,16 +330,19 @@ function ArtworkReviewDialog({ jobId, orders, loadingOrders, listRevision, now, 
   }, [jobId, lookupId, version, listRevision, retry]);
   const queue = orders.filter(order => !order.intervention && order.artworkReview?.status === 'review');
   const index = queue.findIndex(order => order.artworkReview?.id === jobId);
-  const showQueue = index >= 0 && queue.length > 1;
+  const available = (order:DispatchOrder)=>!order.artworkReview?.waitingForBuyer && order.reviewOwnership?.canWrite;
+  const nextAvailable = queue.slice(index+1).find(available);
+  const showQueue = index >= 0 ? queue.length > 1 : !!nextAvailable && !!target;
   const pending = useRef<{href:string; after:Set<string>; notice:string; expires:number} | null>(null);
   const [advance,setAdvance] = useState<{jobId:string; notice:string; guarded:boolean}>();
-  function delivered(orderId: string, version: number) {
+  function decided(orderId: string, version: number, action:'approve'|'revise') {
     const from = queue[index];
+    const editing = action==='revise' ? '[data-review-editing=true]:not([data-review-composer=true])' : '[data-review-editing=true]';
     if (!continuous || from?.id !== orderId || !from.reviewOwnership?.canWrite || index === queue.length-1 ||
-        window.history.state?.dispatchOverlay !== 'review' || content.current?.querySelector('[data-review-editing=true]')) return;
-    // Keep the original page boundary, but check access again on the post-delivery list refresh.
+        window.history.state?.dispatchOverlay !== 'review' || content.current?.querySelector(editing)) return;
+    // Keep the original page boundary and recheck access after the decision.
     pending.current = {href:window.location.href, after:new Set(queue.slice(index+1).map(order=>order.artworkReview!.id)),
-      notice:`上一单已交付 · ${from.orderNumber} · V${version} · ${from.title}`, expires:Date.now()+10000};
+      notice:`上一单已${action==='revise'?'退回修改':'交付'} · ${from.orderNumber} · V${version} · ${from.title}`, expires:Date.now()+10000};
   }
   useEffect(()=>{
     const request = pending.current;
@@ -379,9 +382,9 @@ function ArtworkReviewDialog({ jobId, orders, loadingOrders, listRevision, now, 
       <h2 title={current?.title}>{current?.title || '彩绘审稿'}</h2>
       {current && <><OrderNumber compact orderNumber={current.orderNumber} onCopy={copyOrderNumber}/><OrderTiming order={current} now={now} showDelivery={false}/></>}
       {showQueue && <nav aria-label="本页待审稿件">
-        <Button type="button" title="上一张" aria-label="上一张" disabled={!index} onClick={()=>switchTo(queue[index-1])}><ChevronLeft size={18}/></Button>
-        {index+1} / {queue.length}
-        <Button type="button" title="下一张" aria-label="下一张" disabled={index===queue.length-1} onClick={()=>switchTo(queue[index+1])}><ChevronRight size={18}/></Button>
+        <Button type="button" title="上一张" aria-label="上一张" disabled={index<=0} onClick={()=>switchTo(queue[index-1])}><ChevronLeft size={18}/></Button>
+        {index<0 ? `待审 ${queue.length}` : `${index+1} / ${queue.length}`}
+        <Button type="button" title="下一张" aria-label="下一张" disabled={index===queue.length-1} onClick={()=>switchTo(index<0 ? nextAvailable! : queue[index+1])}><ChevronRight size={18}/></Button>
       </nav>}
       <CloseButton aria-label="关闭审稿" title="关闭审稿" onClick={dismiss}/>
     </header>
@@ -393,7 +396,8 @@ function ArtworkReviewDialog({ jobId, orders, loadingOrders, listRevision, now, 
       </Button>)}</aside>}
       <div ref={content} key={jobId} className={modal.body} inert={advance?.jobId === jobId && advance.guarded}>
         {!listed && extra?.error && <p role="status" className="px-4 py-2 text-xs text-amber-200">关联订单未能加载 <Button type="button" onClick={()=>setRetry(value=>value+1)}>重试</Button></p>}
-        <ArtworkReviews jobId={jobId} upload={upload} order={current} onOrderResolved={identifyOrder} onDelivered={delivered}/>
+        <ArtworkReviews jobId={jobId} upload={upload} order={current} onOrderResolved={identifyOrder} onDecision={decided}
+          nextJob={continuous && index>=0 ? nextAvailable?.artworkReview?.id : undefined}/>
       </div>
     </div>
   </FormDialog>;
@@ -964,7 +968,7 @@ function DispatchPageContent() {
   return (
     <>
       <Navbar alertHost={!filterSuffix && filter==='all' ? alertHost : null} alertView={view} />
-      <Sidebar activeTab={desk ? 'reviews' : 'dispatch'} />
+      <Sidebar activeTab={desk ? null : 'dispatch'} />
       <main onKeyDown={cycleDialogFocus} className={dispatchStyle.workspace}>
         <div className={getDispatchOrderListClassName()}>
           <div className={dispatchStyle.toolbar}>
@@ -1262,7 +1266,7 @@ function DispatchPageContent() {
           </FormDialog>}
 
         {reviewJob && (!linkedOrder || !loadingOrders) && <ArtworkReviewDialog key={`review:${user.id}`} jobId={reviewJob} orders={orders} loadingOrders={loadingOrders} listRevision={listRevision}
-          continuous={desk && hallStatus==='artwork' && !linkedOrder && !linkedChat && !deliveryOrderId && !showDeliveryHistory && !searchParams.has('message')}
+          continuous={desk && (hallStatus==='artwork' || hallStatus==='all') && !linkedOrder && !linkedChat && !deliveryOrderId && !showDeliveryHistory && !searchParams.has('message')}
           now={clockNow} upload={uploadImage} close={() => setReviewJob(null)} />}
         {imagePreview && <FeedbackImagePreview image={imagePreview} zoomable closeLabel="关闭图片预览" close={() => setImagePreview(null)} />}
 

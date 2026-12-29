@@ -192,7 +192,7 @@ export default function ArtworkComparison({sources, result, onView, onReady, rev
             {image.canvas ? image.canvas.render({className:`${styles.canvas} ${color ? '' : styles.grid}`,style:placement})
               : !url ? <span>{image.emptyLabel ?? (i ? '尚无效果图' : '暂无原照')}</span> : size===null ? <Button type="button" onClick={()=>void retry(url)}>加载失败，点击重试</Button> : <>
               {!size && <span className={styles.loading} style={image.preview ? {backgroundImage:`url(${JSON.stringify(image.preview)})`} : undefined}>正在加载原图…</span>}
-              <ComparisonImage key={reviewImageIdentity(url)} alt={alt} src={url} draggable={false} decoding="async" className={image.effect && !color ? styles.grid : undefined}
+              <ComparisonImage key={reviewImageIdentity(url)} alt={alt} src={url} draggable={false} decoding="async" fetchPriority="high" className={image.effect && !color ? styles.grid : undefined}
                 onLoad={e=>register(url,{width:e.currentTarget.naturalWidth,height:e.currentTarget.naturalHeight})}
                 onError={()=>register(url,null)} style={placement}/>
             </>}

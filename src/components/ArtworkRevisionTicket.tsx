@@ -103,7 +103,7 @@ export function ArtworkRevisionComposer({ disabled, submit, submitLabel = '提�
     } finally { submitting.current = false; }
   }
   const modeButton = 'inline-flex min-h-9 items-center justify-center gap-1.5 rounded-md px-2 text-xs text-white/65 aria-pressed:bg-white/10 aria-pressed:text-white disabled:opacity-45';
-  return <form aria-label={chat ? "画师对话" : "退回修改工单"} data-review-editing={chat && !!(note.trim() || layerNote.trim() || files.length || preference)}
+  return <form aria-label={chat ? "画师对话" : "退回修改工单"} data-review-composer={chat} data-review-editing={chat && !!(note.trim() || layerNote.trim() || files.length || preference)}
     onSubmit={event=>{event.preventDefault(); void send((layerTarget ? layerNote : note).trim());}} className="mt-3 space-y-2">
     {(layerRevision || layerTarget) && <div className="grid grid-cols-2 gap-1 rounded-lg bg-black/20 p-1" role="group" aria-label="修改范围">
       <Button type="button" className={modeButton} disabled={disabled} aria-pressed={!layerTarget} onClick={()=>setLayerTarget(undefined)}><Paintbrush size={15}/>修改画面</Button>

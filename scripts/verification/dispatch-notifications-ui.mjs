@@ -148,7 +148,9 @@ try {
     await expect(page.getByRole('heading',{name:'临摹画图'})).toBeVisible();
     await expect(bell).toHaveAccessibleName(/1 需我处理/);
     await expect(alert).toHaveCount(0);
-    await page.getByRole('link',{name:'审核工作台',exact:true}).click();
+    await expect(page.getByRole('navigation',{name:'工作区'}).getByText('审核工作台')).toHaveCount(0);
+    await page.getByRole('button',{name:/打开个人菜单/}).click();
+    await page.getByRole('menuitem',{name:'审核工作台',exact:true}).click();
     await expect(page).toHaveURL(new URL('/dispatch?view=hall',origin).href);
     await expect(alert).toContainText(internal.title);
     const statusTabs = page.getByRole('group',{name:'大厅订单状态'});

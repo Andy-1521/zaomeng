@@ -4,15 +4,14 @@ import Link from "next/link";
 import { usePageNavigation, usePendingPath } from "@/components/PageNavigation";
 import { useRouter } from "next/navigation";
 import { useUser } from "@/contexts/UserContext";
-import { canReviewDispatchOrders } from "@/lib/dispatchPermissions";
-import { DISPATCH_HALL_HREF, DISPATCH_REVIEW_TITLE, DISPATCH_TITLE } from "@/lib/dispatchView";
+import { DISPATCH_TITLE } from "@/lib/dispatchView";
 import MarketIcon from "@/components/MarketIcon";
-import { ClipboardCheck, LoaderCircle, PenTool } from "lucide-react";
+import { LoaderCircle, PenTool } from "lucide-react";
 
-type SidebarTabType = "market" | "material-library" | "dispatch" | "reviews";
+type SidebarTabType = "market" | "material-library" | "dispatch";
 
 interface SidebarProps {
-  activeTab: SidebarTabType;
+  activeTab: SidebarTabType | null;
 }
 
 export default function Sidebar({ activeTab }: SidebarProps) {
@@ -20,7 +19,6 @@ export default function Sidebar({ activeTab }: SidebarProps) {
   const { workspaceIdentity, isLoading } = useUser();
   const navigate = usePageNavigation();
   const pending = usePendingPath();
-  const review = !!workspaceIdentity && canReviewDispatchOrders(workspaceIdentity);
   const tabs: Array<{
     id: SidebarTabType;
     href: string;
@@ -55,13 +53,11 @@ export default function Sidebar({ activeTab }: SidebarProps) {
     },
     {
       id: "dispatch",
-      href: review ? "/dispatch?view=mine" : "/dispatch",
+      href: workspaceIdentity?.isAdmin ? "/dispatch?view=mine" : "/dispatch",
       name: DISPATCH_TITLE,
       icon: <PenTool aria-hidden="true" className="size-5" />,
     },
   ];
-  if (review) tabs.push({id: 'reviews', href: DISPATCH_HALL_HREF, name: DISPATCH_REVIEW_TITLE,
-    icon: <ClipboardCheck aria-hidden="true" className="size-5" />});
 
   return (
     <nav aria-label="工作区" className="fixed inset-x-0 bottom-0 z-[70] flex items-center justify-center gap-2 border-t border-white/10 bg-[#080b10] px-2 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] sm:left-6 sm:right-auto sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2 sm:flex-col sm:gap-4 sm:border-0 sm:bg-transparent sm:py-6">
@@ -89,7 +85,7 @@ export default function Sidebar({ activeTab }: SidebarProps) {
             event.preventDefault();
             if (busy) return;
             if (!pending && active) {
-              if ((tab.id === 'dispatch' || tab.id === 'reviews') && window.location.pathname + window.location.search !== href) {
+              if (tab.id === 'dispatch' && window.location.pathname + window.location.search !== href) {
                 navigate(href);
                 return;
               }

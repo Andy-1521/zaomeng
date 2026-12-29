@@ -620,7 +620,8 @@ function ReplacementForm({imageOnly,approvedFlat,stopped,disabled,busy,save}: {
   </form>;
 }
 
-function ReviewDetail({item, order, upload, locked, busy, disconnected, historyOpen, setHistoryOpen, reload, renew, submit}: ReviewContext & {
+function ReviewDetail({item, order, upload, locked, busy, disconnected, historyOpen, setHistoryOpen, reload, renew, submit, nextJob}: ReviewContext & {
+  nextJob?: string;
   renew: RenewImage;
   reload: () => void; upload?:TicketUpload; item: ArtworkReview; locked: boolean; busy: boolean; disconnected:boolean; historyOpen:boolean; setHistoryOpen:(value:boolean)=>void;
   submit: (item: ArtworkReview, action: Action, payload?: number | FormData, buyerMessageId?: string) => Promise<boolean>;
@@ -684,6 +685,27 @@ function ReviewDetail({item, order, upload, locked, busy, disconnected, historyO
   const pairKey = `${item.version}:${shownVersion}`;
   const [readyPair, setReadyPair] = useState<string>();
   const pairReady = readyPair === pairKey;
+  useEffect(()=>{
+    if (!pairReady || !nextJob || item.status !== 'review') return;
+    const connection = (navigator as Navigator & {connection?:{saveData?:boolean;effectiveType?:string}}).connection;
+    if (connection?.saveData || /2g|3g/.test(connection?.effectiveType ?? '')) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async ()=>{
+      if (document.hidden) return;
+      try {
+        const response = await fetch(endpoint+'?'+new URLSearchParams({job:nextJob,previews:'1'}),{signal:controller.signal,cache:'no-store'});
+        if (!response.ok) return;
+        const {previews} = await response.json();
+        if (controller.signal.aborted || !Array.isArray(previews)) return;
+        for (const src of previews) if (src) {
+          const image = new window.Image();
+          image.fetchPriority = 'low';
+          image.src = src;
+        }
+      } catch { /* Opening the next job always reloads its current version and permissions. */ }
+    },250);
+    return ()=>{window.clearTimeout(timer);controller.abort();};
+  },[pairReady,nextJob,item.status]);
   const updateReady = useCallback((ready:boolean)=>setReadyPair(ready ? pairKey : undefined),[pairKey]);
   const [previewed, setPreviewed] = useState('');
   const [armed, setArmed] = useState(false);
@@ -901,14 +923,15 @@ function ReviewDetail({item, order, upload, locked, busy, disconnected, historyO
 
 type ReviewProps = ReviewContext & {jobId: string; upload?:TicketUpload; archive?: boolean;
   onOrderResolved?:(jobId:string,orderId:string,version:number)=>void;
-  onDelivered?:(orderId:string,selectedVersion:number)=>void;
+  nextJob?:string;
+  onDecision?:(orderId:string,selectedVersion:number,action:'approve'|'revise')=>void;
 };
 
 export default function AdminArtworkReviews(props: ReviewProps) {
   return <ReviewSession key={`${props.jobId}:${!!props.archive}`} {...props}/>;
 }
 
-function ReviewSession({jobId, upload, order, archive = false, onOrderResolved, onDelivered}: ReviewProps) {
+function ReviewSession({jobId, upload, order, archive = false, onOrderResolved, onDecision, nextJob}: ReviewProps) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [item, setItem] = useState<ArtworkReview | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -1076,7 +1099,9 @@ function ReviewSession({jobId, upload, order, archive = false, onOrderResolved, 
       };
       setMessage(action === 'plate' ? '画面已确认，已安排 PSD 分层。' : success[action]);
       if (action === 'approve' && typeof payload === 'number' && result.status === 'approved' && result.version === item.version &&
-          Number.isInteger(result.deliveryVersion) && result.deliveryVersion >= 0) onDelivered?.(item.orderId,payload);
+          Number.isInteger(result.deliveryVersion) && result.deliveryVersion >= 0) onDecision?.(item.orderId,payload,action);
+      if (action === 'revise' && item.status === 'review' && result.status === 'queued' && result.version === item.version+1)
+        onDecision?.(item.orderId,item.version,action);
       window.dispatchEvent(new Event('dispatchOrdersChanged'));
       await load();
       if (action !== 'replace') setHistoryOpen(true);
@@ -1107,7 +1132,7 @@ function ReviewSession({jobId, upload, order, archive = false, onOrderResolved, 
     </div>}
     {archive && item && preview && <FeedbackImagePreview zoomable image={preview} renew={renew} close={() => setPreview(null)} />}
     {delivered && notice}
-    {item && !archive && <ReviewDetail key={item.jobId} item={item} order={order} upload={upload} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} disconnected={!!retryRead} locked={locked || Boolean(newer)} busy={busy} reload={() => { setLocked(true); void load(); }} renew={renew} submit={submit}/>}
+    {item && !archive && <ReviewDetail key={item.jobId} item={item} nextJob={nextJob} order={order} upload={upload} historyOpen={historyOpen} setHistoryOpen={setHistoryOpen} disconnected={!!retryRead} locked={locked || Boolean(newer)} busy={busy} reload={() => { setLocked(true); void load(); }} renew={renew} submit={submit}/>}
     {error && <div role="alert" className={styles.warning}>{error} <Button type="button" disabled={busy || loading} onClick={()=>void load(false,undefined,retryPin)}>重新加载</Button></div>}
     {newer && <div role="status" className={styles.warning}>
       有新的稿件状态，请刷新后审阅。 <Button type="button" disabled={busy || loading} onClick={()=>void load()}>查看最新稿件</Button>

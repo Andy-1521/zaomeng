@@ -19,18 +19,23 @@ const cached = new Map<string, { bytes: Buffer; expires: number }>();
 let cacheBytes = 0;
 const pending = new Map<string, Promise<Buffer>>();
 const waiting: (() => void)[] = [];
+const details: (() => void)[] = [];
+let priorityRuns = 0;
 let active = 0;
 
 export class MarketPreviewBusyError extends Error {}
 
-async function withRenderSlot(render: () => Promise<Buffer>) {
+async function withRenderSlot(render: () => Promise<Buffer>, detail: boolean) {
   if (active < 4) active++;
-  else await new Promise<void>((resolve) => waiting.push(resolve));
+  else await new Promise<void>((resolve) => (detail ? details : waiting).push(resolve));
 
   try {
     return await render();
   } finally {
-    const next = waiting.shift();
+    // Let opened previews overtake the grid without starving thumbnails.
+    const prioritize = details.length > 0 && (!waiting.length || priorityRuns < 2);
+    priorityRuns = prioritize ? priorityRuns + 1 : 0;
+    const next = (prioritize ? details : waiting).shift();
     if (next) next();
     else active--;
   }
@@ -104,11 +109,20 @@ export async function readMarketPreviewSource(source: string, edge: number | nul
 }
 
 const fileInfoCache = new Map<string, { width: number; height: number; ppi: number | null; color: string }>();
+const readingInfo = new Map<string, ReturnType<typeof readInfo>>();
 
 export async function getMarketFileInfo(source: string, version: string, local: boolean) {
   const key = JSON.stringify([source, version, local]);
   const cachedInfo = fileInfoCache.get(key);
   if (cachedInfo) return cachedInfo;
+  const existing = readingInfo.get(key);
+  if (existing) return existing;
+  const request = readInfo(source,local,key).finally(()=>readingInfo.delete(key));
+  readingInfo.set(key,request);
+  return request;
+}
+
+async function readInfo(source:string,local:boolean,key:string) {
   const buffer = await readMarketPreviewSource(source, null, local);
   const info = await sharp(buffer).metadata();
   const space = info.space.toLowerCase();
@@ -167,10 +181,10 @@ export function getMarketPreviewImage(source: string, kind: MarketPreviewKind, v
       if (!original || original === source || kind === 'layer') throw error;
       return render(original);
     });
-  });
+  }, kind === 'image');
 }
 
-export function cachedPreviewImage(key: string, render: () => Promise<Buffer>) {
+export function cachedPreviewImage(key: string, render: () => Promise<Buffer>, detail = false) {
   const entry = cached.get(key);
   if (entry) {
     cached.delete(key);
@@ -182,9 +196,9 @@ export function cachedPreviewImage(key: string, render: () => Promise<Buffer>) {
   }
   const rendering = pending.get(key);
   if (rendering) return rendering;
-  if (pending.size >= 48) throw new MarketPreviewBusyError();
+  if (pending.size >= (detail ? 50 : 48)) throw new MarketPreviewBusyError();
 
-  const result = withRenderSlot(render).then(bytes => {
+  const result = withRenderSlot(render, detail).then(bytes => {
     cached.set(key, { bytes, expires: Date.now() + CACHE_TTL });
     cacheBytes += bytes.byteLength;
     while (cacheBytes > MAX_CACHE_BYTES || cached.size > 256) {

@@ -49,7 +49,7 @@ test("customer service preserves legacy replies, scopes conversations and append
     assert.equal((await POST(req("buyer", "", initial))).status, 200);
     assert.equal((await POST(req("buyer", "", initial))).status, 200);
     assert.equal((await POST(req("other", "", initial))).status, 404);
-    const hello={clientId:randomUUID(),text:'在吗？'};
+    const hello={clientId:randomUUID(),text:'在吗'};
     await Promise.all([POST(req('buyer','',hello)),POST(req('buyer','',hello))]);
     const live='ticket='+hello.clientId;
     const chat=async()=> (await (await GET(req('buyer',live))).json()).messages as {body:string;role:string}[];
@@ -69,6 +69,7 @@ test("customer service preserves legacy replies, scopes conversations and append
     assert.match((await say('有PSD吗？')).body,/不含分层/);
     assert.match((await say('DP00002 进度怎么样了？')).body,/没查到/);
     assert.equal((await chat()).length,12);
+    assert.match((await say('您好，客服在吗？')).body,/在的/);
     assert.match((await say('申请退款')).body,/跟进/);
     assert.equal((await say('在吗')).role,'customer');
     await POST(req('staff',live+'&desk=1',{clientId:randomUUID(),text:'收到'}));

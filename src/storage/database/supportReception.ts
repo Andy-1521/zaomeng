@@ -27,7 +27,7 @@ async function answer(userId:string, text:string, previous:string, image:boolean
   const question = text.replace(numberPattern,'').replace(/^(?:我的)?订单号?[：:，,\s]*/, '').replace(/^[：:，,\s]+/,'').trim();
   const key = question.replace(/\s/g,'').replace(/[?？。！!~～]+$/,'');
   if (numbers.length>1 || /退款|退单|投诉|取消|人工|转接|扣错|扣了|没到账|不到账|失败|出错|无法|异常|有问题/.test(text)) return null;
-  if (/^(?:你好呀?|您好|在吗|有人吗|在不在|客服|哈喽|hi|hello)$/i.test(key)) return '您好，在的。有什么可以帮您？';
+  if (/^(?:(?:你好呀?|您好|请问)[，,]?)?(?:客服)?(?:在吗|有人吗|在不在|在么|在不|在嘛|有人在吗)$|^(?:你好呀?|您好|客服|哈喽|hi|hello)$/i.test(key)) return '您好，在的。有什么可以帮您？';
   if (/^(?:谢谢[您你]?|好的|收到|明白了|辛苦了)$/.test(key)) return '不客气，有问题随时留言。';
   if (/^(?:请问)?(?:钻石|积分|余额)?(?:怎么|如何|在哪[里儿]?)(?:充值|充钻石|兑换充值码)(?:钻石|积分)?$/.test(key))
     return '请打开个人中心的「充值」，按页面提示获取充值码，再输入充值码兑换。';

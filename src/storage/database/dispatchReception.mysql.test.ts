@@ -120,6 +120,22 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     assert.equal(task.flatSha256,pair.checks.flatSha256);
     await jobs.fail(jobId,task.lease,'fixture');
   });
+  await t.test('a screenshot ticket gets one receipt and remains actionable',async()=>{
+    const {jobId,version}=await create('shot');
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await chat('shot',buyer,{...msg('这块文案看不清 不够清晰',true),attachments:[{name:'shot.jpg',url:'/fixture/shot.jpg',size:123}]});
+    await tick();await tick();
+    const thread=await chat('shot',admin);
+    assert.equal(thread.messages.length,2);
+    assert.equal(thread.messages[0].ticketState,'open');
+    assert.equal(thread.messages[1].quotedTicket,1);
+    assert.match(thread.messages[1].text,/附件.*文字清晰度/);
+    assert.ok(thread.reception?.human);
+    const {replyTimes}=await import('./dispatchTicketReplies');
+    const {asked,handled}=replyTimes('d');
+    const [rows]=await pool.query<mysql.RowDataPacket[]>(`SELECT ${asked}>${handled} pending FROM dispatch_orders d WHERE id='shot'`);
+    assert.equal(rows[0].pending,1);
+  });
   for (const [id,request] of [['art','去掉图案边缘白边'],['layers','只改PSD分层'],['conflict','底色改成蓝色']]) {
     await t.test('first repair '+id,async()=>{
       const {jobId,version,pair}=await create(id);

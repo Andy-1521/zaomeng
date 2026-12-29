@@ -52,11 +52,14 @@ async function publishedFiles(orderId: string) {
     url:deliveryImageUrl(orderId,row.version ?? 0,row.version == null ? row.legacyImage : row.image)}));
 }
 
-function reviewThumbnail(key: string) {
+function reviewLifetime() {
   // Status polling should reuse the same image URL until the next signing window.
   const now = Math.floor(Date.now() / 1000);
-  const expiresIn = 1800 - (now % 900);
-  return getAliyunOSSProcessedUrl(key, "image/resize,m_lfit,w_960,h_960/quality,q_80/format,webp", expiresIn);
+  return 1800 - (now % 900);
+}
+
+function reviewThumbnail(key: string) {
+  return getAliyunOSSProcessedUrl(key, "image/resize,m_lfit,w_960,h_960/quality,q_80/format,webp", reviewLifetime());
 }
 
 async function signedDraft(row: ReviewRow, version: number | null, files: Pick<ReviewRow, 'effectKey' | 'psdKey' | 'comparisonKey'> = row) {
@@ -66,7 +69,7 @@ async function signedDraft(row: ReviewRow, version: number | null, files: Pick<R
   const name = `${orderNumber}${version === null ? '' : `-V${version}`}-${shortTitle}`;
   const key = (kind: "effect" | "psd" | "comparison", value: string | null) => value && validReviewKey(jobId, kind, value) ? value : null;
   const effect = key("effect", files.effectKey), psd = key("psd", files.psdKey), comparison = key("comparison", files.comparisonKey);
-  const [effectUrl,effectDownload,psdUrl,comparisonUrl,effectPreviewUrl] = await Promise.all([effect && getAliyunOSSUrl(effect,1800),
+  const [effectUrl,effectDownload,psdUrl,comparisonUrl,effectPreviewUrl] = await Promise.all([effect && getAliyunOSSUrl(effect,reviewLifetime()),
     effect && reviewImageDownload(effect, name + "-效果图"), psd && getAliyunOSSDownloadUrl(psd,name + ".psd",1800),
     comparison && getAliyunOSSUrl(comparison,1800), effect && reviewThumbnail(effect)]);
   return { effectUrl, effectPreviewUrl, effectDownload, psdUrl, comparisonUrl };
@@ -114,6 +117,12 @@ export async function GET(request: NextRequest) {
     if (!actor?.isAdmin) return reviewJson({ message: "需要审稿权限" }, 403);
     const id = request.nextUrl.searchParams.get("job");
     const targeted = id === null ? null : await dispatchAutomation.get(z.uuid().parse(id), request.nextUrl.searchParams.get("archive") === "1");
+    if (request.nextUrl.searchParams.get('previews') === '1') {
+      if (targeted?.status !== 'review' || !targeted.effectKey || !validReviewKey(targeted.jobId,'effect',targeted.effectKey))
+        return reviewJson({previews:[]});
+      const source = getAliyunOSSKeyFromUrl(targeted.sourceImageUrl);
+      return reviewJson({previews:await Promise.all([source && reviewThumbnail(source), reviewThumbnail(targeted.effectKey)])});
+    }
     const closedTicket = targeted ? await closedRepairTicket(targeted) : null;
     let revision: string | undefined;
     if (targeted && ['processing','queued','closed'].includes(targeted.status)) {
@@ -174,7 +183,7 @@ export async function GET(request: NextRequest) {
           const localAsset = /^\/assets\/(?:[\w-]+\/)*[\w.-]+\.(?:png|jpe?g|webp)$/i.test(source);
           const download = key ? await reviewImageDownload(key, label)
             : localAsset ? { url: source, name: imageFileName(label, source) } : null;
-          return { url: await refreshAliyunOSSUrlFromUrl(source, 1800), previewUrl: key ? await reviewThumbnail(key) : null, download };
+          return { url: await refreshAliyunOSSUrlFromUrl(source, reviewLifetime()), previewUrl: key ? await reviewThumbnail(key) : null, download };
         })),
         signedDraft(row,currentDraftVersion),
       ]);

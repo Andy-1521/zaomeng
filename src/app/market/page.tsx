@@ -264,6 +264,8 @@ export default function MarketPage() {
   const [scanCount, setScanCount] = useState(0);
   const [items, setItems] = useState<MarketItem[]>([]);
   const [selectedItem, setSelectedItem] = useState<MarketItem | null>(null);
+  const [loadedPreview, setLoadedPreview] = useState<string>();
+  const [failedPreview, setFailedPreview] = useState<string>();
   const [removalItem, setRemovalItem] = useState<MarketItem | null>(
     null,
   );
@@ -338,6 +340,8 @@ export default function MarketPage() {
   const requestedItem = searchParams.get("item");
   const linkedDetail = useRef<AbortController | null>(null);
   function closeDetails() {
+    setLoadedPreview(undefined);
+    setFailedPreview(undefined);
     if (selectedItem) clearLinkedItem(selectedItem.id);
     setSelectedItem(null);
   }
@@ -946,6 +950,8 @@ export default function MarketPage() {
   );
 
   const previewUrl = selectedItem?.previewImageUrl && selectedItem.previewImageUrl + (canDownloadSelected ? "&owned=1" : "");
+  const previewReady = !!previewUrl && loadedPreview === previewUrl;
+  const previewFailed = !!previewUrl && failedPreview === previewUrl;
   const payable = selectedItem ? quoteItem(selectedItem).payable : 0;
 
   function renderMarketPreview(selectedPreview: ReactNode, layerList: ReactNode) {
@@ -953,15 +959,18 @@ export default function MarketPage() {
     return (
       <div className={layerList ? styles.layerDetails : styles.detailsBody}>
         <div className={styles.artPanel}>
-          {selectedPreview ?? (
-            <figure className={styles.artwork}>
+          {selectedPreview}
+            <figure className={styles.artwork} style={selectedPreview ? {display:'none'} : undefined}>
               <div className={styles.canvas}>
-                {previewUrl
-                  ? <SafeImage src={previewUrl} alt="整图预览" fill sizes="(max-width: 730px) 94vw, 640px" className="object-contain" />
-                  : <p className="text-sm text-slate-400">暂无预览图</p>}
+                {!previewReady && selectedItem.thumbnailUrl && selectedItem.thumbnailUrl !== previewUrl &&
+                  <SafeImage src={selectedItem.thumbnailUrl} alt="" fill loading="eager" className="object-contain" />}
+                {!previewUrl ? <p className="text-sm text-slate-400">暂无预览图</p> : previewFailed ?
+                  <Button type="button" className="relative bg-black/80 px-3 py-2 text-sm text-white" onClick={()=>setFailedPreview(undefined)}>重新加载整图</Button> :
+                  <SafeImage key={previewUrl} src={previewUrl} alt="整图预览" fill loading="eager" fetchPriority="high" className="object-contain"
+                    onLoad={()=>setLoadedPreview(previewUrl)} onError={()=>setFailedPreview(previewUrl)} />}
               </div>
-              <figcaption>整图预览</figcaption>
-            </figure>)}
+              <figcaption>{previewFailed ? '整图加载失败' : previewUrl && !previewReady ? '正在加载整图…' : '整图预览'}</figcaption>
+            </figure>
         </div>
         <aside className={styles.inspector}>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -969,7 +978,7 @@ export default function MarketPage() {
             {(selectedItem.status !== "approved" || activeTab === "mine") &&
               <span className={`rounded-md border px-2 py-0.5 text-[11px] ${getMarketItemStatusBadgeClass(selectedItem.status)}`}>{MARKET_ITEM_STATUS_LABEL[selectedItem.status]}</span>}
           </div>
-          <MarketFileInfo key={selectedItem.id} id={selectedItem.id} />
+          {(previewReady || previewFailed || !previewUrl) && <MarketFileInfo key={selectedItem.id} id={selectedItem.id} />}
           {selectedItem.description && <p className={`${styles.description} mt-2 whitespace-pre-wrap`}>{selectedItem.description}</p>}
           {!!selectedItem.tags?.length && <div className={styles.tags}>
             {selectedItem.tags.map((tag, index) => <span key={`${tag}-${index}`}>{tag}</span>)}
@@ -1177,6 +1186,8 @@ export default function MarketPage() {
                             linkedDetail.current = null;
                             clearLinkedItem(requestedItem);
                           }
+                          setLoadedPreview(undefined);
+                          setFailedPreview(undefined);
                           setSelectedItem(item);
                         };
 
@@ -1584,7 +1595,7 @@ export default function MarketPage() {
             onClick={() => { setSelectedItem(null); changeMarketTab("purchased"); }}>查看已购</Button>}
           {selectedItem.status === "pending" && user?.isAdmin ? <>
             <Button variant="secondary" type="button" disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "rejected")}>驳回</Button>
-            <Button variant="primary" type="button" disabled={busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "approved")}>通过审核</Button>
+            <Button variant="primary" type="button" disabled={!previewReady || busyItemId === selectedItem.id} onClick={() => void reviewItem(selectedItem, "approved")}>通过审核</Button>
           </> : canDownloadSelected ? <>
             {selectedItem.hasPsd && <FileAction action="psd" disabled={busyItemId === selectedItem.id + "-psd"} onClick={() => void downloadItem(selectedItem, "psd")} />}
             <FileAction action="original" disabled={busyItemId === selectedItem.id + "-image"} onClick={() => void downloadItem(selectedItem, "image")} />
