@@ -3,7 +3,7 @@ import {and,asc,desc,eq,inArray,sql} from 'drizzle-orm';
 import {getAliyunOSSKeyFromUrl,getAliyunOSSThumbnailUrlFromUrl,isConfiguredAliyunOSSUrl} from '@/lib/aliyunOSS';
 import {normalizeDispatchRevisionSubmission} from '@/lib/dispatchRevision';
 import {RevisionAccessError} from '@/lib/dispatchRevisionConversation';
-import type {ServicePhase} from '@/lib/dispatchReception';
+import {separateRepairFee,type ServicePhase} from '@/lib/dispatchReception';
 import {decideTurn,selectOrder,servicePilot,type Decision,type Turn} from '@/lib/servicePilot';
 import {getDb} from './client';
 import {supportReception as queue,supportTickets as tickets,supportMessages as messages,dispatchOrders as orders} from './shared/schema';
@@ -149,8 +149,9 @@ export async function linkSupport(id:string,buyer:string,revision:string,orderId
     const description=turn.map(m=>m.text.replace(/DP[a-z0-9_-]+/ig,n=>n.toLowerCase()===order.orderNumber.toLowerCase()?'':n)).join('\n').trim()||'进度怎么样了？';
     const attachments=turn.flatMap(m=>m.attachments);
     if (description.length>3000 || attachments.length>3) throw stale();
-    const intent=decideTurn([{text:description,attachments}],true);
-    const newTicket=['delivered','completed'].includes(order.status) && !stored.some(m=>m.ticketNo && m.ticketState!=='resolved') &&
+    const afterSale=['delivered','completed'].includes(order.status);
+    const intent=decideTurn([{text:afterSale && !attachments.length?separateRepairFee(description):description,attachments}],true);
+    const newTicket=afterSale && !stored.some(m=>m.ticketNo && m.ticketState!=='resolved') &&
       ['change','unknown','clarify'].includes(intent.kind);
     await answer(tx,id,{...fresh(),phase:'resolved',orderId},`已关联 ${order.orderNumber}，请在订单沟通中继续。`);
     return normalizeDispatchRevisionSubmission({description,attachments,newTicket,clientId:'support_'+revision},buyer,isConfiguredAliyunOSSUrl);

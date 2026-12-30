@@ -1,5 +1,5 @@
 import { automaticRepairBrief, requestedHollow } from './dispatchRevisionFinish';
-import { isServiceFollowUp, requestsIntervention, serviceTopics } from './dispatchTicketMessages';
+import { isServiceFollowUp, repairFeeInquiry, requestsIntervention, serviceTopics } from './dispatchTicketMessages';
 import { isImageOnly, type MaterialTemplate } from './dispatchTemplates';
 
 type Scope = 'layers'|'artwork'|'finish';
@@ -24,7 +24,19 @@ export function requirementSummary(order:{note:string|null;material:string;mater
 
 type Topic=NonNullable<ReturnType<typeof serviceTopics>>[number];
 type Message={text:string;attachments:readonly unknown[]};
-export type Intent={kind:'questions';topics:Topic[]}|{kind:'change';changes:Change[]}|{kind:'ignore'|'human'|'unknown'};
+export type Intent={kind:'questions';topics:Topic[]}|{kind:'change';changes:Change[];feeAsked?:boolean}|{kind:'ignore'|'human'|'unknown'};
+
+// Only remove a complete pricing question, never a condition or a billing dispute.
+export function separateRepairFee(text:string) {
+  if (repairFeeInquiry(text,true)) return '';
+  const parts=text.split(/([，,。；;？?\n]+)/);
+  if (parts.length<3) return text;
+  if (!parts.at(-1)?.trim()) parts.splice(-2);
+  if (parts.length<3) return text;
+  if (repairFeeInquiry(parts.at(-1)!,true)) return parts.slice(0,-2).join('').trim();
+  if (repairFeeInquiry(parts[0],true)) return parts.slice(2).join('').trim();
+  return text;
+}
 
 export function repairFollowUp(text:string, previous?:Change[]) {
   const clean=text.trim().replace(/^(?:(?:还(?:是)?)?没(?:有)?[修改]好|(?:再)?补充(?:一句|一下)?|另外|还有)[，,:：。 ]+/, '');

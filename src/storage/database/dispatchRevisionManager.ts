@@ -5,7 +5,7 @@ import type { PlannedRepair } from './dispatchAfterSaleWork';
 import { and, asc, count, eq, gte, inArray, lt, notExists, sql } from "drizzle-orm";
 import { requireReviewOwner } from "./dispatchReviewer";
 import { productionConversation } from './dispatchRequirements';
-import { isServiceFollowUp, requestsIntervention, serviceTopics } from '@/lib/dispatchTicketMessages';
+import { isServiceFollowUp, repairFeeInquiry, requestsIntervention, serviceTopics } from '@/lib/dispatchTicketMessages';
 import { cancellationPending } from '@/lib/dispatchCancellation';
 import { isImageOnly, requiresInitialPsdPair } from '@/lib/dispatchTemplates';
 import { automaticRepairBrief, revisionHollow } from '@/lib/dispatchRevisionFinish';
@@ -149,7 +149,8 @@ async function withdrawQueuedRepair(tx:ConversationTx, job:Awaited<ReturnType<ty
     added:StoredRevisionMessage, stored:StoredRevisionMessage[]) {
   if (!job.ticketNo || job.workVersion==null || job.reviewCount || job.mode!=='automation' || job.status!=='queued' ||
       (!added.ticketNo && !requestsIntervention(added.text) &&
-        ((added.quotedTicket && added.quotedTicket!==job.ticketNo) || isServiceFollowUp(added,true)))) return false;
+        ((added.quotedTicket && added.quotedTicket!==job.ticketNo) || isServiceFollowUp(added,true) ||
+        (!added.attachments.length && repairFeeInquiry(added.text,true))))) return false;
   const ticket=stored.find(m=>m.ticketNo===job.ticketNo && m.ticketState==='working');
   if (!ticket) return false;
   const start=job.workVersion;

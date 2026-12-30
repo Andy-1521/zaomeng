@@ -51,6 +51,11 @@ test('service triage distinguishes feedback from a request for staff or a disput
   const decide=(...lines:string[])=>decideTurn(lines.map(text=>({text,attachments:[]})),false);
   assert.equal(decide('这张图我不满意，底色改成绿色').kind,'choose');
   assert.equal(decide('怎么又没改好？').kind,'choose');
+  for (const text of ['请问售后工单改稿收费吗？','修改是免费的吗','返修还需要另外付费吗','改稿多少钱？']) {
+    const reply=decide(text);assert.equal(reply.kind,'reply',text);assert.match(reply.text,/免费/);
+  }
+  assert.equal(decide('底色改成蓝色，费用多少？').kind,'choose');
+  for (const text of ['新订单多少钱','改稿为什么扣费了','再加一套配色，收费吗？','改稿收费吗？我要退款']) assert.equal(decide(text).kind,'handoff',text);
   const repair=(...lines:string[])=>decideTurn(lines.map(text=>({text,attachments:[]})),true,{returned:2,asked:false});
   assert.equal(repair('还是没修好').kind,'handoff');
   assert.equal(repair('底色改成绿色').kind,'change');
@@ -246,13 +251,26 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     assert.equal(next.noPaidGeneration,true);assert.match(next.revisionNote,/绿色/);
     await jobs.fail(jobId,next.lease,'fixture');
   });
+  await t.test('a fee question alone asks for details and leaves the same ticket available for free repair',async()=>{
+    const id='feeOnly';const {jobId,version}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await chat(id,buyer,msg('售后改稿还要另外收费吗？',true));await tick();
+    const asked=await chat(id,admin);assert.equal(asked.reception?.phase,'buyer');assert.match(asked.messages.at(-1)!.text,/免费/);
+    const claim=()=>jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
+    assert.equal(await claim(),null);
+    await chat(id,buyer,{...msg('底色改成蓝色'),quotedTicket:1});await tick();
+    const task=await claim();assert.ok(task?.noPaidGeneration);assert.match(task.revisionNote,/蓝色/);assert.doesNotMatch(task.revisionNote,/费用|收费/);
+    assert.equal((await listDispatchPushEvents(admin)).filter(e=>e.orderId===id).length,0);
+    await jobs.fail(jobId,task.lease,'fixture');
+  });
   await t.test('pilot: first local correction before receipt uses the same allowance and requires review and a fresh receipt',async()=>{
     const id='beforeReceipt';const {jobId,version,pair}=await create(id);
     await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
-    const request=msg('底色改成蓝色',true);
+    const request=msg('底色改成蓝色，费用多少？',true);
     await chat(id,buyer,request);await chat(id,buyer,request);await tick();
     const first=await chat(id,admin);
     assert.equal(first.reception?.phase,'artist');assert.equal(first.messages[0].ticketState,'working');
+    assert.match(first.messages.at(-1)!.text,/蓝色.*免费/);
     assert.equal(await dispatchOrderManager.confirm(id,buyer.id,0),null);
     await chat(id,buyer,{...msg('底色改成#15963A'),quotedTicket:1});await tick();
     const latest=(await chat(id,admin)).messages.filter(m=>m.role==='buyer').at(-1)!;
@@ -429,7 +447,7 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
   await t.test('dispatch on another ticket or a failed submission cannot acknowledge a handoff',async()=>{
     const id='otherrepair';const {jobId,version}=await create(id);
     await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
-    await chat(id,buyer,msg('底色改成蓝色，费用多少？',true));await tick();
+    await chat(id,buyer,msg('底色改成蓝色，为什么重复扣费？',true));await tick();
     await chat(id,buyer,msg('补全右上角星星',true));
     const before=await chat(id,admin);
     const assign=(ticketNo:number)=>requestAfterSaleWork(id,admin,0,'调整画面',
@@ -444,7 +462,7 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
   await t.test('staff dispatch takes over only the checked ticket, releasing the artist without resuming the bot',async()=>{
     const id='staffrepair';const {jobId,version}=await create(id);
     await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
-    await chat(id,buyer,msg('底色改成蓝色，费用多少？',true));await tick();
+    await chat(id,buyer,msg('底色改成蓝色，为什么重复扣费？',true));await tick();
     const first=(await chat(id,admin)).messages[0];
     assert.equal((await chat(id,admin)).reception?.phase,'pending');
     await chat(id,buyer,{...msg('底色改成绿色'),quotedTicket:1});
@@ -463,6 +481,17 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     await jobs.fail(jobId,task.lease,'fixture');
   });
   delete process.env.SUPPORT_V2_ENABLED;
+  await t.test('asking about cost never withdraws a queued legacy repair',async()=>{
+    const id='legacyfee';const {jobId,version}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await pool.execute("UPDATE dispatch_orders SET status='completed',confirmed_at=UTC_TIMESTAMP() WHERE id=?",[id]);
+    await chat(id,buyer,msg('底色改成绿色',true));await tick();
+    await chat(id,buyer,{...msg('还需要另外收费吗？'),quotedTicket:1});await tick();
+    const thread=await chat(id,buyer);assert.equal(thread.messages[0].ticketState,'working');assert.match(thread.messages.at(-1)!.text,/免费/);
+    const task=await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
+    assert.ok(task?.noPaidGeneration);assert.match(task.revisionNote,/绿色/);
+    await jobs.fail(jobId,task.lease,'fixture');
+  });
   await t.test('legacy reception still needs receipt for a first repair',async()=>{
     const id='legacyreceipt';const {jobId,version}=await create(id);
     await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');

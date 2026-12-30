@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
-import { receptionIntent, repairFollowUp, type Intent, type ReceptionState, type Change } from '@/lib/dispatchReception';
+import { receptionIntent, repairFollowUp, separateRepairFee, type Intent, type ReceptionState, type Change } from '@/lib/dispatchReception';
+import { repairFeeInquiry, repairFeeReply } from '@/lib/dispatchTicketMessages';
 import { buildOpenAICompatVisionUrl, getOpenAICompatVisionApiKey, getOpenAICompatVisionModel } from '@/lib/openaiCompatible';
 import { RevisionAccessError, revisionConversation, type StoredRevisionMessage } from '@/lib/dispatchRevisionConversation';
 import { replyText } from '@/lib/dispatchServiceReply';
@@ -87,7 +88,8 @@ export async function enqueueReception(tx:Tx,order:Pick<Order,'id'|'userId'|'sta
   if (!state.human && (policy.service || (policy.repair && (added.ticketNo || old)))) {
     const ids=[...(old?.ids ?? []),added.id];
     const turn=[...stored.filter(m=>ids.includes(m.id)),added];
-    const intent=policy.pilot?decideTurn(turn,true):receptionIntent(turn);
+    const feeOnly=policy.service && turn.every(m=>!m.attachments.length && repairFeeInquiry(m.text,['delivered','completed'].includes(order.status)));
+    const intent=feeOnly ? {kind:'reply'} : policy.pilot?decideTurn(turn,true):receptionIntent(turn);
     const [job]=await tx.select({version:jobs.version,status:jobs.status,question:jobs.questionId}).from(jobs).where(eq(jobs.orderId,order.id)).for('update');
     if (ids.length>16 || (job?.question && !policy.pilot) || (old && (old.requirements!==order.requirementsRevision || old.delivery!==delivery || old.status!==order.status))) {
       state.human=true;state.reason='请核对最新要求';
@@ -245,7 +247,13 @@ async function complete(id:string,revision:string,intent:Decision) {
     const prior=pilot && state.clarification ? stored.filter(m=>state.clarification!.includes(m.id) && m.role==='buyer') : [];
     const request=[...prior,...turn];
     let answer='';
-    if (pilot && valid && intent.kind==='reply') answer=intent.text;
+    if (valid && intent.kind==='reply' && (pilot || policy.service)) {
+      answer=intent.text;
+      if (pilot && answer===repairFeeReply && request.some(m=>m.ticketState==='open')) {
+        state.clarification=prior.length ? prior.map(m=>m.id) : pending.ids;state.phase='buyer';
+        answer+='您想改哪里？';
+      }
+    }
     else if (pilot && valid && intent.kind==='clarify' && !prior.length) {
       state.clarification=pending.ids;state.blockDelivery=pending.hold;state.phase='buyer';answer=intent.text;
     } else if (pilot && valid && intent.kind==='download') {
@@ -331,6 +339,7 @@ async function complete(id:string,revision:string,intent:Decision) {
         }
       }
     }
+    if (answer && intent.kind==='change' && intent.feeAsked) answer+=repairFeeReply;
     if (!state.human && answer && policy.service && (pilot || stored.findLast(m=>m.role==='admin')?.text!==answer)) {
       const clientId = 'service:v2:'+turn.at(-1)!.id;
       const {added}=revisionConversation(order,actor,'admin',stored,[],{clientId,description:answer,attachments:[],quotedTicket:ticket?.ticketNo ?? turn.at(-1)?.quotedTicket ?? undefined});
@@ -362,7 +371,11 @@ export async function processReception() {
     const afterSale=pilot && ['delivered','completed'].includes(pending.status);
     const returned=afterSale ? new Set(all.filter(m=>m.ticketState==='resolved' && m.ticketDelivery && m.ticketDelivery<=pending.delivery).map(m=>m.ticketDelivery)).size : 0;
     const retryText=/^(?:上次|这次|刚才|这一稿)?(?:还(?:是)?|依然)?没(?:有)?[修改]好(?:了)?(?:[，,。 ]*(?:请|麻烦)?(?:继续|再)(?:修改|改一下|修一下|改改|改|修))?[！!。]*$/;
-    const normalized=clarified.map(m=>{
+    const pricing=['delivered','completed'].includes(pending.status) && !clarified.some(m=>m.attachments.length) && clarified.length<=16;
+    const feeOnly=turn.every(m=>!m.attachments.length && repairFeeInquiry(m.text,['delivered','completed'].includes(pending.status)));
+    const edits=pricing ? clarified.map(m=>({...m,text:separateRepairFee(m.text)})) : clarified;
+    const feeAsked=edits.some((m,i)=>m.text!==clarified[i].text);
+    const normalized=edits.filter(m=>m.text || m.attachments.length).map(m=>{
       if (afterSale) m={...m,text:repairFollowUp(m.text,request.length===1 && (state.freeRepair || (m.ticketNo??0)>1) ? state.changes : undefined)};
       const copy=waitingCopy && /^(?:原文|小字|文字)(?:是|为|：|:)\s*[「“]?([\p{L}\d -]{1,40})[」”]?$/u.exec(m.text);
       if (confirmed && m.text.startsWith('补全')) return {...m,attachments:[]};
@@ -375,8 +388,10 @@ export async function processReception() {
     const repeatable=retry && last?.scope==='artwork' && last.field!=='保留色' && !/移动|缩放|标注处/.test(last.note) &&
       !all.slice(all.findLastIndex(m=>m.ticketDelivery===pending.delivery)).some(m=>m.role==='buyer' && m.attachments.length);
     const intent:Decision=pending.busy || turn.length!==pending.ids.length || turn.some((m,i)=>m.id!==pending.ids[i] || m.senderId!==order.userId) ? {kind:'human'}:
+      feeOnly ? {kind:'reply',text:repairFeeReply} :
       retry && request.length===1 ? repeatable ? {kind:'change',changes:[last]} : {kind:'clarify',text:'哪一处还没修好？请告诉我具体要改的地方。'} :
-      pilot ? decideTurn(retry ? normalized.slice(1) : normalized,true,afterSale ? {returned,asked:prior.length>0} : undefined) : pending.pilot?{kind:'human'}:receptionIntent(turn);
+      pilot ? decideTurn(retry ? normalized.slice(1) : normalized,true,afterSale ? {returned,asked:prior.length>0} : undefined) : pending.pilot?{kind:'human'}:receptionIntent(feeAsked ? normalized : turn);
+    if (feeAsked && intent.kind==='change' && turn.some(m=>separateRepairFee(m.text)!==m.text)) intent.feeAsked=true;
     pending.busy=intent.kind==='unknown';
     const [approved]=pilot && pending.busy && order.comparisonImageUrl===`/api/dispatch/orders/${encodeURIComponent(order.id)}/approved-effect?version=${pending.delivery}`
       ? await tx.select({key:approvals.effectKey,jobId:jobs.id}).from(approvals).innerJoin(jobs,eq(jobs.orderId,approvals.orderId))

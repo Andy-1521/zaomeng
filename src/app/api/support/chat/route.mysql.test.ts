@@ -73,6 +73,7 @@ test("customer service preserves legacy replies, scopes conversations and append
     assert.match((await say('DP00002 进度怎么样了？')).body,/没查到/);
     assert.equal((await chat()).length,12);
     assert.match((await say('您好，客服在吗？')).body,/在的/);
+    assert.match((await say('售后工单改稿要收费吗？')).body,/免费/);
     const beforeHandoff=await chat();
     assert.equal((await say('申请退款')).role,'customer');
     assert.equal((await chat()).length,beforeHandoff.length+1);

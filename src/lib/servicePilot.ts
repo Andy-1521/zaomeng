@@ -1,6 +1,6 @@
-import {receptionIntent, type Change, type Intent} from './dispatchReception';
+import {receptionIntent, separateRepairFee, type Change, type Intent} from './dispatchReception';
 import {requestedHollow} from './dispatchRevisionFinish';
-import {requestsIntervention} from './dispatchTicketMessages';
+import {repairFeeInquiry, repairFeeReply, requestsIntervention} from './dispatchTicketMessages';
 
 export function servicePilot(buyer:string) {
   return process.env.SUPPORT_V2_ENABLED==='1' && !!buyer && buyer!=='*' &&
@@ -37,6 +37,13 @@ function directChange(text:string):Change|undefined {
 
 export function decideTurn(turn:Turn[], linked:boolean, repair?:RepairContext):Decision {
   const text=turn.map(m=>m.text).join('\n').trim();
+  if (!turn.some(m=>m.attachments.length) && text.length<=3000 && turn.length<=16) {
+    if (repairFeeInquiry(text)) return {kind:'reply',text:repairFeeReply};
+    if (!linked) {
+      const edit=separateRepairFee(text);
+      if (edit && edit!==text && !escalation(edit) && parseInstructions(edit).kind==='change') return {kind:'choose'};
+    }
+  }
   const reason=escalation(text);
   if (reason) return {kind:'handoff',reason};
   if (text.length>3000 || turn.length>16 || turn.flatMap(m=>m.attachments).length>3) return {kind:'handoff',reason:'请核对较长的留言及全部附件'};

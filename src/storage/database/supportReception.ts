@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { receptionIntent } from '@/lib/dispatchReception';
 import { replyText } from '@/lib/dispatchServiceReply';
+import { repairFeeInquiry, repairFeeReply } from '@/lib/dispatchTicketMessages';
 import { isImageOnly, requiresInitialPsdPair } from '@/lib/dispatchTemplates';
 import { revisionHollow } from '@/lib/dispatchRevisionFinish';
 import { cancellationPending } from '@/lib/dispatchCancellation';
@@ -22,6 +23,7 @@ const progress: Record<string,string> = {
 
 async function answer(userId:string, text:string, previous:string, image:boolean) {
   if (image) return null;
+  if (repairFeeInquiry(text)) return repairFeeReply;
   const numbers = text.match(numberPattern) ?? [];
   const question = text.replace(numberPattern,'').replace(/^(?:我的)?订单号?[：:，,\s]*/, '').replace(/^[：:，,\s]+/,'').trim();
   const key = question.replace(/\s/g,'').replace(/[?？。！!~～]+$/,'');

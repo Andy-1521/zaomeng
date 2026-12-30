@@ -9,6 +9,19 @@ function questionBody(question:string) {
     .replace(/[，,。！!？?](?:谢谢[你您]?|麻烦回复)$/,'');
 }
 
+export const repairFeeReply='原订单的售后改稿是免费的，不另外收费。';
+
+// Outside an after-sale conversation the question must explicitly name a revision.
+export function repairFeeInquiry(question:string,afterSale=false) {
+  const text=questionBody(question);
+  const scope=/^(?:申请|提交)?(?:售后(?:工单)?|工单)?(?:再次|继续|再)?(?:改稿|修稿|返修|修改稿?|改图|修图|改一下)?/.exec(text)![0];
+  if (!afterSale && !/售后|工单|改|修/.test(scope)) return false;
+  const fee=text.slice(scope.length).replace(/[呀啊呢]$/,'');
+  if (/^(?:(?:费用|价格|收费)(?:是|要)?多少(?:钱)?|(?:需要|要|收)?多少钱|怎么收费|收不收费)$/.test(fee)) return true;
+  if (!/[？?吗么]|是否|是不是|要不要|需不需要/.test(question)) return false;
+  return /^(?:还?(?:是不是|是|是否)?免费(?:的)?|还?(?:会不会|会|要不要|需不需要|需要|要|得|是否需要|是否)?(?:另外|额外|另行|再)?(?:收费|收钱|付费|付钱|加钱|花钱|扣钻石|扣费|要钱))[吗么]?$/.test(fee);
+}
+
 // Policy questions are neither production answers nor requests for a refund.
 function refundInquiry(question:string) {
   const text=questionBody(question);
