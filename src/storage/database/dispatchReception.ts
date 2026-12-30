@@ -127,10 +127,18 @@ export async function classifyQuestion(text:string):Promise<Intent> {
   return human;
 }
 
-async function firstRepair(tx:Tx,order:Order,job:Job,turn:StoredRevisionMessage[],changes:Change[],delivery:number) {
+// Before receipt the pilot can correct the delivered artwork, not change the whole print or PSD structure.
+function localCorrection(order:Order,changes:Change[]) {
+  return order.status==='delivered' && !!order.deliveredAt && !order.confirmedAt &&
+    changes.every(c=>c.scope==='artwork' && c.field!=='元素') && changes.some(c=>c.field!=='保留色');
+}
+
+async function firstRepair(tx:Tx,order:Order,job:Job,turn:StoredRevisionMessage[],changes:Change[],delivery:number,pilot:boolean) {
   const first=turn[0], artist=job.productionArtistId ?? order.designerUserId;
-  if (!first.afterReceipt || first.ticketNo!==1 || first.ticketState!=='open' || first.quotedTicket || turn.slice(1).some(m=>m.ticketNo || (m.quotedTicket && m.quotedTicket!==1)) ||
-      order.status!=='completed' || order.afterSalePreference || order.serviceState?.freeRepair || job.mode!=='automation' || !job.singleReview || job.status!=='approved' ||
+  const eligible=order.status==='completed' ? first.afterReceipt :
+    pilot && localCorrection(order,changes) && turn.every(m=>!m.beforeDelivery && !m.afterReceipt);
+  if (!eligible || first.ticketNo!==1 || first.ticketState!=='open' || first.quotedTicket || turn.slice(1).some(m=>m.ticketNo || (m.quotedTicket && m.quotedTicket!==1)) ||
+      order.afterSalePreference || order.serviceState?.freeRepair || job.mode!=='automation' || !job.singleReview || job.status!=='approved' ||
       !artist || artist===order.userId || !automationArtistIds().includes(artist) || !job.effectKey || !job.comparisonKey ||
       (!isImageOnly(order.materialTemplate) && !job.psdKey) || changes.some(c=>c.scope==='finish')) return false;
   const [available]=await tx.select({id:users.id}).from(users).where(and(eq(users.id,artist),eq(users.isDesigner,true),eq(users.isActive,true))).for('share');
@@ -236,7 +244,8 @@ async function complete(id:string,revision:string,intent:Decision) {
         }
         answer='好的，'+note;
       } else if (pilot && state.freeRepair && job?.status==='queued' && !job.lease && !job.checks?.layerRevision &&
-          order.status==='completed' && changes.every(c=>c.scope==='artwork') && turn.every(m=>!m.ticketNo && (!m.quotedTicket || m.quotedTicket===1))) {
+          (order.status==='completed' || localCorrection(order,[...(state.changes??[]),...changes])) &&
+          changes.every(c=>c.scope==='artwork') && turn.every(m=>!m.ticketNo && (!m.quotedTicket || m.quotedTicket===1))) {
         const [work]=await tx.select().from(afterSaleWork).where(and(eq(afterSaleWork.jobId,job.id),eq(afterSaleWork.jobVersion,job.version),
           eq(afterSaleWork.actorId,actor.id),eq(afterSaleWork.ticketNo,1),eq(afterSaleWork.deliveryVersion,pending.delivery))).for('update');
         if (work && stored.some(m=>m.ticketNo===1 && m.ticketState==='working')) {
@@ -248,7 +257,7 @@ async function complete(id:string,revision:string,intent:Decision) {
           answer='好的，已补充到这次修改里。';
         }
       } else if (policy.repair && settings?.enabled && job && stored.filter(m=>m.ticketNo).length===1 &&
-          await firstRepair(tx,order,job,request,changes,pending.delivery)) {
+          await firstRepair(tx,order,job,request,changes,pending.delivery,!!pilot)) {
         if (pilot) state.changes=[];
         state.freeRepair=1;answer='好的，'+note;
       }

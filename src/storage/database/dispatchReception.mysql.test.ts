@@ -11,6 +11,7 @@ import {receptionIntent} from '@/lib/dispatchReception';
 import {standardMaterialTemplate} from '@/lib/dispatchTemplates';
 import {listDispatchPushEvents} from './dispatchPushEvents';
 import {requestAfterSaleWork} from './dispatchAfterSaleWork';
+import {dispatchOrderManager} from './dispatchOrderManager';
 
 const socketPath=process.env.DISPATCH_TEST_MYSQL_SOCKET;
 const buyer={id:'buyer',username:'买家',isAdmin:false,isDesigner:false};
@@ -223,10 +224,57 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     assert.equal(next.noPaidGeneration,true);assert.match(next.revisionNote,/绿色/);
     await jobs.fail(jobId,next.lease,'fixture');
   });
+  await t.test('pilot: first local correction before receipt uses the same allowance and requires review and a fresh receipt',async()=>{
+    const id='beforeReceipt';const {jobId,version,pair}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    const request=msg('底色改成蓝色',true);
+    await chat(id,buyer,request);await chat(id,buyer,request);await tick();
+    const first=await chat(id,admin);
+    assert.equal(first.reception?.phase,'artist');assert.equal(first.messages[0].ticketState,'working');
+    assert.equal(await dispatchOrderManager.confirm(id,buyer.id,0),null);
+    await chat(id,buyer,{...msg('底色改成#15963A'),quotedTicket:1});await tick();
+    const latest=(await chat(id,admin)).messages.filter(m=>m.role==='buyer').at(-1)!;
+    assert.equal((await listDispatchPushEvents(admin)).filter(e=>e.orderId===id).length,0);
+    const [rows]=await pool.execute<mysql.RowDataPacket[]>('SELECT note FROM dispatch_after_sale_work WHERE order_id=?',[id]);
+    assert.equal(rows.length,1);assert.match(rows[0].note,/#15963A/);assert.doesNotMatch(rows[0].note,/蓝色/);
+    assert.equal(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true),null);
+    const task=(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true))!;
+    assert.equal(task.noPaidGeneration,true);assert.equal(task.previousPsdKey,pair.psdKey);assert.equal(task.revisionNote,rows[0].note);
+    const revised={...pair,effectKey:`dispatch-review/${jobId}/effect-${randomUUID()}.png`,psdKey:`dispatch-review/${jobId}/psd-${randomUUID()}.psd`,
+      checks:{...pair.checks,flatSha256:hash('green'),generation:[]}};
+    await jobs.submit(jobId,task.lease,revised,task.version,hash(task.revisionNote));
+    const approve=(messageId:string)=>jobs.decide(jobId,task.version+1,'approve',undefined,undefined,'admin',[],task.version+1,undefined,messageId);
+    await assert.rejects(approve(first.messages[0].id),{status:409});
+    assert.equal(await dispatchOrderManager.confirm(id,buyer.id,0),null);
+    assert.equal((await approve(latest.id)).deliveryVersion,1);
+    assert.equal((await chat(id,buyer)).messages[0].ticketState,'resolved');
+    assert.equal(await dispatchOrderManager.confirm(id,buyer.id,0),null);
+    assert.equal((await dispatchOrderManager.confirm(id,buyer.id,1))?.status,'completed');
+    await chat(id,buyer,msg('补全右上角星星',true));await tick();
+    assert.equal((await chat(id,admin)).reception?.phase,'pending');
+    assert.equal(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true),null);
+  });
+  for (const [id,text] of [['corner','补全右上角星星'],['edge','去掉图案边缘白边'],['copy','小字改成「hello」']]) {
+    await t.test('unconfirmed local correction '+id,async()=>{
+      const {jobId,version}=await create(id);await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+      await chat(id,buyer,msg(text,true));await tick();
+      const task=await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
+      assert.ok(task?.noPaidGeneration);assert.equal(task.revisionMode,'artwork');
+      await jobs.fail(jobId,task.lease,'fixture');
+    });
+  }
+  for (const [id,text] of [['finish','不要镂空了'],['whole','隐藏全部元素，只保留底色'],['layer','只改PSD分层'],['extra','再加一套配色'],['keep','绿色保留']]) {
+    await t.test('no unconfirmed automatic work for '+id,async()=>{
+      const {jobId,version}=await create(id);await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+      await chat(id,buyer,msg(text,true));await tick();
+      const data=await chat(id,admin);assert.equal(data.reception?.phase,'pending');assert.equal(data.messages[0].ticketState,'open');
+      assert.equal(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true),null);
+    });
+  }
   await t.test('dispatch on another ticket or a failed submission cannot acknowledge a handoff',async()=>{
     const id='otherrepair';const {jobId,version}=await create(id);
     await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
-    await chat(id,buyer,msg('底色改成蓝色',true));await tick();
+    await chat(id,buyer,msg('底色改成蓝色，费用多少？',true));await tick();
     await chat(id,buyer,msg('补全右上角星星',true));
     const before=await chat(id,admin);
     const assign=(ticketNo:number)=>requestAfterSaleWork(id,admin,0,'调整画面',
@@ -241,7 +289,7 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
   await t.test('staff dispatch takes over only the checked ticket, releasing the artist without resuming the bot',async()=>{
     const id='staffrepair';const {jobId,version}=await create(id);
     await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
-    await chat(id,buyer,msg('底色改成蓝色',true));await tick();
+    await chat(id,buyer,msg('底色改成蓝色，费用多少？',true));await tick();
     const first=(await chat(id,admin)).messages[0];
     assert.equal((await chat(id,admin)).reception?.phase,'pending');
     await chat(id,buyer,{...msg('底色改成绿色'),quotedTicket:1});
@@ -260,6 +308,13 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     await jobs.fail(jobId,task.lease,'fixture');
   });
   delete process.env.SUPPORT_V2_ENABLED;
+  await t.test('legacy reception still needs receipt for a first repair',async()=>{
+    const id='legacyreceipt';const {jobId,version}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await chat(id,buyer,msg('底色改成蓝色',true));await tick();
+    assert.equal((await chat(id,admin)).messages[0].ticketState,'open');
+    assert.equal(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true),null);
+  });
   for (const [id,request] of [['art','去掉图案边缘白边'],['layers','只改PSD分层'],['conflict','底色改成蓝色']]) {
     await t.test('first repair '+id,async()=>{
       const {jobId,version,pair}=await create(id);
