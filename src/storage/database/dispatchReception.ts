@@ -16,7 +16,7 @@ import { automationJobs as jobs, automationApprovals as approvals, automationDra
 import { buyerMessages } from './dispatchOrderManager';
 import { requireReviewOwner } from './dispatchReviewer';
 import { productionConversation, reviseJob } from './dispatchRequirements';
-import { decideTurn, servicePilot, transfer, type Decision } from '@/lib/servicePilot';
+import { decideTurn, escalation, servicePilot, transfer, type Decision } from '@/lib/servicePilot';
 import { understand } from './serviceDecision';
 import {replyWaitOptions} from '@/lib/dispatchRevision';
 import { layerBase, layerBinding } from './dispatchAutomation';
@@ -101,7 +101,7 @@ export async function enqueueReception(tx:Tx,order:Pick<Order,'id'|'userId'|'sta
     if (added.role!=='buyer') {
       state.phase='human';state.handoff=undefined;state.reason=undefined;state.clarification=undefined;state.blockDelivery=undefined;
     } else if (state.human && (state.phase!=='human' || manual)) {
-      state.phase='pending';state.handoff ??= {id:added.id,at:Date.now()};state.reason ??= '请核实客户请求';
+      state.phase='pending';state.handoff ??= {id:added.id,at:Date.now()};state.reason ??= escalation(added.text) ?? '请核实客户请求';
     } else if (state.pending) state.phase='auto';
   }
   await tx.update(orders).set({serviceState:state,serviceDue:state.pending ? policy.pilot?sql`UTC_TIMESTAMP(3)+INTERVAL 5 SECOND`:sql`UTC_TIMESTAMP(3)+INTERVAL 15 SECOND`:null}).where(eq(orders.id,order.id));
@@ -369,6 +369,7 @@ export async function processReception() {
     const clarified=confirmed ? prior.map(m=>m===ambiguous[0]?{...m,text:`补全${m.text.slice(0,3)}的${location[2]}`}:m):
       prior.length===1 && !prior[0].attachments.length && /^(?:刚才那张|这张|这个)?(?:帮我)?改一下[吧。]?$/.test(prior[0].text) ? turn:request;
     const afterSale=pilot && ['delivered','completed'].includes(pending.status);
+    const returned=afterSale ? new Set(all.filter(m=>m.ticketState==='resolved' && m.ticketDelivery && m.ticketDelivery<=pending.delivery).map(m=>m.ticketDelivery)).size : 0;
     const retryText=/^(?:上次|这次|刚才|这一稿)?(?:还(?:是)?|依然)?没(?:有)?[修改]好(?:了)?(?:[，,。 ]*(?:请|麻烦)?(?:继续|再)(?:修改|改一下|修一下|改改|改|修))?[！!。]*$/;
     const normalized=clarified.map(m=>{
       if (afterSale) m={...m,text:repairFollowUp(m.text,request.length===1 && (state.freeRepair || (m.ticketNo??0)>1) ? state.changes : undefined)};
@@ -376,13 +377,15 @@ export async function processReception() {
       if (confirmed && m.text.startsWith('补全')) return {...m,attachments:[]};
       return copy ? {...m,text:`小字改为「${copy[1]}」`}:m;
     });
-    const retry=afterSale && (request[0]?.ticketNo??0)>1 && !request[0].attachments.length && retryText.test(request[0].text.trim());
+    // After repeated deliveries, don't silently replay the same fix on a bare complaint.
+    const retry=afterSale && (request[0]?.ticketNo??0)>1 && !request[0].attachments.length && retryText.test(request[0].text.trim()) &&
+      (returned<2 || request.length>1 || /继续|再[修改]/.test(request[0].text));
     const last=state.changes?.length===1 ? state.changes[0] : undefined;
     const repeatable=retry && last?.scope==='artwork' && last.field!=='保留色' && !/移动|缩放|标注处/.test(last.note) &&
       !all.slice(all.findLastIndex(m=>m.ticketDelivery===pending.delivery)).some(m=>m.role==='buyer' && m.attachments.length);
     const intent:Decision=pending.busy || turn.length!==pending.ids.length || turn.some((m,i)=>m.id!==pending.ids[i] || m.senderId!==order.userId) ? {kind:'human'}:
       retry && request.length===1 ? repeatable ? {kind:'change',changes:[last]} : {kind:'clarify',text:'哪一处还没修好？请告诉我具体要改的地方。'} :
-      pilot ? decideTurn(retry ? normalized.slice(1) : normalized,true) : pending.pilot?{kind:'human'}:receptionIntent(turn);
+      pilot ? decideTurn(retry ? normalized.slice(1) : normalized,true,afterSale ? {returned,asked:prior.length>0} : undefined) : pending.pilot?{kind:'human'}:receptionIntent(turn);
     pending.busy=intent.kind==='unknown';
     const [approved]=pilot && pending.busy && order.comparisonImageUrl===`/api/dispatch/orders/${encodeURIComponent(order.id)}/approved-effect?version=${pending.delivery}`
       ? await tx.select({key:approvals.effectKey,jobId:jobs.id}).from(approvals).innerJoin(jobs,eq(jobs.orderId,approvals.orderId))

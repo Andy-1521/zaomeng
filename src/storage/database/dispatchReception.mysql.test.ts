@@ -8,6 +8,7 @@ import {databaseRevisionConversation as chat} from './dispatchRevisionManager';
 import {processReception,setReception,classifyQuestion} from './dispatchReception';
 import {dispatchAutomation as jobs} from './dispatchAutomation';
 import {receptionIntent, repairFollowUp} from '@/lib/dispatchReception';
+import {decideTurn} from '@/lib/servicePilot';
 import {standardMaterialTemplate} from '@/lib/dispatchTemplates';
 import {listDispatchPushEvents} from './dispatchPushEvents';
 import {requestAfterSaleWork} from './dispatchAfterSaleWork';
@@ -44,6 +45,19 @@ test('a color follow-up must have a single known target and cannot drop extra in
   assert.equal(repairFollowUp('还是改成绿色吧',[blue,blue]),'还是改成绿色吧');
   assert.equal(repairFollowUp('换成绿色，费用多少？',[blue]),'换成绿色，费用多少？');
   assert.equal(repairFollowUp('还有，右上角的星星也补一下'),'补全右上角的星星');
+});
+
+test('service triage distinguishes feedback from a request for staff or a dispute',()=>{
+  const decide=(...lines:string[])=>decideTurn(lines.map(text=>({text,attachments:[]})),false);
+  assert.equal(decide('这张图我不满意，底色改成绿色').kind,'choose');
+  assert.equal(decide('怎么又没改好？').kind,'choose');
+  const repair=(...lines:string[])=>decideTurn(lines.map(text=>({text,attachments:[]})),true,{returned:2,asked:false});
+  assert.equal(repair('还是没修好').kind,'handoff');
+  assert.equal(repair('底色改成绿色').kind,'change');
+  assert.equal(decideTurn(['底色改成绿色','我不满意'].map(text=>({text,attachments:[]})),true).kind,'change');
+  for (const text of ['我要投诉','给我转人工','我要退款','改了好几次都不行','太差了，别再改了','底色改成绿色，另外加一套配色'])
+    assert.equal(decide('怎么又没改好？',text).kind,'handoff',text);
+  assert.equal(repair('底色改成绿色','我要退款').kind,'handoff');
 });
 
 test('only explicit layer operations become exact repair notes',()=>{
@@ -338,12 +352,38 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     const [rows]=await pool.execute<mysql.RowDataPacket[]>('SELECT note FROM dispatch_after_sale_work WHERE order_id=? AND ticket_no=2',[id]);
     assert.equal(rows.length,1);assert.match(rows[0].note,/补全/);assert.doesNotMatch(rows[0].note,/绿色|去掉/);
   });
+  await t.test('first unclear dissatisfaction asks once; a clear answer goes to the artist, not staff',async()=>{
+    const id='quality';const {jobId,version}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await chat(id,buyer,msg('怎么又没改好？',true));await tick();
+    const asked=await chat(id,admin);
+    assert.equal(asked.reception?.phase,'buyer');assert.match(asked.messages.at(-1)!.text,/哪/);
+    assert.equal((await listDispatchPushEvents(admin)).filter(e=>e.orderId===id).length,0);
+    const claim=()=>jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
+    assert.equal(await claim(),null);
+    await chat(id,buyer,{...msg('底色改成绿色'),quotedTicket:1});await tick();
+    const task=(await claim())!;assert.match(task.revisionNote,/绿色/);assert.equal(task.noPaidGeneration,true);
+    await jobs.fail(jobId,task.lease,'fixture');
+  });
+  await t.test('unclear again after clarification goes to staff once and leaves the ticket open',async()=>{
+    const id='unclear';const {jobId,version}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await chat(id,buyer,msg('这张图我不满意',true));await tick();
+    assert.equal((await chat(id,admin)).reception?.phase,'buyer');
+    await chat(id,buyer,msg('还是不满意'));await tick();
+    const pending=await chat(id,admin);assert.equal(pending.reception?.phase,'pending');
+    assert.equal(pending.messages[0].ticketState,'open');assert.match(pending.reception!.handoff!.decision,/追问/);
+    const events=async()=>(await listDispatchPushEvents(admin)).filter(e=>e.orderId===id);
+    const first=await events();assert.equal(first.length,1);
+    await chat(id,buyer,msg('再帮我看看'));await tick();assert.deepEqual(await events(),first);
+    assert.equal((await chat(id,buyer)).messages.at(-1)!.role,'buyer');
+  });
   await t.test('buyer can reopen the same defect after each delivery, before and after receipt',async()=>{
     const id='again';const {jobId,version,pair}=await create(id);
     await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
     const claim=()=>jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
     let previous=pair.psdKey;
-    for (const [index,request] of ['底色改成蓝色','还是没修好，底色改成绿色','没修好，请继续修改'].entries()) {
+    for (const [index,request] of ['这张图我不满意，底色改成蓝色','还是没修好，底色改成绿色','没修好，请继续修改'].entries()) {
       const no=index+1;
       const application=msg(request,true);
       await chat(id,buyer,application);await chat(id,buyer,application);await tick();
@@ -364,8 +404,9 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
       assert.deepEqual(tickets.map(m=>m.ticketDelivery),Array.from({length:no},(_,i)=>i+1));
       if(no===2) assert.equal((await dispatchOrderManager.confirm(id,buyer.id,no))?.status,'completed');
     }
-    await chat(id,buyer,msg('另外加一套配色',true));await tick();
-    assert.equal((await chat(id,admin)).reception?.phase,'pending');assert.equal(await claim(),null);
+    await chat(id,buyer,msg('怎么又没改好？',true));await tick();
+    const handoff=(await chat(id,admin)).reception;
+    assert.equal(handoff?.phase,'pending');assert.match(handoff!.handoff!.decision,/3 次返稿/);assert.equal(await claim(),null);
   });
   for (const [id,text] of [['corner','补全右上角星星'],['edge','去掉图案边缘白边'],['copy','小字改成「hello」']]) {
     await t.test('unconfirmed local correction '+id,async()=>{

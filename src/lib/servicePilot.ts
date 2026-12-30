@@ -12,9 +12,15 @@ export type Turn = {text:string; attachments:readonly {url:string;name:string;si
 export const transfer = '这件事需要进一步核实，已转人工客服跟进。';
 export const selectOrder = '您说的是哪一单？请选择对应的图片。';
 export function escalation(text:string) {
-  if (/退款|退钱|退单|投诉|申诉|取消.{0,4}单|赔偿|扣费|退费|扣错|维权|没到账|不到账|退钻|议价|优惠|便宜|打折|收费|价格|加钱|费用|多少钱|差价|不满意|重画|再[做来加画出].{0,5}[套款张版份]|额外|另外一|加一套|多一套/.test(text)) return '核实争议、费用或超出原订单的要求';
+  if (/退款|退钱|退单|投诉|申诉|取消.{0,4}单|赔偿|扣费|退费|扣错|维权|没到账|不到账|退钻|议价|优惠|便宜|打折|收费|价格|加钱|费用|多少钱|差价|重画|再[做来加画出].{0,5}[套款张版份]|额外|另外一|加一套|多一套/.test(text)) return '核实争议、费用或超出原订单的要求';
   if (requestsIntervention(text) || /人工|真人|暂停|停工|停止制作|撤销订单/.test(text)) return '客户要求人工介入或暂停制作';
+  if (/太差了|非常不满意|受够了|不想再改|别再改了|(?:改|修)了?(?:好几|这么多|多|[两二三四五六七八九十2-9])(?:次|遍|稿).{0,8}(?:不行|不对|不满意|没好|没改好|没修好)/.test(text))
+    return '客户明确表达强烈不满或反复修改仍未解决，请核实后接手';
 }
+
+// Strip only a complete expression of dissatisfaction, never an edit target or a dispute.
+const qualityFeedback=/^(?:(?:这张图|这次|这个稿子|这版|这一稿|修改稿)?我?(?:还是|有点)?不(?:太)?满意|(?:怎么|为什么)?(?:上次|这次|刚才|这一稿)?(?:又|还|还是|依然)?没(?:有)?[修改]好)(?:了|呢|啊|呀)?(?:[，,。！!？?；;\s]+|$)/;
+type RepairContext={returned:number;asked:boolean};
 
 function directChange(text:string):Change|undefined {
   const clean=text.replace(/^(?:请|麻烦)?(?:帮我)?(?:还是|算了，?还是)?/,'').replace(/[！!。吧]+$/,'');
@@ -30,11 +36,22 @@ function directChange(text:string):Change|undefined {
   if (parsed.kind==='change') return parsed.changes[0];
 }
 
-export function decideTurn(turn:Turn[], linked:boolean):Decision {
+export function decideTurn(turn:Turn[], linked:boolean, repair?:RepairContext):Decision {
   const text=turn.map(m=>m.text).join('\n').trim();
   const reason=escalation(text);
   if (reason) return {kind:'handoff',reason};
   if (text.length>3000 || turn.length>16 || turn.flatMap(m=>m.attachments).length>3) return {kind:'handoff',reason:'请核对较长的留言及全部附件'};
+  const detail=turn.map(m=>m.text.trim().replace(qualityFeedback,'')).join('\n').trim();
+  if (turn.some(m=>qualityFeedback.test(m.text.trim()))) {
+    if (!linked) return {kind:'choose'};
+    if (repair && repair.returned>=2) return {kind:'handoff',reason:`已交付 ${repair.returned} 次返稿，客户仍表示未解决，请对照前后稿件接手`};
+    if (turn.some(m=>m.attachments.length)) return {kind:'unknown'};
+    if (!detail && !repair?.asked) return {kind:'clarify',text:'您觉得哪一处还不对？可以告诉我想改成什么样，或者圈出来发给我。'};
+    const edit=parseInstructions(detail);
+    if (edit.kind==='change' || edit.kind==='handoff') return edit;
+    return repair?.asked ? {kind:'handoff',reason:'已追问修改位置，仍无法确认客户要求，请接手核实'} : {kind:'unknown'};
+  }
+  if (/不满意/.test(text)) return {kind:'handoff',reason:'客户对结果不满意，需核实具体问题'};
   const key=text.replace(/\s/g,'').replace(/[?？。！!~～]+$/,'').replace(/^(?:你好呀?|您好|请问|在吗)[?？。！!，,]*(.+)/,'$1');
   if (!turn.some(m=>m.attachments.length)) {
     if (/^(?:你好呀?|您好|哈喽|hi|hello|(?:在线)?客服|(?:客服)?(?:在吗|有人吗|在不在|在么|在不|在嘛|有人在吗))$/i.test(key)) return {kind:'reply',text:'在的，您想咨询什么？'};
@@ -49,6 +66,10 @@ export function decideTurn(turn:Turn[], linked:boolean):Decision {
   if (/^(?:我)?(?:已经|刚刚?|又)?(?:重新)?(?:上传|换|替换|更新)了?(?:新的?)?(?:PSD)?模[板版]了?$/i.test(key)) return {kind:'template'};
   if (/^(?:今天|明天)?(?:下午|晚上|上午|中午|今晚|今天|\d{1,2}点)前?(?:能不能|能|可以|能否)(?:画好|做好|完成|交付|出图)吗?$/.test(key)) return {kind:'deadline'};
   if (/^(?:我的|这张|这单)?(?:订单|图|稿子)?(?:画好了吗|做好了吗|好了吗|进度|进度怎么样了|怎么样了|状态|到哪了)$/.test(key)) return {kind:'questions',topics:['progress']};
+  return parseInstructions(text);
+}
+
+function parseInstructions(text:string):Decision {
   const changes=new Map<string,Change>();
   const lines=text.split(/[\n；;]+/).map(s=>s.trim()).filter(s=>s && !/^(?:好的|谢谢|在吗|你好|您好)[。!！?？]*$/.test(s));
   for (const line of lines) {
