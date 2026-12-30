@@ -5,7 +5,7 @@ import {servicePilot} from '@/lib/servicePilot';
 import type {ReceptionState} from '@/lib/dispatchReception';
 import { deadlineStage, notificationTime, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
 import { getDb, getMysqlPool } from './client';
-import { supportMessages as messages, supportTickets as tickets } from './shared/schema';
+import { supportReception, supportTickets as tickets } from './shared/schema';
 import { generalFeedback, supportHandoff } from './supportTicketManager';
 import { pendingCancellationSql } from './dispatchHolds';
 import { listAfterSaleIntake, listArtworkNotifications, listCancellationRequests, listPendingAssignments } from './dispatchNotificationManager';
@@ -21,18 +21,18 @@ type CurrentOrder = {
 
 const hour = 3600000;
 
-// The staff acknowledgement and the handoff marker are committed together.
-// Extra customer messages change neither the acknowledgement nor its timestamp.
+// Older handoffs used the staff receipt sequence. Preserve those IDs across upgrades.
 export async function listSupportHandoffs(adminId: string, since: number): Promise<DispatchPushEvent[]> {
+  const at=sql<number>`COALESCE(CAST(JSON_EXTRACT(${supportReception.state},'$.handoff.at') AS UNSIGNED), UNIX_TIMESTAMP(${tickets.handledAt})*1000)`;
   const rows = await (await getDb()).select({
-    id: tickets.id, buyer:tickets.userId, sequence: messages.sequence, at: sql<number>`UNIX_TIMESTAMP(${messages.createdAt})`,
-  }).from(tickets).innerJoin(messages, eq(messages.ticketId, tickets.id)).where(and(
+    id:tickets.id, buyer:tickets.userId, at,
+    marker:sql<string>`COALESCE(JSON_UNQUOTE(JSON_EXTRACT(${supportReception.state},'$.handoff.id')),
+      (SELECT m.sequence FROM support_messages m WHERE m.ticket_id=${tickets.id} AND m.role='staff' ORDER BY m.sequence DESC LIMIT 1))`,
+  }).from(tickets).leftJoin(supportReception,eq(supportReception.ticketId,tickets.id)).where(and(
     generalFeedback, ne(tickets.userId, adminId), eq(tickets.status, 'pending'), eq(tickets.handledBy, supportHandoff),
-    sql`${messages.createdAt} >= FROM_UNIXTIME(${Math.floor(since / 1000)})`,
-    sql`${messages.sequence} = (SELECT m.sequence FROM support_messages m WHERE m.ticket_id=${tickets.id}
-      AND m.role='staff' ORDER BY m.sequence DESC LIMIT 1)`,
+    sql`${at} >= ${Math.floor(since / 1000)*1000}`,
   ));
-  return rows.map(row => ({id:`support:${row.id}:${row.sequence}`, at:row.at * 1000, secondPrecision:true,
+  return rows.filter(row=>row.marker).map(row => ({id:`support:${row.id}:${row.marker}`, at:Number(row.at), secondPrecision:true,
     title:'在线客服已转人工，请及时回复', href:'/admin/generations?tab=support-tickets&queue=pending'+(servicePilot(row.buyer)?'&ticket='+encodeURIComponent(row.id):'')}));
 }
 

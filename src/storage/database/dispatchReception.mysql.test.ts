@@ -145,16 +145,15 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     assert.equal(task.flatSha256,pair.checks.flatSha256);
     await jobs.fail(jobId,task.lease,'fixture');
   });
-  await t.test('a screenshot ticket gets one receipt and remains actionable',async()=>{
+  await t.test('a screenshot ticket stays silent on takeover and remains actionable',async()=>{
     const {jobId,version}=await create('shot');
     await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
     await chat('shot',buyer,{...msg('这块文案看不清 不够清晰',true),attachments:[{name:'shot.jpg',url:'/fixture/shot.jpg',size:123}]});
     await tick();await tick();
     const thread=await chat('shot',admin);
-    assert.equal(thread.messages.length,2);
+    assert.equal(thread.messages.length,1);
     assert.equal(thread.messages[0].ticketState,'open');
-    assert.equal(thread.messages[1].quotedTicket,1);
-    assert.match(thread.messages[1].text,/附件.*文字清晰度/);
+    assert.equal(thread.messages[0].role,'buyer');
     assert.ok(thread.reception?.human);
     const {replyTimes}=await import('./dispatchTicketReplies');
     const {asked,handled}=replyTimes('d');
@@ -186,6 +185,7 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     assert.equal((await alerts()).length,0);
     await assert.rejects(jobs.decide(jobId,version,'approve',undefined,undefined,'admin'),{status:409});
     await chat('hand',buyer,msg('还是没搞清楚'));await tick();
+    assert.deepEqual((await chat('hand',buyer)).messages.map(m=>m.role),['buyer','admin','buyer']);
     const notice=await alerts();assert.equal(notice.length,1,JSON.stringify(notice));
     assert.match(notice[0].href,/chat=1&message=/);
     assert.doesNotMatch(JSON.stringify(notice),/搞清楚|刚才/);
@@ -372,6 +372,7 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     assert.equal((await chat(id,admin)).reception?.phase,'buyer');
     await chat(id,buyer,msg('还是不满意'));await tick();
     const pending=await chat(id,admin);assert.equal(pending.reception?.phase,'pending');
+    assert.equal(pending.messages.at(-1)?.role,'buyer');
     assert.equal(pending.messages[0].ticketState,'open');assert.match(pending.reception!.handoff!.decision,/追问/);
     const events=async()=>(await listDispatchPushEvents(admin)).filter(e=>e.orderId===id);
     const first=await events();assert.equal(first.length,1);

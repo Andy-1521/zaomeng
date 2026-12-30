@@ -4,7 +4,7 @@ import {getAliyunOSSKeyFromUrl,getAliyunOSSThumbnailUrlFromUrl,isConfiguredAliyu
 import {normalizeDispatchRevisionSubmission} from '@/lib/dispatchRevision';
 import {RevisionAccessError} from '@/lib/dispatchRevisionConversation';
 import type {ServicePhase} from '@/lib/dispatchReception';
-import {decideTurn,selectOrder,servicePilot,transfer,type Decision,type Turn} from '@/lib/servicePilot';
+import {decideTurn,selectOrder,servicePilot,type Decision,type Turn} from '@/lib/servicePilot';
 import {getDb} from './client';
 import {supportReception as queue,supportTickets as tickets,supportMessages as messages,dispatchOrders as orders} from './shared/schema';
 import {generalFeedback,supportHandoff} from './supportTicketManager';
@@ -13,7 +13,7 @@ import {understand} from './serviceDecision';
 
 type Tx=Parameters<Parameters<Awaited<ReturnType<typeof getDb>>['transaction']>[0]>[0];
 type Ticket=typeof tickets.$inferSelect;
-export type SupportState={revision:string;phase:ServicePhase;ids:string[];choices?:string[];busy?:boolean;reason?:string;orderId?:string;asked?:boolean};
+export type SupportState={revision:string;phase:ServicePhase;ids:string[];choices?:string[];busy?:boolean;reason?:string;orderId?:string;asked?:boolean;handoff?:{id:string;at:number}};
 const service='system:support';
 const fresh=():SupportState=>({phase:'auto',revision:randomUUID(),ids:[]});
 const stale=()=>new RevisionAccessError(409,'会话已变化，请刷新后再试');
@@ -63,10 +63,15 @@ async function load(tx:Tx,ticket:Ticket,state:SupportState) {
   return {turn,history:rows.filter(m=>!state.ids.includes(m.clientId)).slice(0,8).reverse().map(m=>`${m.role}:${m.body}`)};
 }
 
+// The notification belongs to the handoff, not to a message in the buyer's chat.
+export async function handoffSupport(tx:Tx,id:string,reason?:string) {
+  await tx.update(tickets).set({handledBy:supportHandoff,status:'pending',updatedAt:now}).where(eq(tickets.id,id));
+  await save(tx,id,{...fresh(),phase:'pending',reason,handoff:{id:randomUUID(),at:Date.now()}});
+}
+
 async function answer(tx:Tx,id:string,state:SupportState,body:string) {
-  const pending=state.phase==='pending';
   if (body) await tx.insert(messages).values({ticketId:id,role:'staff',body,clientId:randomUUID(),attachments:[]});
-  await tx.update(tickets).set({handledBy:pending?supportHandoff:service,status:pending?'pending':state.phase==='resolved'?'resolved':'processing',
+  await tx.update(tickets).set({handledBy:service,status:state.phase==='resolved'?'resolved':'processing',
     ...(body && {adminNote:body,handledAt:now}),updatedAt:now}).where(eq(tickets.id,id));
   if (state.phase!=='buyer') state.ids=[];
   state.revision=randomUUID();state.busy=false;
@@ -84,7 +89,7 @@ export async function processSupport() {
     const state=row.state;
     if (!ticket || ticket.handledBy!==service || state.phase!=='auto') {await save(tx,head.id,state);return;}
     if (state.busy || !servicePilot(ticket.userId) || state.ids.length>16) {
-      await answer(tx,head.id,{...state,phase:'pending',reason:'接待中断或留言过长，请人工核实'},transfer);return;
+      await handoffSupport(tx,head.id,'接待中断或留言过长，请人工核实');return;
     }
     await tx.update(queue).set({state:{...state,busy:true},due:sql`UTC_TIMESTAMP(3)+INTERVAL 45 SECOND`}).where(eq(queue.ticketId,head.id));
     return {ticket,state,...await load(tx,ticket,state)};
@@ -108,7 +113,7 @@ export async function processSupport() {
         if (choices.length) return answer(tx,ticket.id,{...state,choices,phase:'buyer',asked:true},selectOrder);
       }
     }
-    await answer(tx,ticket.id,{...state,phase:'pending',reason:decision.kind==='handoff'?decision.reason:'无法确认关联订单或客户要求'},transfer);
+    await handoffSupport(tx,ticket.id,decision.kind==='handoff'?decision.reason:'无法确认关联订单或客户要求');
   });
   return true;
 }

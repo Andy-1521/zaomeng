@@ -9,7 +9,6 @@ export function servicePilot(buyer:string) {
 
 export type Decision = Intent | {kind:'reply'|'clarify'; text:string} | {kind:'choose'|'download'|'template'|'deadline'} | {kind:'handoff'; reason:string};
 export type Turn = {text:string; attachments:readonly {url:string;name:string;size:number}[]};
-export const transfer = '这件事需要进一步核实，已转人工客服跟进。';
 export const selectOrder = '您说的是哪一单？请选择对应的图片。';
 export function escalation(text:string) {
   if (/退款|退钱|退单|投诉|申诉|取消.{0,4}单|赔偿|扣费|退费|扣错|维权|没到账|不到账|退钻|议价|优惠|便宜|打折|收费|价格|加钱|费用|多少钱|差价|重画|再[做来加画出].{0,5}[套款张版份]|额外|另外一|加一套|多一套/.test(text)) return '核实争议、费用或超出原订单的要求';

@@ -16,7 +16,7 @@ import { automationJobs as jobs, automationApprovals as approvals, automationDra
 import { buyerMessages } from './dispatchOrderManager';
 import { requireReviewOwner } from './dispatchReviewer';
 import { productionConversation, reviseJob } from './dispatchRequirements';
-import { decideTurn, escalation, servicePilot, transfer, type Decision } from '@/lib/servicePilot';
+import { decideTurn, escalation, servicePilot, type Decision } from '@/lib/servicePilot';
 import { understand } from './serviceDecision';
 import {replyWaitOptions} from '@/lib/dispatchRevision';
 import { layerBase, layerBinding } from './dispatchAutomation';
@@ -317,13 +317,11 @@ async function complete(id:string,revision:string,intent:Decision) {
       if (answer && !(pilot && state.freeRepair)) state.changes=[...(state.changes ?? []).filter(c=>!changes.some(n=>n.field===c.field)),...changes];
     }
     const ticket = request.find(m=>m.ticketNo && m.ticketState==='open');
-    const acknowledge = !pilot && !answer && valid && policy.service && ticket && !ticket.beforeDelivery;
     if (!answer) { state.human=true;state.reason='请人工核对最新留言'; }
     if (pilot) {
       if (state.human) {
         state.reason=!valid?'订单或稿件已变化，请核对最新留言':intent.kind==='handoff'?intent.reason:intent.kind==='change'?'需核对修改范围、授权及当前稿件':'请核实后回复客户';
         state.phase='pending';state.handoff={id:pending.ids.at(-1)!,at:Date.now()};state.blockDelivery=!!(state.blockDelivery || pending.hold);
-        if (valid) answer=transfer;
       } else if (state.phase!=='buyer') {
         state.phase=intent.kind==='change'?'artist':job?.questionId?'buyer':'resolved';
         if (intent.kind==='change') {
@@ -333,15 +331,8 @@ async function complete(id:string,revision:string,intent:Decision) {
         }
       }
     }
-    if (acknowledge) {
-      const text = turn.map(m=>m.text).join(' ');
-      const received = turn.some(m=>m.attachments.length) ? '收到您发的附件了。' : '收到您的反馈了。';
-      answer = received + (/字|文案/.test(text) && /模糊|看不清|不够清晰|不清楚|不清晰/.test(text)
-        ? '我们会对照原图核对文字清晰度。如果有准确原文，也可以直接发给我。'
-        : '我们会对照订单核实，有进展会在这里回复您。');
-    }
-    if (answer && policy.service && (pilot || acknowledge || stored.findLast(m=>m.role==='admin')?.text!==answer)) {
-      const clientId = acknowledge ? 'service:ack:'+ticket.id : 'service:v2:'+turn.at(-1)!.id;
+    if (!state.human && answer && policy.service && (pilot || stored.findLast(m=>m.role==='admin')?.text!==answer)) {
+      const clientId = 'service:v2:'+turn.at(-1)!.id;
       const {added}=revisionConversation(order,actor,'admin',stored,[],{clientId,description:answer,attachments:[],quotedTicket:ticket?.ticketNo ?? turn.at(-1)?.quotedTicket ?? undefined});
       if (added) await tx.insert(chat).values({...added,createdAt:added.createdAt.replace('T',' ').replace('Z','')});
     }

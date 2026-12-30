@@ -7,13 +7,13 @@ import { revisionHollow } from '@/lib/dispatchRevisionFinish';
 import { cancellationPending } from '@/lib/dispatchCancellation';
 import { getDb } from './client';
 import { classifyQuestion, productionStage, replyTemplate } from './dispatchReception';
-import { generalFeedback, supportHandoff } from './supportTicketManager';
+import { generalFeedback } from './supportTicketManager';
+import { handoffSupport } from './supportPilot';
 import { dispatchOrders as orders, supportMessages as messages, supportTickets as tickets } from './shared/schema';
 import { automationJobs as jobs } from './shared/dispatchAutomationSchema';
 
 const numberPattern = /DP[a-z0-9-]{5,48}/ig;
 const service = 'system:support';
-const followUp = '已为您转接人工客服，稍后会有人在这里跟进。您可以继续补充订单号或截图。';
 const askNumber = '请发一下临摹画图里的完整订单号（DP 开头），我帮您查一下。';
 const progress: Record<string,string> = {
   pending_assignment:'已收到订单，等待开始制作。', in_progress:'订单正在处理中。',
@@ -80,10 +80,9 @@ export async function receiveSupportMessage(id:string,userId:string,clientId:str
     if (!current || current.handledBy!==ticket.handledBy) return;
     const [last]=await tx.select({seq:messages.sequence}).from(messages).where(eq(messages.ticketId,id)).orderBy(desc(messages.sequence)).limit(1);
     if (last?.seq!==latest?.sequence) return;
-    const pending=!response || (clientId && tail[1]?.role!=='staff');
-    const body=pending ? followUp : response;
-    await tx.insert(messages).values({ticketId:id,role:'staff',clientId:randomUUID(),body,attachments:[]});
-    await tx.update(tickets).set({adminNote:body,status:pending?'pending':'processing',handledBy:pending?supportHandoff:service,
+    if (!response || (clientId && tail[1]?.role!=='staff')) return handoffSupport(tx,id);
+    await tx.insert(messages).values({ticketId:id,role:'staff',clientId:randomUUID(),body:response,attachments:[]});
+    await tx.update(tickets).set({adminNote:response,status:'processing',handledBy:service,
       handledAt:sql`UTC_TIMESTAMP()`,updatedAt:sql`UTC_TIMESTAMP()`}).where(condition);
   });
 }
