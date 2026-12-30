@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
-import { receptionIntent, type Intent, type ReceptionState, type Change } from '@/lib/dispatchReception';
+import { receptionIntent, repairFollowUp, type Intent, type ReceptionState, type Change } from '@/lib/dispatchReception';
 import { buildOpenAICompatVisionUrl, getOpenAICompatVisionApiKey, getOpenAICompatVisionModel } from '@/lib/openaiCompatible';
 import { RevisionAccessError, revisionConversation, type StoredRevisionMessage } from '@/lib/dispatchRevisionConversation';
 import { replyText } from '@/lib/dispatchServiceReply';
@@ -12,7 +12,7 @@ import { revisionHollow, revisionFinish } from '@/lib/dispatchRevisionFinish';
 import { automationArtistIds } from '@/lib/dispatchAutomationArtists';
 import { getDb } from './client';
 import { dispatchOrders as orders, dispatchRevisionMessages as chat, dispatchDeliveryVersions as deliveries, users } from './shared/schema';
-import { automationJobs as jobs, automationApprovals as approvals, automationSettings, afterSaleWork, automationReviewMessages as events } from './shared/dispatchAutomationSchema';
+import { automationJobs as jobs, automationApprovals as approvals, automationDrafts as drafts, automationSettings, afterSaleWork, automationReviewMessages as events } from './shared/dispatchAutomationSchema';
 import { buyerMessages } from './dispatchOrderManager';
 import { requireReviewOwner } from './dispatchReviewer';
 import { productionConversation, reviseJob } from './dispatchRequirements';
@@ -88,11 +88,12 @@ export async function enqueueReception(tx:Tx,order:Pick<Order,'id'|'userId'|'sta
     const ids=[...(old?.ids ?? []),added.id];
     const turn=[...stored.filter(m=>ids.includes(m.id)),added];
     const intent=policy.pilot?decideTurn(turn,true):receptionIntent(turn);
-    const [job]=await tx.select({version:jobs.version,question:jobs.questionId}).from(jobs).where(eq(jobs.orderId,order.id)).for('update');
+    const [job]=await tx.select({version:jobs.version,status:jobs.status,question:jobs.questionId}).from(jobs).where(eq(jobs.orderId,order.id)).for('update');
     if (ids.length>16 || (job?.question && !policy.pilot) || (old && (old.requirements!==order.requirementsRevision || old.delivery!==delivery || old.status!==order.status))) {
       state.human=true;state.reason='请核对最新要求';
     } else if (intent.kind!=='ignore' || added.ticketNo) {
       state.pending={ids,requirements:order.requirementsRevision,status:order.status,jobVersion:job?.version ?? null,delivery,
+        ...(policy.pilot && state.freeRepair && job?.status==='processing' && {repairing:true}),
         pilot:policy.pilot,hold:!['questions','reply','download','deadline'].includes(intent.kind)};
     }
   }
@@ -133,18 +134,28 @@ function localCorrection(order:Order,changes:Change[]) {
     changes.every(c=>c.scope==='artwork' && c.field!=='元素') && changes.some(c=>c.field!=='保留色');
 }
 
-async function firstRepair(tx:Tx,order:Order,job:Job,turn:StoredRevisionMessage[],changes:Change[],delivery:number,pilot:boolean) {
+async function startRepair(tx:Tx,order:Order,job:Job,stored:StoredRevisionMessage[],turn:StoredRevisionMessage[],changes:Change[],delivery:number,pilot:boolean) {
   const first=turn[0], artist=job.productionArtistId ?? order.designerUserId;
+  const ticketNo=first.ticketNo;
   const eligible=order.status==='completed' ? first.afterReceipt :
     pilot && localCorrection(order,changes) && turn.every(m=>!m.beforeDelivery && !m.afterReceipt);
-  if (!eligible || first.ticketNo!==1 || first.ticketState!=='open' || first.quotedTicket || turn.slice(1).some(m=>m.ticketNo || (m.quotedTicket && m.quotedTicket!==1)) ||
+  if (!eligible || !ticketNo || first.ticketState!=='open' || first.quotedTicket || turn.slice(1).some(m=>m.ticketNo || (m.quotedTicket && m.quotedTicket!==ticketNo)) ||
+      stored.some(m=>m.ticketNo && m.id!==first.id && m.ticketState!=='resolved') ||
       order.afterSalePreference || order.serviceState?.freeRepair || job.mode!=='automation' || !job.singleReview || job.status!=='approved' ||
       !artist || artist===order.userId || !automationArtistIds().includes(artist) || !job.effectKey || !job.comparisonKey ||
       (!isImageOnly(order.materialTemplate) && !job.psdKey) || changes.some(c=>c.scope==='finish')) return false;
   const [available]=await tx.select({id:users.id}).from(users).where(and(eq(users.id,artist),eq(users.isDesigner,true),eq(users.isActive,true))).for('share');
-  const [prior]=await tx.select({id:afterSaleWork.jobId}).from(afterSaleWork).where(eq(afterSaleWork.orderId,order.id)).limit(1);
+  const [prior]=await tx.select().from(afterSaleWork).where(eq(afterSaleWork.orderId,order.id)).orderBy(desc(afterSaleWork.jobVersion)).limit(1);
+  if (prior || ticketNo!==1) {
+    // Continue only the defect on the last delivered service ticket, never a new commission.
+    const last=order.serviceState?.changes;
+    if (!pilot || !prior || prior.actorId!==actor.id || prior.jobId!==job.id || prior.ticketNo!==ticketNo-1 ||
+        prior.deliveryVersion!==delivery-1 || !stored.some(m=>m.ticketNo===prior.ticketNo && m.ticketDelivery===delivery && m.ticketState==='resolved') ||
+        !last?.length || last.map(c=>c.note).join('\n')!==prior.note ||
+        !changes.every(c=>last.some(old=>old.scope===c.scope && old.field===c.field)) || changes.every(c=>c.field==='保留色')) return false;
+  }
   const [approved]=await tx.select().from(approvals).where(and(eq(approvals.orderId,order.id),eq(approvals.deliveryVersion,delivery)));
-  if (prior || available?.id!==artist || approved?.version!==job.version || approved.effectKey!==job.effectKey || (approved.selectedVersion ?? approved.version)!==job.version ||
+  if (available?.id!==artist || approved?.version!==job.version || approved.effectKey!==job.effectKey || (approved.selectedVersion ?? approved.version)!==job.version ||
       order.sourceFileKey!==job.psdKey) return false;
   const note=changes.map(c=>c.note).join('\n'),layers=changes[0].scope==='layers';
   const hash=layers ? await layerBase(tx,order,job,job.version) : undefined;
@@ -155,9 +166,54 @@ async function firstRepair(tx:Tx,order:Order,job:Job,turn:StoredRevisionMessage[
   await tx.update(chat).set({ticketState:'working'}).where(eq(chat.id,first.id));
   await tx.update(jobs).set({status:'queued',version:job.version+1,round:(job.round ?? 0)+1,checks,revisionNote:note,revisionAttachments:turn.flatMap(m=>m.attachments),
     lease:null,leaseExpiresAt:null,leaseRound:0,error:null,issue:null,workerStage:null,workerProgressAt:null,updatedAt:now}).where(eq(jobs.id,job.id));
-  await tx.insert(afterSaleWork).values({orderId:order.id,jobId:job.id,actorId:actor.id,ticketNo:1,deliveryVersion:delivery,jobVersion:job.version+1,
+  await tx.insert(afterSaleWork).values({orderId:order.id,jobId:job.id,actorId:actor.id,ticketNo,deliveryVersion:delivery,jobVersion:job.version+1,
     buyerMessages:Number(counts.total),note,attachments:[],clientId:'auto'+first.id.replaceAll('-',''),fingerprint:digest(first.id+note),createdAt:now});
   return true;
+}
+
+async function supplementRepair(tx:Tx,order:Order,job:Job,stored:StoredRevisionMessage[],turn:StoredRevisionMessage[],changes:Change[],delivery:number) {
+  const ticketNo=order.serviceState?.freeRepair, current=order.serviceState?.changes;
+  if (!ticketNo || !current?.length || order.afterSalePreference || job.mode!=='automation' || !job.singleReview ||
+      !['queued','processing','review'].includes(job.status) || job.questionId || job.checks?.layerRevision || job.checks?.layersOnlyRevision ||
+      !stored.some(m=>m.ticketNo===ticketNo && m.ticketState==='working') || stored.some(m=>m.ticketNo && m.ticketNo!==ticketNo && m.ticketState!=='resolved') ||
+      turn.some(m=>m.ticketNo || m.beforeDelivery || (m.quotedTicket && m.quotedTicket!==ticketNo)) ||
+      [...current,...changes].some(c=>c.scope!=='artwork')) return false;
+  const merged=[...new Map([...current,...changes].map(c=>[c.field,c])).values()];
+  if ((ticketNo>1 && changes.some(c=>!current.some(old=>old.field===c.field))) ||
+      (order.status!=='completed' && !localCorrection(order,merged))) return false;
+  const [work]=await tx.select().from(afterSaleWork).where(and(eq(afterSaleWork.jobId,job.id),eq(afterSaleWork.orderId,order.id),
+    eq(afterSaleWork.deliveryVersion,delivery))).orderBy(desc(afterSaleWork.jobVersion)).limit(1).for('update');
+  if (!work || work.actorId!==actor.id || work.ticketNo!==ticketNo || work.note!==job.revisionNote || current.map(c=>c.note).join('\n')!==work.note) return false;
+  const queued=job.status==='queued';
+  const queuedVersion=queued ? job.version : job.version-job.leaseRound-(job.status==='review'?1:0);
+  const origin=and(eq(events.jobId,job.id),eq(events.version,queuedVersion-1),eq(events.reviewerId,actor.id),
+    eq(events.kind,queuedVersion===work.jobVersion?'revise':'buyer'));
+  const [event]=await tx.select().from(events).where(origin).for('update');
+  if (queuedVersion<work.jobVersion || event?.note!==work.note || (queued && job.lease)) return false;
+  const note=merged.map(c=>c.note).join('\n');
+  const extra=turn.flatMap(m=>m.attachments);
+  const revisionAttachments=[...(job.revisionAttachments??[]),...extra];
+  if (note.length>16000 || revisionAttachments.length>3) return false;
+  const [counts]=await tx.select({total:buyerMessages}).from(orders).where(eq(orders.id,order.id));
+  if (queued) {
+    await tx.update(events).set({note}).where(origin);
+    await tx.update(jobs).set({revisionNote:note,revisionAttachments}).where(eq(jobs.id,job.id));
+  } else if (note!==work.note || extra.length) {
+    // Replay the complete merged instructions from the delivered pair. A partly edited
+    // draft would apply relative changes twice. Revoke the previous lease atomically.
+    const [base]=await tx.select({effectKey:drafts.effectKey,comparisonKey:drafts.comparisonKey,psdKey:drafts.psdKey,checks:drafts.checks})
+      .from(drafts).innerJoin(approvals,and(eq(approvals.orderId,order.id),eq(approvals.deliveryVersion,delivery),
+        eq(approvals.version,drafts.version),eq(approvals.effectKey,drafts.effectKey)))
+      .where(and(eq(drafts.jobId,job.id),eq(drafts.version,work.jobVersion-1)));
+    if (!base?.psdKey || base.psdKey!==order.sourceFileKey || !base.comparisonKey || !base.effectKey) return false;
+    await tx.insert(events).values({jobId:job.id,version:job.version,kind:'buyer',reviewerId:actor.id,note,attachments:[],createdAt:now});
+    await tx.update(jobs).set({...base,revisionNote:note,revisionAttachments,status:'queued',version:job.version+1,
+      checks:{...revisionFinish(base.checks),flatStage:'preview',revisionMode:'artwork',repairBaseVersion:work.jobVersion-1},
+      lease:null,leaseExpiresAt:null,leaseRound:0,workerStage:null,workerProgressAt:null,updatedAt:now}).where(eq(jobs.id,job.id));
+  }
+  await tx.update(afterSaleWork).set({note,buyerMessages:Number(counts.total),fingerprint:digest(work.clientId+note)})
+    .where(and(eq(afterSaleWork.jobId,job.id),eq(afterSaleWork.jobVersion,work.jobVersion)));
+  return merged;
 }
 
 async function history(tx:Tx,id:string) {
@@ -177,8 +233,12 @@ async function complete(id:string,revision:string,intent:Decision) {
     const stored=await history(tx,id), turn=stored.slice(-pending.ids.length);
     const [job]=await tx.select().from(jobs).where(eq(jobs.orderId,id)).for('update');
     const [last]=await tx.select({version:deliveries.version}).from(deliveries).where(eq(deliveries.orderId,id)).orderBy(desc(deliveries.version)).limit(1);
+    // The only allowed transition during debounce is the same automatic repair entering review.
+    const justSubmitted=pilot && pending.repairing && state.freeRepair && intent.kind==='change' && job?.status==='review' &&
+      job.lease && pending.jobVersion!==null && job.version===pending.jobVersion+1;
+    const sameJob=pending.jobVersion===(job?.version??null) || !!justSubmitted;
     const valid=policy.enabled && (!pending.pilot || pilot) && !order.interventionMessageId && !cancellationPending(order.cancellationHistory) && (pilot || !job?.questionId) &&
-      (!pilot || pending.jobVersion===(job?.version??null)) &&
+      (!pilot || sameJob) &&
       order.status===pending.status && order.requirementsRevision===pending.requirements && pending.delivery===(last?.version ?? 0) &&
       turn.length===pending.ids.length && turn.every((m,i)=>m.id===pending.ids[i] && m.senderId===order.userId && m.role==='buyer');
     state.pending=undefined;state.revision=randomUUID();
@@ -208,7 +268,7 @@ async function complete(id:string,revision:string,intent:Decision) {
       if (replies.every(Boolean)) answer=[...new Set(replies)].join('');
       else if (pilot && intent.topics.length===1 && intent.topics[0]==='progress' && ['delivered','completed'].includes(order.status) && !stored.some(m=>m.ticketState==='working'))
         answer=order.status==='completed'?'这单已经确认收货，可以在订单详情查看作品。':'已经交付了，点开订单就能查看作品。';
-    } else if (valid && intent.kind==='change' && (job?.version ?? null)===pending.jobVersion) {
+    } else if (valid && intent.kind==='change' && sameJob) {
       const changes=intent.changes, note=changes.map(c=>c.note).join('\n');
       const attachments=request.flatMap(m=>m.attachments);
       if (pilot && (job?.status==='failed' || (job?.mode==='automation' && !job.singleReview))) throw new Error('制作状态需人工核实');
@@ -243,32 +303,20 @@ async function complete(id:string,revision:string,intent:Decision) {
           await tx.update(orders).set({requirementsRevision:digest(revision),updatedAt:now,...(hollow!==undefined && {hollow,finishConfirmed:true})}).where(eq(orders.id,id));
         }
         answer='好的，'+note;
-      } else if (pilot && state.freeRepair && job?.status==='queued' && !job.lease && !job.checks?.layerRevision &&
-          (order.status==='completed' || localCorrection(order,[...(state.changes??[]),...changes])) &&
-          changes.every(c=>c.scope==='artwork') && turn.every(m=>!m.ticketNo && (!m.quotedTicket || m.quotedTicket===1))) {
-        const [work]=await tx.select().from(afterSaleWork).where(and(eq(afterSaleWork.jobId,job.id),eq(afterSaleWork.jobVersion,job.version),
-          eq(afterSaleWork.actorId,actor.id),eq(afterSaleWork.ticketNo,1),eq(afterSaleWork.deliveryVersion,pending.delivery))).for('update');
-        if (work && work.note===job.revisionNote && stored.some(m=>m.ticketNo===1 && m.ticketState==='working')) {
-          const combined=[...new Map([...(state.changes??[]),...changes].map(c=>[c.field,c])).values()].map(c=>c.note).join('\n');
-          // The worker binds the current round to the return instruction on the approved draft.
-          const origin=and(eq(events.jobId,job.id),eq(events.version,job.version-1),eq(events.kind,'revise'),eq(events.reviewerId,actor.id));
-          const [event]=await tx.select({note:events.note}).from(events).where(origin).for('update');
-          if (event?.note!==work.note) throw new Error('本轮派修记录已变化，请人工核对');
-          await tx.update(events).set({note:combined}).where(origin);
-          const [counts]=await tx.select({total:buyerMessages}).from(orders).where(eq(orders.id,id));
-          await tx.update(afterSaleWork).set({note:combined,buyerMessages:Number(counts.total),fingerprint:digest(work.clientId+combined)})
-            .where(and(eq(afterSaleWork.jobId,job.id),eq(afterSaleWork.jobVersion,job.version)));
-          await tx.update(jobs).set({revisionNote:combined,revisionAttachments:[...(job.revisionAttachments??[]),...attachments]}).where(eq(jobs.id,job.id));
+      } else if (pilot && state.freeRepair && job && settings?.enabled && policy.repair) {
+        const merged=await supplementRepair(tx,order,job,stored,request,changes,pending.delivery);
+        if (merged) {
+          state.changes=merged;
           answer='好的，已补充到这次修改里。';
         }
-      } else if (policy.repair && settings?.enabled && job && stored.filter(m=>m.ticketNo).length===1 &&
-          await firstRepair(tx,order,job,request,changes,pending.delivery,!!pilot)) {
-        if (pilot) state.changes=[];
-        state.freeRepair=1;answer='好的，'+note;
+      } else if (policy.repair && settings?.enabled && job &&
+          await startRepair(tx,order,job,stored,request,changes,pending.delivery,!!pilot)) {
+        if (pilot) state.changes=changes;
+        state.freeRepair=request[0].ticketNo!;answer='好的，'+note;
       }
-      if (answer) state.changes=[...(state.changes ?? []).filter(c=>!changes.some(n=>n.field===c.field)),...changes];
+      if (answer && !(pilot && state.freeRepair)) state.changes=[...(state.changes ?? []).filter(c=>!changes.some(n=>n.field===c.field)),...changes];
     }
-    const ticket = turn.find(m=>m.ticketNo && m.ticketState==='open');
+    const ticket = request.find(m=>m.ticketNo && m.ticketState==='open');
     const acknowledge = !pilot && !answer && valid && policy.service && ticket && !ticket.beforeDelivery;
     if (!answer) { state.human=true;state.reason='请人工核对最新留言'; }
     if (pilot) {
@@ -294,7 +342,7 @@ async function complete(id:string,revision:string,intent:Decision) {
     }
     if (answer && policy.service && (pilot || acknowledge || stored.findLast(m=>m.role==='admin')?.text!==answer)) {
       const clientId = acknowledge ? 'service:ack:'+ticket.id : 'service:v2:'+turn.at(-1)!.id;
-      const {added}=revisionConversation(order,actor,'admin',stored,[],{clientId,description:answer,attachments:[],quotedTicket:ticket?.ticketNo ?? undefined});
+      const {added}=revisionConversation(order,actor,'admin',stored,[],{clientId,description:answer,attachments:[],quotedTicket:ticket?.ticketNo ?? turn.at(-1)?.quotedTicket ?? undefined});
       if (added) await tx.insert(chat).values({...added,createdAt:added.createdAt.replace('T',' ').replace('Z','')});
     }
     await tx.update(orders).set({serviceState:state,serviceDue:null}).where(eq(orders.id,id));
@@ -320,13 +368,21 @@ export async function processReception() {
     const confirmed=location && ambiguous.length===1 && (!location[1] || ambiguous[0].text.startsWith(location[1]));
     const clarified=confirmed ? prior.map(m=>m===ambiguous[0]?{...m,text:`补全${m.text.slice(0,3)}的${location[2]}`}:m):
       prior.length===1 && !prior[0].attachments.length && /^(?:刚才那张|这张|这个)?(?:帮我)?改一下[吧。]?$/.test(prior[0].text) ? turn:request;
+    const afterSale=pilot && ['delivered','completed'].includes(pending.status);
+    const retryText=/^(?:上次|这次|刚才|这一稿)?(?:还(?:是)?|依然)?没(?:有)?[修改]好(?:了)?(?:[，,。 ]*(?:请|麻烦)?(?:继续|再)(?:修改|改一下|修一下|改改|改|修))?[！!。]*$/;
     const normalized=clarified.map(m=>{
+      if (afterSale) m={...m,text:repairFollowUp(m.text,request.length===1 && (state.freeRepair || (m.ticketNo??0)>1) ? state.changes : undefined)};
       const copy=waitingCopy && /^(?:原文|小字|文字)(?:是|为|：|:)\s*[「“]?([\p{L}\d -]{1,40})[」”]?$/u.exec(m.text);
       if (confirmed && m.text.startsWith('补全')) return {...m,attachments:[]};
       return copy ? {...m,text:`小字改为「${copy[1]}」`}:m;
     });
+    const retry=afterSale && (request[0]?.ticketNo??0)>1 && !request[0].attachments.length && retryText.test(request[0].text.trim());
+    const last=state.changes?.length===1 ? state.changes[0] : undefined;
+    const repeatable=retry && last?.scope==='artwork' && last.field!=='保留色' && !/移动|缩放|标注处/.test(last.note) &&
+      !all.slice(all.findLastIndex(m=>m.ticketDelivery===pending.delivery)).some(m=>m.role==='buyer' && m.attachments.length);
     const intent:Decision=pending.busy || turn.length!==pending.ids.length || turn.some((m,i)=>m.id!==pending.ids[i] || m.senderId!==order.userId) ? {kind:'human'}:
-      pilot ? decideTurn(normalized,true) : pending.pilot?{kind:'human'}:receptionIntent(turn);
+      retry && request.length===1 ? repeatable ? {kind:'change',changes:[last]} : {kind:'clarify',text:'哪一处还没修好？请告诉我具体要改的地方。'} :
+      pilot ? decideTurn(retry ? normalized.slice(1) : normalized,true) : pending.pilot?{kind:'human'}:receptionIntent(turn);
     pending.busy=intent.kind==='unknown';
     const [approved]=pilot && pending.busy && order.comparisonImageUrl===`/api/dispatch/orders/${encodeURIComponent(order.id)}/approved-effect?version=${pending.delivery}`
       ? await tx.select({key:approvals.effectKey,jobId:jobs.id}).from(approvals).innerJoin(jobs,eq(jobs.orderId,approvals.orderId))

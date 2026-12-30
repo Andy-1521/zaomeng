@@ -7,7 +7,7 @@ import {initializeDatabase} from './init-db';
 import {databaseRevisionConversation as chat} from './dispatchRevisionManager';
 import {processReception,setReception,classifyQuestion} from './dispatchReception';
 import {dispatchAutomation as jobs} from './dispatchAutomation';
-import {receptionIntent} from '@/lib/dispatchReception';
+import {receptionIntent, repairFollowUp} from '@/lib/dispatchReception';
 import {standardMaterialTemplate} from '@/lib/dispatchTemplates';
 import {listDispatchPushEvents} from './dispatchPushEvents';
 import {requestAfterSaleWork} from './dispatchAfterSaleWork';
@@ -36,6 +36,14 @@ test('a mixed turn is not a repair instruction; model may only classify sanitize
   mock.mock.mockImplementation(async()=>{throw Error('offline');});
   assert.equal((await classifyQuestion('进度怎么样呢')).kind,'human');
   assert.equal(mock.mock.callCount(),2);
+});
+
+test('a color follow-up must have a single known target and cannot drop extra instructions',()=>{
+  const blue={scope:'artwork' as const,field:'底色',note:'底色改为蓝色，其他不变。'};
+  assert.equal(repairFollowUp('还是改成绿色吧',[blue]),'底色改为绿色');
+  assert.equal(repairFollowUp('还是改成绿色吧',[blue,blue]),'还是改成绿色吧');
+  assert.equal(repairFollowUp('换成绿色，费用多少？',[blue]),'换成绿色，费用多少？');
+  assert.equal(repairFollowUp('还有，右上角的星星也补一下'),'补全右上角的星星');
 });
 
 test('only explicit layer operations become exact repair notes',()=>{
@@ -268,21 +276,96 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     const [rows]=await pool.execute<mysql.RowDataPacket[]>('SELECT note FROM dispatch_after_sale_work WHERE order_id=?',[id]);
     assert.equal(rows.length,1);assert.match(rows[0].note,/蓝色/);
   });
-  await t.test('a correction after claim requires handoff and blocks the outdated draft even with the latest message',async()=>{
+  const repairFiles=(jobId:string,seed:string)=>({effectKey:`dispatch-review/${jobId}/effect-${randomUUID()}.png`,
+    comparisonKey:`dispatch-review/${jobId}/comparison-${randomUUID()}.jpg`,psdKey:`dispatch-review/${jobId}/psd-${randomUUID()}.psd`,
+    checks:{visualPassed:true,photoshopReopened:true,flatSha256:hash(seed),hollow:false,templateApplied:true,generation:[]}});
+  await t.test('late additions after claim and during review replace the same task and invalidate old work',async()=>{
     const id='claimedRepair';const {jobId,version,pair}=await create(id);
     await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
     await chat(id,buyer,msg('底色改成蓝色',true));await tick();
     const task=(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true))!;
     assert.match(task.revisionNote,/蓝色/);
-    await chat(id,buyer,{...msg('底色改成绿色'),quotedTicket:1});await tick();
-    const thread=await chat(id,admin);
-    assert.equal(thread.reception?.phase,'pending');assert.ok(thread.reception?.handoff);
-    const latest=thread.messages.filter(m=>m.role==='buyer').at(-1)!;
+    await chat(id,buyer,{...msg('还是改成绿色吧'),quotedTicket:1});await tick();
+    assert.equal((await chat(id,admin)).reception?.phase,'artist');
+    await assert.rejects(jobs.submit(jobId,task.lease,repairFiles(jobId,'blue'),task.version,hash(task.revisionNote)),{status:409});
+    const claim=()=>jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
+    const green=(await claim())!;
+    assert.equal(green.roundRevisionNote,green.revisionNote);assert.match(green.revisionNote,/绿色/);assert.doesNotMatch(green.revisionNote,/蓝色/);
+    await jobs.submit(jobId,green.lease,repairFiles(jobId,'green'),green.version,hash(green.revisionNote));
+    await chat(id,buyer,{...msg('再补充一句，右上角的星星也补一下'),quotedTicket:1});await tick();
+    await chat(id,buyer,msg('底色改成#15963A'));await tick();
+    const latest=(await chat(id,admin)).messages.filter(m=>m.role==='buyer').at(-1)!;
+    const approve=(version:number,selected=version)=>jobs.decide(jobId,version,'approve',undefined,undefined,'admin',[],selected,undefined,latest.id);
+    await assert.rejects(approve(green.version+1),{status:409});
+    const final=(await claim())!;assert.equal(final.previousPsdKey,pair.psdKey);assert.equal(final.noPaidGeneration,true);
+    assert.match(final.revisionNote,/#15963A/);assert.match(final.revisionNote,/右上角的星星/);assert.doesNotMatch(final.revisionNote,/蓝色|绿色/);
+    assert.equal(final.roundRevisionNote,final.revisionNote);assert.equal(await claim(),null);
     assert.equal((await pool.query<mysql.RowDataPacket[]>('SELECT COUNT(*) n FROM dispatch_after_sale_work WHERE order_id=?',[id]))[0][0].n,1);
-    const revised={...pair,effectKey:`dispatch-review/${jobId}/effect-${randomUUID()}.png`,psdKey:`dispatch-review/${jobId}/psd-${randomUUID()}.psd`,
-      checks:{...pair.checks,flatSha256:hash('blue'),generation:[]}};
-    await jobs.submit(jobId,task.lease,revised,task.version,hash(task.revisionNote));
-    await assert.rejects(jobs.decide(jobId,task.version+1,'approve',undefined,undefined,'admin',[],task.version+1,undefined,latest.id),/客户要求还未核实/);
+    await jobs.submit(jobId,final.lease,repairFiles(jobId,'final'),final.version,hash(final.revisionNote));
+    await assert.rejects(approve(final.version+1,green.version+1),{status:409});
+    assert.equal((await approve(final.version+1)).deliveryVersion,1);
+  });
+  await t.test('a worker submission during debounce is held, replaced and not pushed for review',async()=>{
+    const id='racingRepair';const {jobId,version,pair}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await chat(id,buyer,msg('底色改成蓝色',true));await tick();
+    const claim=()=>jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
+    const old=(await claim())!;
+    await chat(id,buyer,{...msg('补充一下：底色改成绿色'),quotedTicket:1});
+    await jobs.submit(jobId,old.lease,repairFiles(jobId,'blue'),old.version,hash(old.revisionNote));
+    assert.equal((await listDispatchPushEvents(admin)).filter(e=>e.orderId===id).length,0);
+    await assert.rejects(jobs.decide(jobId,old.version+1,'approve',undefined,undefined,'admin'),/刚补充/);
+    await tick();const next=(await claim())!;
+    assert.equal(next.previousPsdKey,pair.psdKey);assert.match(next.roundRevisionNote!,/绿色/);
+    await chat(id,buyer,{...msg('底色改成绿色'),quotedTicket:1});await tick();
+    assert.equal((await jobs.workerBrief(jobId,next.lease)).version,next.version);
+    await jobs.fail(jobId,next.lease,'fixture');
+  });
+  await t.test('multiple prior edits need clarification, and another ticket cannot overwrite the active one',async()=>{
+    const id='clarifyAgain';const {jobId,version}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await chat(id,buyer,msg('底色改成绿色；补全右上角星星',true));await tick();
+    const claim=()=>jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
+    const old=(await claim())!;
+    await jobs.submit(jobId,old.lease,repairFiles(jobId,'both'),old.version,hash(old.revisionNote));
+    await jobs.decide(jobId,old.version+1,'approve',undefined,undefined,'admin',[],old.version+1,undefined,(await chat(id,admin)).messages[0].id);
+    await chat(id,buyer,msg('还是没修好',true));await tick();
+    assert.equal((await chat(id,admin)).reception?.phase,'buyer');assert.equal(await claim(),null);
+    await chat(id,buyer,{...msg('补全右上角星星'),quotedTicket:2});await tick();
+    assert.equal((await chat(id,admin)).reception?.phase,'artist');
+    await chat(id,buyer,{...msg('去掉右上角星星'),quotedTicket:1});await tick();
+    assert.equal((await chat(id,admin)).reception?.phase,'pending');assert.equal(await claim(),null);
+    const [rows]=await pool.execute<mysql.RowDataPacket[]>('SELECT note FROM dispatch_after_sale_work WHERE order_id=? AND ticket_no=2',[id]);
+    assert.equal(rows.length,1);assert.match(rows[0].note,/补全/);assert.doesNotMatch(rows[0].note,/绿色|去掉/);
+  });
+  await t.test('buyer can reopen the same defect after each delivery, before and after receipt',async()=>{
+    const id='again';const {jobId,version,pair}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    const claim=()=>jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
+    let previous=pair.psdKey;
+    for (const [index,request] of ['底色改成蓝色','还是没修好，底色改成绿色','没修好，请继续修改'].entries()) {
+      const no=index+1;
+      const application=msg(request,true);
+      await chat(id,buyer,application);await chat(id,buyer,application);await tick();
+      const thread=await chat(id,admin);
+      assert.equal(thread.reception?.phase,'artist',JSON.stringify(thread.reception));
+      assert.equal(thread.messages.filter(m=>m.ticketState==='working').length,1);
+      assert.equal(thread.messages.find(m=>m.ticketNo===no)?.ticketState,'working');
+      if(no===2) {await chat(id,buyer,{...msg('底色改成#15963A'),quotedTicket:no});await tick();}
+      const latest=(await chat(id,admin)).messages.filter(m=>m.role==='buyer').at(-1)!;
+      const task=(await claim())!;
+      assert.equal(task.previousPsdKey,previous);assert.equal(task.noPaidGeneration,true);assert.equal(task.roundRevisionNote,task.revisionNote);
+      assert.match(task.revisionNote,no===1?/蓝色/:/#15963A/);
+      assert.equal(await claim(),null);
+      const files=repairFiles(jobId,String(no));previous=files.psdKey;
+      await jobs.submit(jobId,task.lease,files,task.version,hash(task.revisionNote));
+      assert.equal((await jobs.decide(jobId,task.version+1,'approve',undefined,undefined,'admin',[],task.version+1,undefined,latest.id)).deliveryVersion,no);
+      const tickets=(await chat(id,buyer)).messages.filter(m=>m.ticketNo);
+      assert.deepEqual(tickets.map(m=>m.ticketDelivery),Array.from({length:no},(_,i)=>i+1));
+      if(no===2) assert.equal((await dispatchOrderManager.confirm(id,buyer.id,no))?.status,'completed');
+    }
+    await chat(id,buyer,msg('另外加一套配色',true));await tick();
+    assert.equal((await chat(id,admin)).reception?.phase,'pending');assert.equal(await claim(),null);
   });
   for (const [id,text] of [['corner','补全右上角星星'],['edge','去掉图案边缘白边'],['copy','小字改成「hello」']]) {
     await t.test('unconfirmed local correction '+id,async()=>{

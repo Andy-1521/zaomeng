@@ -10,7 +10,7 @@ export type Handoff = {request:string; status:string; done:string; decision:stri
 export type ReceptionState = {
   human?:boolean; reason?:string; revision:string; freeRepair?:number;
   phase?:ServicePhase; handoff?:{id:string; at:number}; clarification?:string[]; blockDelivery?:boolean; localOnly?:boolean;
-  pending?:{ids:string[]; requirements:string; status:string; jobVersion:number|null; delivery:number; busy?:boolean; hold:boolean; pilot?:boolean};
+  pending?:{ids:string[]; requirements:string; status:string; jobVersion:number|null; delivery:number; busy?:boolean; hold:boolean; pilot?:boolean; repairing?:boolean};
   changes?:Change[];
 };
 export type ReceptionView = {human:boolean; phase?:ServicePhase; handoff?:Handoff; reason?:string; revision:string; pending:boolean; canManage:boolean; summary:ReturnType<typeof requirementSummary>};
@@ -25,6 +25,17 @@ export function requirementSummary(order:{note:string|null;material:string;mater
 type Topic=NonNullable<ReturnType<typeof serviceTopics>>[number];
 type Message={text:string;attachments:readonly unknown[]};
 export type Intent={kind:'questions';topics:Topic[]}|{kind:'change';changes:Change[]}|{kind:'ignore'|'human'|'unknown'};
+
+export function repairFollowUp(text:string, previous?:Change[]) {
+  const clean=text.trim().replace(/^(?:(?:还(?:是)?)?没(?:有)?[修改]好|(?:再)?补充(?:一句|一下)?|另外|还有)[，,:：。 ]+/, '');
+  const corner=/^(?:还有|另外)?([左右][上下]角)的?(图案|星星|爱心|花纹|边框)也?补(?:一下|齐|全|完整)[吧。！!]*$/.exec(clean);
+  if (corner) return `补全${corner[1]}的${corner[2]}`;
+  const color=/^(?:还是|那就)?(?:改成|换成|改为)([深浅]?[红橙黄绿青蓝紫粉黑白灰棕米]色|#[a-f\d]{6})[吧。！!]*$/i.exec(clean);
+  const only=previous?.length===1 && previous[0];
+  if (color && only && only.note.startsWith(only.field+'改为') && /改为(?:[深浅]?.色|#[a-f\d]{6})，其他不变。$/i.test(only.note))
+    return `${only.field}改为${color[1]}`;
+  return clean || text;
+}
 
 // Keep the target explicit: an individual motif is never the whole artwork layer.
 function layerChange(text:string):Change|undefined {

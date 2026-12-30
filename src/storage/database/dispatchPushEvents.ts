@@ -119,6 +119,8 @@ function label(item: NotificationItem, order: CurrentOrder) {
   if (item.chat?.beforeDelivery && order.status === 'in_progress') return '买家有新消息';
   if (item.id.startsWith('after-sale-reply-') && ['delivered','completed'].includes(order.status)) return '有新的售后工单待处理';
   if (item.kind !== 'admin-artwork') return;
+  if (item.alertType==='revision-ready' && servicePilot(order.buyer||'') && order.reception?.freeRepair &&
+      (order.reception.pending?.hold || order.reception.blockDelivery)) return;
   switch (item.alertType) {
     case 'review-ready': return '首稿已完成，请及时审核';
     case 'revision-ready': return '修改稿已完成，请复审';

@@ -86,7 +86,7 @@ export type DraftAssets = { effectKey: string; psdKey: string; comparisonKey?: s
 export type ArchivedAssets = Omit<DraftAssets, "psdKey"> & { psdKey: string | null };
 // These fields describe a server-owned review decision, never worker assertions.
 const flatApprovalFields = ["flatStage", "flatEffect", "flatComparison", "flatReviewer", "flatVersion", "flatApprovedAt", "flatSha256"];
-const reviewFields = new Set([...flatApprovalFields, "singleReview", "retryRevision", "revisionHollow", "templateChanged", "supersededBeforeReview", "psdReplaced", "psdChecks", "revisionMode", "layerRevision", "layersOnlyRevision", "layerUploadDigest"]);
+const reviewFields = new Set([...flatApprovalFields, "singleReview", "retryRevision", "repairBaseVersion", "revisionHollow", "templateChanged", "supersededBeforeReview", "psdReplaced", "psdChecks", "revisionMode", "layerRevision", "layersOnlyRevision", "layerUploadDigest"]);
 function workerChecks(checks?: Record<string, unknown> | null) {
   return Object.fromEntries(Object.entries(checks ?? {}).filter(([key]) => !reviewFields.has(key)));
 }
@@ -390,9 +390,13 @@ async function roundRevision(tx: Transaction, job: Job) {
   const retry = job.checks?.retryRevision as {queuedVersion:number; draftVersion:number} | undefined;
   const returnedVersion = retry?.queuedVersion === queuedVersion ? retry.draftVersion : queuedVersion - 1;
   if (!Number.isSafeInteger(returnedVersion) || returnedVersion < 1 || returnedVersion >= queuedVersion) return;
+  // A late ticket supplement retires the in-flight draft, not its delivered base.
+  const base=job.checks?.repairBaseVersion;
+  if (base!==undefined && (typeof base!=='number' || !Number.isSafeInteger(base) || base<1 || base>=returnedVersion)) return;
   const [revision] = await tx.select({note:messages.note, checks:drafts.checks}).from(messages)
-    .innerJoin(drafts,and(eq(drafts.jobId,messages.jobId),eq(drafts.version,messages.version)))
-    .where(and(eq(messages.jobId,job.id),eq(messages.version,returnedVersion),eq(messages.kind,'revise'),
+    .innerJoin(drafts,and(eq(drafts.jobId,messages.jobId),eq(drafts.version,base ?? messages.version)))
+    .where(and(eq(messages.jobId,job.id),eq(messages.version,returnedVersion),base===undefined ? eq(messages.kind,'revise') :
+      and(eq(messages.kind,'buyer'),eq(messages.reviewerId,'system:dispatch-service')),
       eq(drafts.effectKey,job.effectKey),eq(drafts.psdKey,job.psdKey)));
   if (!revision?.note || revisionHollow(revision.checks) !== revisionHollow(job.checks)) return;
   if (job.revisionNote === revision.note || job.revisionNote.endsWith('\n'+revision.note))
