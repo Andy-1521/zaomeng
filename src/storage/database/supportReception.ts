@@ -7,14 +7,13 @@ import { revisionHollow } from '@/lib/dispatchRevisionFinish';
 import { cancellationPending } from '@/lib/dispatchCancellation';
 import { getDb } from './client';
 import { classifyQuestion, productionStage, replyTemplate } from './dispatchReception';
-import { generalFeedback } from './supportTicketManager';
+import { generalFeedback, supportHandoff } from './supportTicketManager';
 import { dispatchOrders as orders, supportMessages as messages, supportTickets as tickets } from './shared/schema';
 import { automationJobs as jobs } from './shared/dispatchAutomationSchema';
 
 const numberPattern = /DP[a-z0-9-]{5,48}/ig;
 const service = 'system:support';
-const escalated = 'system:support-pending';
-const followUp = '收到，我们会继续跟进。您可以在这里补充订单号或相关截图。';
+const followUp = '已为您转接人工客服，稍后会有人在这里跟进。您可以继续补充订单号或截图。';
 const askNumber = '请发一下临摹画图里的完整订单号（DP 开头），我帮您查一下。';
 const progress: Record<string,string> = {
   pending_assignment:'已收到订单，等待开始制作。', in_progress:'订单正在处理中。',
@@ -74,16 +73,17 @@ export async function receiveSupportMessage(id:string,userId:string,clientId:str
   // A number on its own completes the previous question only if we requested it.
   const lastReference=tail.slice(1).find(m=>m.role==='customer' && m.body.match(numberPattern))?.body ?? ticket.description;
   const context = ticket.adminNote===askNumber ? previous : (lastReference.match(numberPattern) ?? []).join(' ');
-  const response=await answer(userId,latest?.body ?? ticket.description,context,!!(latest ?? ticket).attachments?.length);
+  const response=await answer(userId,latest?.body ?? ticket.description,context,!!(latest ?? ticket).attachments?.length)
+    .catch(()=>{ console.warn('[Support] 自动接待未能作答，转人工'); return null; });
   await db.transaction(async tx=>{
     const [current]=await tx.select().from(tickets).where(condition).for('update');
     if (!current || current.handledBy!==ticket.handledBy) return;
     const [last]=await tx.select({seq:messages.sequence}).from(messages).where(eq(messages.ticketId,id)).orderBy(desc(messages.sequence)).limit(1);
     if (last?.seq!==latest?.sequence) return;
-    const body=response || followUp;
     const pending=!response || (clientId && tail[1]?.role!=='staff');
+    const body=pending ? followUp : response;
     await tx.insert(messages).values({ticketId:id,role:'staff',clientId:randomUUID(),body,attachments:[]});
-    await tx.update(tickets).set({adminNote:body,status:pending?'pending':'processing',handledBy:pending?escalated:service,
+    await tx.update(tickets).set({adminNote:body,status:pending?'pending':'processing',handledBy:pending?supportHandoff:service,
       handledAt:sql`UTC_TIMESTAMP()`,updatedAt:sql`UTC_TIMESTAMP()`}).where(condition);
   });
 }

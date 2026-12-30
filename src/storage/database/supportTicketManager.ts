@@ -5,6 +5,7 @@ import { supportTickets, supportMessages } from "./shared/schema";
 import type { SupportTicket } from "./shared/schema";
 import type { DispatchRevisionAttachment } from "@/lib/dispatchRevision";
 
+export const supportHandoff = 'system:support-pending';
 export const generalFeedback = sql`NOT EXISTS (
   SELECT 1 FROM dispatch_orders d
   WHERE ${supportTickets.pageUrl} = '/dispatch'

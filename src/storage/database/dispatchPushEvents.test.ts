@@ -67,7 +67,7 @@ test('dispatch push matches current tasks and read receipts without mutating the
       assert.deepEqual(await activeInbox(), before);
       assert.doesNotMatch(JSON.stringify(rows), /private-|lease|DPclaim/);
       for (const row of rows) {
-        if (!row.pendingClaim) assert.equal(row.at, Date.parse('2026-01-10T08:12:30.123Z'));
+        if (!row.secondPrecision) assert.equal(row.at, Date.parse('2026-01-10T08:12:30.123Z'));
         assert.equal(row.href, before.find(n => n.key === row.id)?.href);
       }
       assert.equal((await byOrder('art'))?.href, '/dispatch?view=hall&panel=reviews&job=art-job');

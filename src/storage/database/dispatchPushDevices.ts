@@ -6,7 +6,7 @@ import { digest, pushDeviceCookie, type PushConfig } from '@/lib/dispatchPush';
 import { getMysqlPool } from './client';
 import { listPendingAssignments } from './dispatchNotificationManager';
 import { withReceiptKey } from './notificationReceipts';
-import { listDispatchTimeAlerts } from './dispatchPushEvents';
+import { listDispatchTimeAlerts, listSupportHandoffs } from './dispatchPushEvents';
 
 // Disabled deployments should not need a schema migration or a running notification job.
 let ready: Promise<void> | undefined;
@@ -56,15 +56,16 @@ export async function updatePushDevice(config: PushConfig, user: string, sub: Pu
   }
   if (row) return { status: 200, subscribed: true, device: row.id };
   const id = randomUUID();
-  // Order creation has second precision. Remember the claims already present in
-  // this second so another order in the same second is not lost or replayed.
+  // Remember existing second-precision events without losing new ones in the same second.
   const since = Date.now();
   const seen: string[] = [];
   if (user === config.adminId) {
     const second = Math.floor(since / 1000);
-    const pending = await listPendingAssignments(user, second);
+    const [pending, alerts, handoffs] = await Promise.all([
+      listPendingAssignments(user, second), listDispatchTimeAlerts(user, since), listSupportHandoffs(user, since),
+    ]);
     seen.push(...pending.map(item => withReceiptKey(item).key));
-    const alerts = await listDispatchTimeAlerts(user, since);
+    seen.push(...handoffs.map(event => event.id));
     seen.push(...alerts.filter(event => event.at >= second * 1000).map(event => event.id));
   }
   const connection = await db.getConnection();

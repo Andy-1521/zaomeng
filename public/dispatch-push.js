@@ -2,6 +2,7 @@ const hall = '/dispatch?view=hall';
 
 // Recheck allowed buyer and staff routes even when clicking an older notification.
 function dispatchLink(href) {
+  if (href === '/admin/generations?tab=support-tickets&queue=pending') return href;
   if (typeof href !== 'string' || !href.startsWith('/dispatch?') || href.includes('#')) return hall;
   const url = new URL(href, self.location.origin);
   const query = url.searchParams;

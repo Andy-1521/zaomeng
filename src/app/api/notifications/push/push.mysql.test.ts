@@ -11,6 +11,7 @@ import { dispatchPushTick } from '@/storage/database/dispatchPushWorker';
 import { initializeDatabase } from '@/storage/database/init-db';
 import { POST as logout } from '../../auth/logout/route';
 import { POST as register } from '../../auth/register/route';
+import { POST as chat } from '../../support/chat/route';
 import { verifyCodeStore } from '@/utils/verifyCodeStore';
 import { GET, POST } from './route';
 
@@ -148,7 +149,7 @@ test('staff push lifecycle and delivery with an isolated database and a recordin
       assert.equal(result.headers.get('X-Dispatch-Push-Detach'), 'unconfirmed');
       await logout(req());
     });
-    await t.test('automatic claims, deadline transitions, isolation and every formal delivery per device', async () => {
+    await t.test('automatic claims, deadline transitions, isolation and every formal delivery per device', async t => {
       const subscribe = async (user:string, suffix:string) => {
         const request = new NextRequest(origin+'/api/notifications/push', {
           method:'POST',headers:req().headers,body:JSON.stringify({accountId:user,action:'subscribe',
@@ -205,6 +206,62 @@ test('staff push lifecycle and delivery with an isolated database and a recordin
       assert.ok(records.a.every(p=>p.href==='/dispatch?view=mine&order=auto3'));
       assert.equal(new Set(records.a.map(p=>p.tag)).size,3);
       assert.doesNotMatch(JSON.stringify(records),/private|DPauto/);
+      await t.test('only a new, outstanding online support handoff alerts the designated admin', async t => {
+        const support = async (text: string, ticket?: string, staff = false, clientId = randomUUID()) => {
+          const url = new URL('/api/support/chat',origin);
+          if (ticket) url.searchParams.set('ticket',ticket);
+          if (staff) url.searchParams.set('desk','1');
+          const request = new NextRequest(url,{method:'POST',body:JSON.stringify({clientId,text})});
+          request.cookies.set('user',createAuthCookieValue({id:staff?'admin':'buyer'}));
+          const reply = await chat(request);
+          assert.equal(reply.status,200);
+          return clientId;
+        };
+        const settle = async () => { await poll(); await poll(); };
+        const conversation = await support('你好');
+        await db.query('UPDATE support_tickets SET created_at=FROM_UNIXTIME(?) WHERE id=?',[now-7200,conversation]);
+        await support('怎么下单？',conversation);
+        await db.query(`INSERT INTO support_tickets(id,user_id,type,title,description) VALUES ('waiting','buyer','other','private','private')`);
+        await db.query(`UPDATE support_tickets SET page_url='/dispatch',related_order_number='DPauto3' WHERE id=?`,[await support('转人工')]);
+        await db.query(`UPDATE support_tickets SET user_id='admin' WHERE id=?`,[await support('转人工')]);
+        await db.query(`UPDATE support_tickets SET status='closed' WHERE id=?`,[await support('转人工')]);
+        await support('已收到',await support('转人工'),true);
+        const initial = records.staff.length;
+        await settle();
+        assert.equal(records.staff.length,initial);
+        const ticket = await support('请转人工，private');
+        const next = await support('private',ticket);
+        await support('private',ticket,false,next);
+        await settle();
+        assert.equal(records.staff.length,initial+1);
+        const first = records.staff.at(-1)!;
+        assert.equal(first.title,'在线客服已转人工，请及时回复');
+        assert.equal(first.href,'/admin/generations?tab=support-tickets&queue=pending');
+        await support('private',ticket);
+        await settle();
+        assert.equal(records.staff.length,initial+1);
+        await support('请帮我核对发票抬头 private',conversation);
+        await settle();
+        assert.equal(records.staff.length,initial+2);
+        assert.notEqual(first.tag,records.staff.at(-1)?.tag);
+        await support('已收到',ticket,true);
+        await support('还要开票 private');
+        await settle();
+        assert.equal(records.staff.length,initial+3);
+        assert.deepEqual(Object.keys(records).sort(),['a','b','staff']);
+        assert.equal(records.a.length,3); assert.equal(records.b.length,3);
+        assert.doesNotMatch(JSON.stringify(records),/private|发票|已收到/);
+        // A newly subscribed phone should see only the later handoff, even in the same SQL second.
+        const second = Math.floor(Date.now()/1000);
+        t.mock.method(Date, 'now', () => second * 1000 + 650);
+        await db.query('UPDATE support_messages SET created_at=FROM_UNIXTIME(?)',[second]);
+        await subscribe('admin','second-phone');
+        const later = await support('转人工');
+        await db.query('UPDATE support_messages SET created_at=FROM_UNIXTIME(?) WHERE ticket_id=?',[second,later]);
+        await settle();
+        assert.deepEqual(records['second-phone'],[records.staff.at(-1)]);
+        assert.equal(records.staff.length,initial+4);
+      });
       const signout = req(undefined,'buyer');
       signout.cookies.set(pushDeviceCookie,phone);
       await logout(signout);

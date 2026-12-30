@@ -1,19 +1,37 @@
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { RowDataPacket } from 'mysql2/promise';
 import { dispatchChatNotification } from '@/lib/dispatchAfterSale';
 import { deadlineStage, notificationTime, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
-import { getMysqlPool } from './client';
+import { getDb, getMysqlPool } from './client';
+import { supportMessages as messages, supportTickets as tickets } from './shared/schema';
+import { generalFeedback, supportHandoff } from './supportTicketManager';
 import { pendingCancellationSql } from './dispatchHolds';
 import { listAfterSaleIntake, listArtworkNotifications, listCancellationRequests, listPendingAssignments } from './dispatchNotificationManager';
 import { readNotificationReceipts, receiptKeys, withReceiptKey } from './notificationReceipts';
 
 type Staff = { id: string; isAdmin: boolean; isReviewer?: boolean };
-export type DispatchPushEvent = { id: string; orderId: string; title: string; href: string; at: number; pendingClaim?: boolean };
+export type DispatchPushEvent = { id: string; orderId?: string; title: string; href: string; at: number; secondPrecision?: boolean };
 type CurrentOrder = {
   id: string; hours: number; status: string; cancelling: number; interventionId: string | null;
   title: string; messageId: string | null; messageAt: Date | null; text: string; beforeDelivery: number;
 };
 
 const hour = 3600000;
+
+// The staff acknowledgement and the handoff marker are committed together.
+// Extra customer messages change neither the acknowledgement nor its timestamp.
+export async function listSupportHandoffs(adminId: string, since: number): Promise<DispatchPushEvent[]> {
+  const rows = await (await getDb()).select({
+    id: tickets.id, sequence: messages.sequence, at: sql<number>`UNIX_TIMESTAMP(${messages.createdAt})`,
+  }).from(tickets).innerJoin(messages, eq(messages.ticketId, tickets.id)).where(and(
+    generalFeedback, ne(tickets.userId, adminId), eq(tickets.status, 'pending'), eq(tickets.handledBy, supportHandoff),
+    sql`${messages.createdAt} >= FROM_UNIXTIME(${Math.floor(since / 1000)})`,
+    sql`${messages.sequence} = (SELECT m.sequence FROM support_messages m WHERE m.ticket_id=${tickets.id}
+      AND m.role='staff' ORDER BY m.sequence DESC LIMIT 1)`,
+  ));
+  return rows.map(row => ({id:`support:${row.id}:${row.sequence}`, at:row.at * 1000, secondPrecision:true,
+    title:'在线客服已转人工，请及时回复', href:'/admin/generations?tab=support-tickets&queue=pending'}));
+}
 
 // A fast automatic claim can remove a new order from the inbox between polls.
 // Deadline events have their own clocks, independent of inbox reads and assignment.
@@ -28,7 +46,7 @@ export async function listDispatchTimeAlerts(adminId: string, now: number): Prom
     const link = {orderId:id, href:'/dispatch?view=hall&order=' + encodeURIComponent(id)};
     const at = Number(created) * 1000;
     if ((hours === 3 || hours === 9) && at >= now - hour) {
-      alerts.push({...link, id:`urgent:${id}`, at, pendingClaim:true,
+      alerts.push({...link, id:`urgent:${id}`, at, secondPrecision:true,
         title:`【${hours === 3 ? '特急' : '加急'}】收到新订单，${hours} 小时内交付`});
     }
     const deadline = at + hours * hour;
@@ -125,7 +143,7 @@ function pushCandidates(orders: CurrentOrder[], items: NotificationItem[], now: 
     const keys = receiptKeys(receipt);
     const chat = messages.get(order.id);
     if (sale && chat && chat.createdAt === item.createdAt) keys.push(...receiptKeys(withReceiptKey(chat)));
-    const event = { id: receipt.key, orderId: order.id, title, href: item.href, at, pendingClaim: item.pendingClaim };
+    const event = { id: receipt.key, orderId: order.id, title, href: item.href, at, secondPrecision: item.pendingClaim };
     result.set(category, { event, keys });
   }
   return [...result.values()];

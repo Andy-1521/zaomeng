@@ -2,7 +2,7 @@ import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import type { PushSubscription } from 'web-push';
 import { deliverPush, digest, pushConfig, type PushConfig, type PushPayload } from '@/lib/dispatchPush';
 import { pushDatabase, pushAccount } from './dispatchPushDevices';
-import { listBuyerDeliveries, listDispatchPushEvents, listDispatchTimeAlerts, type DispatchPushEvent } from './dispatchPushEvents';
+import { listBuyerDeliveries, listDispatchPushEvents, listDispatchTimeAlerts, listSupportHandoffs, type DispatchPushEvent } from './dispatchPushEvents';
 
 type Device = RowDataPacket & {
   id: string; user_id: string; subscription: PushSubscription; since_ms: number; seen: string[];
@@ -75,11 +75,17 @@ export async function dispatchPushTick(config: PushConfig, send = deliverPush) {
           if (!seen.has(event.id)) pending.push(event);
         };
         if (account.isAdmin) {
-          adminEvents ??= Promise.all([listDispatchTimeAlerts(user, now), listDispatchPushEvents(account)]).then(parts => parts.flat());
+          adminEvents ??= Promise.all([
+            listDispatchTimeAlerts(user, now), listDispatchPushEvents(account),
+            listSupportHandoffs(user, now - 3600000).catch(() => {
+              console.warn('[dispatch-push] 客服转接查询失败，下轮重试');
+              return [];
+            }),
+          ]).then(parts => parts.flat());
           const cutoff = Math.max(device.since_ms, now - 3600000);
-          const claimCutoff = Math.floor(cutoff / 1000) * 1000;
+          const secondCutoff = Math.floor(cutoff / 1000) * 1000;
           for (const event of await adminEvents) {
-            if (event.at >= (event.pendingClaim ? claimCutoff : cutoff)) consider(event);
+            if (event.at >= (event.secondPrecision ? secondCutoff : cutoff)) consider(event);
           }
         }
         for (const event of deliveries.get(user) ?? []) if (event.at >= device.since_ms) consider(event);
