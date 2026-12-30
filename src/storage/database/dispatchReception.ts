@@ -16,7 +16,7 @@ import { automationJobs as jobs, automationApprovals as approvals, automationSet
 import { buyerMessages } from './dispatchOrderManager';
 import { requireReviewOwner } from './dispatchReviewer';
 import { productionConversation, reviseJob } from './dispatchRequirements';
-import { decideTurn, servicePilot, transfer, type Decision } from '@/lib/servicePilot';
+import { boundedArtworkRepair, decideTurn, servicePilot, transfer, type Decision } from '@/lib/servicePilot';
 import { understand } from './serviceDecision';
 import {replyWaitOptions} from '@/lib/dispatchRevision';
 import { layerBase, layerBinding } from './dispatchAutomation';
@@ -245,7 +245,7 @@ async function complete(id:string,revision:string,intent:Decision) {
         answer='好的，'+note;
       } else if (pilot && state.freeRepair && job?.status==='queued' && !job.lease && !job.checks?.layerRevision &&
           (order.status==='completed' || localCorrection(order,[...(state.changes??[]),...changes])) &&
-          changes.every(c=>c.scope==='artwork') && turn.every(m=>!m.ticketNo && (!m.quotedTicket || m.quotedTicket===1))) {
+          !state.changes?.some(c=>c.field==='局部对照修正') && changes.every(c=>c.scope==='artwork') && turn.every(m=>!m.ticketNo && (!m.quotedTicket || m.quotedTicket===1))) {
         const [work]=await tx.select().from(afterSaleWork).where(and(eq(afterSaleWork.jobId,job.id),eq(afterSaleWork.jobVersion,job.version),
           eq(afterSaleWork.actorId,actor.id),eq(afterSaleWork.ticketNo,1),eq(afterSaleWork.deliveryVersion,pending.delivery))).for('update');
         if (work && work.note===job.revisionNote && stored.some(m=>m.ticketNo===1 && m.ticketState==='working')) {
@@ -281,7 +281,8 @@ async function complete(id:string,revision:string,intent:Decision) {
         if (intent.kind==='change') {
           state.clarification=undefined;state.blockDelivery=undefined;
           const notes=intent.changes.map(c=>c.scope==='finish'?c.hollow?'改为镂空':'改为实底':c.note.replace(/，其余不变。|，其他不变。|。$/g,'')).join('，');
-          if (answer.startsWith('好的，') && !answer.includes('已补充')) answer=`好的，${notes}。`;
+          if (intent.changes.some(c=>c.field==='局部对照修正')) answer='好的，会对照原图调整，您说要保留的部分不变。';
+          else if (answer.startsWith('好的，') && !answer.includes('已补充')) answer=`好的，${notes}。`;
         }
       }
     }
@@ -325,8 +326,10 @@ export async function processReception() {
       if (confirmed && m.text.startsWith('补全')) return {...m,attachments:[]};
       return copy ? {...m,text:`小字改为「${copy[1]}」`}:m;
     });
+    const local=pilot && pending.status==='delivered' && !prior.length && turn.length===1 && turn[0].ticketNo===1 && !turn[0].attachments.length
+      ? boundedArtworkRepair(turn[0].text) : undefined;
     const intent:Decision=pending.busy || turn.length!==pending.ids.length || turn.some((m,i)=>m.id!==pending.ids[i] || m.senderId!==order.userId) ? {kind:'human'}:
-      pilot ? decideTurn(normalized,true) : pending.pilot?{kind:'human'}:receptionIntent(turn);
+      local ? {kind:'change',changes:[local]} : pilot ? decideTurn(normalized,true) : pending.pilot?{kind:'human'}:receptionIntent(turn);
     pending.busy=intent.kind==='unknown';
     const [approved]=pilot && pending.busy && order.comparisonImageUrl===`/api/dispatch/orders/${encodeURIComponent(order.id)}/approved-effect?version=${pending.delivery}`
       ? await tx.select({key:approvals.effectKey,jobId:jobs.id}).from(approvals).innerJoin(jobs,eq(jobs.orderId,approvals.orderId))

@@ -8,6 +8,7 @@ import {databaseRevisionConversation as chat} from './dispatchRevisionManager';
 import {processReception,setReception,classifyQuestion} from './dispatchReception';
 import {dispatchAutomation as jobs} from './dispatchAutomation';
 import {receptionIntent} from '@/lib/dispatchReception';
+import {boundedArtworkRepair} from '@/lib/servicePilot';
 import {standardMaterialTemplate} from '@/lib/dispatchTemplates';
 import {listDispatchPushEvents} from './dispatchPushEvents';
 import {requestAfterSaleWork} from './dispatchAfterSaleWork';
@@ -18,6 +19,19 @@ const buyer={id:'buyer',username:'买家',isAdmin:false,isDesigner:false};
 const admin={...buyer,id:'admin',username:'管理员',isAdmin:true};
 const msg=(description:string,newTicket=false)=>({description,attachments:[],clientId:randomUUID(),newTicket});
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
+
+const correctionNotes=[
+  '最下面多了一条深色的边，两只脚掌被裁掉太多了。请对照原图把底边和脚掌改一下，上面的图案和中间横条都保持不变。',
+  '请对照原图左边粉色款，调整顶部气泡和头像的位置，底下的小鸭子挡住了 HELLO DAISY，想让这行字更清楚。中间的大图和配色不要改。',
+  '按原图调整右上角星星的位置，其他不变。',
+];
+test('bounded corrections do not discard exceptions, dispute requests or unknown clauses',()=>{
+  for (const text of correctionNotes) assert.equal(boundedArtworkRepair(text)?.note,text);
+  for (const text of ['请对照原图把底边改一下','请对照原图调整标题的位置，上面的标题保持不变。',
+    '按原图调整图案的位置，退钱，其他不变。','按原图调整图案的位置，改成镂空，其他不变。',
+    '按原图调整图案的位置，不要修改，其他不变。','按原图重新做一套，其他不变。','按原图调整图案的位置，联系我，其他不变。'])
+    assert.equal(boundedArtworkRepair(text),undefined,text);
+});
 
 test('a mixed turn is not a repair instruction; model may only classify sanitized questions',async t=>{
   const intent=(...texts:string[])=>receptionIntent(texts.map(text=>({text,attachments:[]}))).kind;
@@ -223,6 +237,19 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     const next=(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true))!;
     assert.equal(next.noPaidGeneration,true);assert.match(next.revisionNote,/绿色/);
     await jobs.fail(jobId,next.lease,'fixture');
+  });
+  for (const [i,text] of correctionNotes.entries()) await t.test('pilot retains complete correction and the protected areas '+i,async()=>{
+    const id='correction'+i;const {jobId,version,pair}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    const input=msg(text,true);await chat(id,buyer,input);await chat(id,buyer,input);await tick();await tick();
+    const thread=await chat(id,admin);
+    assert.equal(thread.reception?.phase,'artist');assert.equal(thread.messages[0].ticketState,'working');
+    assert.equal(thread.messages.length,2);assert.doesNotMatch(thread.messages[1].text,/审核|派修|画师/);
+    const task=await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
+    assert.ok(task);assert.equal(task.noPaidGeneration,true);assert.equal(task.previousPsdKey,pair.psdKey);
+    assert.equal(task.revisionNote,text);assert.equal(task.roundRevisionNote,text);
+    assert.equal((await jobs.workerBrief(jobId,task.lease)).note,text);
+    await jobs.fail(jobId,task.lease,'fixture');
   });
   await t.test('pilot: first local correction before receipt uses the same allowance and requires review and a fresh receipt',async()=>{
     const id='beforeReceipt';const {jobId,version,pair}=await create(id);

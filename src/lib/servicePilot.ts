@@ -16,6 +16,37 @@ export function escalation(text:string) {
   if (requestsIntervention(text) || /人工|真人|暂停|停工|停止制作|撤销订单/.test(text)) return '客户要求人工介入或暂停制作';
 }
 
+// Pass the buyer's whole brief, including protected areas. Do not splice fragments
+// into model-authored instructions or silently drop an unrecognized clause.
+export function boundedArtworkRepair(text:string):Change|undefined {
+  if (text.length>200 || escalation(text) || !/对照原图|按照原图|按原图/.test(text)) return;
+  const parts=text.trim().split(/[，,。；;\n]+/).map(s=>s.trim()).filter(Boolean);
+  const keep=parts.pop();
+  if (!keep || !/^(?:其他|其它|其余|[上下左右中](?:面|边|间|部)的?(?:图案|大图|文字|标题|配色|背景|底色|边框|横条)(?:和(?:中间)?(?:图案|文字|配色|横条|底色|边框))?)(?:都)?(?:保持不变|不变|不要改|别动)$/.test(keep)) return;
+  const targets=new Set<string>();
+  let correction=false,obstruction=false;
+  for (const part of parts) {
+    const clause=part.replace(/^(?:请|麻烦)?(?:对照|按照|按)原图(?:[左右](?:侧|边)[红橙黄绿青蓝紫粉黑白灰]色款)?/,'');
+    if (!clause) continue;
+    const edit=/^(?:请|麻烦)?(?:把|将|调整|修正|修复)?((?:顶部|底部|上方|下方|中间|左上角|右上角|左下角|右下角)?(?:的)?(?:底边|顶边|边框|脚掌|手掌|气泡|头像|标题|文字|图案|花纹|星星|爱心)(?:和(?:底边|边框|脚掌|手掌|气泡|头像|标题|文字|图案|花纹|星星|爱心))?)(?:的位置|位置|改一下|修一下|补完整|对齐)$/.exec(clause);
+    if (edit && /调整|修正|修复|改一下|修一下|补完整|对齐/.test(clause)) {
+      for (const name of edit[1].replace(/^(顶部|底部|上方|下方|中间|左上角|右上角|左下角|右下角)?的?/,'').split('和')) targets.add(name);
+      correction=true;continue;
+    }
+    if (/^(?:最)?[上下左右](?:面|边|方)多了(?:一条)?(?:深色|浅色|黑色|白色)?的?边$/.test(clause)) {targets.add('边');continue;}
+    const cropped=/^(?:两只|两个)?(脚掌|手掌|头像|图案|文字|花纹|星星|爱心)被裁掉(?:太多)?了?$/.exec(clause);
+    if (cropped) {targets.add(cropped[1]);continue;}
+    const overlap=/^(?:底下|上面|下面|顶部|底部|中间)的(图案|头像|人物|小动物|小[\p{Script=Han}]{1,2}|装饰|花纹)挡住了\s*(?:[A-Z][A-Z ]{0,30}|文字|标题|小字)$/u.exec(clause);
+    if (overlap) {
+      obstruction=true;targets.add(overlap[1]);targets.add('文字');targets.add('标题');continue;
+    }
+    if (obstruction && /^(?:想让|请让)(?:这行字|文字|标题)更清楚$/.test(clause)) continue;
+    return;
+  }
+  if (!correction || [...targets].some(t=>keep.includes(t))) return;
+  return {scope:'artwork',field:'局部对照修正',note:text.trim()};
+}
+
 function directChange(text:string):Change|undefined {
   const clean=text.replace(/^(?:请|麻烦)?(?:帮我)?(?:还是|算了，?还是)?/,'').replace(/[！!。吧]+$/,'');
   const hollow=requestedHollow(clean);
