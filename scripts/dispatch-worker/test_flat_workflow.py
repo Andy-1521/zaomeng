@@ -2597,6 +2597,7 @@ class FlatWorkflow(unittest.TestCase):
     def test_nonbillable_revision_does_not_suggest_generation_during_inspection(self):
         _, _, generate, prompts = self.combined_produce(self.combined_actions(),order={'noPaidGeneration':True})
         self.assertIn('本轮仅用已有素材在本地修正',prompts[1])
+        self.assertNotIn('可优先考虑 nano-banana-3', ''.join(prompts))
         generate.assert_not_called()
 
     @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
@@ -2661,11 +2662,38 @@ class FlatWorkflow(unittest.TestCase):
         with patch('image_channels.station_models',return_value=[artwork.IMAGE_MODEL]), self.assertRaises(artwork.NotSubmitted):
             self.combined_produce([req,req])
 
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_hollow_first_draft_offers_native_alpha_without_requiring_generation(self):
+        _, _, generate, prompts = self.combined_produce(self.combined_actions(), hollow=True, pair=True)
+        self.assertIn('可优先考虑 nano-banana-3', prompts[0])
+        self.assertIn('background=transparent', prompts[0])
+        self.assertNotIn('background=transparent', ''.join(prompts[1:]))
+        generate.assert_not_called()
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_revision_note_without_prior_files_is_not_a_new_model_recommendation(self):
+        actions = self.combined_actions()
+        for action in (actions[0], actions[-1]):
+            action['inspection']['buyer'] = ['左上红色边界保持原位']
+        _, _, generate, prompts = self.combined_produce(actions, order={'revision':'保留左上红色边界'})
+        self.assertNotIn('可优先考虑 nano-banana-3', ''.join(prompts))
+        generate.assert_not_called()
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_gpt_only_station_does_not_suggest_unavailable_google(self):
+        with patch('image_channels.station_models', return_value=[artwork.IMAGE_MODEL]):
+            _, _, generate, prompts = self.combined_produce(self.combined_actions(), hollow=True, pair=True)
+        self.assertIn('常规需求优选GPT', prompts[0])
+        self.assertNotIn('nano-banana-3', ''.join(prompts))
+        generate.assert_not_called()
+
     def test_production_first_draft_leaves_method_to_artist(self):
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
             checks, renderer, generate, prompts = self.combined_produce(self.combined_actions())
         self.assertIn('按还原需求自主选工具，无固定先后', prompts[0])
         self.assertIn('常规需求优选谷歌或GPT', prompts[0])
+        self.assertIn('复杂实拍或去透视可优先考虑 nano-banana-3', prompts[0])
+        self.assertNotIn('background=transparent', prompts[0])
         self.assertIn('清晰可用的区域可直接提取', prompts[0])
         self.assertIn('模糊或残缺处按印刷尺寸局部重建', prompts[0])
         self.assertNotIn('正式新单首稿', ''.join(prompts[1:]))
@@ -2746,6 +2774,7 @@ class FlatWorkflow(unittest.TestCase):
         self.assertIn('AGENTS.md', prompts[0])
         self.assertNotIn('references/订单制作入口', prompts[0])
         self.assertIn('左为实拍，右为回图 generated-1.png', prompts[1])
+        self.assertNotIn('可优先考虑 nano-banana-3', ''.join(prompts[1:]))
         self.assertIn('不重读历史', prompts[1])
         self.assertIn('不限次数', prompts[1])
         self.assertIsNone(self.images[0])

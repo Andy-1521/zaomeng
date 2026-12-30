@@ -79,6 +79,11 @@ class Package(unittest.TestCase):
                 self.assertIn('技法参考', guide)
                 self.assertNotIn('回图只按实拍差异局修', skill)
                 self.assertEqual(entry.count('## 技法参考'), 1)
+                self.assertIn('background=transparent', entry)
+                self.assertIn('浅色印花', entry)
+                if mode == 'production':
+                    self.assertIn('可优先考虑 nano-banana-3', skill)
+                    self.assertIn('GPT 仍是主选', skill)
                 if mode == 'development':
                     self.assertTrue(entry.startswith('example'))
                 self.assertNotIn('新旧位置', guide)

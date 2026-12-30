@@ -3955,11 +3955,17 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     if not generations and (work.parent/'recovery-lease.json').is_file():
                         prompt += ('\n本次为已核账并经管理员明确批准的原单续作，之前的 GPT 请求已计费但未取得可用文件。'
                                    '第一张请使用谷歌 nano-banana-3，以实拍重新分析要求，不重发旧 GPT 请求。')
-                elif production and step == 1 and not (reviewing_candidate or previous or brief.get('revisionMode') or brief.get('templateChanged')
+                elif production and step == 1 and not (review_image or reviewing_candidate or previous or brief.get('revisionMode')
+                                                       or brief.get('revision') or brief.get('roundRevisionNote') or brief.get('revisionAnnotated')
+                                                       or brief.get('revisionHollow') is not None or brief.get('templateChanged')
                                                        or (directory/'recovered').is_dir() or session_file.is_file()):
                     prompt += ('\n正式新单首稿：快速确认参考、方向、工艺和最新要求。清晰可用的区域可直接提取，模糊或残缺处按印刷尺寸局部重建。'
                                '复杂实拍可直接提交 generate，也可局修或组合制作。按还原需求自主选工具，无固定先后。'
                                '避免不必要的逐元素重绘。回图后对照实拍，保留正确区域，只改不一致处。')
+                    if 'nano-banana-3' in available_models:
+                        prompt += ('镂空、' if brief.get('hollow') else '') + '复杂实拍或去透视可优先考虑 nano-banana-3。'
+                        if brief.get('hollow'):
+                            prompt += '用该模型时可设 background=transparent 直出透明底，换底看浅色印花和留空。'
             elif resident or ink_only:
                 prompt += '\n本阶段只用已有素材和本地制作，禁止 generate。'
             prompt += ('\n这是网站派单。以本单 order.json 为准，无需重复查迁移交接、历史模板或选型。'
