@@ -133,6 +133,94 @@ def _isolated(root, label):
     return _isolation_kind(root, label) == 'refusal'
 
 
+def _source_hash(path):
+    from windows_service import validate_file
+    validate_file(path)
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(1024*1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _local_binding(root, label):
+    # This is deliberately narrower than localRetry: one failed first attempt,
+    # a single photograph, a standard template and no prior deliverable.
+    if _isolation_kind(root,label) != 'billing':
+        raise ValueError('原始待核记录不符')
+    evidence = json.loads(_journal(root/f'isolated-review-{label}.json'))
+    work = root/json.loads(_journal(root/f'billing-review-{label}.json'))['work']
+    report = json.loads(_journal(work/'artist-report.json'))
+    order = json.loads(_journal(work/'design/order.json'))
+    brief, usage = order['brief'], report['usage']
+    if (report['status'] != 'localFailure' or not report['orderNumber'] or report['orderNumber'] != brief['orderNumber']
+            or brief['singleReview'] is not True or brief['flatStage'] != 'preview' or brief['customTemplate'] is not False
+            or brief['revision'] != '' or type(usage['unknownImages']) is not int or usage['unknownImages'] != 1
+            or any(usage[k] != 0 for k in ('googleImages','gptImages','reusedImages','imageCostMicros'))
+            or usage.get('fluxImages') or usage.get('otherRhImages')
+            or order['inputs'] != dict(photo=['photo-0.png'],attachment=[],annotation=[],template='template.psd')
+            or any(os.path.lexists(work/name) for name in ('effect.png','draft.psd','comparison.jpg'))):
+        raise ValueError('原单不符合免生图续作条件')
+    return dict(evidence, label=label, orderNumber=report['orderNumber'], photo=_source_hash(work/'photo-0'),
+                template=_source_hash(work/'template'), orderHash=_source_hash(work/'design/order.json'))
+
+
+def authorize_local_http400(root, site, request_id, until):
+    """Offline operator only, after checking the failed site row and original request."""
+    label = site['label']
+    if (root.name != 'jobs' or root.parent.name != 'production' or not (root/'stop').is_file()
+            or not re.fullmatch('[a-f0-9]{16}',label) or type(until) is not int or not 0 < until-time.time() <= 3600
+            or os.path.lexists(root/f'local-400-used-{label}.json')):
+        raise ValueError('授权环境或时限不符')
+    binding = _local_binding(root,label)
+    if (site != dict(label=label,orderNumber=binding['orderNumber'],status='failed',version=2,attempt=1,
+                     stage='model',leaseCleared=True,noAssets=True,unknownImages=1)
+            or site['leaseCleared'] is not True or site['noAssets'] is not True
+            or any(type(site[k]) is not int for k in ('version','attempt','unknownImages'))
+            or binding['requestId'] != request_id):
+        raise ValueError('网站版本或原请求不符')
+    with (root.parent.parent/f'local-400-{label}.json').open('x',encoding='ascii') as out:
+        json.dump(dict(binding,until=until),out)
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def _permit(root,label,job,*,consume=False):
+    used = root/f'local-400-used-{label}.json'
+    try:
+        if (type(job.get('attempt')) is not int or job['attempt'] != 2 or type(job.get('version')) is not int
+                or job['version'] != 4 or job.get('singleReview') is not True or job.get('flatStage') != 'preview'
+                or any(job.get(k) for k in ('revisionNote','revisionMode','revisionAttachments','templateChanged',
+                                             'previousPsdUrl','previousEffectUrl','flatReferenceUrl','flatSha256'))):
+            return None
+        if consume and os.path.lexists(used):
+            return None
+        path = root.parent.parent/f'local-400-{label}.json'
+        permit = json.loads(_journal(path if consume else used))
+        until = permit.pop('until')
+        lease = hashlib.sha256(job['lease'].encode()).hexdigest()
+        if (type(until) is not int or (consume and not 0 < until-time.time() <= 3600)
+                or (not consume and permit.pop('leaseHash') != lease)
+                or permit['orderNumber'] != job['order']['orderNumber'] or permit != _local_binding(root,label)):
+            return None
+    except (OSError,RuntimeError,KeyError,TypeError,ValueError,AttributeError,RecursionError):
+        return None
+    if consume:
+        with used.open('x',encoding='ascii') as out:
+            json.dump(dict(permit,until=until,leaseHash=lease),out)
+            out.flush()
+            os.fsync(out.fileno())
+    return permit
+
+
+def verify_local_inputs(root, label, binding, sources, template, brief):
+    record = json.loads(_journal(root/f'billing-review-{label}.json'))
+    old = json.loads(_journal(root/record['work']/'design/order.json'))['brief']
+    if (len(sources) != 1 or not template or _source_hash(sources[0]) != binding['photo']
+            or _source_hash(template) != binding['template'] or dict(old,artistChecks=None) != dict(brief,artistChecks=None)):
+        raise Manual('本地续作原照、模板或要求变化，已停止，未发起生图')
+
+
 def interrupted(root, *, production=False):
     try:
         with os.scandir(root) as files:
@@ -304,7 +392,8 @@ class Station:
                     raise ValueError('隔离记录与原账证不符')
                 # Keep the original claim and money guard immutable. A second, unacknowledged
                 # lease must still block restart even when the first one was isolated.
-                if kind == 'refusal' and production_option('localRetry'):
+                if ((kind == 'refusal' and production_option('localRetry')) or
+                        (kind == 'billing' and _permit(self.root,label,job,consume=True))):
                     named = self.root / f'claim-review-local-{label}.json'
                     if os.path.lexists(named):
                         raise ValueError('本单已有未确认的本地续作')
@@ -343,12 +432,16 @@ class Station:
             local_only = self.production and marker.name.startswith('claim-review-local-')
             if local_only:
                 label = hashlib.sha256(job['jobId'].encode()).hexdigest()[:16]
-                if marker.name != f'claim-review-local-{label}.json' or not _isolated(self.root, label):
+                binding = _permit(self.root,label,job)
+                if marker.name != f'claim-review-local-{label}.json' or not (binding or _isolated(self.root, label)):
                     raise Manual('本地续作凭据与原账证不符')
                 callbacks['local_only'] = True
+                if binding:
+                    callbacks['local_binding'] = binding
             ok = produce(self.site, job, self.root, on_settled=settled.set, **callbacks)
             if local_only:
-                if (ok is True or settled.is_set()) and _isolated(self.root, label):
+                confirmed = settled.is_set() if binding else ok is True or settled.is_set()
+                if confirmed and (_permit(self.root,label,job) == binding if binding else _isolated(self.root,label)):
                     marker.unlink()
                     clear = True
             elif (ok is True or settled.is_set()) and not windows_billing_pending(self.root, job['jobId']):

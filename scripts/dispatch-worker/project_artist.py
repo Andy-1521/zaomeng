@@ -1,6 +1,7 @@
 """Have Codex design an order with the live artwork project's guidance and a bounded Photoshop interface."""
 import asyncio
 from collections import Counter
+from datetime import datetime
 import filecmp
 import hashlib
 import io
@@ -586,7 +587,7 @@ def flat_instructions(stage, directory=None, *, single_review=False, revision=Fa
     return ""
 
 
-def restore_flat_assets(work, directory, reference, *, bound=None):
+def restore_flat_assets(work, directory, reference, *, bound=None, folder='flat-assets'):
     digest = hashlib.sha256(reference.read_bytes()).hexdigest()
     prefix = work.name.partition("-")[0]
     if not re.fullmatch("[a-f0-9]{16}", prefix):
@@ -599,9 +600,11 @@ def restore_flat_assets(work, directory, reference, *, bound=None):
             record = json.loads(manifest.read_bytes())
             if record.get("flatSha256") != digest:
                 continue
-            target = directory / "flat-assets"
+            target = directory / folder
             validated = []
             for name, checksum in record.get("assets", {}).items():
+                if name in ('action.json','order.json','questionDraft.png'):
+                    continue
                 asset = local_file(prior / "design", name, 120*1024*1024)
                 if hashlib.sha256(asset.read_bytes()).hexdigest() != checksum:
                     raise Manual("已批准平面稿素材校验失败")
@@ -912,6 +915,20 @@ def require_layer_reference(brief, previous, template_canvas):
             raise Manual('上版原画、PSD 分层或模板尺寸不匹配，已停止分层返修')
 
 
+def cleared_edge_dust(before, after, box, canvas):
+    if before.mode != 'RGBA' or after.mode != 'RGBA' or after.getchannel('A').getbbox():
+        return False
+    alpha = before.getchannel('A')
+    bounds = alpha.getbbox()
+    if not bounds or alpha.getextrema()[1] > 12:
+        return False
+    x,y,_,_ = box
+    left,top,right,bottom = bounds
+    touches_edge = x+left == 0 or y+top == 0 or x+right == canvas[0] or y+bottom == canvas[1]
+    # Under 5% opacity, with less ink in the entire crop than one solid pixel.
+    return touches_edge and sum(v*n for v,n in enumerate(alpha.histogram())) < 255
+
+
 def revision_proof(old, flat, action):
     # Premultiply alpha: changing hidden RGB is not a change to the print.
     regions = action.get('regions')
@@ -923,6 +940,7 @@ def revision_proof(old, flat, action):
     columns = 1 if len(regions) <= 8 else 2
     proof = Image.new('RGB', (1200, (320//columns) * ((len(regions)+columns-1)//columns)), '#27272b')
     subtle = []
+    edge_dust = set()
     area = 0
     for i, box in enumerate(regions):
         if not isinstance(box,list) or len(box) != 4 or any(type(v) is not int for v in box):
@@ -944,6 +962,8 @@ def revision_proof(old, flat, action):
         # A tiny correction can be intentional. Surface it for review, never score quality by area.
         if sum(mask.histogram()[8:]) < 8:
             subtle.append(str(i+1))
+            if cleared_edge_dust(a,z,box,flat.size):
+                edge_dust.add(str(i+1))
         highlight = Image.new('RGB', a.size, '#25252a')
         highlight.paste('#ff6792', mask=mask.point(lambda v:min(255,v*6)))
         scale = min(390/a.width, 282/a.height)
@@ -958,6 +978,9 @@ def revision_proof(old, flat, action):
         if columns == 2:
             row = row.resize((600,160), Image.Resampling.LANCZOS)
         proof.paste(row,((i%columns)*row.width,(i//columns)*row.height))
+    # Keep every comparison visible. Dust removal alone never proves a revision.
+    if len(subtle) < len(regions):
+        subtle = [index for index in subtle if index not in edge_dust]
     return proof, subtle
 
 
@@ -1157,7 +1180,10 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
     if question:
         if reuse_ink_reply(brief):
             verify_approved_flat(work/'question-draft.png',flat,internal=True)
-        reply_proof, note = check_reply_draft(work,flat,action,question['reply'])
+        reply_action = action
+        if question.get('revisionBase'):
+            reply_action = dict(action,regions=action.get('replyRegions'))
+        reply_proof, note = check_reply_draft(work,flat,reply_action,question['reply'])
         action = dict(action,summary=review_text(note,str(action['summary'])))
     if not before and brief.get('flatStage')=='preview':
         if evidence is None:
@@ -1198,6 +1224,8 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
         locations = []
         outside = changed_outside(old, flat, action['regions'], None if background_revision(brief) else locations)
         proof.save(work/'revision-check.jpg', quality=95, subsampling=0)
+        if reply_proof:
+            proof = review_board(proof,reply_proof,revision=True)
         publish_to_design(work/'revision-check.jpg',directory,'revision-check.jpg')
         if checked_digest is not None and hashlib.sha256((work/'revision-check.jpg').read_bytes()).hexdigest() != checked_digest:
             raise Manual('返修原位对照与核验记录不一致，请重新核对')
@@ -1221,7 +1249,7 @@ def submit_flat(work, directory, action, source, previous, brief, generations, i
         # A new crop of the same first draft does not change the artwork. Revision boxes define the requested edits.
         visible = (flat.size,hashlib.sha256(flat.convert('RGBa').tobytes()).digest())
         signature = (visible,tuple(map(tuple,action['regions'])) if (before and not layers_only) or reply_proof else None,
-                     action['replyChange'] if reply_proof else None)
+                     (action['replyChange'],tuple(map(tuple,reply_action['regions']))) if reply_proof else None)
         # Only a complete first-draft review bound to this exact board can save a second turn.
         entry = action.get('inspection')
         inline = False
@@ -1444,7 +1472,19 @@ def question_reply(attempt, previous, current, *, production=False):
     if (not isinstance(old, dict) or not isinstance(new, dict) or new.get('singleReview') is not True
             or new.get('flatStage') != 'preview' or new.get('imageOnly')):
         return None
-    if reuse_ink_reply(new) and old.get('hollow') is False and old.get('revisionHollow') is None:
+    revision_base = 'previousEffectUrl' in (current.get('inputs') or {})
+    if revision_base:
+        # A reply clears the round note but preserves its text in the revision history.
+        note = old.get('roundRevisionNote')
+        history = old.get('revision')
+        if (not production or new.get('revisionMode') != 'artwork' or new.get('roundRevisionNote')
+                or new.get('templateChanged') or new.get('revisionHollow') is not None
+                or not isinstance(history,str) or not history.strip()
+                or (note and (not isinstance(note,str) or not ('\n'+history).endswith('\n'+note)))):
+            return None
+        old = dict(old, roundRevisionNote=None)
+        new = dict(new, roundRevisionNote=None)
+    elif reuse_ink_reply(new) and old.get('hollow') is False and old.get('revisionHollow') is None:
         old = dict(old, hollow=True, revisionHollow=True)
     # Reminders from other reviews are not a change to this order's artwork.
     if dict(previous, brief=dict(old, revision='',artistChecks=None)) != dict(current, brief=dict(new, revision='',artistChecks=None)):
@@ -1461,6 +1501,14 @@ def question_reply(attempt, previous, current, *, production=False):
             return None
         if (isinstance(report, dict) and report.get('schemaVersion') == 1 and new.get('orderNumber')
                 and report.get('orderNumber') == new['orderNumber'] and report.get('status') == 'localQuestion'):
+            if revision_base:
+                try:
+                    recorded = datetime.fromisoformat(report['recordedAt'])
+                    if recorded.tzinfo is None:
+                        raise ValueError('missing timezone')
+                    return (recorded.timestamp(),len(history)), reply
+                except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+                    raise Manual('返修中断稿时间无法核对，禁止重复生图') from exc
             return (-1, -1), reply
         return None
     try:
@@ -1577,6 +1625,22 @@ def recover_paid_generation(attempt):
             raise Manual('已付费回图无法核验，请核对本机稿件和账单，未发起新请求') from error
 
 
+def revision_hints(attempt, work, directory, files):
+    # Coordinates are hints only. Do not copy the previous action, verdict or instructions.
+    try:
+        action = json.loads(local_file(attempt/'design','action.json',65536,('json',)).read_bytes())
+        if action['action'] != 'flat':
+            return
+        before = raster(directory/files['previousEffectUrl'])
+        draft = raster(work/'question-draft.png')
+        regions = action['regions']
+        _, subtle = revision_proof(before,draft,dict(regions=regions))
+        if not subtle and not changed_outside(before,draft,regions):
+            write_json(directory/'revision-hints.json',dict(regions=regions))
+    except (OSError,KeyError,TypeError,ValueError,RecursionError,Manual):
+        return
+
+
 def restore_artwork_inputs(work, directory, files, *, question=None, recover_paid=False, production=False, lock_key=None):
     prefix = work.name.partition("-")[0]
     if not re.fullmatch(r"[0-9a-f]{16}", prefix):
@@ -1585,10 +1649,13 @@ def restore_artwork_inputs(work, directory, files, *, question=None, recover_pai
     current = json.loads((directory/'order.json').read_bytes())
     attempts = sorted(work.parent.glob(prefix+"-*"),key=lambda p:p.stat().st_mtime_ns,reverse=True)
     # A failed retry of the answer must not hide the original question behind a newer sketch.
+    revision_base = production and 'previousEffectUrl' in files and 'previousPsdUrl' in files
     seek_question = (question is not None and current['brief'].get('singleReview') is True
-                     and current['brief'].get('revision') and not any(k in files for k in ('previousEffectUrl','flatReference')))
+                     and current['brief'].get('revision') and 'flatReference' not in files
+                     and (revision_base or 'previousEffectUrl' not in files))
     fallback = None
     latest = None
+    current_draft = None
     paid = None
     for attempt in attempts:
         old = attempt/"design"
@@ -1615,6 +1682,9 @@ def restore_artwork_inputs(work, directory, files, *, question=None, recover_pai
             paid = recover_paid_generation(attempt)
         # Skip sketch-only turns, but never fall back when the newest recorded
         # draft is damaged. Directory timestamps only break ties between leases.
+        if (revision_base and same_order and current_draft is None and (attempt/'checks.json').is_file()
+                and (attempt/'effect.png').is_file()):
+            current_draft = attempt, images, True
         if seek_question and answer and any(os.path.lexists(attempt/name) for name in ('checks.json','effect.png')):
             rank, reply = answer
             if latest is None or rank > latest[0]:
@@ -1623,10 +1693,21 @@ def restore_artwork_inputs(work, directory, files, *, question=None, recover_pai
             fallback = attempt, images, same_order
         if fallback and not seek_question and (not recover_paid or paid):
             break
+    if current_draft:
+        # A plain retry already has a candidate for these exact requirements.
+        # A reply to an older round must not supersede it.
+        latest = None
+        fallback = current_draft
     if latest:
         _, reply, attempt, images, prior_brief = latest
         key = lock_key(prior_brief) if production and lock_key else None
         question.update(question_draft(attempt,work,directory,reply,current['brief'],prior_lock=key))
+        if revision_base:
+            question['revisionBase'] = True
+            # Only copy manifest-verified parts. Never import a prior action or verdict.
+            restore_flat_assets(work,directory,work/'question-draft.png',bound=attempt,folder='recovered')
+            revision_hints(attempt,work,directory,files)
+            return
         reuse = confirmed_reuse(reply,prior_brief.get('hollow')) if key else None
         if reuse and not reuse_ink_reply(current['brief']) and (attempt/key).is_file():
             question['confirmed'] = attempt, key, reuse
@@ -3843,7 +3924,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     prompt += '当前只制版、核验分层；以 flatReference.png 为准，禁止 generate 或重新提交 flat。'
             ink_only = reuse_ink_reply(brief)
             if local_only:
-                prompt += ('\n上次生图被拒，本次仅用本单有权使用的原照、已有分件和 PSD，不调用任何生图模型，禁止 generate。'
+                prompt += ('\n上次生图费用待核，本次仅用本单有权使用的原照、已有分件和 PSD，不调用任何生图模型，禁止 generate。'
                            '可用亮度分离、轮廓蒙版、局部描摹等方法还原清晰印花。保留原字形和排版，换底检查边缘和镂空。'
                            '无法确认授权或关键内容时用 blocked 说明，不降低审稿标准。')
             elif brief.get('noPaidGeneration'):
@@ -3908,7 +3989,14 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                                '逐项核对原始附件和本次反馈的差异。指定文字以清晰文字依据为准，明确冲突时保留候选、说明具体矛盾，不反复换猜法。')
                 if reference and background_revision(brief) and not question:
                     prompt += '整版底色与局部同时修改时，regions 同时列整幅框和局部框，不只截一块底色样区。'
-            if question and phase == 'preview':
+            if question.get('revisionBase') and phase == 'preview':
+                prompt += ('\n返修中断续作，禁止 generate。以 questionDraft.png 和 recovered/ 分件为起点，网站上版和 flat-assets/ 只作对照。'
+                           '仅确认继续时原样复制中断稿为 flat.png。regions 始终框出相对网站上版的全部变化。'
+                           '如本次有新增局部修改，再用 replyRegions 单列相对中断稿的改动框，replyChange 摘录最新修改分句原文。'
+                           '中断稿未通过自检，核实最新反馈和原位对照后再制版。')
+                if (directory/'revision-hints.json').is_file():
+                    prompt += 'revision-hints.json 是中断稿相对网站上版的变化框，画面未变可复用，新增修改按实调整。'
+            elif question and phase == 'preview':
                 recheck = '重跑 flat_check.py 并逐项复看。' if review_inputs else '提交 flat 后复看系统对照图。'
                 prompt += ('\n本次为提问稿续作，覆盖常规生图提示，禁止 generate。先看 questionDraft.png 和当前目录或 recovered/ 中的已有分件。'
                            f'只确认估写时，原样复制 questionDraft.png 为 flat.png，复用分件，{recheck}'
@@ -4026,7 +4114,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                 state = str(error)+' 使用原单要求和当前分件。画面和范围均无误才沿用文件与坐标，补写本次 inspection 再提交 flat。'
                 if evidence.get('problem'):
                     state += evidence['problem'] + '请用最新订单和当前成稿运行 flat_check.py，核对同部位并补齐 observations。'
-                state += ' 本轮文件和返修坐标：'+json.dumps({k:action[k] for k in ('file','regions','replyChange','observations','summary') if k in action},ensure_ascii=False)[:1400]
+                state += ' 本轮文件和返修坐标：'+json.dumps({k:action[k] for k in ('file','regions','replyRegions','replyChange','observations','summary') if k in action},ensure_ascii=False)[:1400]
                 continue
             except RevisionNeedsWork as error:
                 inspected.clear()
@@ -4065,7 +4153,7 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
             continue
         if kind=="blocked":
             issue_text = str(action.get('reason','')) + str(action.get('nextStep',''))
-            if phase == 'preview' and not layers_only and not question and not review_rounds and not reconstruction_prompted and re.search('遮挡|遮住|挡住|缺失|残缺|裁掉|补图|补拍|看不清|模糊|反光|清晰.*照',issue_text):
+            if not local_only and phase == 'preview' and not layers_only and not question and not review_rounds and not reconstruction_prompted and re.search('遮挡|遮住|挡住|缺失|残缺|裁掉|补图|补拍|看不清|模糊|反光|清晰.*照',issue_text):
                 reconstruction_prompted = True
                 state = '不要仅因遮挡或模糊停止。本单允许先推测补绘，复用同图元素或局部临摹生成，提交标明推测位置的平面候选稿。关键文字无法判断则单独标出。确实尝试后仍无法出可审稿，再具体说明原因。' + flat_hint('preview')
                 continue

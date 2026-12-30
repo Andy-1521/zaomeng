@@ -232,7 +232,7 @@ def stop_before_production(site, job, reason):
 
 
 def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_review=None, on_requeued=None,
-            on_settled=None, on_failed_lease=None, local_only=False):
+            on_settled=None, on_failed_lease=None, local_only=False, local_binding=None):
     """None distinguishes an unconfirmed pre-production stop from a known failure."""
     ownership = {"jobId": job["jobId"], "lease": job["lease"]}
     label = hashlib.sha256(str(job["jobId"]).encode()).hexdigest()[:16]
@@ -504,6 +504,11 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
 
         options = {}
         make_art = produce
+        if local_binding is not None:
+            from windows_station import verify_local_inputs
+            if not local_only or attachments or revision_images or previous:
+                raise Manual('待核续作不允许新增素材或生图')
+            verify_local_inputs(root,label,local_binding,sources,template,brief)
         if local_only:
             if not os.environ.get('DISPATCH_CODEX_PROJECT') or os.environ.get('DISPATCH_PRODUCTION_STATION') != '1':
                 raise Manual('本地续作需要独立正式画师，未启动生成')
@@ -525,6 +530,8 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         # A restored flat lock may contain prior generations. Only this lease must be local.
         if local_only and any(usage.totals.get(k) for k in ('googleImages','gptImages','fluxImages','otherRhImages','unknownImages')):
             raise Manual('本地续作出现新的生图记录，已停止送审')
+        if local_binding is not None and checks.get('generation') != []:
+            raise Manual('待核续作出现生图记录，已停止送审')
         if layer_revision:
             if (checks.get('layersOnlyRevision') is not True or checks.get('generation') != [] or
                     checks.get('flatSha256') != job['flatSha256']):

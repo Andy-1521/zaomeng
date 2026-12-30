@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
@@ -543,6 +544,113 @@ class WindowsBilling(unittest.TestCase):
             f.write_bytes(data+b' ')
             self.assertTrue(windows_station.interrupted(self.jobs, production=True))
             f.write_bytes(data)
+
+    def held_local_job(self):
+        self.rejected_job(400)
+        self.hold_http400()
+        work=self.pending.parent
+        self.station=windows_station.Station(self.site,self.jobs,10,threading.Event())
+        self.site.action.return_value={'success':True}
+        self.station.pulse()
+        order=dict(self.job_data['order'],orderNumber='DP-test',customTemplate=False)
+        self.retry=dict(self.job_data,order=order,lease='next-lease-123456789',attempt=2,version=4,
+                        singleReview=True,flatStage='preview',templateUrl='template')
+        self.brief={k:order.get(k) for k in ('orderNumber','title','material','customMaterial','customTemplate',
+                                             'templateName','hollow','hollowDetails','note')}
+        self.brief.update(singleReview=True,flatStage='preview',revision='')
+        inputs=dict(photo=['photo-0.png'],attachment=[],annotation=[],template='template.psd')
+        (work/'design').mkdir(exist_ok=True)
+        (work/'design/order.json').write_text(json.dumps(dict(brief=self.brief,inputs=inputs)))
+        (work/'photo-0').write_bytes(self.photo.read_bytes())
+        (work/'template').write_bytes(b'original template')
+        report=json.loads((work/'artist-report.json').read_bytes())
+        report['orderNumber']=order['orderNumber']
+        (work/'artist-report.json').write_text(json.dumps(report))
+        self.original={f:f.read_bytes() for f in self.jobs.rglob('*') if f.is_file()}
+        self.failed=dict(label=self.prefix,status='failed',orderNumber=order['orderNumber'],version=2,attempt=1,
+                         stage='model',leaseCleared=True,noAssets=True,unknownImages=1)
+        self.until=int(time.time())+240
+        self.site.action.return_value={'job':self.retry}
+
+    def approve_once(self):
+        stop=self.jobs/'stop'
+        stop.touch(exist_ok=False)
+        try:
+            windows_station.authorize_local_http400(self.jobs,self.failed,'gateway-1234',self.until)
+        finally:
+            stop.unlink()
+
+    def test_http400_one_lease_only_preserves_original_billing_and_requires_receipt(self):
+        self.held_local_job()
+        self.approve_once()
+        job,marker=self.station.claim()
+        self.assertEqual(job,self.retry)
+        def make(site,claimed,root,**kwargs):
+            self.assertIs(kwargs['local_only'],True)
+            windows_station.verify_local_inputs(root,self.prefix,kwargs['local_binding'],[self.photo],
+                                                self.pending.parent/'template',self.brief)
+            kwargs['on_settled']()
+            return True
+        self.assertTrue(self.station.make(make,job,marker))
+        self.assertFalse(self.station.hold)
+        self.assertFalse(marker.exists())
+        self.assertTrue(artist.windows_billing_pending(self.jobs,self.job))
+        self.assertEqual(self.original,{f:f.read_bytes() for f in self.original})
+        self.site.action.side_effect=[{'job':dict(self.retry,lease='a-different-lease-1234')},{'success':True},
+                                      {'job':dict(self.retry,jobId='unrelated')}]
+        self.assertEqual(self.station.claim(),(None,None))
+        normal=Mock(return_value=True)
+        self.assertTrue(self.station.make(normal,*self.station.claim()))
+        self.assertNotIn('local_only',normal.call_args.kwargs)
+        self.assertEqual(len(self.calls),1)
+
+    def test_http400_changed_photo_stops_before_production(self):
+        self.held_local_job()
+        self.approve_once()
+        job,marker=self.station.claim()
+        def fetch(url,path,limit):
+            path.write_bytes(b'new photo' if url=='image' else b'original template')
+            return path
+        self.site.fetch.side_effect=fetch
+        self.site.action.return_value={'success':True}
+        with patch.object(artist,'produce') as make:
+            self.assertFalse(self.station.make(worker.run_job,job,marker))
+        make.assert_not_called()
+        self.assertIn('原照',self.site.action.call_args.kwargs['reason'])
+        self.assertFalse(self.station.hold)
+
+    def test_http400_ambiguous_local_submission_blocks_restart(self):
+        self.held_local_job()
+        self.approve_once()
+        job,marker=self.station.claim()
+        self.station.make(Mock(return_value=True),job,marker)
+        self.assertTrue(self.station.hold)
+        self.assertTrue(windows_station.interrupted(self.jobs,production=True))
+        self.assertTrue(marker.exists())
+
+    def test_http400_permit_is_bound_to_site_version_and_pending_receipt(self):
+        self.held_local_job()
+        authorize=windows_station.authorize_local_http400
+        with self.assertRaises(ValueError):
+            authorize(self.jobs,self.failed,'gateway-1234',self.until)
+        stop=self.jobs/'stop'
+        stop.touch()
+        for fields in (dict(orderNumber='other'),dict(leaseCleared=False),dict(version=3),dict(unknownImages=0)):
+            with self.assertRaises(ValueError):
+                authorize(self.jobs,dict(self.failed,**fields),'gateway-1234',self.until)
+        with self.assertRaises(ValueError):
+            authorize(self.jobs,self.failed,'wrong-id',self.until)
+        stop.unlink()
+        self.approve_once()
+        def permit(**changes):
+            return windows_station._permit(self.jobs,self.prefix,dict(self.retry,**changes),consume=True)
+        for fields in (dict(attempt=3),dict(version=5),dict(order={'orderNumber':'other'}),dict(revisionNote='new'),
+                       dict(previousEffectUrl='old'),dict(revisionAttachments=['new'])):
+            self.assertIsNone(permit(**fields))
+        with patch.object(windows_station.time,'time',return_value=self.until+1):
+            self.assertIsNone(permit())
+        self.pending.write_bytes(self.pending.read_bytes()+b' ')
+        self.assertIsNone(permit())
 
     def test_reviewed_http400_requires_matching_site_and_receipt(self):
         self.rejected_job(400)

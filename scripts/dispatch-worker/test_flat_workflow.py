@@ -143,6 +143,23 @@ class FlatWorkflow(unittest.TestCase):
         new.putpixel((19,30),(0,0,0,255))
         self.assertEqual(artist.changed_outside(old,new,action['regions']),(19,30,20,31))
 
+    def test_transparent_edge_dust_is_not_a_failed_multi_region_redraw(self):
+        before = Image.new('RGBA', (48,64))
+        for y, row in enumerate(((10,10,9,6,3,1),(9,9,7,4,1,0),(4,4,3,1,0,0))):
+            for x, alpha in enumerate(row):
+                before.putpixel((x,y), (55,23,90,alpha))
+        edge, artwork = [0,0,6,3], [20,20,30,30]
+        after = Image.new('RGBA',before.size)
+        self.assertEqual(artist.revision_proof(before,after,dict(regions=[edge]))[1], ['1'])
+        after.paste('white',artwork)
+        proof, subtle = artist.revision_proof(before,after,dict(regions=[edge,artwork]))
+        self.assertEqual(proof.size,(1200,640))
+        self.assertEqual(subtle,[])
+        self.assertEqual(artist.changed_outside(before,after,[artwork]),(0,0,3,2))
+        self.assertEqual(artist.revision_proof(after,before,dict(regions=[artwork,edge]))[1], ['2'])
+        before.putpixel((0,0),(255,255,255,255))
+        self.assertEqual(artist.revision_proof(before,after,dict(regions=[edge,artwork]))[1], ['1'])
+
     def test_production_many_edge_repairs_keep_all_regions_and_bound_the_proof(self):
         before = Image.new('RGBA',(80,64),'red')
         after = before.copy()
@@ -1810,6 +1827,76 @@ class FlatWorkflow(unittest.TestCase):
         self.assertNotIn('flatStage',checks)
         self.assertTrue((self.work/'flat-check.jpg').is_file())
         self.assertTrue(self.images[2])
+
+    def test_revision_answer_restores_latest_failed_draft_not_site_or_approval(self):
+        inputs = dict(photo=['photo.png'],previousEffectUrl='previous.png',previousPsdUrl='previous.psd',template='template.psd')
+        def setup(work,note,**extra):
+            directory = work/'design'
+            directory.mkdir(parents=True)
+            brief = dict(orderNumber='DP-test',singleReview=True,flatStage='preview',hollow=False,
+                         revisionMode='artwork',revision=note,**extra)
+            for name in ('photo.png','previous.png','previous.psd','template.psd'):
+                (directory/name).write_bytes(name.encode())
+            (directory/'order.json').write_text(json.dumps(dict(brief=brief,inputs=inputs)))
+            return directory
+        for index, note in [(2,'调整位置\n检查月牙'),(1,'调整位置')]:
+            prior = self.root/f'0123456789abcdef-attempt{index}'
+            design = setup(prior,note,**({'roundRevisionNote':note} if index == 1 else {}))
+            Image.new('RGBA',(48,64),'red' if index==2 else 'blue').save(prior/'effect.png')
+            digest = hashlib.sha256((prior/'effect.png').read_bytes()).hexdigest()
+            (prior/'checks.json').write_text(json.dumps(dict(flatPreview=True,visualPassed=False,
+                hollow=False,flatSha256=digest,reviewPoints=[dict(text='需核对')])))
+            (prior/'artist-report.json').write_text(json.dumps(dict(schemaVersion=1,status='localQuestion',
+                orderNumber='DP-test',recordedAt=f'2026-12-30T13:4{index}:00+00:00')))
+            (design/'part.png').write_bytes((prior/'effect.png').read_bytes())
+            (prior/'flat-assets.json').write_text(json.dumps(dict(flatSha256=digest,assets={'part.png':digest})))
+        def recover(case,note,change=None,**extra):
+            work=self.root/('0123456789abcdef-'+case)
+            dest=setup(work,note,**extra)
+            if change:
+                (dest/change).write_bytes(b'changed')
+            q={}
+            artist.restore_artwork_inputs(work,dest,inputs,question=q,production=True,recover_paid=True)
+            return q,dest
+        for i,name in enumerate(('previous.psd','photo.png','previous.png','template.psd')):
+            self.assertFalse(recover(str(i),'调整位置\n确认',name)[0])
+        self.assertFalse(recover('new','调整位置\n确认',roundRevisionNote='确认')[0])
+        self.assertFalse(recover('same','调整位置')[0])
+        self.assertFalse(recover('same2','调整位置\n检查月牙')[0])
+        q,_=recover('first','调整位置\n确认')
+        self.assertEqual(q['reply'],'确认')
+        q,dest=recover('latest','调整位置\n检查月牙\n继续制版')
+        self.assertEqual(q['reply'],'继续制版')
+        self.assertNotIn('confirmed',q)
+        self.assertEqual(artist.raster(dest/'questionDraft.png').getpixel((1,1)),(255,0,0,255))
+        self.assertEqual((dest/'recovered/part.png').read_bytes(),(dest/'questionDraft.png').read_bytes())
+        (self.root/'0123456789abcdef-attempt2/effect.png').write_bytes(b'changed')
+        with self.assertRaisesRegex(artist.Manual,'禁止重复生图'):
+            recover('broken','调整位置\n检查月牙\n继续制版')
+
+    def test_interrupted_revision_checks_site_and_reply_against_separate_baselines(self):
+        directory=self.work/'design'
+        directory.mkdir()
+        base=self.root/'site.png'
+        old=artist.raster(self.photo)
+        old.paste('blue',(3,3,12,12))
+        old.save(base)
+        shutil.copyfile(self.photo,self.work/'question-draft.png')
+        changed=artist.raster(self.photo)
+        changed.paste('yellow',(25,25,34,34))
+        changed.save(directory/'flat.png')
+        reply='右下改为黄色'
+        question=dict(revisionBase=True,reply=reply,digest=hashlib.sha256(self.photo.read_bytes()).hexdigest())
+        action=dict(self.flat_action(),regions=[[3,3,12,12],[25,25,34,34]],replyChange=reply,replyRegions=[[25,25,34,34]])
+        def submit(**changes):
+            return artist.submit_flat(self.work,directory,dict(action,**changes),self.photo,{'previousEffectUrl':base},
+                                      dict(revisionMode='artwork',singleReview=True,flatStage='preview'),[],question=question)
+        self.assertTrue(submit()['visualPassed'])
+        self.assertFalse(submit(regions=[[25,25,34,34]])['visualPassed'])
+        with self.assertRaisesRegex(artist.RevisionNeedsWork,'标注外'):
+            submit(replyRegions=[[25,25,30,30]])
+        self.assertTrue((self.work/'reply-check.jpg').is_file())
+        self.assertTrue((self.work/'revision-check.jpg').is_file())
 
     def test_production_answer_recovers_the_draft_without_a_trial_summary(self):
         prior, actions, order = self.questioned_preview()
