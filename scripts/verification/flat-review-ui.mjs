@@ -58,6 +58,23 @@ const run=async()=>{
     item.issue=originalIssue;await page.reload();
     const resume=dialog.getByRole('button',{name:'保留确认稿，重试分层'});
     await expect(resume).toHaveCount(0);
+    const retryQuestion=dialog.getByRole('button',{name:'不补充，按原要求重试'});
+    await expect(retryQuestion).toHaveCount(0);
+    const beforeRetry={singleReview:undefined,checks:undefined,...item};
+    Object.assign(item,{singleReview:true,drafts:[],currentDraftVersion:null,checks:{flatStage:'preview'},version:5});
+    for (const blocked of [{replyUntil:new Date(Date.now()+60000).toISOString()},{latestBuyerMessageId:'new'},
+      {failureHistory:[{version:2,action:'retry',issue:item.issue,reason:item.reason}]}]) {
+      Object.assign(item,blocked);await page.reload();await expect(dialog).toBeVisible();
+      await expect(retryQuestion).toHaveCount(0);
+      for(const key of Object.keys(blocked)) delete item[key];
+    }
+    await page.reload();await expect(retryQuestion).toBeEnabled();
+    page.once('dialog',d=>d.dismiss());await retryQuestion.click();assert.equal(sent.length,0);
+    await page.screenshot({path:`${out}/原要求重试-${width}.png`});
+    page.once('dialog',d=>d.accept());await retryQuestion.click();
+    await expect(dialog.getByText('已重新加入制作队列。')).toBeVisible();
+    assert.deepEqual(sent.splice(0),[{action:'retry',jobId:item.jobId,version:5}]);
+    Object.assign(item,beforeRetry);await page.reload();
     const note=form.getByRole('textbox',{name:'修改要求'});
     const complete=form.getByRole('button',{name:'补齐遮挡和四边'});
     await expect(form.getByRole('button',{name:/改为实底|恢复镂空/})).toHaveCount(0);

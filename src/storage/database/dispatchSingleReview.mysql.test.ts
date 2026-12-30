@@ -62,6 +62,24 @@ test('single review is pinned to each new automated PSD order, not to the server
       assert.equal(plate.flatReferenceKey,pair.effectKey);
       assert.equal((await jobs.submit(jobId,plate.lease,pair,plate.version)).status,'review');
     });
+    await t.test('admin can requeue an unanswered first draft without introducing a reply or a second lease',async()=>{
+      await order('question');
+      const first=(await claim())!;
+      const {jobId}=first;
+      await jobs.fail(jobId,first.lease,'接口未返回图片');
+      await jobs.decide(jobId,2,'retry',undefined,undefined,'admin');
+      const second=(await claim())!;
+      await jobs.fail(jobId,second.lease,'遮挡部分是否补全？',{nextStep:'核对原图',images:[]});
+      await assert.rejects(jobs.decide(jobId,5,'retry',undefined,undefined,'buyer'),{status:403});
+      const retry=()=>jobs.decide(jobId,5,'retry',undefined,undefined,'admin');
+      assert.equal((await retry()).version,6);
+      await assert.rejects(retry(),{status:409});
+      const third=(await claim())!;
+      assert.deepEqual([third.jobId,third.attempt,third.version,third.revisionNote,third.flatStage],[jobId,3,7,'','preview']);
+      assert.ok(!third.roundRevisionNote && !third.revisionAttachments?.length);
+      assert.equal(await claim(),null);
+      await jobs.fail(jobId,third.lease,'测试结束');
+    });
     await t.test('automatic and targeted polling cannot fall back to an older worker; image-only remains one PNG',async()=>{
       await order('fresh');
       assert.equal(await jobs.claim(1,false),null);

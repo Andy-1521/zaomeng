@@ -731,6 +731,12 @@ function ReviewDetail({item, order, upload, locked, busy, disconnected, historyO
   </div>;
   const mayWrite = item.reviewOwnership?.canWrite === true;
   const canAct = mayWrite && !paused && isActionable(item);
+  // A question is not a production error. Keep answering it as the default,
+  // and never turn an unanswered question into a repeated retry loop.
+  const canRecheck = canAct && stopped && item.issue && !problem && item.mode === 'automation' &&
+    item.orderStatus === 'in_progress' && item.singleReview && !layerRepair && !approvedFlat &&
+    !drafts.length && !item.revisionNote && !item.replyUntil && !item.latestBuyerMessageId &&
+    !item.failureHistory?.some(f=>f.issue && f.action === 'retry');
   const contactPoints: ContactPoint[] = [];
   const imagePath = (source:string,index:number) => endpoint + '/contact-image?' + new URLSearchParams({
     job:item.jobId,version:String(item.version),source,index:String(index),
@@ -868,6 +874,10 @@ function ReviewDetail({item, order, upload, locked, busy, disconnected, historyO
       {layerRepair && <p className={styles.note}>仅修改分层 · 沿用原画稿，不重新生图。</p>}
       {mayWrite && !paused && (problem || (layerRepair && stopped)) && <div className={styles.actions}><Button variant="secondary" type="button" disabled={disabled || mode!==null}
         onClick={()=>void submit(item,'retry')}>{layerRepair ? '按原要求重试分层' : approvedFlat ? '保留确认稿，重试分层' : problem?.retry}</Button></div>}
+      {canRecheck && <div className={styles.actions}><Button variant="secondary" type="button" disabled={disabled || disconnected || mode!==null}
+        onClick={()=>{
+          if (window.confirm(`按原要求重试「${item.title}」？\n不会发送答复或附加新要求。重试会消耗画师用量，如涉及生图，请先核对费用和重试授权。`)) void submit(item,'retry');
+        }}>不补充，按原要求重试</Button></div>}
       <ReviewTimeline item={item} busy={busy} open={historyOpen} onOpen={setHistoryOpen} activeVersion={shownVersion}
         onPreview={(url,name,inspectTransparency) => setPreview({url,name,inspectTransparency})}/>
       {mayWrite && !layerRepair && !['delivered','closed'].includes(item.status) && <div ref={composer} className="scroll-mb-3" hidden={paused || mode==='replace' || (reviewing && mode!=='revise')}>

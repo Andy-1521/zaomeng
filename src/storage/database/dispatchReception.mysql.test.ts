@@ -5,7 +5,7 @@ import mysql from 'mysql2/promise';
 import {getMysqlPool} from './client';
 import {initializeDatabase} from './init-db';
 import {databaseRevisionConversation as chat} from './dispatchRevisionManager';
-import {processReception,setReception,classifyQuestion} from './dispatchReception';
+import {processReception,setReception,classifyQuestion,recoverAcknowledgedTicket} from './dispatchReception';
 import {dispatchAutomation as jobs} from './dispatchAutomation';
 import {receptionIntent} from '@/lib/dispatchReception';
 import {boundedArtworkRepair} from '@/lib/servicePilot';
@@ -365,6 +365,34 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     await jobs.fail(jobId,task.lease,'fixture');
   });
   delete process.env.SUPPORT_V2_ENABLED;
+  for (const variant of ['first','second','staff','followup','dispute']) await t.test('pilot recovery of a legacy ack: '+variant,async()=>{
+    const id='ack'+variant, {jobId,version,pair}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    const text=variant==='dispute'?'需要退款':correctionNotes[variant==='second'?1:0];
+    await chat(id,buyer,msg(text,true));await tick();
+    if (variant==='staff') await chat(id,admin,msg('收到，我来处理。'));
+    if (variant==='followup') await chat(id,buyer,msg('还有新的要求'));
+    const thread=await chat(id,admin), ticket=thread.messages[0].id, revision=thread.reception!.revision;
+    const recover=()=>recoverAcknowledgedTicket('DP'+id,revision,ticket,version);
+    assert.equal(await recover(),false);
+    process.env.SUPPORT_V2_ENABLED='1';
+    try {
+      assert.equal(await recoverAcknowledgedTicket('DP'+id,revision,ticket,version+1),false);
+      assert.equal(await recoverAcknowledgedTicket('DP'+id,'stale',ticket,version),false);
+      const results=await Promise.all([recover(),recover()]);
+      const eligible=variant==='first'||variant==='second';
+      assert.equal(results.filter(Boolean).length,eligible?1:0);
+      const after=await chat(id,admin);
+      assert.equal(after.messages.length,thread.messages.length);
+      if (!eligible) {assert.equal((await jobs.get(jobId))?.status,'approved');return;}
+      assert.equal(after.messages[0].ticketState,'working');
+      assert.equal(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true),null);
+      const next=(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true))!;
+      assert.equal(next.previousPsdKey,pair.psdKey);assert.equal(next.noPaidGeneration,true);
+      assert.equal(next.roundRevisionNote,text);assert.equal(next.revisionNote,text);
+      await jobs.fail(jobId,next.lease,'fixture');
+    } finally {delete process.env.SUPPORT_V2_ENABLED;}
+  });
   await t.test('legacy reception still needs receipt for a first repair',async()=>{
     const id='legacyreceipt';const {jobId,version}=await create(id);
     await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');

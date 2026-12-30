@@ -164,6 +164,36 @@ async function history(tx:Tx,id:string) {
   return tx.select().from(chat).where(eq(chat.orderId,id)).orderBy(asc(chat.createdAt),asc(chat.id));
 }
 
+// Explicit pilot migration only. An old service receipt is not a staff reply.
+// Never scan the queue, replay arbitrary chat or issue another acknowledgement.
+export async function recoverAcknowledgedTicket(orderNumber:string, revision:string, ticketId:string, version:number) {
+  return (await getDb()).transaction(async tx=>{
+    const [settings]=await tx.select().from(automationSettings).where(eq(automationSettings.id,1)).for('share');
+    if (!settings?.enabled) return false;
+    const [row]=await tx.select({order:orders,created:epoch}).from(orders).where(eq(orders.orderNumber,orderNumber)).for('update');
+    if (!row || row.order.orderNumber!==orderNumber) return false;
+    const {order,created}=row, policy=receptionPolicy(created,order.userId), state=order.serviceState;
+    if (!policy.pilot || !policy.repair || order.status!=='delivered' || order.confirmedAt || order.serviceDue ||
+        order.interventionMessageId || cancellationPending(order.cancellationHistory) || !state?.human || state.revision!==revision ||
+        state.reason!=='请人工核对最新留言' || Object.keys(state).some(k=>!['human','reason','revision'].includes(k))) return false;
+    const stored=await history(tx,order.id);
+    const [request,ack]=stored;
+    if (stored.length!==2 || request.id!==ticketId || request.role!=='buyer' || request.senderId!==order.userId ||
+        request.attachments.length || request.ticketNo!==1 || request.ticketState!=='open' || ack.role!=='admin' ||
+        ack.senderId!==actor.id || ack.clientId!=='service:ack:'+request.id || ack.quotedTicket!==1) return false;
+    const correction=boundedArtworkRepair(request.text);
+    if (!correction) return false;
+    const [job]=await tx.select().from(jobs).where(eq(jobs.orderId,order.id)).for('update');
+    const [latest]=await tx.select().from(deliveries).where(eq(deliveries.orderId,order.id)).orderBy(desc(deliveries.version)).limit(1);
+    if (!job || job.version!==version || job.questionId || job.lease || latest?.version!==0 ||
+        !latest.deliveredAt || request.createdAt<latest.deliveredAt || latest.sourceFileKey!==order.sourceFileKey ||
+        !await firstRepair(tx,order,job,[request],[correction],latest.version,true)) return false;
+    await tx.update(orders).set({serviceState:{revision:randomUUID(),phase:'artist',human:false,freeRepair:1,changes:[correction]}})
+      .where(eq(orders.id,order.id));
+    return true;
+  });
+}
+
 async function complete(id:string,revision:string,intent:Decision) {
   await (await getDb()).transaction(async tx=>{
     const [settings]=await tx.select().from(automationSettings).where(eq(automationSettings.id,1)).for('share');
