@@ -34,6 +34,7 @@ function mockPush(iphone) {
     async requestPermission() {
       if (!navigator.userActivation.isActive) throw Error('Permission request outside the button handler');
       store.prompts = Number(store.prompts || 0) + 1;
+      if (store.hang === 'permission') await new Promise(resolve => { window.finishPrompt = resolve; });
       return store.permission = store.answer || 'granted';
     },
   };
@@ -48,6 +49,7 @@ function mockPush(iphone) {
       getSubscription: async () => current(),
       async subscribe(options) {
         if (!options.userVisibleOnly || store.permission !== 'granted') throw Error('Missing permission');
+        if (store.hang === 'subscribe') await new Promise(resolve => { window.finishSubscribe = resolve; });
         store.pushKey = btoa(String.fromCharCode(...options.applicationServerKey));
         return current();
       },
@@ -75,6 +77,7 @@ try {
       ...(iphone && { userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' }) });
     await context.addInitScript(mockPush, iphone);
     const page = await context.newPage();
+    await page.clock.install();
     page.setDefaultTimeout(5000);
     const errors = [], calls = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -133,6 +136,16 @@ try {
     }
     await expect(toggle).toBeEnabled();
     assert.equal(await page.evaluate(() => sessionStorage.prompts || sessionStorage.registered), undefined);
+    await page.evaluate(() => { sessionStorage.hang = 'permission'; });
+    await toggle.click();
+    await expect(center).toContainText('等待通知授权');
+    await expect(toggle).toHaveAttribute('aria-busy','true');
+    await page.clock.fastForward(21000);
+    await expect(center).toContainText('未收到授权结果');
+    await page.evaluate(() => { window.finishPrompt(); });
+    assert.equal(await page.evaluate(() => sessionStorage.registered), undefined);
+    await page.evaluate(() => { delete sessionStorage.hang; delete sessionStorage.permission; });
+    await center.getByRole('button',{name:'重新检查'}).click();
     await page.evaluate(() => { sessionStorage.answer = 'default'; });
     await toggle.click();
     await expect(center).toContainText('未允许通知');
@@ -146,6 +159,18 @@ try {
     assert.ok(calls.every(call => call === 'config'));
     await page.evaluate(() => { sessionStorage.answer = 'granted'; delete sessionStorage.permission; });
     await open();
+    await page.evaluate(() => { sessionStorage.hang = 'subscribe'; });
+    await toggle.click();
+    await expect(center).toContainText('正在连接推送服务');
+    await expect(toggle).toBeDisabled();
+    await page.clock.fastForward(21000);
+    await expect(center).toContainText('推送服务未响应');
+    await expect(toggle).not.toBeChecked();
+    await snapshot('timeout');
+    await page.evaluate(() => { delete sessionStorage.hang; window.finishSubscribe(); });
+    await center.getByRole('button',{name:'重新检查'}).click();
+    await expect(toggle).toBeEnabled();
+    assert.ok(!calls.includes('subscribe'), 'late browser completion must not enroll a device');
     await toggle.click();
     await expect(toggle).toBeChecked();
     await open();

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Smartphone } from 'lucide-react';
+import { LoaderCircle, Smartphone } from 'lucide-react';
 import Button from '@/components/ui/Button';
 import CloseButton from '@/components/ui/CloseButton';
 
@@ -28,17 +28,39 @@ function deviceNotice() {
   if (appleMobile && !matchMedia('(display-mode: standalone)').matches && !(navigator as Navigator & { standalone?: boolean }).standalone) {
     return '请在 Safari 中添加到主屏幕，再从主屏幕打开造梦并开启通知（iOS 16.4 及以上）。';
   }
-  if (!('serviceWorker' in navigator && 'Notification' in window && 'PushManager' in window)) return '当前浏览器不支持本机推送。';
+  if (!navigator.serviceWorker || typeof window.Notification?.requestPermission !== 'function' || !window.PushManager) return '当前浏览器不支持推送，请换用系统浏览器。';
 }
 
 const denied = '通知权限已关闭，请在系统或浏览器设置中允许通知。';
+const unavailable = '推送服务未响应，请检查网络或换用系统浏览器。';
+
+// Bound each browser operation separately: a late permission or subscription must
+// not resume the rest of the enrollment after the UI has already timed out.
+async function bounded<T>(operation: Promise<T>, message: string, ms = 12000): Promise<T> {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([operation, new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new PushError(message)), ms);
+    })]);
+  } finally { window.clearTimeout(timer); }
+}
+
+async function request(init: RequestInit) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(endpoint, { ...init, signal: controller.signal });
+    return { response, result: await response.json() };
+  } catch {
+    throw new PushError('无法确认通知设置，请检查网络后重新检查。');
+  } finally { window.clearTimeout(timer); }
+}
 
 async function send(accountId: string, action: Action | 'status', subscription: PushSubscription) {
-  const response = await fetch(endpoint, {
+  const { response, result } = await request({
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ accountId, action, subscription: subscription.toJSON() }),
   });
-  const result = await response.json();
   if (!response.ok || result.success !== true) {
     if (response.status === 409) throw new PushError('账号或订阅已变化，请核对登录账号和本机绑定。');
     if (response.status === 429) throw new PushError('操作频繁，请稍后再试。');
@@ -49,17 +71,16 @@ async function send(accountId: string, action: Action | 'status', subscription: 
 }
 
 async function readSettings(accountId: string): Promise<Settings | null> {
-  const response = await fetch(endpoint, { cache: 'no-store' });
+  const { response, result: data } = await request({ cache: 'no-store' });
   if (response.status === 401 || response.status === 403) return null;
-  const data = await response.json();
   if (!response.ok || !data.success) throw new Error();
   if (!data.enabled) return null;
   if (data.accountId !== accountId || !data.publicKey) throw new Error();
   const base = { publicKey: String(data.publicKey), admin: data.audience === 'admin' };
   const notice = deviceNotice();
   if (notice) return { ...base, notice, subscribed: false, subscription: null };
-  const registration = await navigator.serviceWorker.getRegistration('/');
-  const subscription = await registration?.pushManager.getSubscription() ?? null;
+  const registration = await bounded(navigator.serviceWorker.getRegistration('/'), unavailable);
+  const subscription = registration ? await bounded(registration.pushManager.getSubscription(), unavailable) : null;
   const blocked = Notification.permission === 'denied' ? denied : undefined;
   if (!subscription) return { ...base, subscription, subscribed: false, notice: blocked };
   if (registration?.active?.scriptURL !== new URL(worker, location.origin).href) {
@@ -70,35 +91,29 @@ async function readSettings(accountId: string): Promise<Settings | null> {
   return { ...base, subscription, subscribed, notice: stale ? '订阅已失效，请关闭后重新开启。' : blocked };
 }
 
-async function activateWorker() {
-  let timer: number | undefined;
-  try {
-    return await Promise.race([
-      navigator.serviceWorker.register(worker, { scope: '/' }).then(() => navigator.serviceWorker.ready),
-      new Promise<never>((_, reject) => {
-        timer = window.setTimeout(() => reject(new PushError('推送服务启动超时，请重试。')), 15000);
-      }),
-    ]);
-  } finally { window.clearTimeout(timer); }
-}
-
-async function enable(accountId: string, { publicKey, admin }: Settings) {
+async function enable(accountId: string, { publicKey, admin }: Settings, progress: (message: string) => void) {
   // Safari requires the permission prompt to start directly in the tap handler.
-  if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') {
-    throw new PushError(Notification.permission === 'denied' ? denied : '未允许通知，推送未开启。');
+  if (Notification.permission !== 'granted') {
+    progress('等待通知授权，请在浏览器提示中选择“允许”。');
+    const answer = await bounded(Notification.requestPermission(), '未收到授权结果。若未弹窗，请用系统浏览器打开后重试。', 20000);
+    if (answer !== 'granted') throw new PushError(answer === 'denied' ? denied : '未允许通知，推送未开启。');
   }
-  const registration = await activateWorker();
+  progress('正在启动本机通知服务…');
+  const registration = await bounded(navigator.serviceWorker.register(worker, { scope: '/' })
+    .then(() => navigator.serviceWorker.ready), '推送服务启动超时，请重试。', 15000);
   if (registration.active?.scriptURL !== new URL(worker, location.origin).href) throw new Error();
+  progress('正在连接推送服务…');
   const manager = registration.pushManager;
-  let subscription = await manager.getSubscription();
+  let subscription = await bounded(manager.getSubscription(), unavailable);
   if (subscription) {
     const mine = await send(accountId, 'status', subscription);
     if (!matchesKey(subscription, publicKey)) {
-      if (mine || !await subscription.unsubscribe()) throw new Error();
+      if (mine || !await bounded(subscription.unsubscribe(), unavailable)) throw new Error();
       subscription = null;
     }
   }
-  subscription ??= await manager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+  subscription ??= await bounded(manager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) }), unavailable);
+  progress('正在保存本机通知设置…');
   if (!matchesKey(subscription, publicKey) || !await send(accountId, 'subscribe', subscription)) throw new Error();
   return { publicKey, admin, subscription, subscribed: true };
 }
@@ -106,7 +121,8 @@ async function enable(accountId: string, { publicKey, admin }: Settings) {
 export default function DispatchPushSettings({ accountId, dismiss }: { accountId: string; dismiss?: () => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const busy = !!progress;
   const [queued, setQueued] = useState(false);
   const writing = useRef(false);
   const sequence = useRef(0);
@@ -138,35 +154,36 @@ export default function DispatchPushSettings({ accountId, dismiss }: { accountId
     if (!settings || writing.current) return;
     writing.current = true;
     sequence.current++;
-    setBusy(true);
+    if (action !== 'subscribe') setProgress(action === 'test' ? '正在安排测试通知…' : '正在关闭本机通知…');
     setQueued(false);
     try {
       if (action === 'subscribe') {
-        setSettings(await enable(accountId, settings));
+        setSettings(await enable(accountId, settings, setProgress));
       } else if (settings.subscription) {
         const subscribed = await send(accountId, action, settings.subscription);
         if (action === 'test') setQueued(true);
         else {
           if (subscribed) throw new Error();
-          await settings.subscription.unsubscribe();
+          await bounded(settings.subscription.unsubscribe(), unavailable);
           setSettings({ ...settings, subscription: null, subscribed: false,
             notice: Notification.permission === 'denied' ? denied : undefined });
         }
       }
       if (action !== 'test') window.dispatchEvent(new Event('dispatchPushChanged'));
     } catch (e) {
-      setError(e instanceof PushError ? e.message : '未能确认推送状态，请重新检查。');
-    } finally { writing.current = false; setBusy(false); }
+      setError(e instanceof PushError ? e.message : e instanceof DOMException && e.name === 'NotAllowedError'
+        ? denied : action === 'subscribe' ? '无法开启，请检查通知权限或换用系统浏览器。' : '未能确认推送状态，请重新检查。');
+    } finally { writing.current = false; setProgress(''); }
   }
 
   if (!settings && !error) return null;
   const checked = settings?.subscribed === true;
   return <div className={'shrink-0 text-left text-xs text-white/80 '+(dismiss ? 'mb-3 border-b border-white/10 pb-2' : 'px-4 pt-1')}>
     <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-2">
-      <Button type="button" role="switch" aria-label="手机通知" aria-checked={checked}
+      <Button type="button" role="switch" aria-label="手机通知" aria-checked={checked} aria-busy={busy}
         disabled={busy || !!error || !!settings?.notice && !checked} onClick={() => void change(checked ? 'unsubscribe' : 'subscribe')}
         className="inline-flex min-h-10 items-center gap-2 disabled:opacity-60">
-        <Smartphone size={15} aria-hidden="true" />手机通知
+        {busy ? <LoaderCircle size={15} aria-hidden="true" className="animate-spin"/> : <Smartphone size={15} aria-hidden="true" />}手机通知
         <span aria-hidden="true" className={'inline-flex h-4 w-7 items-center rounded-full p-0.5 ' + (checked ? 'justify-end bg-emerald-500/80' : 'bg-white/20')}>
           <span className="size-3 rounded-full bg-white" />
         </span>
@@ -177,8 +194,9 @@ export default function DispatchPushSettings({ accountId, dismiss }: { accountId
       {dismiss && <CloseButton aria-label="收起手机通知设置" onClick={dismiss}/>}
     </div>
     <p role="status" className={'whitespace-normal leading-5 ' + (error ? 'text-amber-200' : 'text-white/65')}>
-      {error || settings?.notice || (queued && checked ? '测试已排队，约 10 秒后发送。' :
+      {progress || error || settings?.notice || (queued && checked ? '测试已排队，约 10 秒后发送。' :
         settings?.admin ? '本机接收加急、临期和订单待办提醒' : '作品和修改稿交付时通知本机')}
     </p>
+    {location.hostname === 'localhost' && <p className="leading-5 text-white/60">本地预览只通知当前浏览器。要在手机上接收，请用手机打开正式站并开启通知。</p>}
   </div>;
 }
