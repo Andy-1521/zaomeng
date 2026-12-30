@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { pushConfig, pushDeviceCookie, subscriptionSchema } from '@/lib/dispatchPush';
 import { getCookieUserId } from '@/lib/serverAuth';
-import { pushStaff, updatePushDevice } from '@/storage/database/dispatchPushDevices';
+import { pushAccount, updatePushDevice } from '@/storage/database/dispatchPushDevices';
 
 const schema = z.object({
   action: z.enum(['subscribe','unsubscribe','status','test']), accountId: z.string().min(1).max(96),
@@ -24,8 +24,10 @@ export async function GET(request: NextRequest) {
   const config = configFor(request);
   if (!config) return json({ enabled: false });
   try {
-    if (!await pushStaff(user)) return json({}, 403);
-    return json({ enabled: true, publicKey: config.vapidDetails.publicKey, accountId: user });
+    const account = await pushAccount(user, config);
+    if (!account) return json({}, 403);
+    return json({ enabled: true, publicKey: config.vapidDetails.publicKey, accountId: user,
+      audience: account.isAdmin ? 'admin' : 'buyer' });
   } catch { return json({ message: '暂时无法读取推送设置' }, 503); }
 }
 
@@ -40,7 +42,7 @@ export async function POST(request: NextRequest) {
   const { accountId, subscription, action } = parsed.data;
   if (accountId !== user) return json({}, 409);
   try {
-    if (!await pushStaff(user)) return json({}, 403);
+    if (!await pushAccount(user, config)) return json({}, 403);
     const previous = request.cookies.get(pushDeviceCookie)?.value;
     const result = await updatePushDevice(config, user, subscription, action, previous);
     const response = json({ subscribed: result.subscribed }, result.status);

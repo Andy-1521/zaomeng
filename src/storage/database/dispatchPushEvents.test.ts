@@ -48,7 +48,7 @@ test('dispatch push matches current tasks and read receipts without mutating the
       [[['claim','pending_assignment',null],['art','in_progress',null],['talk','in_progress','staff'],['hold','in_progress','staff'],
         ['sale','delivered','staff'],['stale','completed','staff'],['foreign','in_progress','other'],['cancelled','cancelled',null],
         ['own','in_progress',null],['auto','in_progress','staff'],['progress','in_progress','staff']]
-        .map(([id,status,reviewer]) => [id,'DP'+id,id==='own'?'staff':'buyer','private-title','/test','通用',9,status,reviewer])]);
+        .map(([id,status,reviewer]) => [id,'DP'+id,id==='own'?'staff':'buyer','private-title','/test','通用',24,status,reviewer])]);
     await pool.query(`INSERT INTO dispatch_automation_jobs(id,order_id,status,lease,version,attempt,revision_note,updated_at) VALUES ?`,
       [['art','own','hold','foreign','progress'].map(id => [id+'-job',id,id==='progress'?'processing':'review','lease',3,1,'',at])]);
     await pool.query(`INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,before_delivery,created_at) VALUES ?`,
@@ -58,10 +58,11 @@ test('dispatch push matches current tasks and read receipts without mutating the
     await pool.query(`UPDATE dispatch_orders SET intervention_message_id='m3' WHERE id='hold'`);
     await pool.query(`UPDATE dispatch_revision_messages SET ticket_no=1,ticket_state='open' WHERE id='m4'`);
 
-    await t.test('only pending staff work; one event per order with a private lock screen and the inbox deep link', async () => {
+    await t.test('independent review and chat events keep private lock screens and their own inbox deep links', async () => {
       const before = await activeInbox();
       const rows = await events();
-      assert.deepEqual(rows.map(e => e.orderId).sort(), ['art','claim','foreign','hold','sale','talk']);
+      assert.deepEqual(rows.map(e => e.orderId).sort(), ['art','claim','foreign','foreign','hold','sale','talk']);
+      assert.deepEqual(rows.filter(e=>e.orderId==='foreign').map(e=>e.title).sort(), ['买家有新消息','首稿已完成，请及时审核'].sort());
       assert.deepEqual(await events(), rows);
       assert.deepEqual(await activeInbox(), before);
       assert.doesNotMatch(JSON.stringify(rows), /private-|lease|DPclaim/);
@@ -72,7 +73,7 @@ test('dispatch push matches current tasks and read receipts without mutating the
       assert.equal((await byOrder('art'))?.href, '/dispatch?view=hall&panel=reviews&job=art-job');
       assert.equal((await byOrder('talk'))?.href, '/dispatch?view=hall&order=talk&chat=1&message=m2');
       assert.equal((await byOrder('hold'))?.title, '买家请求人工介入');
-      assert.deepEqual((await listDispatchPushEvents(admin)).map(e => e.orderId).sort(), ['art','claim','foreign','hold','own','sale','talk']);
+      assert.deepEqual((await listDispatchPushEvents(admin)).map(e => e.orderId).sort(), ['art','claim','foreign','foreign','hold','own','sale','talk']);
       assert.deepEqual(await listDispatchPushEvents({id:'other',isAdmin:false,isReviewer:true}), []);
       await pool.query("UPDATE dispatch_orders SET status='cancelled' WHERE id IN ('claim','foreign')");
     });
@@ -87,7 +88,7 @@ test('dispatch push matches current tasks and read receipts without mutating the
       assert.deepEqual((await events()).map(e => e.orderId), ['hold']);
       await pool.query(`UPDATE dispatch_automation_jobs SET version=6,lease=NULL WHERE order_id='art'`);
       const next = await byOrder('art');
-      assert.equal(next?.title, '修改稿待复审');
+      assert.equal(next?.title, '修改稿已完成，请复审');
       assert.notEqual(next?.id, first.id);
       await pool.query(`UPDATE dispatch_orders SET reviewer_id='other' WHERE id='art'`);
       assert.equal((await byOrder('art'))?.id,next?.id);
@@ -106,7 +107,7 @@ test('dispatch push matches current tasks and read receipts without mutating the
         VALUES ('m11','auto','staff','admin','已回复','[]',TRUE,UTC_TIMESTAMP(3))`);
       assert.equal(await byOrder('auto'), undefined);
       await pool.query(`DELETE FROM notification_reads WHERE user_id='staff'`);
-      assert.equal((await byOrder('sale'))?.title, '售后待处理');
+      assert.equal((await byOrder('sale'))?.title, '有新的售后工单待处理');
       await pool.query(`UPDATE dispatch_revision_messages SET ticket_state='working' WHERE id='m4'`);
       await pool.query(`INSERT INTO dispatch_after_sale_work(order_id,job_id,client_id,actor_id,delivery_version,job_version,buyer_messages,note,attachments,fingerprint,created_at,ticket_no)
         VALUES ('sale','job','auto1','staff',0,1,1,'派修','[]','x','2026-01-10 08:12:35',1)`);

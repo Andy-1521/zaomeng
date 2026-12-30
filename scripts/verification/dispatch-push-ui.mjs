@@ -95,7 +95,7 @@ try {
       if (url.pathname !== '/api/notifications/push') return ok({ data:[], items:[], records:[], stats:{} });
       if (request.method() === 'GET') {
         calls.push('config');
-        return ok(enabled ? { enabled, publicKey, accountId:user.id } : { enabled });
+        return ok(enabled ? { enabled, publicKey, accountId:user.id, audience:user.isAdmin?'admin':'buyer' } : { enabled });
       }
       const { action, accountId, subscription } = request.postDataJSON();
       if (request.method() !== 'POST' || accountId !== user.id || subscription?.endpoint !== 'https://test.invalid/device') errors.push('invalid push request');
@@ -106,7 +106,7 @@ try {
       return ok({ subscribed });
     });
     const center = page.getByRole('region',{name:'通知中心'});
-    const toggle = center.getByRole('switch',{name:'本机待办推送'});
+    const toggle = center.getByRole('switch',{name:'手机通知'});
     const test = center.getByRole('button',{name:'10 秒后测试'});
     const snapshot = async name => {
       assert.ok(await center.evaluate(node => {
@@ -187,9 +187,13 @@ try {
     enabled = true;
     await page.goto(origin+'/dispatch?view=mine');
     await open(false);
+    await expect(toggle).toBeEnabled();
+    await expect(center).toContainText('作品和修改稿交付时通知本机');
+    assert.ok(calls.length > previous);
+    await toggle.click();
+    await open();
+    await expect(toggle).toBeChecked();
     await snapshot('buyer');
-    await expect(toggle).toHaveCount(0);
-    assert.equal(calls.length, previous);
     // A server-side detach error still stops this browser's own push subscription.
     await page.evaluate(() => { sessionStorage.pushKey = btoa('stale'.repeat(13)); });
     await page.getByRole('button',{name:/^通知(?:，|$)/}).click();

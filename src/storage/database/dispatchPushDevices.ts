@@ -6,6 +6,7 @@ import { digest, pushDeviceCookie, type PushConfig } from '@/lib/dispatchPush';
 import { getMysqlPool } from './client';
 import { listPendingAssignments } from './dispatchNotificationManager';
 import { withReceiptKey } from './notificationReceipts';
+import { listDispatchTimeAlerts } from './dispatchPushEvents';
 
 // Disabled deployments should not need a schema migration or a running notification job.
 let ready: Promise<void> | undefined;
@@ -23,11 +24,12 @@ export async function pushDatabase() {
   return db;
 }
 
-export async function pushStaff(id: string) {
+export async function pushAccount(id: string, config: PushConfig) {
   const [rows] = await (await getMysqlPool()).execute<RowDataPacket[]>(
-    'SELECT id,is_admin FROM users WHERE id=? AND is_active=1 AND is_admin=1', [id]);
+    'SELECT id,is_admin,is_designer FROM users WHERE id=? AND is_active=1', [id]);
   const actor = rows[0];
-  if (actor?.id === id) return { id, isAdmin: !!actor.is_admin };
+  if (actor?.id !== id || actor.is_designer || (config.adminId === id && !actor.is_admin)) return;
+  return { id, isAdmin: !!actor.is_admin && config.adminId === id };
 }
 
 type Action = 'subscribe' | 'unsubscribe' | 'status' | 'test';
@@ -57,7 +59,14 @@ export async function updatePushDevice(config: PushConfig, user: string, sub: Pu
   // Order creation has second precision. Remember the claims already present in
   // this second so another order in the same second is not lost or replayed.
   const since = Date.now();
-  const seen = (await listPendingAssignments(user, Math.floor(since / 1000))).map(item => withReceiptKey(item).key);
+  const seen: string[] = [];
+  if (user === config.adminId) {
+    const second = Math.floor(since / 1000);
+    const pending = await listPendingAssignments(user, second);
+    seen.push(...pending.map(item => withReceiptKey(item).key));
+    const alerts = await listDispatchTimeAlerts(user, since);
+    seen.push(...alerts.filter(event => event.at >= second * 1000).map(event => event.id));
+  }
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();

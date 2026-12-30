@@ -19,7 +19,7 @@ import Button from './ui/Button';
 
 type Attachment = {name:string; url:string; size:number};
 type Props = {
-  open:boolean; close:()=>void; initialImage:string|null; initialName:string|null;
+  open:boolean; close:()=>void; onPublished:()=>void; initialImage:string|null; initialName:string|null;
   upload:(file:File,folder:string)=>Promise<Attachment>;
 };
 
@@ -28,7 +28,7 @@ function titleFor(name:string) {
   return title.length >= 2 ? title : '临摹图案';
 }
 
-export default function DispatchPublishDialog({open, close, initialImage, initialName, upload}: Props) {
+export default function DispatchPublishDialog({open, close, onPublished, initialImage, initialName, upload}: Props) {
   const {user, refreshUser} = useUser();
   const template = usePublishTemplate();
   const [photo,setPhoto] = useState<Attachment>();
@@ -112,7 +112,7 @@ export default function DispatchPublishDialog({open, close, initialImage, initia
       }
       if (!response.ok || !result?.success) throw new Error();
       reset(); void refreshUser(); window.dispatchEvent(new Event('dispatchOrdersChanged'));
-      close(); showToast('需求已提交','success');
+      close(); onPublished(); showToast('需求已提交','success');
     } catch { setRetryAmount(payable); setError('提交结果待核实，请查看订单或重试原单'); }
     finally { inFlight.current=false; setSending(false); }
   }

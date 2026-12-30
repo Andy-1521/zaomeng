@@ -29,6 +29,7 @@ import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { DispatchThumbnails } from "@/components/DispatchImageField";
 import DispatchPublishDialog from '@/components/DispatchPublishDialog';
+import DispatchPushSettings from '@/components/DispatchPushSettings';
 import type { BatchRetries } from '@/components/DispatchBatchDialog';
 import { DeliveryTimeBadge } from '@/components/DispatchPublishControls';
 import DispatchOrderFilters from '@/components/DispatchOrderFilters';
@@ -426,6 +427,7 @@ function DispatchPageContent() {
   const searchParams = useSearchParams();
   const { user, workspaceIdentity, isLoading, refreshUser } = useUserOnPageEntry();
   const [alertHost,setAlertHost] = useState<HTMLDivElement | null>(null);
+  const [notifyBuyer, setNotifyBuyer] = useState<string>();
   const view = dispatchLandingView(user ?? {}, searchParams);
   const publishOpen = view === 'mine' && (searchParams.get("compose") === "1" || !!searchParams.get("image"));
   const [orderRows, setOrders] = useState<DispatchOrder[]>([]);
@@ -988,6 +990,7 @@ function DispatchPageContent() {
             </div>}
           </div>
           <div ref={setAlertHost}/>
+          {view === 'mine' && notifyBuyer === user.id && <DispatchPushSettings accountId={user.id} dismiss={()=>setNotifyBuyer(undefined)}/>}
           {missingOrder && <div role="alert" className="mb-2 flex items-center justify-between gap-2 border-b border-white/10 pb-2 text-sm text-amber-200">
             订单不存在或当前账号无权查看
             <CloseButton aria-label="关闭订单提示" onClick={dismissMissingOrder}/>
@@ -1271,7 +1274,7 @@ function DispatchPageContent() {
         {imagePreview && <FeedbackImagePreview image={imagePreview} zoomable closeLabel="关闭图片预览" close={() => setImagePreview(null)} />}
 
         {batchOpen && <DispatchGalleryPicker retries={batchRetries} close={()=>closeOverlay('batch',['batch'])}/>}
-        {view === 'mine' && <DispatchPublishDialog key={user.id} open={!!publishOpen} close={closePublish}
+        {view === 'mine' && <DispatchPublishDialog key={user.id} open={!!publishOpen} close={closePublish} onPublished={()=>setNotifyBuyer(user.id)}
           initialImage={searchParams.get('image')} initialName={searchParams.get('name')} upload={uploadImage}/>}
       </main>
     </>

@@ -160,7 +160,7 @@ export default function NotificationBell({ onOpen, alertHost, alertView }: { onO
     {alertHost ? createPortal(alertCard, alertHost) : alertHost === undefined && alertCard}
     {open && <section aria-label="通知中心" className={getNotificationPanelClassName() + ' flex max-h-[calc(100dvh-76px)] flex-col'}>
       <header className="flex items-center justify-between px-4 pt-4"><h2 className="font-semibold">通知中心</h2><Button disabled={saving || !unread.length} onClick={() => void markRead(unread)} className="text-xs text-cyan-200 disabled:text-white/30">全部已读</Button></header>
-      {user && Number(user.isAdmin) === 1 && <DispatchPushSettings key={user.id} accountId={user.id} />}
+      {user && !Number(user.isDesigner) && <DispatchPushSettings key={user.id} accountId={user.id} />}
       <div role="group" aria-label="通知来源" className="mt-2 grid grid-cols-6 gap-1 border-b border-white/10 px-3 py-2">{channels.map(c => {
         const count = c === '全部' ? items.length : items.filter(item => channel(item) === c).length;
         return <Button key={c} type="button" aria-label={`${c} ${count}`} aria-pressed={source===c} onClick={()=>setSource(c)}

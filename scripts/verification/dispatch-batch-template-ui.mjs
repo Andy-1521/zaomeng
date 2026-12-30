@@ -19,6 +19,7 @@ try {
       const request=route.request(), path=new URL(request.url()).pathname;
       const send = json=>route.fulfill({json:{success:true,...json}});
       if (path==='/api/user/profile'||path==='/api/auth/refresh') return send({data:buyer});
+      if (path==='/api/notifications/push') return send({enabled:true,accountId:buyer.id,audience:'buyer',publicKey:'preview'});
       if (path==='/api/plugin/captured-images') return send({data:items,pagination:{total:2,hasMore:false,nextOffset:2}});
       if (path==='/api/dispatch/templates' && request.method()==='POST') {
         uploads.push(request.postDataBuffer().length);
@@ -73,6 +74,8 @@ try {
     assert.equal(checks.length,checksBeforeRetry);
     await retry.click();
     await expect(page.getByText(/已发布 1 笔订单/)).toBeVisible();
+    await expect(page.getByRole('switch',{name:'手机通知'})).toBeVisible();
+    await page.screenshot({path:`${out}/批量下单后手机通知-${width}.png`});
     assert.deepEqual(orders[0],orders[1]);
 
     const home = new URL('/home',origin).href;
@@ -125,6 +128,7 @@ try {
     assert.equal(checks.length,submittedChecks);
     await retry.click();
     await expect(page.getByText(/已发布 2 笔订单/)).toBeVisible();
+    await expect(page.getByRole('switch',{name:'手机通知'})).toBeVisible();
     assert.equal(orders.length,4);
     const order=orders[2];
     assert.deepEqual(order,orders[3]);

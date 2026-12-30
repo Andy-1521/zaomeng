@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Smartphone } from 'lucide-react';
 import Button from '@/components/ui/Button';
+import CloseButton from '@/components/ui/CloseButton';
 
 const endpoint = '/api/notifications/push';
 const worker = '/dispatch-push.js';
 type Action = 'subscribe' | 'unsubscribe' | 'test';
-type Settings = { publicKey: string; subscription: PushSubscription | null; subscribed: boolean; notice?: string };
+type Settings = { publicKey: string; subscription: PushSubscription | null; subscribed: boolean; notice?: string; admin: boolean };
 class PushError extends Error {}
 
 function keyBytes(publicKey: string) {
@@ -25,7 +26,7 @@ function deviceNotice() {
   if (!window.isSecureContext) return '本机推送需要 HTTPS 安全连接。';
   const appleMobile = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (appleMobile && !matchMedia('(display-mode: standalone)').matches && !(navigator as Navigator & { standalone?: boolean }).standalone) {
-    return '请在 Safari 中添加到主屏幕，再从主屏幕打开。';
+    return '请在 Safari 中添加到主屏幕，再从主屏幕打开造梦并开启通知（iOS 16.4 及以上）。';
   }
   if (!('serviceWorker' in navigator && 'Notification' in window && 'PushManager' in window)) return '当前浏览器不支持本机推送。';
 }
@@ -54,19 +55,19 @@ async function readSettings(accountId: string): Promise<Settings | null> {
   if (!response.ok || !data.success) throw new Error();
   if (!data.enabled) return null;
   if (data.accountId !== accountId || !data.publicKey) throw new Error();
-  const publicKey: string = data.publicKey;
+  const base = { publicKey: String(data.publicKey), admin: data.audience === 'admin' };
   const notice = deviceNotice();
-  if (notice) return { publicKey, notice, subscribed: false, subscription: null };
+  if (notice) return { ...base, notice, subscribed: false, subscription: null };
   const registration = await navigator.serviceWorker.getRegistration('/');
   const subscription = await registration?.pushManager.getSubscription() ?? null;
   const blocked = Notification.permission === 'denied' ? denied : undefined;
-  if (!subscription) return { publicKey, subscription, subscribed: false, notice: blocked };
+  if (!subscription) return { ...base, subscription, subscribed: false, notice: blocked };
   if (registration?.active?.scriptURL !== new URL(worker, location.origin).href) {
     throw new PushError('本机已有其他推送服务，未更改订阅。');
   }
   const subscribed = await send(accountId, 'status', subscription);
-  const stale = subscribed && (!matchesKey(subscription, publicKey) || Notification.permission !== 'granted');
-  return { publicKey, subscription, subscribed, notice: stale ? '订阅已失效，请关闭后重新开启。' : blocked };
+  const stale = subscribed && (!matchesKey(subscription, base.publicKey) || Notification.permission !== 'granted');
+  return { ...base, subscription, subscribed, notice: stale ? '订阅已失效，请关闭后重新开启。' : blocked };
 }
 
 async function activateWorker() {
@@ -81,7 +82,7 @@ async function activateWorker() {
   } finally { window.clearTimeout(timer); }
 }
 
-async function enable(accountId: string, { publicKey }: Settings) {
+async function enable(accountId: string, { publicKey, admin }: Settings) {
   // Safari requires the permission prompt to start directly in the tap handler.
   if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') {
     throw new PushError(Notification.permission === 'denied' ? denied : '未允许通知，推送未开启。');
@@ -99,10 +100,10 @@ async function enable(accountId: string, { publicKey }: Settings) {
   }
   subscription ??= await manager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
   if (!matchesKey(subscription, publicKey) || !await send(accountId, 'subscribe', subscription)) throw new Error();
-  return { publicKey, subscription, subscribed: true };
+  return { publicKey, admin, subscription, subscribed: true };
 }
 
-export default function DispatchPushSettings({ accountId }: { accountId: string }) {
+export default function DispatchPushSettings({ accountId, dismiss }: { accountId: string; dismiss?: () => void }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -115,13 +116,17 @@ export default function DispatchPushSettings({ accountId }: { accountId: string 
     void readSettings(accountId).then(current => {
       if (id === sequence.current) { setSettings(current); setError(''); }
     }, e => {
-      if (id === sequence.current) setError(e instanceof PushError ? e.message : '无法读取本机待办推送设置。');
+      if (id === sequence.current) setError(e instanceof PushError ? e.message : '无法读取手机通知设置。');
     });
   }, [accountId]);
   useEffect(() => {
     refresh();
     window.addEventListener('focus', refresh);
-    return () => window.removeEventListener('focus', refresh);
+    window.addEventListener('dispatchPushChanged', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('dispatchPushChanged', refresh);
+    };
   }, [refresh]);
   useEffect(() => {
     if (!queued) return;
@@ -144,10 +149,11 @@ export default function DispatchPushSettings({ accountId }: { accountId: string 
         else {
           if (subscribed) throw new Error();
           await settings.subscription.unsubscribe();
-          setSettings({ publicKey: settings.publicKey, subscription: null, subscribed: false,
+          setSettings({ ...settings, subscription: null, subscribed: false,
             notice: Notification.permission === 'denied' ? denied : undefined });
         }
       }
+      if (action !== 'test') window.dispatchEvent(new Event('dispatchPushChanged'));
     } catch (e) {
       setError(e instanceof PushError ? e.message : '未能确认推送状态，请重新检查。');
     } finally { writing.current = false; setBusy(false); }
@@ -155,22 +161,24 @@ export default function DispatchPushSettings({ accountId }: { accountId: string 
 
   if (!settings && !error) return null;
   const checked = settings?.subscribed === true;
-  return <div className="shrink-0 px-4 pt-1 text-xs text-white/80">
+  return <div className={'shrink-0 text-left text-xs text-white/80 '+(dismiss ? 'mb-3 border-b border-white/10 pb-2' : 'px-4 pt-1')}>
     <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-2">
-      <Button type="button" role="switch" aria-label="本机待办推送" aria-checked={checked}
+      <Button type="button" role="switch" aria-label="手机通知" aria-checked={checked}
         disabled={busy || !!error || !!settings?.notice && !checked} onClick={() => void change(checked ? 'unsubscribe' : 'subscribe')}
         className="inline-flex min-h-10 items-center gap-2 disabled:opacity-60">
-        <Smartphone size={15} aria-hidden="true" />本机待办推送
+        <Smartphone size={15} aria-hidden="true" />手机通知
         <span aria-hidden="true" className={'inline-flex h-4 w-7 items-center rounded-full p-0.5 ' + (checked ? 'justify-end bg-emerald-500/80' : 'bg-white/20')}>
           <span className="size-3 rounded-full bg-white" />
         </span>
       </Button>
-      {error ? <Button type="button" className="min-h-10 text-cyan-200" onClick={refresh}>重新检查</Button>
+      {error ? <Button type="button" className="ml-auto min-h-10 text-cyan-200" onClick={refresh}>重新检查</Button>
         : checked && !settings?.notice && <Button type="button" disabled={busy || queued} onClick={() => void change('test')}
-          className="min-h-10 text-cyan-200 disabled:opacity-55">10 秒后测试</Button>}
+          className="ml-auto min-h-10 text-cyan-200 disabled:opacity-55">10 秒后测试</Button>}
+      {dismiss && <CloseButton aria-label="收起手机通知设置" onClick={dismiss}/>}
     </div>
     <p role="status" className={'whitespace-normal leading-5 ' + (error ? 'text-amber-200' : 'text-white/65')}>
-      {error || settings?.notice || (queued && checked ? '测试已排队，约 10 秒后发送。' : '')}
+      {error || settings?.notice || (queued && checked ? '测试已排队，约 10 秒后发送。' :
+        settings?.admin ? '本机接收加急、临期和订单待办提醒' : '作品和修改稿交付时通知本机')}
     </p>
   </div>;
 }

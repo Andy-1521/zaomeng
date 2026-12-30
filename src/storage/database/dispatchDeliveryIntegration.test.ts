@@ -6,6 +6,7 @@ import { NextRequest } from "next/server";
 import { createAuthCookieValue } from "@/lib/serverAuth";
 import { dispatchOrderManager } from "./dispatchOrderManager";
 import { getMysqlPool } from "./client";
+import { listBuyerDeliveries } from './dispatchPushEvents';
 import { requestAfterSaleWork, submitManualAfterSaleDraft,readAfterSaleWork } from "./dispatchAfterSaleWork";
 import { buyerTicketMessages } from '@/lib/dispatchTicketMessages';
 import { dispatchAutomation } from "./dispatchAutomation";
@@ -119,11 +120,19 @@ test("MySQL delivery versions, retries, permissions, group transitions and buyer
     const inbox = (await (await notifications(request("buyer", "/api/notifications"))).json()).data.items;
     assert.equal(inbox.filter((n: {id: string}) => n.id === "dispatch-order").length, 0);
     const revisionNotices = inbox.filter((n: {id: string}) => n.id.startsWith("dispatch-delivery-"));
+    // A newer revision retires the old inbox action, not its distinct delivery event.
+    assert.equal(revisionNotices[0].read, false);
+    assert.equal(revisionNotices[1].handled, true);
+    assert.equal(revisionNotices[1].read, true);
+    const deliveries = await listBuyerDeliveries(['buyer','artist','other'],0);
+    assert.deepEqual([...deliveries.keys()], ['buyer']);
+    assert.deepEqual(deliveries.get('buyer')?.map(e=>e.id), ['delivery:order:1','delivery:order:2']);
     const receipt = await markRead(request("buyer", "/api/notifications", {keys:[revisionNotices[0].key]}));
     assert.equal(receipt.status, 200);
     const seen = (await (await notifications(request("buyer", "/api/notifications"))).json()).data.items;
     assert.equal(seen.find((n: {key:string}) => n.key === revisionNotices[0].key).read, true);
-    assert.equal(seen.find((n: {key:string}) => n.key === revisionNotices[1].key).read, false);
+    assert.equal(seen.find((n: {key:string}) => n.key === revisionNotices[1].key).read, true);
+    assert.deepEqual(await listBuyerDeliveries(['buyer'],0),deliveries);
     await dispatchOrderManager.confirm("order", "buyer", 2);
     assert.equal((await group("completed"))[0].revisionAwaitingReview, false);
     for (const role of ["buyer","reviewer"]) {

@@ -34,6 +34,7 @@ try {
       }
       if (path === '/api/user/profile' || path === '/api/auth/refresh') return signedIn ? reply(user) : route.fulfill({status:401,json:{success:false}});
       if (path === '/api/notifications') return reply({items:[alert],userId:user.id});
+      if (path === '/api/notifications/push') return route.fulfill({json:{success:true,enabled:true,accountId:user.id,audience:'buyer',publicKey:'preview'}});
       if (path === '/api/dispatch/orders' && request.method()==='GET') {
         const target = new URL(request.url()).searchParams.get('order');
         if (target === 'offline') return route.fulfill({status:503,json:{success:false}});
@@ -199,6 +200,9 @@ try {
     await capture('下单');
     await confirm(4.4).click();
     await expect.poll(()=>orders.length).toBe(1);
+    await expect(page.getByRole('switch',{name:'手机通知'})).toBeVisible();
+    await capture('下单后手机通知');
+    await button('收起手机通知设置').click();
     assert.deepEqual(orders[0].sourceImageUrls,[replacement]);
     assert.equal(orders[0].hollow,true); assert.equal(orders[0].allowMarketListing,false);
     assert.equal(orders[0].material,'通用'); assert.match(orders[0].materialTemplate.id,/^format-/);

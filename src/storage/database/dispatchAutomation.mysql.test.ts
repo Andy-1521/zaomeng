@@ -8,6 +8,7 @@ import { dispatchAutomation as jobs } from "./dispatchAutomation";
 import { dispatchOrderManager as orders, normalizeDispatchOrderInput } from "./dispatchOrderManager";
 import { requestAfterSaleWork } from "./dispatchAfterSaleWork";
 import { databaseRevisionConversation } from "./dispatchRevisionManager";
+import { listBuyerDeliveries, listDispatchTimeAlerts } from './dispatchPushEvents';
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
 test("MySQL isolates drafts, leases and retries, and publishes exactly the reviewed version", { skip: !socketPath }, async () => {
@@ -19,6 +20,8 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     process.env.MYSQL_URL = "mysql://root@localhost/" + database + "?socketPath=" + encodeURIComponent(socketPath!);
     await initializeDatabase();
     const pool = await getMysqlPool();
+    const deliveryAlerts = async () => ((await listBuyerDeliveries(['buyer'], 0)).get('buyer') ?? [])
+      .filter(event => event.orderId === 'order').map(event => event.id);
     await pool.query("INSERT INTO users(id,username,password,is_designer) VALUES ('artist','测试画师','x',1),('buyer','买家','x',0)");
     await pool.query(`INSERT INTO dispatch_orders (id,order_number,user_id,title,source_image_url,material,delivery_hours,status,designer_user_id,created_at)
       VALUES ('human','2','buyer','人工','src','磁吸翻盖皮套',24,'in_progress','human',NOW()),
@@ -89,6 +92,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     await assert.rejects(orders.deliver("order", "artist", "测试画师", { comparisonImageUrl: "bypass", sourceFileKey: null }));
     const first = (await jobs.get(jobId))!;
     await jobs.decide(jobId, first.version, "revise", "保留镂空", undefined, "admin");
+    assert.deepEqual(await deliveryAlerts(), []);
     const revision = (await jobs.claim())!;
     assert.equal(revision.previousEffectKey, draft.effectKey);
     assert.match(revision.revisionNote, /保留镂空/);
@@ -109,7 +113,9 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     const replace = await jobs.decide(jobId, review.version, "replace", "", { effectKey }, "admin");
     assert.equal((await jobs.get(jobId))?.checks?.psdReplaced,undefined,"只换效果图不算替换 PSD");
     await assert.rejects(jobs.decide(jobId, review.version, "approve"));
+    assert.deepEqual(await deliveryAlerts(), []);
     await Promise.all([jobs.decide(jobId, replace.version, "approve", undefined, undefined, "admin"), jobs.decide(jobId, replace.version, "approve", undefined, undefined, "admin")]);
+    assert.deepEqual(await deliveryAlerts(), ['delivery:order:0']);
     const [audits] = await pool.query<mysql.RowDataPacket[]>("SELECT reviewer_id, approved_at FROM dispatch_automation_approvals WHERE order_id='order'");
     assert.equal(audits.length, 1);
     assert.equal(audits[0].reviewer_id, "admin");
@@ -169,6 +175,7 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     await jobs.decide(jobId,nextReview.version,"approve",undefined,undefined,"admin");
     await jobs.decide(jobId,nextReview.version,"approve",undefined,undefined,"admin");
     assert.equal((await orders.confirm("order", "buyer", 2))!.status, "completed");
+    assert.deepEqual(await deliveryAlerts(), ['delivery:order:0','delivery:order:1','delivery:order:2']);
     assert.deepEqual(await jobs.approvedBackings("order", 1), expectedSheet);
     assert.deepEqual(await jobs.approvedBackings("order", 2), {...expectedSheet, key:newComparison});
     const completed = await thread();
@@ -236,6 +243,10 @@ test("MySQL isolates drafts, leases and retries, and publishes exactly the revie
     const concurrent = (await Promise.all([jobs.claim(2),jobs.claim(2),jobs.claim(2)])).filter(job => job !== null);
     assert.equal(concurrent.length,2);
     assert.deepEqual(concurrent.map(job=>job.order.id).sort(),[firstThree!.id,secondThree!.id].sort());
+    const alerts = await listDispatchTimeAlerts('admin', Date.now());
+    assert.ok(alerts.some(event => event.id === `urgent:${secondThree!.id}`));
+    assert.ok(alerts.some(event => event.id === `soon:${firstThree!.id}`));
+    assert.ok(alerts.some(event => event.id === `urgent:${nine!.id}`));
     assert.equal(await jobs.claim(2),null);
     for (const [index,job] of concurrent.entries()) {
       const assets = {effectKey:`dispatch-review/${job.jobId}/effect-${randomUUID()}.png`,

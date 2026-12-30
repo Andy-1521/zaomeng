@@ -1,13 +1,14 @@
 const hall = '/dispatch?view=hall';
 
-// Only keep routes produced by the reviewer inbox. Recheck on click, including older notifications.
+// Recheck allowed buyer and staff routes even when clicking an older notification.
 function dispatchLink(href) {
   if (typeof href !== 'string' || !href.startsWith('/dispatch?') || href.includes('#')) return hall;
   const url = new URL(href, self.location.origin);
   const query = url.searchParams;
-  if (query.get('view') !== 'hall') return hall;
   const id = key => /^[a-zA-Z0-9_-]{1,128}$/.test(query.get(key) || '');
   const fields = [...query.keys()].sort().join(',');
+  if (query.get('view') === 'mine' && (fields === 'view' || (fields === 'order,view' && id('order')))) return href;
+  if (query.get('view') !== 'hall') return hall;
   if (fields === 'job,panel,view' && query.get('panel') === 'reviews' && id('job')) return href;
   if (id('order')) {
     if (fields === 'order,view') return href;

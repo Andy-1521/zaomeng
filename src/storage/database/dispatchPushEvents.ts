@@ -1,6 +1,6 @@
 import type { RowDataPacket } from 'mysql2/promise';
 import { dispatchChatNotification } from '@/lib/dispatchAfterSale';
-import { notificationTime, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
+import { deadlineStage, notificationTime, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
 import { getMysqlPool } from './client';
 import { pendingCancellationSql } from './dispatchHolds';
 import { listAfterSaleIntake, listArtworkNotifications, listCancellationRequests, listPendingAssignments } from './dispatchNotificationManager';
@@ -9,16 +9,62 @@ import { readNotificationReceipts, receiptKeys, withReceiptKey } from './notific
 type Staff = { id: string; isAdmin: boolean; isReviewer?: boolean };
 export type DispatchPushEvent = { id: string; orderId: string; title: string; href: string; at: number; pendingClaim?: boolean };
 type CurrentOrder = {
-  id: string; status: string; cancelling: number; interventionId: string | null;
+  id: string; hours: number; status: string; cancelling: number; interventionId: string | null;
   title: string; messageId: string | null; messageAt: Date | null; text: string; beforeDelivery: number;
 };
+
+const hour = 3600000;
+
+// A fast automatic claim can remove a new order from the inbox between polls.
+// Deadline events have their own clocks, independent of inbox reads and assignment.
+export async function listDispatchTimeAlerts(adminId: string, now: number): Promise<DispatchPushEvent[]> {
+  const [rows] = await (await getMysqlPool()).execute<RowDataPacket[]>(`
+    SELECT id,delivery_hours AS hours,UNIX_TIMESTAMP(created_at) AS created
+    FROM dispatch_orders WHERE user_id<>? AND status IN ('pending_assignment','in_progress')
+      AND delivered_at IS NULL AND created_at >= FROM_UNIXTIME(?) ORDER BY created_at DESC`,
+    [adminId, Math.floor((now - 25 * hour) / 1000)]);
+  const alerts: DispatchPushEvent[] = [];
+  for (const {id, hours, created} of rows) {
+    const link = {orderId:id, href:'/dispatch?view=hall&order=' + encodeURIComponent(id)};
+    const at = Number(created) * 1000;
+    if ((hours === 3 || hours === 9) && at >= now - hour) {
+      alerts.push({...link, id:`urgent:${id}`, at, pendingClaim:true,
+        title:`【${hours === 3 ? '特急' : '加急'}】收到新订单，${hours} 小时内交付`});
+    }
+    const deadline = at + hours * hour;
+    const stage = deadlineStage({actionable:true, deadline:new Date(deadline).toISOString()}, now);
+    if (stage) alerts.push({...link, id:`${stage}:${id}`, at:stage === 'soon' ? deadline - 2 * hour : deadline,
+      title:stage === 'soon' ? '【紧急】订单距离交付不足 2 小时' : '【超时】订单尚未交付'});
+  }
+  return alerts;
+}
+
+// Version zero is a real first delivery. Legacy snapshots inserted during reassignment
+// have no client_id; a completed order can still receive a formal repair version.
+export async function listBuyerDeliveries(users: string[], since: number) {
+  const events = new Map<string, DispatchPushEvent[]>();
+  if (!users.length) return events;
+  const [rows] = await (await getMysqlPool()).query<RowDataPacket[]>(`
+    SELECT d.user_id,d.id,v.version,v.delivered_at FROM dispatch_orders d
+    JOIN dispatch_delivery_versions v ON v.order_id=d.id
+    WHERE d.user_id IN (?) AND d.status IN ('delivered','completed')
+      AND v.client_id IS NOT NULL AND v.delivered_at>=? ORDER BY v.delivered_at,v.version`, [users, new Date(since)]);
+  for (const row of rows) {
+    const list = events.get(row.user_id) ?? [];
+    list.push({id:`delivery:${row.id}:${row.version}`, orderId:row.id, at:row.delivered_at.getTime(),
+      href:'/dispatch?view=mine&order=' + encodeURIComponent(row.id),
+      title:row.version === 0 ? '造梦AI · 您的作品已完成，点击查看效果图。' : '造梦AI · 您的修改稿已完成，点击查看最新作品。'});
+    events.set(row.user_id, list);
+  }
+  return events;
+}
 
 // Read the latest turn, not every unread message. A later reply (including an
 // automated one) retires a question; only an explicit resume clears a hold.
 async function currentOrders(staff: Staff, candidates: NotificationItem[]) {
   const ids = [...new Set(candidates.map(n => n.orderId).filter(Boolean))];
   const [rows] = await (await getMysqlPool()).query<(RowDataPacket & CurrentOrder)[]>(`
-    SELECT d.id,d.title,d.status,d.intervention_message_id AS interventionId,${pendingCancellationSql('d')} AS cancelling,
+    SELECT d.id,d.title,d.status,d.delivery_hours AS hours,d.intervention_message_id AS interventionId,${pendingCancellationSql('d')} AS cancelling,
       m.id AS messageId,m.message_text AS text,m.created_at AS messageAt,m.before_delivery AS beforeDelivery
     FROM dispatch_orders d JOIN users u ON u.id=? AND u.is_active AND u.is_admin
     LEFT JOIN dispatch_revision_messages m ON m.order_id=d.id AND m.sender_role='buyer' AND m.sender_id=d.user_id
@@ -45,17 +91,17 @@ function chatFor(order: CurrentOrder) {
 // of the order stay inside the authenticated order view.
 function label(item: NotificationItem, order: CurrentOrder) {
   if (item.handled || (!item.actionable && !item.chat)) return;
-  if (order.status === 'pending_assignment') return item.pendingClaim ? '新订单待指派' : undefined;
+  if (order.status === 'pending_assignment') return item.pendingClaim && order.hours === 24 ? '有新订单待指派' : undefined;
   if (order.cancelling) return item.id.startsWith('cancel-request-') ? '买家申请取消订单' : undefined;
   if (order.interventionId) return item.chat ? '买家请求人工介入' : undefined;
   if (item.chat?.beforeDelivery && order.status === 'in_progress') return '买家有新消息';
-  if (item.id.startsWith('after-sale-reply-') && ['delivered','completed'].includes(order.status)) return '售后待处理';
+  if (item.id.startsWith('after-sale-reply-') && ['delivered','completed'].includes(order.status)) return '有新的售后工单待处理';
   if (item.kind !== 'admin-artwork') return;
   switch (item.alertType) {
-    case 'review-ready': return '首稿待审核';
-    case 'revision-ready': return '修改稿待复审';
-    case 'artist-question': return '画师等你回复';
-    case 'review-failed': return '制作异常待处理';
+    case 'review-ready': return '首稿已完成，请及时审核';
+    case 'revision-ready': return '修改稿已完成，请复审';
+    case 'artist-question': return '画师正在等待你的回复';
+    case 'review-failed': return '画师制作异常，需要处理';
   }
 }
 
@@ -66,8 +112,10 @@ function pushCandidates(orders: CurrentOrder[], items: NotificationItem[], now: 
   const result = new Map<string, { event: DispatchPushEvent; keys: string[] }>();
   for (const item of sortFeed([...items, ...chats])) {
     const order = item.orderId && byId.get(item.orderId);
-    if (!order || result.has(order.id)) continue;
+    if (!order) continue;
     const title = label(item, order);
+    const category = `${order.id}:${item.kind === 'admin-artwork' ? 'review' : 'service'}`;
+    if (result.has(category)) continue;
     const at = notificationTime(item.createdAt);
     if (!title || !at) continue;
     // Allow the 3-second service reply / automatic repair callback to settle.
@@ -78,7 +126,7 @@ function pushCandidates(orders: CurrentOrder[], items: NotificationItem[], now: 
     const chat = messages.get(order.id);
     if (sale && chat && chat.createdAt === item.createdAt) keys.push(...receiptKeys(withReceiptKey(chat)));
     const event = { id: receipt.key, orderId: order.id, title, href: item.href, at, pendingClaim: item.pendingClaim };
-    result.set(order.id, { event, keys });
+    result.set(category, { event, keys });
   }
   return [...result.values()];
 }

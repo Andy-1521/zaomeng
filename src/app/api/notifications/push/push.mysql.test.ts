@@ -59,7 +59,7 @@ test('staff push lifecycle and delivery with an isolated database and a recordin
       ('admin','管理员甲','x',1,0),('other','管理员乙','x',1,0),('reviewer','审核员','x',0,1),('buyer','买家','x',0,0)`);
     delete process.env.DISPATCH_PUSH_ORIGIN;
     assert.equal((await (await GET(req())).json()).enabled, false);
-    Object.assign(process.env, { DISPATCH_PUSH_ORIGIN: origin, DISPATCH_PUSH_SUBJECT: origin,
+    Object.assign(process.env, { DISPATCH_PUSH_ORIGIN: origin, DISPATCH_PUSH_SUBJECT: origin, DISPATCH_PUSH_ADMIN_ID:'admin',
       DISPATCH_PUSH_PUBLIC_KEY: keys.publicKey, DISPATCH_PUSH_PRIVATE_KEY: keys.privateKey });
     const config = pushConfig();
     assert.ok(config);
@@ -69,12 +69,14 @@ test('staff push lifecycle and delivery with an isolated database and a recordin
     const due = () => db.query('UPDATE dispatch_push_devices SET retry_ms=0');
     await t.test('server role, origin and device ownership are enforced', async () => {
       assert.equal((await GET(req(undefined, ''))).status, 401);
-      assert.equal((await GET(req(undefined, 'buyer'))).status, 403);
-      assert.equal((await GET(req(undefined, 'reviewer'))).status, 403);
-      assert.equal((await POST(req('subscribe', 'reviewer'))).status, 403);
-      assert.deepEqual(await (await GET(req())).json(), { success: true, enabled: true, accountId: 'admin', publicKey: keys.publicKey });
+      for (const id of ['buyer','reviewer','other']) {
+        assert.equal((await (await GET(req(undefined,id))).json()).audience, 'buyer');
+      }
+      assert.deepEqual(await (await GET(req())).json(), { success: true, enabled: true, accountId: 'admin', publicKey: keys.publicKey, audience:'admin' });
       assert.equal((await POST(req('subscribe', 'admin', 'https://other.example.org'))).status, 403);
-      assert.equal((await POST(req('subscribe', 'buyer'))).status, 403);
+      const mismatched = req('subscribe');
+      mismatched.cookies.set('user', createAuthCookieValue({id:'buyer'}));
+      assert.equal((await POST(mismatched)).status, 409);
       const response = await POST(req('subscribe'));
       assert.equal(response.status, 200);
       device = response.cookies.get(pushDeviceCookie)?.value;
@@ -99,7 +101,7 @@ test('staff push lifecycle and delivery with an isolated database and a recordin
           ('fresh','DP2','buyer','请勿显示','test','测试',3,'pending_assignment',DEFAULT)`);
       await due(); await Promise.all([tick(),tick()]); await due(); await tick();
       assert.equal(sent.length, 2);
-      assert.equal(sent[1].title, '新订单待指派');
+      assert.equal(sent[1].title, '【特急】收到新订单，3 小时内交付');
       assert.equal(sent[1].href, '/dispatch?view=hall&order=fresh');
       assert.ok(!JSON.stringify(sent).includes('请勿显示'));
     });
@@ -145,6 +147,71 @@ test('staff push lifecycle and delivery with an isolated database and a recordin
       assert.equal(result.cookies.get('user')?.value, '');
       assert.equal(result.headers.get('X-Dispatch-Push-Detach'), 'unconfirmed');
       await logout(req());
+    });
+    await t.test('automatic claims, deadline transitions, isolation and every formal delivery per device', async () => {
+      const subscribe = async (user:string, suffix:string) => {
+        const request = new NextRequest(origin+'/api/notifications/push', {
+          method:'POST',headers:req().headers,body:JSON.stringify({accountId:user,action:'subscribe',
+            subscription:{...subscription,endpoint:subscription.endpoint+suffix}}),
+        });
+        request.cookies.set('user',createAuthCookieValue({id:user}));
+        request.cookies.delete(pushDeviceCookie);
+        const response = await POST(request);
+        assert.equal(response.status,200);
+        return response.cookies.get(pushDeviceCookie)!.value;
+      };
+      await db.query('DELETE FROM dispatch_orders');
+      await subscribe('admin','staff');
+      const phone = await subscribe('buyer','a');
+      await subscribe('buyer','b');
+      await subscribe('other','another-admin');
+      await subscribe('reviewer','another-user');
+      const records: Record<string,PushPayload[]> = {};
+      const poll = async () => {
+        await due();
+        await dispatchPushTick(config,async (_,sub,payload)=>{
+          const suffix = sub.endpoint.slice(subscription.endpoint.length);
+          (records[suffix] ??= []).push(payload);
+          return 201;
+        });
+      };
+      const now = Math.floor(Date.now()/1000);
+      await db.query('UPDATE dispatch_push_devices SET since_ms=?',[(now-3)*1000]);
+      for (const [id,hours,age] of [['auto3',3,0],['auto9',9,0],['due',24,22],['late',9,9],['closed',3,3],['cancel',3,1]] as const) {
+        await db.query(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,delivery_hours,status,created_at)
+          VALUES (?,?,'buyer','private','test','test',?,?,FROM_UNIXTIME(?))`,
+          [id,'DP'+id,hours,id==='closed'?'delivered':id==='cancel'?'cancelled':'in_progress',now-age*3600-1]);
+      }
+      await poll(); await poll();
+      assert.deepEqual(Object.keys(records),['staff']);
+      assert.deepEqual(records.staff.map(p=>p.title.slice(0,4)).sort(),['【加急】','【特急】','【紧急】','【超时】'].sort());
+      await db.query("UPDATE dispatch_orders SET created_at=FROM_UNIXTIME(?) WHERE id='due'",[now-86401]);
+      await poll(); await poll();
+      assert.equal(records.staff.length,5);
+      assert.equal(records.staff.at(-1)?.title,'【超时】订单尚未交付');
+      assert.equal(new Set(records.staff.map(p=>p.tag)).size,5);
+      await db.query(`INSERT INTO dispatch_delivery_versions(order_id,version,client_id,buyer_messages,delivered_at)
+        VALUES ('auto3',0,'first',0,UTC_TIMESTAMP(3)),('closed',0,NULL,0,UTC_TIMESTAMP(3))`);
+      await poll(); assert.deepEqual(Object.keys(records),['staff']);
+      await db.query("UPDATE dispatch_orders SET status='delivered',delivered_at=CURRENT_TIMESTAMP WHERE id='auto3'");
+      await poll(); await poll();
+      await db.query("UPDATE dispatch_orders SET status='completed' WHERE id='auto3'");
+      await db.query(`INSERT INTO dispatch_delivery_versions(order_id,version,client_id,buyer_messages,delivered_at)
+        VALUES ('auto3',1,'second',1,UTC_TIMESTAMP(3)),('auto3',2,'third',2,UTC_TIMESTAMP(3))`);
+      await poll(); await poll();
+      assert.deepEqual(Object.keys(records).sort(),['a','b','staff']);
+      assert.deepEqual(records.a,records.b);
+      assert.deepEqual(records.a.map(p=>p.title.includes('修改稿')),[false,true,true]);
+      assert.ok(records.a.every(p=>p.href==='/dispatch?view=mine&order=auto3'));
+      assert.equal(new Set(records.a.map(p=>p.tag)).size,3);
+      assert.doesNotMatch(JSON.stringify(records),/private|DPauto/);
+      const signout = req(undefined,'buyer');
+      signout.cookies.set(pushDeviceCookie,phone);
+      await logout(signout);
+      await db.query(`INSERT INTO dispatch_delivery_versions(order_id,version,client_id,buyer_messages,delivered_at)
+        VALUES ('auto3',3,'fourth',3,UTC_TIMESTAMP(3))`);
+      await poll(); assert.equal(records.a.length,3); assert.equal(records.b.length,4);
+      await db.query('DELETE FROM dispatch_push_devices');
     });
     await t.test('explicit disable, sign-out and loss of permission stop pending delivery', async () => {
       const before = sent.length;

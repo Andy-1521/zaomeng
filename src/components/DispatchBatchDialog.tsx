@@ -7,6 +7,7 @@ import { useUser } from '@/contexts/UserContext';
 import { quoteBatch, type BatchItem } from '@/lib/dispatchBatch';
 import { dispatchPricing, formatDiamonds } from '@/lib/diamondWallet';
 import { DeliveryTierField, ListingField, TemplateField, usePublishTemplate } from './DispatchPublishControls';
+import DispatchPushSettings from './DispatchPushSettings';
 import FormDialog, { FormDialogHeader } from './FormDialog';
 import modal from './FormDialog.module.css';
 import Button from './ui/Button';
@@ -184,6 +185,7 @@ export default function DispatchBatchDialog({photos, retries, onClose}: {
         </> : <Button type="button" variant="icon" className="size-9 text-white/65" title="清空草稿" aria-label="清空草稿" onClick={()=>setConfirmReset(true)}><RotateCcw size={17}/></Button>)}/>
       {stage === 'done' ? <section className="space-y-5 p-8 text-center">
         <p className="text-base">已发布 {selected.length} 笔订单，实付 <DiamondAmount cents={payable} /></p>
+        {user && <DispatchPushSettings key={user.id} accountId={user.id}/>}
         <Link href="/dispatch?view=mine" className={`${modal.primary} zaomeng-primary-button`}>查看我的订单</Link>
       </section> : <>
         <div className={`${modal.body} px-[var(--dialog-inset)]`}>

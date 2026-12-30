@@ -72,19 +72,19 @@ test('empty or malformed push data still produces a visible notification and saf
   assert.deepEqual(sw.opened, Array(4).fill(origin + hall));
 });
 
-test('deep links cover the hall, review, order, after-sale and a selected conversation message', async () => {
+test('deep links cover buyer deliveries, the hall, review, order, after-sale and a selected conversation message', async () => {
   const sw = worker();
-  for (const href of [hall, review, hall + '&order=abc', hall + '&order=abc&chat=1', hall + '&order=abc&chat=1&message=ticket-001']) {
+  for (const href of ['/dispatch?view=mine','/dispatch?view=mine&order=order-1',hall, review, hall + '&order=abc', hall + '&order=abc&chat=1', hall + '&order=abc&chat=1&message=ticket-001']) {
     await sw.push(JSON.stringify({ title: '订单待处理', href, tag: 'dispatch-test' }));
     await sw.click(sw.shown.at(-1).data);
     assert.equal(sw.opened.at(-1), origin + href);
   }
 });
 
-test('both push and click restrict navigation to dispatch reviewer links', async () => {
+test('both push and click restrict navigation to allowed dispatch links', async () => {
   const sw = worker();
   for (const href of ['https://other.example/dispatch?view=hall', '//other.example', 'javascript:void(0)', '/login',
-    '/dispatch?view=mine', hall + '&next=/home', hall + '&view=mine', hall + '&order=abc&order=def', hall + '&job=abc']) {
+    '/dispatch?view=mine&order=abc&panel=reviews','/dispatch?view=mine&order=bad/route',hall + '&next=/home', hall + '&view=mine', hall + '&order=abc&order=def', hall + '&job=abc']) {
     await sw.push(JSON.stringify({ title: '待办', href, tag }));
     await sw.click(sw.shown.at(-1).data);
     assert.equal(sw.opened.at(-1), origin + hall);

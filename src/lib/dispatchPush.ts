@@ -44,7 +44,8 @@ export function pushConfig() {
     pair.setPrivateKey(privateKey, 'base64url');
     if (pair.getPublicKey('base64url') !== publicKey) return null;
   } catch { return null; }
-  return { origin, scope: digest(`${origin}:${publicKey}`), vapidDetails: { publicKey, privateKey, subject } };
+  return { origin, adminId: process.env.DISPATCH_PUSH_ADMIN_ID?.trim(),
+    scope: digest(`${origin}:${publicKey}`), vapidDetails: { publicKey, privateKey, subject } };
 }
 
 export type PushConfig = NonNullable<ReturnType<typeof pushConfig>>;
