@@ -71,9 +71,11 @@ try {
   await new Promise((resolve,reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch();
-  for (const width of [1280, 390]) {
-    const iphone = width === 390;
+  for (const [device, width] of [['desktop',1280],['desktop',390],['ipad',768],['android',844],['iphone',390]]) {
+    const iphone = device === 'iphone';
     const context = await browser.newContext({ viewport:{ width, height:844 }, serviceWorkers:'block',
+      ...(device === 'android' && { userAgent:'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36' }),
+      ...(device === 'ipad' && { userAgent:'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' }),
       ...(iphone && { userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' }) });
     await context.addInitScript(mockPush, iphone);
     const page = await context.newPage();
@@ -127,6 +129,15 @@ try {
     await page.goto(origin + manifest.start_url);
     await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/manifest.webmanifest');
     await open(false);
+    if (device === 'desktop' || device === 'ipad') {
+      await expect(center).toContainText('打开审稿');
+      await expect(toggle).toHaveCount(0);
+      await expect(test).toHaveCount(0);
+      await snapshot(device);
+      assert.deepEqual(calls, [], 'non-phone browsers must not request notification enrollment');
+      await context.close();
+      continue;
+    }
     if (iphone) {
       await expect(center).toContainText('添加到主屏幕');
       await expect(toggle).toBeDisabled();
@@ -228,7 +239,7 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
-  console.log('PASS desktop + 390px dispatch push UI (mock APIs, permission and subscription), screenshots:', out);
+  console.log('PASS desktop, narrow desktop, iPad hidden; Android landscape + iPhone push UI (mock APIs, permission and subscription), screenshots:', out);
 } finally {
   await browser?.close();
   server.close();

@@ -24,8 +24,7 @@ function matchesKey(subscription: PushSubscription, publicKey: string) {
 
 function deviceNotice() {
   if (!window.isSecureContext) return '本机推送需要 HTTPS 安全连接。';
-  const appleMobile = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (appleMobile && !matchMedia('(display-mode: standalone)').matches && !(navigator as Navigator & { standalone?: boolean }).standalone) {
+  if (/iPhone/i.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches && !(navigator as Navigator & { standalone?: boolean }).standalone) {
     return '请在 Safari 中添加到主屏幕，再从主屏幕打开造梦并开启通知（iOS 16.4 及以上）。';
   }
   if (!navigator.serviceWorker || typeof window.Notification?.requestPermission !== 'function' || !window.PushManager) return '当前浏览器不支持推送，请换用系统浏览器。';
@@ -136,6 +135,8 @@ export default function DispatchPushSettings({ accountId, dismiss }: { accountId
     });
   }, [accountId]);
   useEffect(() => {
+    // A narrow desktop window is not a phone; a phone in landscape still is.
+    if (!/\biPhone\b|\bAndroid\b.*\bMobile\b/i.test(navigator.userAgent)) return;
     refresh();
     window.addEventListener('focus', refresh);
     window.addEventListener('dispatchPushChanged', refresh);
@@ -197,6 +198,5 @@ export default function DispatchPushSettings({ accountId, dismiss }: { accountId
       {progress || error || settings?.notice || (queued && checked ? '测试已排队，约 10 秒后发送。' :
         settings?.admin ? '本机接收加急、临期和订单待办提醒' : '作品和修改稿交付时通知本机')}
     </p>
-    {location.hostname === 'localhost' && <p className="leading-5 text-white/60">本地预览只通知当前浏览器。要在手机上接收，请用手机打开正式站并开启通知。</p>}
   </div>;
 }

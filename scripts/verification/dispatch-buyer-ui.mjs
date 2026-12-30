@@ -10,7 +10,8 @@ await mkdir(out,{recursive:true});
 const browser = await chromium.launch();
 try {
   for (const width of [1280,390]) {
-    const context = await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
+    const context = await browser.newContext({viewport:{width,height:844},serviceWorkers:'block',
+      ...(width===390 && {userAgent:'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'})});
     const page = await context.newPage();
     const errors = [], sent = [], orders = [];
     let uploadCount = 0, previewCount = 0;
@@ -200,9 +201,9 @@ try {
     await capture('下单');
     await confirm(4.4).click();
     await expect.poll(()=>orders.length).toBe(1);
-    await expect(page.getByRole('switch',{name:'手机通知'})).toBeVisible();
+    await expect(page.getByRole('switch',{name:'手机通知'})).toHaveCount(width===390 ? 1 : 0);
     await capture('下单后手机通知');
-    await button('收起手机通知设置').click();
+    if (width===390) await button('收起手机通知设置').click();
     assert.deepEqual(orders[0].sourceImageUrls,[replacement]);
     assert.equal(orders[0].hollow,true); assert.equal(orders[0].allowMarketListing,false);
     assert.equal(orders[0].material,'通用'); assert.match(orders[0].materialTemplate.id,/^format-/);

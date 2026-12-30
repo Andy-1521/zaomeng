@@ -10,7 +10,8 @@ await mkdir(out,{recursive:true});
 const browser = await chromium.launch();
 try {
   for (const width of [1280,390]) {
-    const page = await browser.newPage({viewport:{width,height:844},serviceWorkers:'block'});
+    const page = await browser.newPage({viewport:{width,height:844},serviceWorkers:'block',
+      ...(width===390 && {userAgent:'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'})});
     const buyer = {id:'buyer',username:'测试买家',ordinaryCents:2000,vipCents:0};
     const items = [1,2].map(i=>({id:String(i),imageUrl:'/assets/phone-case-demo.jpg?id='+i,createdAt:new Date(Date.now()-i*1000).toISOString()}));
     const uploads = [], orders = [], checks = [], errors = [];
@@ -74,7 +75,7 @@ try {
     assert.equal(checks.length,checksBeforeRetry);
     await retry.click();
     await expect(page.getByText(/已发布 1 笔订单/)).toBeVisible();
-    await expect(page.getByRole('switch',{name:'手机通知'})).toBeVisible();
+    await expect(page.getByRole('switch',{name:'手机通知'})).toHaveCount(width===390 ? 1 : 0);
     await page.screenshot({path:`${out}/批量下单后手机通知-${width}.png`});
     assert.deepEqual(orders[0],orders[1]);
 
@@ -128,7 +129,7 @@ try {
     assert.equal(checks.length,submittedChecks);
     await retry.click();
     await expect(page.getByText(/已发布 2 笔订单/)).toBeVisible();
-    await expect(page.getByRole('switch',{name:'手机通知'})).toBeVisible();
+    await expect(page.getByRole('switch',{name:'手机通知'})).toHaveCount(width===390 ? 1 : 0);
     assert.equal(orders.length,4);
     const order=orders[2];
     assert.deepEqual(order,orders[3]);
