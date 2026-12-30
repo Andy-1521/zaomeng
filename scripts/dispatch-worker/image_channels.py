@@ -650,19 +650,30 @@ def _small_error(response):
     try:
         for chunk in response.iter_bytes(chunk_size=4096):
             if len(body) + len(chunk) > 16384:
-                return {}
+                return None
             body.extend(chunk)
         data = json.loads(body)
-        return data if isinstance(data, dict) else {}
+        return data if isinstance(data, dict) else None
     except (httpx.HTTPError, ValueError, RecursionError):
-        return {}
+        return None
+
+
+def _has_task_field(data):
+    parts = [data]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, dict):
+            if any(key.lower().replace('_', '') == 'taskid' for key in part):
+                return True
+            parts.extend(part.values())
+        elif isinstance(part, list):
+            parts.extend(part)
+    return False
 
 
 def _check_refusal(data, receipt):
     reason = _refusal(data, receipt['httpStatus'])
-    if (reason or receipt['httpStatus'] != 200) and any(
-            isinstance(part, dict) and ('taskId' in part or 'task_id' in part)
-            for part in (data, data.get('data'), data.get('error'))):
+    if (reason or receipt['httpStatus'] != 200) and _has_task_field(data):
         receipt['errorCode'] = 'possible-task'
         raise Manual('生图回执含任务字段，请核对任务和费用')
     if reason:
@@ -684,6 +695,9 @@ def _resident_response(response, pending, receipt, actual):
         receipt['errorCode'] = 'http-error'
         if response.status_code in (400, 403, 422, 451):
             data = _small_error(response)
+            if data is None:
+                receipt['errorCode'] = 'invalid-error'
+                raise Manual(f'生图服务返回 HTTP {response.status_code}，错误回执不完整，请核对任务和费用')
             _usage_receipt(receipt, data)
             _check_refusal(data, receipt)
         raise Manual(f'生图服务返回 HTTP {response.status_code}，请核对回执和账单')

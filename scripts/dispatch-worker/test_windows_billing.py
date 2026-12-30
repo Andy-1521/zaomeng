@@ -304,7 +304,7 @@ class WindowsBilling(unittest.TestCase):
         self.assertTrue(artist.windows_billing_pending(self.jobs, self.job))
         self.assertEqual(len(self.calls), 1)
 
-    def rejected_job(self, status=451, body=None, *, settled=True, model=artwork.IMAGE_MODEL):
+    def rejected_job(self, status=451, body=None, *, settled=True, model=artwork.IMAGE_MODEL, first_review=False):
         self.start_production()
         (self.jobs / f'claim-review-{self.prefix}.json').unlink()
         (self.jobs.parent.parent / 'production-capacity.json').write_text('{"capacity":10}')
@@ -315,6 +315,9 @@ class WindowsBilling(unittest.TestCase):
         self.job_data = {'jobId': self.job, 'lease': 'original-lease-12345',
                          'order': {'deliveryHours':24, 'sourceImageUrl':'image', 'id':'id', 'material':'test',
                                    'title':'fixture', 'createdAt':'2026-12-27', 'hollow':False}}
+        if first_review:
+            self.job_data.update(attempt=1,version=1,singleReview=True,flatStage='preview')
+            self.job_data['order']['orderNumber']='DPabcd1234'
         self.site.action.return_value = {'job': self.job_data}
         first = self.station.claim()
         if model == image_channels.FLUX:
@@ -545,9 +548,35 @@ class WindowsBilling(unittest.TestCase):
             self.assertTrue(windows_station.interrupted(self.jobs, production=True))
             f.write_bytes(data)
 
-    def held_local_job(self):
-        self.rejected_job(400)
-        self.hold_http400()
+    def test_first_http400_keeps_payment_hold_without_stopping_station(self):
+        self.rejected_job(400, first_review=True)
+        self.assertFalse(self.station.hold)
+        self.assertEqual(windows_station._isolation_kind(self.jobs,self.prefix),'billing')
+        windows_station.require_clear(self.jobs,production=True)
+        self.assertTrue(artist.windows_billing_pending(self.jobs,self.job))
+        self.site.action.return_value = {'job':dict(self.job_data,jobId='next')}
+        self.assertTrue(self.station.make(Mock(return_value=True), *self.station.claim()))
+        self.assertEqual(len(self.calls),1)
+
+    def test_first_http400_without_site_confirmation_still_stops_station(self):
+        self.rejected_job(400, first_review=True, settled=False)
+        self.assertTrue(self.station.hold)
+        self.assertTrue(windows_station.interrupted(self.jobs,production=True))
+
+    def test_nested_task_id_or_malformed_receipt_prevents_isolation(self):
+        self.rejected_job(400, {'error':{'details':[{'task_id':'possible'}]}}, first_review=True)
+        self.assertTrue(self.station.hold)
+        self.assertEqual(json.loads(self.pending.read_bytes())['errorCode'],'possible-task')
+        for body in (b'{"taskId":', b'[]', b' '*16385):
+            receipt={}
+            with self.assertRaises(artist.Manual):
+                image_channels._resident_response(httpx.Response(400,content=body),self.jobs/'error',receipt,artwork.IMAGE_MODEL)
+            self.assertEqual(receipt['errorCode'],'invalid-error')
+
+    def held_local_job(self, status=400):
+        self.rejected_job(status)
+        if status == 400:
+            self.hold_http400()
         work=self.pending.parent
         self.station=windows_station.Station(self.site,self.jobs,10,threading.Event())
         self.site.action.return_value={'success':True}
@@ -579,6 +608,26 @@ class WindowsBilling(unittest.TestCase):
             windows_station.authorize_local_http400(self.jobs,self.failed,'gateway-1234',self.until)
         finally:
             stop.unlink()
+
+    def test_one_shot_refusal_permit_requires_exact_receipt_and_does_not_enable_global_retry(self):
+        self.held_local_job(451)
+        stop=self.jobs/'stop'
+        stop.touch()
+        with self.assertRaises(ValueError):
+            windows_station.authorize_local_retry(self.jobs,self.failed,'wrong-id',self.until)
+        windows_station.authorize_local_retry(self.jobs,self.failed,'gateway-1234',self.until)
+        stop.unlink()
+        job,marker=self.station.claim()
+        def make(*args,**kwargs):
+            self.assertTrue(kwargs['local_only'])
+            self.assertIn('failedReceiptSha256',kwargs['local_binding'])
+            kwargs['on_settled']()
+            return True
+        self.assertTrue(self.station.make(make,job,marker))
+        self.assertFalse(self.station.hold)
+        self.assertIsNone(windows_station._permit(self.jobs,self.prefix,job,consume=True))
+        self.assertTrue(artist.windows_billing_pending(self.jobs,self.job))
+        self.assertEqual(len(self.calls),1)
 
     def test_http400_one_lease_only_preserves_original_billing_and_requires_receipt(self):
         self.held_local_job()
