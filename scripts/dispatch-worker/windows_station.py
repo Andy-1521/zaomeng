@@ -185,23 +185,76 @@ def authorize_local_http400(root, site, request_id, until):
         os.fsync(out.fileno())
 
 
+def _reply_binding(root, label, work_name, reply):
+    # A question is not a reusable lease. Bind the operator's exact answer to
+    # the already consumed local attempt, without touching the provider hold.
+    if (not re.fullmatch(label+r'-[a-z0-9_]{8}',work_name) or not isinstance(reply,str)
+            or not reply.strip() or reply != reply.strip() or len(reply)>1000):
+        raise ValueError('本地续作答复或目录不符')
+    binding = _local_binding(root,label)
+    used = _journal(root/f'local-400-used-{label}.json')
+    receipt = json.loads(used)
+    if not re.fullmatch('[a-f0-9]{64}',receipt.pop('leaseHash')) or receipt != json.loads(
+            _journal(root.parent.parent/f'local-400-{label}.json')) or type(receipt.pop('until')) is not int or receipt != binding:
+        raise ValueError('原本地领取记录不符')
+    work = root/work_name
+    raw = _journal(work/'artist-report.json')
+    report = json.loads(raw)
+    usage = report['usage']
+    if (report['status'] != 'localQuestion' or report['orderNumber'] != binding['orderNumber']
+            or usage['unknownImages'] != 0 or any(usage.get(k) for k in ('googleImages','gptImages','fluxImages',
+                'otherRhImages','imageCostMicros','unpricedImages','imageTokens','reusedImages'))
+            or any(work.glob('pending-*')) or any(work.glob('paid-*')) or any(work.glob('generated-*'))
+            or _source_hash(work/'photo-0') != binding['photo'] or _source_hash(work/'template') != binding['template']):
+        raise ValueError('原本地提问或计费记录不符')
+    return dict(binding,workName=work_name,reply=reply,priorClaim=hashlib.sha256(used).hexdigest(),
+                priorReport=hashlib.sha256(raw).hexdigest(),question=_journal(work/'status.txt').decode('utf8').strip())
+
+
+def authorize_local_reply(root, site, work_name, reply, until):
+    label = site['label']
+    if (root.name != 'jobs' or root.parent.name != 'production' or not (root/'stop').is_file()
+            or not re.fullmatch('[a-f0-9]{16}',label) or type(until) is not int or not 0 < until-time.time() <= 3600
+            or os.path.lexists(root/f'local-400-reply-used-{label}.json')
+            or os.path.lexists(root/f'claim-review-local-{label}.json')):
+        raise ValueError('授权环境或时限不符')
+    binding = _reply_binding(root,label,work_name,reply)
+    if (not binding['question'] or site != dict(label=label,orderNumber=binding['orderNumber'],status='failed',
+            version=5,attempt=2,stage='codex',leaseCleared=True,noAssets=True,unknownImages=0,question=binding['question'])
+            or site['leaseCleared'] is not True or site['noAssets'] is not True
+            or any(type(site[k]) is not int for k in ('version','attempt','unknownImages'))):
+        raise ValueError('网站提问或本地记录不符')
+    with (root.parent.parent/f'local-400-reply-{label}.json').open('x',encoding='ascii') as out:
+        json.dump(dict(binding,until=until),out)
+        out.flush()
+        os.fsync(out.fileno())
+
+
 def _permit(root,label,job,*,consume=False):
-    used = root/f'local-400-used-{label}.json'
+    followup = job.get('attempt') == 3
+    prefix = 'local-400-reply' if followup else 'local-400'
+    used = root/f'{prefix}-used-{label}.json'
     try:
-        if (type(job.get('attempt')) is not int or job['attempt'] != 2 or type(job.get('version')) is not int
-                or job['version'] != 4 or job.get('singleReview') is not True or job.get('flatStage') != 'preview'
-                or any(job.get(k) for k in ('revisionNote','revisionMode','revisionAttachments','templateChanged',
+        if (type(job.get('attempt')) is not int or job['attempt'] not in (2,3) or type(job.get('version')) is not int
+                or job['version'] != (7 if followup else 4) or job.get('singleReview') is not True or job.get('flatStage') != 'preview'
+                or any(job.get(k) for k in ('revisionMode','revisionAttachments','templateChanged',
                                              'previousPsdUrl','previousEffectUrl','flatReferenceUrl','flatSha256'))):
             return None
         if consume and os.path.lexists(used):
             return None
-        path = root.parent.parent/f'local-400-{label}.json'
+        path = root.parent.parent/f'{prefix}-{label}.json'
         permit = json.loads(_journal(path if consume else used))
         until = permit.pop('until')
         lease = hashlib.sha256(job['lease'].encode()).hexdigest()
         if (type(until) is not int or (consume and not 0 < until-time.time() <= 3600)
                 or (not consume and permit.pop('leaseHash') != lease)
-                or permit['orderNumber'] != job['order']['orderNumber'] or permit != _local_binding(root,label)):
+                or permit['orderNumber'] != job['order']['orderNumber']):
+            return None
+        if followup:
+            if (job.get('revisionNote') != permit['reply'] or job.get('roundRevisionNote') not in (None,'',permit['reply'])
+                    or permit != _reply_binding(root,label,permit['workName'],permit['reply'])):
+                return None
+        elif job.get('revisionNote') or job.get('roundRevisionNote') or permit != _local_binding(root,label):
             return None
     except (OSError,RuntimeError,KeyError,TypeError,ValueError,AttributeError,RecursionError):
         return None
@@ -216,6 +269,10 @@ def _permit(root,label,job,*,consume=False):
 def verify_local_inputs(root, label, binding, sources, template, brief):
     record = json.loads(_journal(root/f'billing-review-{label}.json'))
     old = json.loads(_journal(root/record['work']/'design/order.json'))['brief']
+    if 'reply' in binding:
+        old['revision'] = binding['reply']
+        if 'roundRevisionNote' in brief:
+            old['roundRevisionNote'] = binding['reply']
     if (len(sources) != 1 or not template or _source_hash(sources[0]) != binding['photo']
             or _source_hash(template) != binding['template'] or dict(old,artistChecks=None) != dict(brief,artistChecks=None)):
         raise Manual('本地续作原照、模板或要求变化，已停止，未发起生图')
