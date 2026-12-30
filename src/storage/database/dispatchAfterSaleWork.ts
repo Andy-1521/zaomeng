@@ -14,7 +14,7 @@ import type {DispatchActor} from "@/lib/dispatchActor";
 import {getDb} from "./client";
 import {dispatchRevisionMessages as messages,dispatchOrders as orders,dispatchDeliveryVersions as deliveries,users} from "./shared/schema";
 import {artworkFailures,automationReviewMessages,automationJobs as jobs,automationDrafts as drafts,afterSaleWork,afterSaleStarts,automationSettings, type ReviewScreenshot} from "./shared/dispatchAutomationSchema";
-import {DispatchAutomationError,archiveDraft,latestTicketBuyerMessage,preserveLiveDraft,resetFlatApproval,restartApprovedPlate,revisionBaseFiles,verifyAssets,type ArchivedAssets} from "./dispatchAutomation";
+import {DispatchAutomationError,archiveDraft,currentTicketBuyerMessages,preserveLiveDraft,resetFlatApproval,restartApprovedPlate,revisionBaseFiles,verifyAssets,type ArchivedAssets} from "./dispatchAutomation";
 import {buyerMessages} from "./dispatchOrderManager";
 
 type Transaction = Parameters<Parameters<Awaited<ReturnType<typeof getDb>>["transaction"]>[0]>[0];
@@ -26,8 +26,10 @@ const conflict = (reason: string) => new DispatchAutomationError(409,reason);
 
 // Both buyer replies and staff actions lock the same order before reading its messages.
 async function requireCurrentBrief(tx:Transaction,orderId:string,ticket:TicketBrief,state:'open'|'working') {
-  if (!ticket.buyerMessageId || ticket.buyerMessageId !== await latestTicketBuyerMessage(tx,orderId,ticket.ticketNo,state))
+  const brief=await currentTicketBuyerMessages(tx,orderId,ticket.ticketNo,state);
+  if (!ticket.buyerMessageId || ticket.buyerMessageId !== brief.at(-1)?.id)
     throw new DispatchAutomationError(409,'买家有新留言，请核对本工单最新要求后再提交','BUYER_MESSAGE_CHANGED');
+  return brief;
 }
 
 async function context(tx:Transaction,orderId:string,actor:DispatchActor,write:boolean) {
@@ -276,7 +278,17 @@ export async function requestAfterSaleWork(orderId:string,actor:DispatchActor,de
     if ((ctx.open.length || ticketNo) && !ctx.open.some(ticket => ticket.no === ticketNo)) throw conflict("请选择本次处理的待处理工单");
     if (ticket) {
       const buyerMessageId=ticket.consent ? await checkPlannedRepair(tx,ctx,ticket.consent) : ticket.buyerMessageId;
-      await requireCurrentBrief(tx,orderId,{ticketNo:ticket.ticketNo,buyerMessageId},'open');
+      const brief=await requireCurrentBrief(tx,orderId,{ticketNo:ticket.ticketNo,buyerMessageId},'open');
+      const service=ctx.order.serviceState;
+      // Staff dispatch acknowledges only the reviewed ticket, never another ticket's hold.
+      if (!ticket.consent && service?.phase && (service.handoff || service.pending?.pilot || service.blockDelivery)) {
+        const targetIds=[...(service.pending?.ids ?? []),...(service.clarification ?? [])];
+        if (service.handoff) targetIds.push(service.handoff.id);
+        if (!targetIds.length || !targetIds.every(id=>brief.some(m=>m.id===id)))
+          throw conflict('请先核对其他工单或订单沟通中的待处理要求');
+        await tx.update(orders).set({serviceDue:null,serviceState:{...service,revision:randomUUID(),phase:'human',human:true,
+          reason:undefined,handoff:undefined,pending:undefined,clarification:undefined,blockDelivery:undefined}}).where(eq(orders.id,orderId));
+      }
     }
     if (automation && (ctx.order.afterSalePreference || ctx.job?.mode === "automation" || (ctx.job?.version ?? null)!==automation.jobVersion || uploadDraft))
       throw conflict("修稿任务已更新，请刷新后重试");

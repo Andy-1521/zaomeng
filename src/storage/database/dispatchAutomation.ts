@@ -69,13 +69,18 @@ export async function latestOrderBuyerNote(db: Pick<Transaction, 'select'>, orde
   return rows.find(isBuyerChatNote)?.id ?? null;
 }
 
-export async function latestTicketBuyerMessage(db: Pick<Transaction, 'select'>, orderId: string, ticketNo: number,
+export async function currentTicketBuyerMessages(db: Pick<Transaction, 'select'>, orderId: string, ticketNo: number,
     state: 'open' | 'working' = 'working') {
   const rows = await db.select({id:chat.id, role:chat.role, ticketNo:chat.ticketNo, ticketState:chat.ticketState, quotedTicket:chat.quotedTicket})
     .from(chat).where(and(eq(chat.orderId, orderId), eq(chat.role, 'buyer'), eq(chat.beforeDelivery, false)))
     .orderBy(asc(chat.createdAt), asc(chat.id));
   const messages = buyerTicketMessages(rows, ticketNo);
-  return messages[0]?.ticketState === state ? messages.at(-1)!.id : null;
+  return messages[0]?.ticketState === state ? messages : [];
+}
+
+export async function latestTicketBuyerMessage(db: Pick<Transaction, 'select'>, orderId: string, ticketNo: number,
+    state: 'open' | 'working' = 'working') {
+  return (await currentTicketBuyerMessages(db, orderId, ticketNo, state)).at(-1)?.id ?? null;
 }
 export type DraftAssets = { effectKey: string; psdKey: string; comparisonKey?: string | null; checks?: Record<string, unknown> | null };
 export type ArchivedAssets = Omit<DraftAssets, "psdKey"> & { psdKey: string | null };
