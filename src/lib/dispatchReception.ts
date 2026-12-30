@@ -4,12 +4,16 @@ import { isImageOnly, type MaterialTemplate } from './dispatchTemplates';
 
 type Scope = 'layers'|'artwork'|'finish';
 export type Change = {scope:Scope; field:string; note:string; hollow?:boolean};
+export const servicePhases = {auto:'智能接待', buyer:'等待客户', artist:'等待画师', pending:'等待人工', human:'人工接管', resolved:'已解决'};
+export type ServicePhase = keyof typeof servicePhases;
+export type Handoff = {request:string; status:string; done:string; decision:string};
 export type ReceptionState = {
   human?:boolean; reason?:string; revision:string; freeRepair?:number;
-  pending?:{ids:string[]; requirements:string; status:string; jobVersion:number|null; delivery:number; busy?:boolean; hold:boolean};
+  phase?:ServicePhase; handoff?:{id:string; at:number}; clarification?:string[]; blockDelivery?:boolean; localOnly?:boolean;
+  pending?:{ids:string[]; requirements:string; status:string; jobVersion:number|null; delivery:number; busy?:boolean; hold:boolean; pilot?:boolean};
   changes?:Change[];
 };
-export type ReceptionView = {human:boolean; reason?:string; revision:string; pending:boolean; canManage:boolean; summary:ReturnType<typeof requirementSummary>};
+export type ReceptionView = {human:boolean; phase?:ServicePhase; handoff?:Handoff; reason?:string; revision:string; pending:boolean; canManage:boolean; summary:ReturnType<typeof requirementSummary>};
 export function requirementSummary(order:{note:string|null;material:string;materialTemplate:MaterialTemplate|null;hollow:boolean;
   requirementsRevision:string;serviceState:ReceptionState|null;finishConfirmed:boolean}) {
   const image=isImageOnly(order.materialTemplate);

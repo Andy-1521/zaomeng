@@ -1,6 +1,8 @@
 import { and, eq, ne, sql } from 'drizzle-orm';
 import type { RowDataPacket } from 'mysql2/promise';
 import { dispatchChatNotification } from '@/lib/dispatchAfterSale';
+import {servicePilot} from '@/lib/servicePilot';
+import type {ReceptionState} from '@/lib/dispatchReception';
 import { deadlineStage, notificationTime, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
 import { getDb, getMysqlPool } from './client';
 import { supportMessages as messages, supportTickets as tickets } from './shared/schema';
@@ -12,6 +14,7 @@ import { readNotificationReceipts, receiptKeys, withReceiptKey } from './notific
 type Staff = { id: string; isAdmin: boolean; isReviewer?: boolean };
 export type DispatchPushEvent = { id: string; orderId?: string; title: string; href: string; at: number; secondPrecision?: boolean };
 type CurrentOrder = {
+  buyer?:string; reception?:ReceptionState;
   id: string; hours: number; status: string; cancelling: number; interventionId: string | null;
   title: string; messageId: string | null; messageAt: Date | null; text: string; beforeDelivery: number;
 };
@@ -22,7 +25,7 @@ const hour = 3600000;
 // Extra customer messages change neither the acknowledgement nor its timestamp.
 export async function listSupportHandoffs(adminId: string, since: number): Promise<DispatchPushEvent[]> {
   const rows = await (await getDb()).select({
-    id: tickets.id, sequence: messages.sequence, at: sql<number>`UNIX_TIMESTAMP(${messages.createdAt})`,
+    id: tickets.id, buyer:tickets.userId, sequence: messages.sequence, at: sql<number>`UNIX_TIMESTAMP(${messages.createdAt})`,
   }).from(tickets).innerJoin(messages, eq(messages.ticketId, tickets.id)).where(and(
     generalFeedback, ne(tickets.userId, adminId), eq(tickets.status, 'pending'), eq(tickets.handledBy, supportHandoff),
     sql`${messages.createdAt} >= FROM_UNIXTIME(${Math.floor(since / 1000)})`,
@@ -30,7 +33,7 @@ export async function listSupportHandoffs(adminId: string, since: number): Promi
       AND m.role='staff' ORDER BY m.sequence DESC LIMIT 1)`,
   ));
   return rows.map(row => ({id:`support:${row.id}:${row.sequence}`, at:row.at * 1000, secondPrecision:true,
-    title:'在线客服已转人工，请及时回复', href:'/admin/generations?tab=support-tickets&queue=pending'}));
+    title:'在线客服已转人工，请及时回复', href:'/admin/generations?tab=support-tickets&queue=pending'+(servicePilot(row.buyer)?'&ticket='+encodeURIComponent(row.id):'')}));
 }
 
 // A fast automatic claim can remove a new order from the inbox between polls.
@@ -82,7 +85,7 @@ export async function listBuyerDeliveries(users: string[], since: number) {
 async function currentOrders(staff: Staff, candidates: NotificationItem[]) {
   const ids = [...new Set(candidates.map(n => n.orderId).filter(Boolean))];
   const [rows] = await (await getMysqlPool()).query<(RowDataPacket & CurrentOrder)[]>(`
-    SELECT d.id,d.title,d.status,d.delivery_hours AS hours,d.intervention_message_id AS interventionId,${pendingCancellationSql('d')} AS cancelling,
+    SELECT d.id,d.title,d.status,d.user_id AS buyer,d.service_state AS reception,d.delivery_hours AS hours,d.intervention_message_id AS interventionId,${pendingCancellationSql('d')} AS cancelling,
       m.id AS messageId,m.message_text AS text,m.created_at AS messageAt,m.before_delivery AS beforeDelivery
     FROM dispatch_orders d JOIN users u ON u.id=? AND u.is_active AND u.is_admin
     LEFT JOIN dispatch_revision_messages m ON m.order_id=d.id AND m.sender_role='buyer' AND m.sender_id=d.user_id
@@ -91,7 +94,7 @@ async function currentOrders(staff: Staff, candidates: NotificationItem[]) {
         AND (d.intervention_message_id IS NULL OR r.sender_role='buyer')
         ORDER BY r.created_at DESC,r.id DESC LIMIT 1)
     WHERE d.user_id<>u.id AND d.status IN ('pending_assignment','in_progress','delivered','completed')
-      AND (d.status='in_progress' OR d.intervention_message_id IS NOT NULL OR d.id IN (?))`,
+      AND (d.status='in_progress' OR d.intervention_message_id IS NOT NULL OR d.id IN (?) OR JSON_EXTRACT(d.service_state,'$.handoff.id') IS NOT NULL)`,
     [staff.id, ids.length ? ids : [null]]);
   return rows;
 }
@@ -111,6 +114,7 @@ function label(item: NotificationItem, order: CurrentOrder) {
   if (item.handled || (!item.actionable && !item.chat)) return;
   if (order.status === 'pending_assignment') return item.pendingClaim && order.hours === 24 ? '有新订单待指派' : undefined;
   if (order.cancelling) return item.id.startsWith('cancel-request-') ? '买家申请取消订单' : undefined;
+  if (order.reception?.phase && servicePilot(order.buyer||'') && (item.chat || item.id.startsWith('after-sale-reply-'))) return;
   if (order.interventionId) return item.chat ? '买家请求人工介入' : undefined;
   if (item.chat?.beforeDelivery && order.status === 'in_progress') return '买家有新消息';
   if (item.id.startsWith('after-sale-reply-') && ['delivered','completed'].includes(order.status)) return '有新的售后工单待处理';
@@ -128,6 +132,12 @@ function pushCandidates(orders: CurrentOrder[], items: NotificationItem[], now: 
   const chats = orders.flatMap(order => chatFor(order) ?? []);
   const messages = new Map(chats.map(chat => [chat.orderId, chat]));
   const result = new Map<string, { event: DispatchPushEvent; keys: string[] }>();
+  for (const order of orders) {
+    const handoff=order.reception?.handoff;
+    if (!handoff || order.cancelling || !servicePilot(order.buyer||'')) continue;
+    result.set(`${order.id}:service`,{keys:[],event:{id:`handoff:${order.id}:${handoff.id}`,orderId:order.id,at:handoff.at,
+      title:'订单客服需要人工介入',href:`/dispatch?view=hall&order=${encodeURIComponent(order.id)}&chat=1&message=${encodeURIComponent(handoff.id)}`}});
+  }
   for (const item of sortFeed([...items, ...chats])) {
     const order = item.orderId && byId.get(item.orderId);
     if (!order) continue;

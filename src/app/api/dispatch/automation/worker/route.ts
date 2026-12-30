@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {servicePilot} from '@/lib/servicePilot';
 import { NextRequest } from "next/server";
 import { maxProductionSlots } from "@/lib/dispatchAutomationArtists";
 import { artistUsageSchema } from '@/lib/dispatchArtistUsage';
@@ -37,6 +38,8 @@ const schema = z.discriminatedUnion("action", [
     .refine(input => input.expectedFlatVersion === undefined || !!(input.approvedOnly && input.jobId)),
   z.object({ action: z.literal("archivedDeliveries"), jobIds: z.array(z.uuid()).min(1).max(100) }),
   identity.extend({ action: z.literal("brief"), version:z.number().int(), briefNoteHash, scope: pilotScope }),
+  identity.extend({ action:z.literal('askBuyer'), version:z.number().int(), briefNoteHash:z.string().regex(/^[a-f0-9]{64}$/),
+    topics:z.array(z.enum(['finish','copy'])).min(1).max(2),scope:pilotScope }),
   metered.extend({ action: z.literal("renew"), stage: z.enum(workerStages).optional(), scope: pilotScope }),
   metered.extend({ action: z.literal("fail"), reason: z.string().trim().min(1).max(2000),
     briefVersion: z.number().int().nonnegative().optional(), briefNoteHash, scope: pilotScope,
@@ -169,6 +172,7 @@ export async function POST(request: NextRequest) {
       }
       const { template, preset, templateKey, sources, attachments, templateUrl, previousEffectUrl, previousPsdUrl, flatReferenceUrl } = files;
       const jobResponse = { jobId: job.jobId, lease: job.lease, attempt: job.attempt, version: job.version,
+        ...(servicePilot(order.userId) && order.status==='in_progress' && job.singleReview && !order.serviceState?.human && {askBuyer:true}),
         singleReview:job.singleReview,revisionMode:job.revisionMode,
         requirements:job.requirements,noPaidGeneration:job.noPaidGeneration,
         flatStage:job.flatStage,flatReferenceKey:job.flatReferenceKey,flatReferenceUrl,templateChanged:job.templateChanged,
@@ -184,6 +188,7 @@ export async function POST(request: NextRequest) {
       return reviewJson(pilotClaim ? { pilot: true, job: jobResponse } : { ...trial, job: jobResponse });
     }
     if ("jobId" in input && "lease" in input) await checkPilotLease(request, input);
+    if (input.action==='askBuyer') return reviewJson(await dispatchAutomation.askBuyer(input.jobId,input.lease,input.version,input.briefNoteHash,input.topics));
     if (input.action === "brief") {
       const brief = await dispatchAutomation.workerBrief(input.jobId,input.lease);
       const policy={requirements:brief.requirements,noPaidGeneration:brief.noPaidGeneration};

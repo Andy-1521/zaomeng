@@ -7,6 +7,9 @@ import { createAuthCookieValue } from "@/lib/serverAuth";
 import { initializeDatabase } from "@/storage/database/init-db";
 import { getMysqlPool } from "@/storage/database/client";
 import { GET, POST } from "./route";
+import {processSupport} from '@/storage/database/supportPilot';
+import {processReception} from '@/storage/database/dispatchReception';
+import {listSupportHandoffs} from '@/storage/database/dispatchPushEvents';
 
 const socketPath = process.env.DISPATCH_TEST_MYSQL_SOCKET;
 test("customer service preserves legacy replies, scopes conversations and appends retried messages once", { skip: !socketPath }, async () => {
@@ -85,6 +88,40 @@ test("customer service preserves legacy replies, scopes conversations and append
     await pool.query("UPDATE support_tickets SET page_url='/dispatch',related_order_number='DPX' WHERE id='old'");
     assert.equal((await GET(req("buyer", query))).status, 404);
     assert.equal((await POST(req("staff", query + "&desk=1", follow))).status, 404);
+    Object.assign(process.env,{SUPPORT_V2_ENABLED:'1',SUPPORT_V2_BUYERS:'buyer'});
+    const tick=async()=>{
+      await pool.query('UPDATE support_reception SET due=UTC_TIMESTAMP(3) WHERE due IS NOT NULL');
+      await Promise.all([processSupport(),processSupport()]);
+    };
+    const id=randomUUID(),q='ticket='+id;
+    const read=async(staff=false)=>(await GET(req(staff?'staff':'buyer',q+(staff?'&desk=1':'')))).json();
+    const send=async(text:string)=>POST(req('buyer',q,{clientId:randomUUID(),text}));
+    const initialPilot={clientId:id,text:'在吗'};
+    await Promise.all([POST(req('buyer','',initialPilot)),POST(req('buyer','',initialPilot))]);
+    await send('怎么充值？');await tick();
+    const merged=await read();assert.equal(merged.messages.length,3);assert.match(merged.messages.at(-1).body,/充值码/);
+    await send('退款');await tick();
+    const events=async()=> (await listSupportHandoffs('staff',Date.now()-60000)).filter(e=>e.href.endsWith(id));
+    const event=await events();assert.equal(event.length,1);
+    await send('补充');await tick();assert.deepEqual(await events(),event);
+    const hand=await read(true);assert.ok(hand.reception.handoff);assert.equal((await read()).reception.handoff,undefined);
+    const action={action:'reception',human:true,revision:hand.reception.revision};
+    assert.equal((await POST(req('buyer',q,action))).status,403);
+    assert.ok((await POST(req('staff',q+'&desk=1',action))).ok);
+    await send('怎么下单');await tick();assert.equal((await read()).messages.at(-1).role,'customer');
+    assert.equal((await POST(req('staff',q+'&desk=1',{...action,human:false}))).status,409);
+    assert.ok((await POST(req('staff',q+'&desk=1',{...action,human:false,revision:(await read(true)).reception.revision}))).ok);
+    await send('PSD 在哪里下载');await tick();
+    const pick=(await read()).reception;
+    assert.deepEqual(pick.choices.map((o:{id:string})=>o.id),['owned']);
+    const link={action:'link',revision:pick.revision,orderId:'owned'};
+    assert.equal((await POST(req('buyer',q,{...link,orderId:'other'}))).status,404);
+    const linked=await Promise.all([POST(req('buyer',q,link)),POST(req('buyer',q,link))]);
+    assert.deepEqual(linked.map(r=>r.status).sort(),[200,409]);
+    await pool.query('UPDATE dispatch_orders SET service_due=UTC_TIMESTAMP(3) WHERE service_due IS NOT NULL');
+    await processReception();
+    const [chatRows]=await pool.query<mysql.RowDataPacket[]>('SELECT message_text FROM dispatch_revision_messages ORDER BY created_at');
+    assert.equal(chatRows.length,2);assert.match(chatRows[1].message_text,/不含 PSD/);
   } finally {
     await (await getMysqlPool()).end();
     await root.query("DROP DATABASE IF EXISTS " + name);

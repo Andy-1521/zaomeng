@@ -81,13 +81,14 @@ test('deep links cover buyer deliveries, the hall, review, order, after-sale and
   }
 });
 
-test('online support opens only the fixed pending queue', async () => {
+test('online support opens only the pending queue or one validated conversation', async () => {
   const sw = worker();
   const href = '/admin/generations?tab=support-tickets&queue=pending';
-  for (const destination of [href,href+'&next=/home',href.replace('support-tickets','users')]) {
+  const ticket=href+'&ticket=12345678-1234-4234-a234-123456789abc';
+  for (const destination of [href,ticket,ticket+'&next=/home',href+'&next=/home',href.replace('support-tickets','users')]) {
     await sw.push(JSON.stringify({title:'在线客服已转人工，请及时回复', href:destination, tag}));
     await sw.click(sw.shown.at(-1).data);
-    assert.equal(sw.opened.at(-1), origin + (destination === href ? href : hall));
+    assert.equal(sw.opened.at(-1), origin + ([href,ticket].includes(destination) ? destination : hall));
   }
 });
 

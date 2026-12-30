@@ -9,6 +9,8 @@ import Button from "./ui/Button";
 import FeedbackImagePreview from "./FeedbackImagePreview";
 import { MAX_SUPPORT_ATTACHMENTS, MAX_SUPPORT_ATTACHMENT_BYTES } from "@/lib/supportTicketContent";
 import styles from "./FeedbackProblemPanel.module.css";
+import {servicePhases,type ServicePhase,type Handoff} from '@/lib/dispatchReception';
+import ServiceHandoff from './ServiceHandoff';
 
 type Attachment = { name: string; url: string; size: number };
 type Message = { id: string; role: "customer" | "staff"; body: string; attachments: Attachment[]; createdAt: string };
@@ -22,6 +24,7 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
   ticket: string | null; staff?: boolean; page?: string; onSent: (id: string) => void;
 }) {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [reception,setReception]=useState<{revision:string;phase:ServicePhase;handoff?:Handoff;orderId?:string;choices:{id:string;number:string;thumbnail:string|null}[]}>();
   const [topic, setTopic] = useState("other");
   const [text, setText] = useState("");
   const [files, setFiles] = useState<{ file: File; url: string; name: string }[]>([]);
@@ -82,6 +85,7 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
             return [...current, ...incoming.filter(item => !ids.has(item.id))];
           });
           cursor.current = result.cursor;
+          setReception(result.reception);
           setLoadError("");
         }
       } catch { if (!controller.signal.aborted) setLoadError("暂时无法读取会话"); }
@@ -94,7 +98,22 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
   }, [ticket, url, revision]);
   useEffect(() => {
     if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [messages.length]);
+  }, [messages.length,reception?.choices.length]);
+
+  async function act(orderId?:string) {
+    if (!reception || busy.current) return;
+    busy.current=true;setSending(true);setError('');
+    try {
+      const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+        revision:reception.revision,action:orderId?'link':'reception',orderId,human:reception.phase!=='human',
+      })});
+      const result=await response.json();
+      if (!response.ok) throw new Error(result.message||'请刷新会话');
+      if (result.href) window.location.assign(result.href);
+      else onSent(result.ticket);
+    } catch (e) {setError(e instanceof Error?e.message:'操作失败');}
+    finally {busy.current=false;setSending(false);setRevision(value=>value+1);}
+  }
 
   function attach(selected: File[]) {
     if (busy.current) return;
@@ -157,6 +176,11 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
   }
 
   return <section className={styles.conversation} aria-label="客服会话">
+    {staff && reception && <div className="shrink-0 px-3 py-1">
+      <div className="flex items-center justify-between gap-2 text-xs"><span>{servicePhases[reception.phase]}</span>
+        <Button type="button" disabled={sending} onClick={()=>void act()}>{reception.phase==='human'?'恢复智能接待':'人工接管'}</Button></div>
+      {reception.handoff && <ServiceHandoff info={reception.handoff}/>}
+    </div>}
     <div ref={log} role="log" aria-label="会话消息" className={styles.log} onScroll={() => {
       const el = log.current;
       if (el) follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 50;
@@ -169,6 +193,11 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
         {!!message.attachments.length && <div className={styles.thumbnails}>{message.attachments.map((file,i) =>
           <Button type="button" key={i} aria-label={"查看 " + file.name} onClick={() => setPreview(file)}><img src={file.url} alt={file.name} loading="lazy" /></Button>)}</div>}
       </article>)}
+      {!!reception?.choices.length && <div className="flex shrink-0 gap-2 overflow-x-auto py-1" aria-label="近期订单">{reception.choices.map(order=>
+        <button key={order.id} type="button" disabled={sending} className="flex w-28 shrink-0 flex-col items-center gap-1 rounded-md bg-white/5 p-2 text-xs hover:bg-white/10" onClick={()=>void act(order.id)}>
+          {order.thumbnail && <img className="h-20 w-full object-contain" src={order.thumbnail} alt="订单原图"/>}<span className="break-all">{order.number}</span>
+        </button>)}</div>}
+      {reception?.orderId && <a className="text-sm underline" href={`/dispatch?view=${staff?'hall':'mine'}&order=${encodeURIComponent(reception.orderId)}&chat=1`}>查看订单沟通</a>}
       {loadError && <p role="alert">{loadError} <Button onClick={() => setRevision(value => value + 1)}>重试</Button></p>}
     </div>
     <form className={styles.composer} onSubmit={event => { event.preventDefault(); void send(); }}>

@@ -1,6 +1,8 @@
 "use client";
 
 import FileAction from "@/components/ui/FileAction";
+import ServiceHandoff from './ServiceHandoff';
+import {servicePhases} from '@/lib/dispatchReception';
 import CloseButton from "@/components/ui/CloseButton";
 import Button from "@/components/ui/Button";
 import Image from "next/image";
@@ -236,12 +238,12 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
   }, [readEndpoint, setWorkState]);
 
   const reception=thread?.reception;
-  async function toggleReception() {
+  async function toggleReception(minutes?:number) {
     if (!reception?.canManage || busy.current) return;
     busy.current=true;setAction('reception');setActionError('');
     try {
       const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action:'reception',revision:reception.revision,human:!reception.human})});
+        body:JSON.stringify({action:'reception',revision:reception.revision,human:minutes?false:!reception.human,minutes})});
       if (!response.ok) setActionError((await response.json()).message || '接待方式未更新');
     } catch { setActionError('未收到回执，请核对接待状态'); }
     finally {busy.current=false;setAction('');void refresh();}
@@ -682,10 +684,11 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
       </header>}
       {inConversation && reception && <div className="shrink-0 border-b border-white/10 px-4 py-2 text-xs text-white/75">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          {staffView && <span role="status">{reception.human ? reception.reason || '人工接待' : reception.pending ? '正在整理留言' : '订单助手'}</span>}
+          {staffView && <span role="status">{reception.phase?servicePhases[reception.phase]:reception.human ? reception.reason || '人工接待' : reception.pending ? '正在整理留言' : '订单助手'}</span>}
           {reception.canManage && !readOnly && <Button type="button" variant="secondary" disabled={!!action || (!!intervention && reception.human)}
             onClick={()=>void toggleReception()}>{reception.human?'恢复自动接待':'人工接管'}</Button>}
         </div>
+        {staffView && reception.handoff && <ServiceHandoff info={reception.handoff}/>}
         <details className="mt-1 max-h-32 overflow-auto leading-5 [overflow-wrap:anywhere]">
           <summary className="cursor-pointer text-white/90">当前要求 · {reception.summary.template} · {reception.summary.finish}</summary>
           <p>交付：{reception.summary.delivery} · {reception.summary.confirmed?'工艺已确认':'按下单工艺'}</p>
@@ -794,7 +797,10 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
           {intervention.willQueue && <span>解除后将重新排队</span>}
         </div>}
         {!intervention && preDelivery && thread.productionWait && <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-white/70">
-          {thread.productionWait.until ? <span role="status">等买家回复至 <EventTime value={thread.productionWait.until}/></span> : <>
+          {thread.productionWait.until ? <><span role="status">等买家回复至 <EventTime value={thread.productionWait.until}/></span>
+            {reception?.canManage && reception.phase==='buyer' && <WorkspaceSelect label="调整等待时间" disabled={!!action} value=""
+              options={[{value:'',label:'调整等待时间',disabled:true},...replyWaitOptions.map(minutes=>({value:String(minutes),label:`再等 ${minutes} 分钟`}))]}
+              onChange={value=>void toggleReception(Number(value))}/>}</> : <>
             <span>制作安排</span>
             <WorkspaceSelect label="等待买家回复" disabled={!!action} value={String(wait?.waitMinutes ?? 0)}
               options={[{value:'0',label:'仅发消息'},...replyWaitOptions.map(minutes=>({value:String(minutes),label:`等回复 ${minutes} 分钟`}))]}

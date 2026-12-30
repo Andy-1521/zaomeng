@@ -243,6 +243,12 @@ export const supportTickets = mysqlTable(
   ]
 );
 
+export const supportReception = mysqlTable('support_reception',{
+  ticketId:varchar('ticket_id',{length:36}).primaryKey(),
+  due:datetime('due',{mode:'string',fsp:3}),
+  state:json('state').$type<import('../supportPilot').SupportState>().notNull(),
+},table=>[index('support_reception_due').on(table.due)]);
+
 export const supportMessages = mysqlTable("support_messages", {
   sequence: int("sequence").primaryKey().autoincrement(),
   ticketId: varchar("ticket_id", { length: 36 }).notNull(),

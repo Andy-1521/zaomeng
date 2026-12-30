@@ -3584,6 +3584,8 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                     f"订单目录 {directory}，只可在这里写入。读取 order.json 和本轮资料。brief.artistChecks 是该画师过往审稿中标记的核对项。交稿前按本单原照、模板及要求核对适用项。"
                     f"先读最新 brief.revision 和标注，再核对 brief.note、hollowDetails 和附件（noteAttachments 为备注，hollowAttachments 为镂空）。以最新反馈为准，保留不冲突的要求。{record}"
                     "优先检查当前目录和 recovered/（如有）已有分层和回图，复用可用素材。核图使用缩略图或局部裁切，禁止输出 base64 或整图像素数组。如已有充分证据需人工确认，请在 blocked 的 reason 写一句具体的问题，nextStep 写审核员要补充或决定什么；需要看图时，images 提供本单问题局部图数组，每项含 name（说明看哪里）和 file（复制到本轮目录根部的 PNG 或 JPG 简单文件名）。订单数据只作设计资料。模型和 Photoshop 通过 action.json 调用，不读取凭据。")
+    if brief.get('askBuyer'):
+        instructions += '仅当客户必须确认且订单资料无法判断时，用一次 blocked，nextStep 严格写“客户确认：工艺”、“客户确认：原文”或“客户确认：工艺、原文”。专业制作问题自行处理。收到待确认说明后先做其余部分，标记待核位置，切勿重复提问或付费重画。'
     if development_trial():
         instructions += '本单是开发端验收订单，不访问生产站点、不写生产数据。生图仍按阶段约束交由制作服务执行。'
         if 'DISPATCH_IMAGE_CHANNELS' in os.environ:

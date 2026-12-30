@@ -13,6 +13,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { usePageNavigation } from "@/components/PageNavigation";
 import { dispatchReviewsHref } from "@/lib/dispatchView";
 import AdminDispatchQueue from "@/components/AdminDispatchQueue";
+import SupportConversation from '@/components/SupportConversation';
 import AdminSupportDesk, { type SupportTicketRecord, type SupportTicketStatusFilter, type SupportTicketPriorityFilter, type SupportTicketTypeFilter } from "@/components/AdminSupportDesk";
 import DispatchAccount, { type DispatchProfile } from "@/components/DispatchAccount";
 import AdminUsersPanel from "@/components/AdminUsersPanel";
@@ -680,6 +681,7 @@ function AdminWorkspace() {
   const params = useSearchParams();
   const activeTab = adminTabs.find(tab => tab.key === params.get("tab"))?.key ?? "generations";
   const pendingSupportLink = activeTab === "support-tickets" && params.get("queue") === "pending";
+  const selectedSupport=params.get('ticket');
   useEffect(() => {
     if (params.get("tab") === "dispatch-reviews") router.replace(dispatchReviewsHref(params.get("job")));
   }, [params, router]);
@@ -1838,7 +1840,10 @@ function AdminWorkspace() {
 
             {/* ===== Support Tickets Tab ===== */}
             {activeTab === "support-tickets" && !pendingSupportLink && (
-              <AdminSupportDesk
+              selectedSupport ? <section className="min-h-0 overflow-auto">
+                <Button onClick={()=>router.replace('/admin/generations?tab=support-tickets&queue=pending')}>返回待回复</Button>
+                <SupportConversation key={selectedSupport} ticket={selectedSupport} staff onSent={()=>void loadSupportTickets()}/>
+              </section> : <AdminSupportDesk
                 tickets={supportTickets}
                 counts={supportTicketCounts}
                 matched={supportMatched}

@@ -35,6 +35,9 @@ function canRefreshPreview(job:typeof jobs.$inferSelect,question:StoredRevisionM
 }
 
 function withoutPendingQuestion(job:typeof jobs.$inferSelect, question?:StoredRevisionMessage) {
+  if (question?.clientId?.startsWith('service:ask:') && job.questionId===question.id) {
+    return job.revisionNote.replace(`待确认：${question.text}\n先处理不受影响的部分，${question.waitMinutes} 分钟内未收到回复，按已有资料继续，标记未确认处供审稿核对。`,'').trim();
+  }
   if (!question?.waitMinutes || job.questionId !== question.id || job.replyUntil) return job.revisionNote;
   // A reviewer may have added instructions after timeout. Remove only this
   // question's complete generated block, including the pre-attachment format.
@@ -153,7 +156,7 @@ export async function productionConversation(tx:Transaction, order:{id:string; u
       requireUnlockedArtwork(job.checks);
       const text = [question && !answered && productionQuestion(question), `买家回复：${added.text || '请查看附件'}`,
         !answered && '请对照最新回复核查现有稿件，仅修改不符合的部分；有歧义请标注给审核员。'].filter(Boolean).join('\n');
-      if (question && !answered && !activeUntil && typeof finish==='boolean' &&
+      if (question && !answered && (!activeUntil || question.clientId?.startsWith('service:ask:')) && typeof finish==='boolean' &&
           await canKeepFinish(tx,job,order.hollow,finish,question,added)) {
         // Keep the lease and any approved flat. The saved chat still invalidates
         // a stale review decision; the next substantive reply may change the brief.
@@ -218,7 +221,11 @@ export async function updateDispatchRequirements(orderId: string, buyerId: strin
     const changedFinish = hollow !== undefined && hollow !== order.hollow ? hollow : typeof finish === 'boolean' ? finish : undefined;
     await reviseJob(tx,order,text,changedFinish,!!materialTemplate);
     const fields = materialTemplate && activeMaterialFields(order, materialTemplate);
+    const waiting=order.serviceState;
+    const confirmsTemplate=materialTemplate && waiting?.phase==='buyer' && waiting.clarification?.length===1 &&
+      (await tx.select({text:chat.text}).from(chat).where(and(eq(chat.orderId,order.id),eq(chat.id,waiting.clarification[0]))))[0]?.text.match(/模[板版]/);
     await tx.update(orders).set({note:combined, hollow, materialTemplate, requirementsRevision:next, updatedAt:now,
+      ...(confirmsTemplate && {serviceState:{...waiting,revision:randomUUID(),phase:'artist' as const,clarification:undefined,blockDelivery:undefined}}),
       ...(fields && {material:fields.material, customMaterial:fields.customMaterial?.slice(0,60) ?? null}),
       ...(changedFinish !== undefined && {finishConfirmed:true})}).where(eq(orders.id,orderId));
     await tx.insert(chat).values({id:randomUUID(),orderId,senderId:buyerId,role:'buyer',beforeDelivery:true,

@@ -57,7 +57,7 @@ async function handleConversation(request: NextRequest, context: Context) {
       if (body?.action==='reception') {
         if (!actor.isAdmin || actor.preview || typeof body.human!=='boolean' || typeof body.revision!=='string')
           throw new RevisionAccessError(403,'仅管理员可切换接待方式');
-        await setReception(id,actor.id,body.human,body.revision);
+        await setReception(id,actor.id,body.human,body.revision,body.minutes);
         return NextResponse.json({success:true});
       }
       try {

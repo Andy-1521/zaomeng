@@ -5,6 +5,8 @@ import { inferArtistCheck } from '@/lib/dispatchArtistLearning';
 import { cancellationPending } from '@/lib/dispatchCancellation';
 import { dispatchHeld } from './dispatchHolds';
 import {requirementSummary} from '@/lib/dispatchReception';
+import {servicePilot} from '@/lib/servicePilot';
+import {revisionConversation} from '@/lib/dispatchRevisionConversation';
 import { queueReceivedDelivery } from "./dispatchMarketSubmission";
 import { requireReviewOwner } from "./dispatchReviewer";
 import type { WorkerStage } from "@/lib/dispatchWorkerStage";
@@ -601,7 +603,8 @@ class DispatchAutomation {
         sql`NOT EXISTS (SELECT 1 FROM ${jobs} WHERE ${jobs.orderId} = ${orders.id})`) : undefined;
       const [order] = await tx.select().from(orders).where(and(sql`NOT ${dispatchHeld}`,
         sql`NOT (JSON_EXTRACT(${orders.serviceState}, '$.pending.hold') <=> TRUE)`,
-        singleReview && localRepair ? undefined : sql`JSON_EXTRACT(${orders.serviceState}, '$.freeRepair') IS NULL`,
+        singleReview && localRepair ? undefined : sql`JSON_EXTRACT(${orders.serviceState}, '$.freeRepair') IS NULL AND NOT (JSON_EXTRACT(${orders.serviceState}, '$.localOnly') <=> TRUE)`,
+        sql`NOT (JSON_EXTRACT(${orders.serviceState}, '$.blockDelivery') <=> TRUE)`,
         target && eq(orders.orderNumber, target.orderNumber), eligibleOrders, residentLimit))
         .orderBy(...(target ? [] : generalQueuePriority),asc(orders.deliveryHours),asc(orders.createdAt),asc(orders.id))
         .limit(1).for("update",{skipLocked:true});
@@ -725,7 +728,7 @@ class DispatchAutomation {
       if (trial && Date.now() >= trial.until) throw trialUnavailable();
       if (recovery && Date.now() >= recovery.until) throw conflict();
       return { job: { jobId: job.id, order: {...order, ...productionFinish(order,job.checks)}, artistChecks, lease, version: job.version, attempt: job.attempt, revisionNote: job.revisionNote,
-        ...(order.serviceState && {requirements:requirementSummary(order)}),...(order.serviceState?.freeRepair && {noPaidGeneration:true}),
+        ...(order.serviceState && {requirements:requirementSummary(order)}),...((order.serviceState?.freeRepair || order.serviceState?.localOnly) && {noPaidGeneration:true}),
         roundRevisionNote, revisionMode:revisionMode(job.checks),
         singleReview:job.singleReview || undefined,
         templateChanged:job.checks?.templateChanged === true && job.checks.flatStage === 'preview',
@@ -753,13 +756,40 @@ class DispatchAutomation {
     return { status: "processing" as const };
   }
 
+  // Keep the lease: a buyer question is not a failure or a new production authorization.
+  async askBuyer(jobId:string,lease:string,version:number,noteHash:string,topics:('finish'|'copy')[]) {
+    return (await getDb()).transaction(async tx=>{
+      const [pointer]=await tx.select({id:jobs.orderId}).from(jobs).where(activeLease(jobId,lease));
+      if (!pointer) throw conflict();
+      const [order]=await tx.select().from(orders).where(eq(orders.id,pointer.id)).for('update');
+      const [job]=await tx.select().from(jobs).where(activeLease(jobId,lease)).for('update');
+      if (!job || !order || job.orderId!==order.id || !servicePilot(order.userId) || job.version!==version || digest(job.revisionNote)!==noteHash ||
+          job.mode!=='automation' || !job.singleReview || job.checks?.layerRevision || job.checks?.flatStage!=='preview' || order.status!=='in_progress' ||
+          order.deliveredAt || order.serviceState?.human || order.serviceState?.pending || order.serviceState?.blockDelivery) throw conflict();
+      requireNoIntervention(order);
+      const stored=await tx.select().from(chat).where(eq(chat.orderId,order.id)).orderBy(asc(chat.createdAt),asc(chat.id));
+      const previous=stored.find(m=>m.clientId?.startsWith('service:ask:'));
+      if (previous || job.questionId || (order.finishConfirmed && topics.includes('finish')) || !topics.length) throw conflict();
+      const waitMinutes=order.deliveryHours===3?5:order.deliveryHours===9?10:15;
+      const description=[topics.includes('finish') && '请确认一下镂空还是实底？',topics.includes('copy') && '原图里的小字看不清，请发一下准确原文。'].filter(Boolean).join('');
+      const actor={id:'system:dispatch-service',username:'订单助手',isAdmin:false,isDesigner:false};
+      const {added}=revisionConversation(order,actor,'admin',stored,[],{description,waitMinutes,clientId:'service:ask:'+job.id,attachments:[]});
+      if (!added) throw conflict();
+      await tx.insert(chat).values({...added,createdAt:added.createdAt.replace('T',' ').replace('Z','')});
+      const note=joinNotes(job.revisionNote,`待确认：${description}\n先处理不受影响的部分，${waitMinutes} 分钟内未收到回复，按已有资料继续，标记未确认处供审稿核对。`);
+      await tx.update(jobs).set({questionId:added.id,replyUntil:sql`UTC_TIMESTAMP(3)+INTERVAL ${waitMinutes} MINUTE`,revisionNote:note}).where(eq(jobs.id,job.id));
+      await tx.update(orders).set({serviceState:{...order.serviceState,phase:'buyer',revision:randomUUID()}}).where(eq(orders.id,order.id));
+      return {waitMinutes,note};
+    });
+  }
+
   async workerBrief(jobId:string, lease:string) {
     const db = await getDb();
     const [brief] = await db.select({order:orders,version:jobs.version, note:jobs.revisionNote, attachments:jobs.revisionAttachments,checks:jobs.checks,singleReview:jobs.singleReview})
       .from(jobs).innerJoin(orders,eq(orders.id,jobs.orderId)).where(activeLease(jobId,lease));
     if (!brief) throw conflict();
     const {order,...fields}=brief;
-    return {...fields,...(order.serviceState && {requirements:requirementSummary(order)}),...(order.serviceState?.freeRepair && {noPaidGeneration:true}), revisionMode:revisionMode(brief.checks), singleReview:brief.singleReview || undefined, flatStage:brief.checks?.flatStage === "approved" ? "approved" : "preview"};
+    return {...fields,...(order.serviceState && {requirements:requirementSummary(order)}),...((order.serviceState?.freeRepair || order.serviceState?.localOnly) && {noPaidGeneration:true}), revisionMode:revisionMode(brief.checks), singleReview:brief.singleReview || undefined, flatStage:brief.checks?.flatStage === "approved" ? "approved" : "preview"};
   }
 
   async submitFlat(jobId:string, lease:string, version:number, effectKey:string, comparisonKey:string, checks?:Record<string,unknown>, usage?:ArtistUsage) {
@@ -804,7 +834,7 @@ class DispatchAutomation {
       const [policy]=await tx.select({selection:orders.materialTemplate,state:orders.serviceState}).from(orders).where(eq(orders.id,job.orderId));
       if (!policy) throw conflict();
       const {selection}=policy;
-      if (policy.state?.freeRepair && (!Array.isArray(input.checks?.generation) || input.checks.generation.length))
+      if ((policy.state?.freeRepair || policy.state?.localOnly) && (!Array.isArray(input.checks?.generation) || input.checks.generation.length))
         throw new DispatchAutomationError(409,'免生图派修缺少有效的无生图记录，请人工核对');
       if (isImageOnly(selection)) throw conflict();
       const flatSha256 = input.checks?.flatSha256;
@@ -1052,6 +1082,7 @@ class DispatchAutomation {
       if (job.replyUntil && Date.parse(deliveryIsoTime(job.replyUntil)!) > Date.now())
         throw new DispatchAutomationError(409,'正在等待买家回复，请稍后再审稿');
       const confirming = action === 'plate' || action === 'approve' || layers;
+      if (confirming && order.serviceState?.blockDelivery) throw new DispatchAutomationError(409,'客户要求还未核实，请先处理订单沟通');
       if (order.status === 'in_progress' && confirming &&
           (buyerMessageId ?? null) !== await latestOrderBuyerNote(tx, order.id))
         throw new DispatchAutomationError(409,'买家留言已更新，请重新核对后再确认');
@@ -1195,7 +1226,8 @@ class DispatchAutomation {
       await tx.insert(approvals).values({ orderId: order.id, version, selectedVersion, deliveryVersion, effectKey, reviewerId, approvedAt: now });
       if (order.status==='in_progress' || brief) await learnFromRevision(tx,chosen,brief?.jobVersion ?? 0);
       await tx.update(orders).set({ status: order.status === "completed" ? "completed" : "delivered", sourceFileKey: psdKey, comparisonImageUrl: effectUrl,
-        ...(order.serviceState?.freeRepair && {serviceState:{...order.serviceState,freeRepair:undefined}}),
+        ...(order.serviceState && (order.serviceState.freeRepair || order.serviceState.localOnly || order.serviceState.phase==='artist') &&
+          {serviceState:{...order.serviceState,freeRepair:undefined,localOnly:undefined,...(!order.serviceState.human && {phase:'resolved' as const})}}),
         deliveredAt: now, updatedAt: now }).where(eq(orders.id, order.id));
       if (order.status === "completed") {
         await queueReceivedDelivery(tx, { ...order, sourceFileKey: psdKey, comparisonImageUrl: effectUrl }, deliveryVersion, order.designerUserId);

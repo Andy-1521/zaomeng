@@ -511,7 +511,7 @@ export class DispatchOrderManager {
     return db.transaction(async tx => {
       const [order] = await tx.select().from(dispatchOrders).where(eq(dispatchOrders.id, id)).for("update");
       if (!order) return null;
-      if (order.serviceState?.pending?.hold || order.interventionMessageId || cancellationPending(order.cancellationHistory)) throw new DeliveryConflict('订单已暂停，请先联系接待人');
+      if (order.serviceState?.pending?.hold || order.serviceState?.blockDelivery || order.interventionMessageId || cancellationPending(order.cancellationHistory)) throw new DeliveryConflict('订单已暂停，请先联系接待人');
       const [automation] = await tx.select({ id: automationJobs.id }).from(automationJobs)
         .where(eq(automationJobs.orderId, id)).limit(1);
       if (automation) throw new DeliveryConflict("修稿文件须先提交审核，再由审核人交付");

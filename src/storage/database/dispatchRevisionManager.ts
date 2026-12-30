@@ -188,8 +188,9 @@ function serviceEnabled(order:{reviewerId:string|null;userId:string;status:strin
     order.createdEpoch * 1000 >= Date.parse(from);
 }
 
-export function databaseRevisionConversation(orderId: string, actor: DispatchActor, submission?: RevisionSubmission, reviewRead = false, progressRead = false) {
-  return conversation(orderId,actor,submission,reviewRead,progressRead);
+type LinkSupport = (tx:ConversationTx,order:{userId:string;status:string;orderNumber:string},history:StoredRevisionMessage[])=>Promise<RevisionSubmission>;
+export function databaseRevisionConversation(orderId: string, actor: DispatchActor, submission?: RevisionSubmission, reviewRead = false, progressRead = false, link?:LinkSupport) {
+  return conversation(orderId,actor,submission,reviewRead,progressRead,undefined,link);
 }
 
 export async function answerServiceQuestion(question:ServiceQuestion) {
@@ -197,13 +198,13 @@ export async function answerServiceQuestion(question:ServiceQuestion) {
   await conversation(question.orderId,actor,undefined,false,false,question);
 }
 
-async function conversation(orderId: string, actor: DispatchActor, submission: RevisionSubmission|undefined, reviewRead:boolean, progressRead:boolean, question?:ServiceQuestion) {
+async function conversation(orderId: string, actor: DispatchActor, submission: RevisionSubmission|undefined, reviewRead:boolean, progressRead:boolean, question?:ServiceQuestion,link?:LinkSupport) {
   const db = await getDb();
   return db.transaction(async tx => {
     const query = tx.select({
       reviewerId: dispatchOrders.reviewerId, id: dispatchOrders.id, userId: dispatchOrders.userId, orderNumber: dispatchOrders.orderNumber,
       afterSalePreference:dispatchOrders.afterSalePreference,
-      note:dispatchOrders.note,finishConfirmed:dispatchOrders.finishConfirmed,serviceState:dispatchOrders.serviceState,
+      note:dispatchOrders.note,finishConfirmed:dispatchOrders.finishConfirmed,serviceState:dispatchOrders.serviceState,deliveryHours:dispatchOrders.deliveryHours,
       createdEpoch:sql`UNIX_TIMESTAMP(${dispatchOrders.createdAt})`.mapWith(Number),
       deliveredAt: dispatchOrders.deliveredAt, confirmedAt: dispatchOrders.confirmedAt, comparisonImageUrl: dispatchOrders.comparisonImageUrl,
       designerName: dispatchOrders.designerName, designerUserId: dispatchOrders.designerUserId, status: dispatchOrders.status,
@@ -211,9 +212,10 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
       hollow: dispatchOrders.hollow, interventionMessageId:dispatchOrders.interventionMessageId, cancellationHistory:dispatchOrders.cancellationHistory,
     }).from(dispatchOrders).where(eq(dispatchOrders.id, orderId)).limit(1);
     // Serialize sends and receipt confirmation on the same order row.
-    const [order] = submission || question ? await query.for("update") : await query;
+    const [order] = submission || question || link ? await query.for("update") : await query;
     if (!order) throw new RevisionAccessError(404, "派单不存在");
-    const policy=receptionPolicy(order.createdEpoch);
+    const policy=receptionPolicy(order.createdEpoch,order.userId);
+    if (link && (!policy.pilot || order.userId!==actor.id)) throw new RevisionAccessError(404,'未找到可关联的订单');
     if (question) {
       if (policy.enabled || submission || order.reviewerId !== question.reviewerId || order.userId === actor.id || !serviceEnabled(order))
         throw new RevisionAccessError(403,'请由当前接待人处理');
@@ -227,6 +229,7 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
     const stored = await tx.select().from(dispatchRevisionMessages)
       .where(eq(dispatchRevisionMessages.orderId, orderId))
       .orderBy(asc(dispatchRevisionMessages.createdAt), asc(dispatchRevisionMessages.id));
+    if (link) submission=await link(tx,order,stored);
     const tickets = await tx.select({
       id: supportTickets.id, description: supportTickets.description, attachments: supportTickets.attachments,
       adminNote: supportTickets.adminNote, handledBy: supportTickets.handledBy, handledAt: supportTickets.handledAt, updatedAt: supportTickets.updatedAt,
@@ -271,10 +274,11 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
     } : null;
     const mayClose = workingTask && submission?.resolvesTicket === workingTask.ticketNo && submission.jobVersion === workingTask.jobVersion &&
       workingTask.mode==="manual" && ["queued","processing","failed"].includes(workingTask.status) && !!submission.description;
-    const { added, data } = revisionConversation(order, actor, role, stored, tickets, submission, senders, mayClose ? submission.resolvesTicket : undefined);
+    const { added, data } = revisionConversation(order, actor, role, stored, tickets, submission, senders, mayClose ? submission?.resolvesTicket : undefined);
     const cancelling = cancellationPending(order.cancellationHistory);
     if (cancelling && (added?.waitMinutes || added?.resumesIntervention)) throw new RevisionAccessError(409,'请先处理取消申请');
-    const withdrawn=added?.role==='buyer' && job && await withdrawQueuedRepair(tx,job,added,stored);
+    const mergeRepair=policy.pilot && order.serviceState?.freeRepair && !added?.ticketNo && !order.serviceState.human;
+    const withdrawn=!mergeRepair && added?.role==='buyer' && job && await withdrawQueuedRepair(tx,job,added,stored);
     if (withdrawn) {
       const ticket=data.messages.find(m=>m.ticketNo===job.ticketNo);
       if (ticket) ticket.ticketState='open';
@@ -282,7 +286,8 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
     const intervention = await handleIntervention(tx,order,stored,!cancelling && role==='admin' && !readOnly && actor.id!==order.userId,added,submission);
     if (added && policy.enabled) order.serviceState=await enqueueReception(tx,order,added,stored,versions.at(-1)?.version ?? 0,
       !!(intervention || cancelling || withdrawn || tickets.length));
-    const deferEdit=policy.service && added?.role==='buyer' && !order.serviceState?.human;
+    const staffQuestion=stored.findLast(m=>m.role==='admin')?.waitMinutes;
+    const deferEdit=policy.service && added?.role==='buyer' && (!order.serviceState?.human || policy.pilot && !staffQuestion);
     const production = order.status === 'in_progress' && !readOnly && !intervention && !cancelling
       ? await productionConversation(tx,order,role === 'admin',stored,deferEdit?undefined:added,submission?.jobVersion,!!question) : undefined;
     const productionWait = production?.wait;
@@ -353,9 +358,16 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
     }
     const serviceQuestion = !policy.enabled && added?.role === 'buyer' && !added.ticketNo && !added.attachments.length && !cancelling && !intervention &&
       serviceEnabled(order) && serviceTopics(added.text) ? {orderId, reviewerId:order.reviewerId, messageId:added.id} : undefined;
+    const remaining=Math.ceil(((order.createdEpoch+order.deliveryHours*3600)*1000-Date.now())/60000);
+    const stage=order.status==='in_progress'?`制作中，${remaining>0?`距交付 ${remaining} 分钟`:'已到交付时间'}`:order.status==='completed'?'已确认收货':'已交付';
+    const handoff=policy.pilot && role==='admin' && order.serviceState?.handoff ? {
+      request:data.messages.filter(m=>m.role==='buyer').slice(-4).map(m=>m.text||'图片标注').join('；').slice(-240),status:stage,
+      done:order.serviceState.changes?.map(c=>c.note).join('')||'尚未更改制作要求',decision:order.serviceState.reason||'核实客户诉求',
+    }:undefined;
     return { ...data, serviceQuestion, plannedRepair, ...(pendingReplyTickets && {pendingReplyTickets}), ...(replyFacts && {replyFacts}), intervention, ...(cancelling && {cancellationPending:true}), productionWait,
       ticketProgress:role==='buyer' ? buyerTicketProgress(ticketProgress) : ticketProgress, ...(ticketReviews && {ticketReviews}),
       ...(policy.enabled && {reception:{summary:requirementSummary(order),pending:!!order.serviceState?.pending,
+        ...(policy.pilot && role==='admin' && {phase:order.serviceState?.phase,handoff}),
         human:!!order.serviceState?.human,canManage:role==='admin' && actor.isAdmin && actor.id!==order.userId && !readOnly,
         revision:order.serviceState?.revision ?? '0',...(role==='admin' && {reason:order.serviceState?.reason})}}),
       ...(readOnly && {canSend:false,canHandle:false}), ...(role==="admin" ? {workingTask:mayClose && added ? null : workingTask} : {}),

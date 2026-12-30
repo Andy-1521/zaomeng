@@ -462,6 +462,11 @@ export async function initializeDatabase() {
 
   await ensureColumn('support_tickets', 'attachments', 'ALTER TABLE support_tickets ADD COLUMN attachments JSON NULL');
 
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS support_reception (
+    ticket_id VARCHAR(36) PRIMARY KEY, due DATETIME(3) NULL, state JSON NOT NULL,
+    KEY support_reception_due (due)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS support_messages (
       sequence INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -524,7 +529,7 @@ export async function initializeDatabase() {
   await ensureIndex('dispatch_orders','dispatch_service_due','CREATE INDEX dispatch_service_due ON dispatch_orders(service_due)');
   // With both consumers disabled no timer can retire a pending turn. Leave
   // it for staff without touching the separate stop or refund holds.
-  if (!process.env.DISPATCH_RECEPTION_FROM && !process.env.DISPATCH_FIRST_REPAIR_FROM) {
+  if (!process.env.DISPATCH_RECEPTION_FROM && !process.env.DISPATCH_FIRST_REPAIR_FROM && process.env.SUPPORT_V2_ENABLED!=='1') {
     await db.execute(sql`UPDATE dispatch_orders SET service_due=NULL,
       service_state=JSON_SET(JSON_REMOVE(service_state,'$.pending'),'$.human',CAST('true' AS JSON),'$.revision',UUID())
       WHERE service_due IS NOT NULL`);

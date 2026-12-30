@@ -323,6 +323,17 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
             return
         details = {}
         if isinstance(exc, ArtworkQuestion):
+            topics = {'客户确认：工艺': ['finish'], '客户确认：原文': ['copy'], '客户确认：工艺、原文': ['finish', 'copy']}.get(exc.next_step)
+            if topics and on_stale and brief.get('askBuyer') and brief.get('flatStage') == 'preview':
+                brief.pop('askBuyer')
+                try:
+                    result = site.action('askBuyer', **ownership, version=brief_version, topics=topics, **preview_note_identity())
+                    if result.get('note'):
+                        return result['note'], []
+                except (httpx.HTTPError, ValueError):
+                    update = on_stale()
+                    if update:
+                        return update
             images = []
             for name, path in exc.images:
                 try:
@@ -432,6 +443,8 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         if job.get("artistChecks"):
             brief["artistChecks"] = job["artistChecks"]
         brief["revision"] = job.get("revisionNote") or ""
+        if job.get('askBuyer') and not layer_revision:
+            brief['askBuyer'] = True
         if job.get('noPaidGeneration') is True:
             if not single_review:
                 raise Manual('当前制作模式不支持免生图派修')

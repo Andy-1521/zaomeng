@@ -9,6 +9,7 @@ import {processReception,setReception,classifyQuestion} from './dispatchReceptio
 import {dispatchAutomation as jobs} from './dispatchAutomation';
 import {receptionIntent} from '@/lib/dispatchReception';
 import {standardMaterialTemplate} from '@/lib/dispatchTemplates';
+import {listDispatchPushEvents} from './dispatchPushEvents';
 
 const socketPath=process.env.DISPATCH_TEST_MYSQL_SOCKET;
 const buyer={id:'buyer',username:'买家',isAdmin:false,isDesigner:false};
@@ -136,6 +137,92 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     const [rows]=await pool.query<mysql.RowDataPacket[]>(`SELECT ${asked}>${handled} pending FROM dispatch_orders d WHERE id='shot'`);
     assert.equal(rows[0].pending,1);
   });
+  await t.test('pilot merges reversals, invalidates review, and sends latest brief to artist',async()=>{
+    Object.assign(process.env,{SUPPORT_V2_ENABLED:'1',SUPPORT_V2_BUYERS:'buyer'});
+    const {jobId,version}=await create('merged');
+    for (const text of ['要镂空','不要镂空了','绿色保留','补全右上角图案']) await chat('merged',buyer,msg(text));
+    await assert.rejects(jobs.decide(jobId,version,'approve',undefined,undefined,'admin'),{status:409});
+    await tick();
+    const thread=await chat('merged',admin);
+    assert.equal(thread.reception?.phase,'artist',JSON.stringify(thread.reception));
+    assert.equal(thread.messages.length,5);
+    assert.equal(await jobs.claimOrder('DPmerged',undefined,undefined,undefined,true),null);
+    const task=await jobs.claimOrder('DPmerged',undefined,undefined,undefined,true,true,true);
+    assert.ok(task);
+    assert.equal(task.order.hollow,false);
+    assert.match(task.revisionNote,/实底.*\n保留绿色.*\n补全右上角的图案/);
+    assert.doesNotMatch(task.revisionNote,/改为镂空/);
+    await jobs.fail(jobId,task.lease,'fixture');
+  });
+  await t.test('pilot quiet clarification, escalation, one event, staff takeover and resume',async()=>{
+    const {jobId,version}=await create('hand');
+    const alerts=async()=> (await listDispatchPushEvents(admin)).filter(e=>e.orderId==='hand' && !e.href.includes('reviews'));
+    await chat('hand',buyer,msg('刚才那张帮我改一下'));await tick();
+    assert.equal((await chat('hand',admin)).reception?.phase,'buyer');
+    assert.equal((await alerts()).length,0);
+    await assert.rejects(jobs.decide(jobId,version,'approve',undefined,undefined,'admin'),{status:409});
+    await chat('hand',buyer,msg('还是没搞清楚'));await tick();
+    const notice=await alerts();assert.equal(notice.length,1,JSON.stringify(notice));
+    assert.match(notice[0].href,/chat=1&message=/);
+    assert.doesNotMatch(JSON.stringify(notice),/搞清楚|刚才/);
+    assert.ok((await chat('hand',admin)).reception?.handoff);
+    assert.equal((await chat('hand',buyer)).reception?.handoff,undefined);
+    await chat('hand',buyer,msg('我再补充一下'));await tick();
+    assert.deepEqual(await alerts(),notice);
+    await chat('hand',admin,msg('我来核实'));await chat('hand',buyer,msg('怎么下单'));await tick();
+    assert.equal((await alerts()).length,0);
+    const manual=await chat('hand',admin);assert.equal(manual.messages.at(-1)?.role,'buyer');
+    await setReception('hand','admin',false,manual.reception!.revision);
+    await chat('hand',buyer,msg('怎么下单'));await tick();
+    assert.match((await chat('hand',buyer)).messages.at(-1)!.text,/发布需求/);
+  });
+  await t.test('442 clarification preserves all requirements and rejects a stale model result',async t=>{
+    await create('clarify');
+    process.env.RUNNINGHUB_API_KEY='fixture';t.after(()=>{delete process.env.RUNNINGHUB_API_KEY;});
+    const classify=t.mock.method(globalThis,'fetch',async()=>Response.json({choices:[{message:{content:JSON.stringify({intent:'change',action:'clarify',target:'未确定',object:'未确定',edit:'无',uncertainty:'位置'})}}]}));
+    await chat('clarify',buyer,msg('刚才那张帮我改一下'));await tick();
+    await chat('clarify',buyer,msg('底色改成蓝色'));await tick();
+    assert.equal((await chat('clarify',admin)).reception?.phase,'artist');
+    assert.equal(classify.mock.callCount(),0);
+    await create('stale');
+    classify.mock.mockImplementation(async()=>{
+      await chat('stale',admin,msg('我核对过了'));
+      return Response.json({choices:[{message:{content:'{}'}}]});
+    });
+    await chat('stale',buyer,msg('这事儿怎么弄呢'));await tick();await tick();
+    assert.equal(classify.mock.callCount(),1);
+    const thread=await chat('stale',admin);
+    assert.equal(thread.reception?.phase,'human');assert.equal(thread.messages.at(-1)?.text,'我核对过了');
+  });
+  for (const [hours,minutes] of [[3,5],[9,10],[24,15]]) await t.test(`active artist asks without a second lease: ${hours} hours`,async()=>{
+    const id='ask'+hours;
+    await pool.execute(`INSERT INTO dispatch_orders(id,order_number,user_id,title,source_image_url,material,material_template,delivery_hours,status,created_at)
+      VALUES (?,?,'buyer','实拍','src','通用',?,?,'pending_assignment',NOW()-INTERVAL 4 MINUTE)`,[id,'DP'+id,JSON.stringify({id:standardMaterialTemplate('通用')!.id}),hours]);
+    const task=(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true))!;
+    const ask=()=>jobs.askBuyer(task.jobId,task.lease,task.version,hash(''),['finish']);
+    assert.equal((await ask()).waitMinutes,minutes);
+    await assert.rejects(ask(),{status:409});
+    assert.match((await jobs.workerBrief(task.jobId,task.lease)).note,/待确认/);
+    assert.equal((await chat(id,buyer)).messages.length,1);
+    await pool.execute('UPDATE dispatch_automation_jobs SET reply_until=UTC_TIMESTAMP()-INTERVAL 1 MINUTE WHERE id=?',[task.jobId]);
+    await chat(id,buyer,msg('要镂空'));await tick();
+    const next=await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true);
+    assert.ok(next,JSON.stringify((await chat(id,admin)).reception));assert.equal(next.order.hollow,true);
+    await jobs.fail(task.jobId,next.lease,'fixture');
+  });
+  await t.test('pilot merges unclaimed additions into one free task without granting a second repair',async()=>{
+    const id='supplement';const {jobId,version}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await pool.execute("UPDATE dispatch_orders SET status='completed',confirmed_at=UTC_TIMESTAMP() WHERE id=?",[id]);
+    await chat(id,buyer,msg('底色改成蓝色',true));await tick();
+    await chat(id,buyer,msg('底色改成绿色'));await tick();
+    const [rows]=await pool.execute<mysql.RowDataPacket[]>('SELECT note FROM dispatch_after_sale_work WHERE order_id=?',[id]);
+    assert.equal(rows.length,1);assert.match(rows[0].note,/绿色/);assert.doesNotMatch(rows[0].note,/蓝色/);
+    const next=(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true))!;
+    assert.equal(next.noPaidGeneration,true);assert.match(next.revisionNote,/绿色/);
+    await jobs.fail(jobId,next.lease,'fixture');
+  });
+  delete process.env.SUPPORT_V2_ENABLED;
   for (const [id,request] of [['art','去掉图案边缘白边'],['layers','只改PSD分层'],['conflict','底色改成蓝色']]) {
     await t.test('first repair '+id,async()=>{
       const {jobId,version,pair}=await create(id);
