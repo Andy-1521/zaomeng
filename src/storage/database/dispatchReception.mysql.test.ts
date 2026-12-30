@@ -240,6 +240,9 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     assert.equal(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true),null);
     const task=(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true))!;
     assert.equal(task.noPaidGeneration,true);assert.equal(task.previousPsdKey,pair.psdKey);assert.equal(task.revisionNote,rows[0].note);
+    assert.equal(task.roundRevisionNote,task.revisionNote);
+    assert.deepEqual(task.requirements?.changes.map(c=>c.note),[task.revisionNote]);
+    assert.equal((await jobs.workerBrief(jobId,task.lease)).note,task.revisionNote);
     const revised={...pair,effectKey:`dispatch-review/${jobId}/effect-${randomUUID()}.png`,psdKey:`dispatch-review/${jobId}/psd-${randomUUID()}.psd`,
       checks:{...pair.checks,flatSha256:hash('green'),generation:[]}};
     await jobs.submit(jobId,task.lease,revised,task.version,hash(task.revisionNote));
@@ -253,6 +256,33 @@ test('durable reception, takeover, changed brief and first free repair', {skip:!
     await chat(id,buyer,msg('补全右上角星星',true));await tick();
     assert.equal((await chat(id,admin)).reception?.phase,'pending');
     assert.equal(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true),null);
+  });
+  await t.test('a mismatched return instruction blocks the merge and leaves the original task on hold',async()=>{
+    const id='changedEvent';const {jobId,version}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await chat(id,buyer,msg('底色改成蓝色',true));await tick();
+    await pool.execute("UPDATE dispatch_automation_review_messages SET note='另行核对' WHERE job_id=? AND review_version=?",[jobId,version]);
+    await chat(id,buyer,{...msg('底色改成绿色'),quotedTicket:1});await tick();
+    assert.equal((await chat(id,admin)).reception?.phase,'pending');
+    assert.equal(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true),null);
+    const [rows]=await pool.execute<mysql.RowDataPacket[]>('SELECT note FROM dispatch_after_sale_work WHERE order_id=?',[id]);
+    assert.equal(rows.length,1);assert.match(rows[0].note,/蓝色/);
+  });
+  await t.test('a correction after claim requires handoff and blocks the outdated draft even with the latest message',async()=>{
+    const id='claimedRepair';const {jobId,version,pair}=await create(id);
+    await jobs.decide(jobId,version,'approve',undefined,undefined,'admin');
+    await chat(id,buyer,msg('底色改成蓝色',true));await tick();
+    const task=(await jobs.claimOrder('DP'+id,undefined,undefined,undefined,true,true,true))!;
+    assert.match(task.revisionNote,/蓝色/);
+    await chat(id,buyer,{...msg('底色改成绿色'),quotedTicket:1});await tick();
+    const thread=await chat(id,admin);
+    assert.equal(thread.reception?.phase,'pending');assert.ok(thread.reception?.handoff);
+    const latest=thread.messages.filter(m=>m.role==='buyer').at(-1)!;
+    assert.equal((await pool.query<mysql.RowDataPacket[]>('SELECT COUNT(*) n FROM dispatch_after_sale_work WHERE order_id=?',[id]))[0][0].n,1);
+    const revised={...pair,effectKey:`dispatch-review/${jobId}/effect-${randomUUID()}.png`,psdKey:`dispatch-review/${jobId}/psd-${randomUUID()}.psd`,
+      checks:{...pair.checks,flatSha256:hash('blue'),generation:[]}};
+    await jobs.submit(jobId,task.lease,revised,task.version,hash(task.revisionNote));
+    await assert.rejects(jobs.decide(jobId,task.version+1,'approve',undefined,undefined,'admin',[],task.version+1,undefined,latest.id),/客户要求还未核实/);
   });
   for (const [id,text] of [['corner','补全右上角星星'],['edge','去掉图案边缘白边'],['copy','小字改成「hello」']]) {
     await t.test('unconfirmed local correction '+id,async()=>{

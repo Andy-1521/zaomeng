@@ -248,8 +248,13 @@ async function complete(id:string,revision:string,intent:Decision) {
           changes.every(c=>c.scope==='artwork') && turn.every(m=>!m.ticketNo && (!m.quotedTicket || m.quotedTicket===1))) {
         const [work]=await tx.select().from(afterSaleWork).where(and(eq(afterSaleWork.jobId,job.id),eq(afterSaleWork.jobVersion,job.version),
           eq(afterSaleWork.actorId,actor.id),eq(afterSaleWork.ticketNo,1),eq(afterSaleWork.deliveryVersion,pending.delivery))).for('update');
-        if (work && stored.some(m=>m.ticketNo===1 && m.ticketState==='working')) {
+        if (work && work.note===job.revisionNote && stored.some(m=>m.ticketNo===1 && m.ticketState==='working')) {
           const combined=[...new Map([...(state.changes??[]),...changes].map(c=>[c.field,c])).values()].map(c=>c.note).join('\n');
+          // The worker binds the current round to the return instruction on the approved draft.
+          const origin=and(eq(events.jobId,job.id),eq(events.version,job.version-1),eq(events.kind,'revise'),eq(events.reviewerId,actor.id));
+          const [event]=await tx.select({note:events.note}).from(events).where(origin).for('update');
+          if (event?.note!==work.note) throw new Error('本轮派修记录已变化，请人工核对');
+          await tx.update(events).set({note:combined}).where(origin);
           const [counts]=await tx.select({total:buyerMessages}).from(orders).where(eq(orders.id,id));
           await tx.update(afterSaleWork).set({note:combined,buyerMessages:Number(counts.total),fingerprint:digest(work.clientId+combined)})
             .where(and(eq(afterSaleWork.jobId,job.id),eq(afterSaleWork.jobVersion,job.version)));
