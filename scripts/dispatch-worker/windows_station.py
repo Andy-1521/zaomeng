@@ -220,8 +220,8 @@ def authorize_local_retry(root, site, request_id, until):
 def _reply_binding(root, label, work_name, reply):
     # A question is not a reusable lease. Bind the operator's exact answer to
     # the already consumed local attempt, without touching the provider hold.
-    if (not re.fullmatch(label+r'-[a-z0-9_]{8}',work_name) or not isinstance(reply,str)
-            or not reply.strip() or reply != reply.strip() or len(reply)>1000):
+    if (not re.fullmatch(label+r'-[a-z0-9_]{8}',work_name) or (reply is not None and (
+            not isinstance(reply,str) or not reply.strip() or reply != reply.strip() or len(reply)>1000))):
         raise ValueError('本地续作答复或目录不符')
     binding = _local_binding(root,label)
     used = _journal(root/f'local-400-used-{label}.json')
@@ -239,16 +239,29 @@ def _reply_binding(root, label, work_name, reply):
             or any(work.glob('pending-*')) or any(work.glob('paid-*')) or any(work.glob('generated-*'))
             or _source_hash(work/'photo-0') != binding['photo'] or _source_hash(work/'template') != binding['template']):
         raise ValueError('原本地提问或计费记录不符')
-    return dict(binding,workName=work_name,reply=reply,priorClaim=hashlib.sha256(used).hexdigest(),
+    return dict(binding,workName=work_name,**({'reply':reply} if reply is not None else {'unchanged':True}),
+                priorClaim=hashlib.sha256(used).hexdigest(),
                 priorReport=hashlib.sha256(raw).hexdigest(),question=_journal(work/'status.txt').decode('utf8').strip())
 
 
 def authorize_local_reply(root, site, work_name, reply, until):
+    if reply is None:
+        raise ValueError('缺少答复')
+    _authorize_followup(root, site, work_name, reply, until)
+
+
+def authorize_local_recheck(root, site, work_name, until):
+    """Operator-approved blind retry after a question, never an implied buyer answer."""
+    _authorize_followup(root, site, work_name, None, until)
+
+
+def _authorize_followup(root, site, work_name, reply, until):
     label = site['label']
     if (root.name != 'jobs' or root.parent.name != 'production' or not (root/'stop').is_file()
             or not re.fullmatch('[a-f0-9]{16}',label) or type(until) is not int or not 0 < until-time.time() <= 3600
             or os.path.lexists(root/f'local-400-reply-used-{label}.json')
-            or os.path.lexists(root/f'claim-review-local-{label}.json')):
+            or os.path.lexists(root/f'claim-review-local-{label}.json')
+            or os.path.lexists(root/f'claim-review-local-bound-{label}.json')):
         raise ValueError('授权环境或时限不符')
     binding = _reply_binding(root,label,work_name,reply)
     if (not binding['question'] or site != dict(label=label,orderNumber=binding['orderNumber'],status='failed',
@@ -283,8 +296,9 @@ def _permit(root,label,job,*,consume=False):
                 or permit['orderNumber'] != job['order']['orderNumber']):
             return None
         if followup:
-            if (job.get('revisionNote') != permit['reply'] or job.get('roundRevisionNote') not in (None,'',permit['reply'])
-                    or permit != _reply_binding(root,label,permit['workName'],permit['reply'])):
+            reply = permit.get('reply')
+            if (job.get('revisionNote','') != (reply or '') or job.get('roundRevisionNote') not in (None,'',reply)
+                    or permit != _reply_binding(root,label,permit['workName'],reply)):
                 return None
         elif job.get('revisionNote') or job.get('roundRevisionNote') or permit != _local_binding(root,label):
             return None

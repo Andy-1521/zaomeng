@@ -654,8 +654,19 @@ class WindowsBilling(unittest.TestCase):
         self.assertEqual(len(self.calls),1)
 
     def test_local_answer_is_only_for_the_verified_question_and_one_new_lease(self):
-        self.held_local_job()
-        self.approve_once()
+        self.check_followup('Keep the visible text.')
+
+    def test_local_recheck_passes_no_answer_and_cannot_accept_changed_requirements(self):
+        self.check_followup(None)
+
+    def check_followup(self,answer):
+        self.held_local_job(451 if answer is None else 400)
+        if answer is None:
+            stop=self.jobs/'stop';stop.touch()
+            windows_station.authorize_local_retry(self.jobs,self.failed,'gateway-1234',self.until)
+            stop.unlink()
+        else:
+            self.approve_once()
         job,marker=self.station.claim()
         def ask(*args,**kwargs):
             kwargs['on_settled']()
@@ -669,8 +680,9 @@ class WindowsBilling(unittest.TestCase):
         report.write_text(json.dumps(dict(status='localQuestion',orderNumber='DP-test',usage={'unknownImages':0})))
         (work/'status.txt').write_text('Which text?')
         failed=dict(self.failed,version=5,attempt=2,stage='codex',unknownImages=0,question='Which text?')
-        answer='Keep the visible text.'
         def allow(**changes):
+            if answer is None:
+                return windows_station.authorize_local_recheck(self.jobs,dict(failed,**changes),work.name,self.until)
             windows_station.authorize_local_reply(self.jobs,dict(failed,**changes),work.name,answer,self.until)
         with self.assertRaises(ValueError):allow()
         stop=self.jobs/'stop'
@@ -679,7 +691,7 @@ class WindowsBilling(unittest.TestCase):
             with self.assertRaises(ValueError):allow(**field)
         allow()
         stop.unlink()
-        current=dict(self.retry,version=7,attempt=3,revisionNote=answer,lease='answer-lease-123456789')
+        current=dict(self.retry,version=7,attempt=3,revisionNote=answer or '',lease='answer-lease-123456789')
         def permit(**changes):
             return windows_station._permit(self.jobs,self.prefix,dict(current,**changes),consume=True)
         for field in (dict(revisionNote='different'),dict(roundRevisionNote='other'),dict(version=6),
@@ -696,7 +708,9 @@ class WindowsBilling(unittest.TestCase):
                 windows_station.verify_local_inputs(self.jobs,self.prefix,kwargs['local_binding'],[self.photo],
                     work/'template',dict(self.brief,revision=note))
             with self.assertRaises(artist.Manual):verify('changed')
-            verify(answer)
+            if answer is None:
+                self.assertNotIn('reply',kwargs['local_binding'])
+            verify(answer or '')
             kwargs['on_settled']()
             return True
         self.assertTrue(self.station.make(finish,*self.station.claim()))

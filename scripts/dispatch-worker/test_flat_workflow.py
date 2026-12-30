@@ -2584,6 +2584,8 @@ class FlatWorkflow(unittest.TestCase):
         self.assertTrue(checks['visualPassed'])
         self.assertEqual(checks['generation'],[])
         self.assertIn('轮廓蒙版',prompts[0])
+        self.assertIn('多项证据指向唯一合理读法',prompts[0])
+        self.assertIn('仅凭熟悉感不够',prompts[0])
         self.assertIn('本轮仅用已有素材在本地修正',prompts[1])
         self.assertNotIn('需用生图时写 generate',prompts[1])
         self.assertNotIn('flux-3-image',''.join(prompts))
