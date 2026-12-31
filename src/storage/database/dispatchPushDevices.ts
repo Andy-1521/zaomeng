@@ -3,6 +3,7 @@ import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import type { PushSubscription } from 'web-push';
 import type { NextRequest, NextResponse } from 'next/server';
 import { digest, pushDeviceCookie, type PushConfig } from '@/lib/dispatchPush';
+import type { PushPreferences } from '@/lib/dispatchPushPreferences';
 import { getMysqlPool } from './client';
 import { listPendingAssignments } from './dispatchNotificationManager';
 import { withReceiptKey } from './notificationReceipts';
@@ -19,9 +20,26 @@ export async function pushDatabase() {
     lease_ms BIGINT NOT NULL DEFAULT 0, failures INT NOT NULL DEFAULT 0, seen JSON NOT NULL,
     INDEX dispatch_push_scope (scope_id, user_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`)
+    .then(() => db.query(`CREATE TABLE IF NOT EXISTS dispatch_push_preferences (
+      scope_id CHAR(64) NOT NULL, user_id VARCHAR(96) NOT NULL, settings JSON NOT NULL,
+      PRIMARY KEY(scope_id, user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`))
     .then(() => undefined).catch(error => { ready = undefined; throw error; });
   await ready;
   return db;
+}
+
+export async function pushPreferences(config: PushConfig, user: string, patch?: PushPreferences): Promise<PushPreferences> {
+  const db = await pushDatabase();
+  if (patch) {
+    const data = JSON.stringify(patch);
+    // Merge only the edited field so a second device cannot undo unrelated choices.
+    await db.execute(`INSERT INTO dispatch_push_preferences(scope_id,user_id,settings) VALUES(?,?,?)
+      ON DUPLICATE KEY UPDATE settings=JSON_MERGE_PATCH(settings,?)`, [config.scope, user, data, data]);
+  }
+  const [rows] = await db.execute<RowDataPacket[]>(
+    'SELECT settings FROM dispatch_push_preferences WHERE scope_id=? AND user_id=?', [config.scope, user]);
+  return rows[0]?.settings ?? {};
 }
 
 export async function pushAccount(id: string, config: PushConfig) {

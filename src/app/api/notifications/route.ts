@@ -14,7 +14,7 @@ import { ignoredKey, readNotificationReceipts, receiptKeys, withReceiptKey } fro
 import { notificationHeld, pendingCancellationSql } from '@/storage/database/dispatchHolds';
 import { dispatchOrderManager } from '@/storage/database/dispatchOrderManager';
 import { cancellationLabels, cancellationPending, type CancellationEntry } from '@/lib/dispatchCancellation';
-import type { SupportTicket } from '@/storage/database/shared/schema';
+import { toSupportNotification } from '@/lib/supportNotification';
 
 import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
 import { formatDiamonds } from "@/lib/diamondWallet";
@@ -52,19 +52,8 @@ function isDatabaseUnavailable(error: unknown) {
   return /ECONNREFUSED|ETIMEDOUT|connect |缺少 MYSQL_URL/i.test(message);
 }
 
-function ticketStatusLabel(status: string) {
-  return ({ pending: '待处理', processing: '处理中', resolved: '已解决', closed: '已关闭' } as Record<string, string>)[status] || status;
-}
-
 function marketStatusLabel(status: string) {
   return ({ pending: '待审核', approved: '已通过', rejected: '未通过', delisted: '已下架' } as Record<string, string>)[status] || status;
-}
-
-function supportTone(status: string): NotificationTone {
-  if (status === 'resolved') return 'success';
-  if (status === 'closed') return 'info';
-  if (status === 'processing') return 'warning';
-  return 'info';
 }
 
 function marketTone(status: string): NotificationTone {
@@ -111,24 +100,6 @@ function toDispatchNotification(order: DispatchNotificationSource, designer: boo
     deadline: designer && status === 'in_progress' ? orderDeadline(order.createdAt, order.deliveryHours) : undefined,
     ...((group==='completed' || group==='aftersale') && {handled:true}),
     actionable: Boolean(actionLabel), actionLabel, reviewDelivery: !designer && group === 'review', deliveryVersion: history?.revisionCount,
-  };
-}
-
-function toSupportNotification(ticket: (SupportTicket & { lastStaffMessage?: string | null }) | Awaited<ReturnType<typeof listDevPreviewSupportTickets>>[number]): NotificationItem {
-  const status = String(ticket.status || 'pending');
-  const label = ticketStatusLabel(status);
-  const note = 'adminNote' in ticket && ticket.adminNote ? `管理员回复：${ticket.adminNote}` : '';
-  const reply = "lastStaffMessage" in ticket && ticket.lastStaffMessage !== "legacy" ? ticket.lastStaffMessage : null;
-  return {
-    id: reply ? `support-${ticket.id}-${reply}` : `support-${ticket.id}`,
-    kind: 'support',
-    title: note ? "客服回复了你的咨询" : `咨询${label}`,
-    description: note || ticket.title || '你的反馈有新状态',
-    href: '/support?ticket=' + encodeURIComponent(ticket.id),
-    status: reply && status === "pending" ? ticketStatusLabel("processing") : label,
-    tone: supportTone(status),
-    createdAt: ticket.handledAt || ticket.updatedAt || ticket.createdAt || null,
-    actionable: false,
   };
 }
 

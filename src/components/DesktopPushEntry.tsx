@@ -8,6 +8,7 @@ import modal from './FormDialog.module.css';
 import controls from './DispatchControls.module.css';
 import Button from './ui/Button';
 import CloseButton from './ui/CloseButton';
+import DispatchPushPreferences from './DispatchPushPreferences';
 
 type Summary = { admin: boolean; enabled: boolean };
 type Props = { accountId: string; placement: 'center' | 'order' | 'receipt'; dismiss?: () => void };
@@ -89,19 +90,20 @@ export default function DesktopPushEntry({ accountId, placement, dismiss }: Prop
       <span className="inline-flex items-center gap-1.5"><Smartphone size={15} aria-hidden/>{admin ? '加急和待办手机提醒' : '作品交付时手机提醒'}</span>
       <Button type="button" aria-haspopup="dialog" onClick={()=>setOpen(true)} className="inline-flex min-h-9 items-center gap-1 text-[var(--zm-action)] hover:text-white"><QrCode size={14} aria-hidden/>扫码开启</Button>
       {!receipt && <CloseButton aria-label="收起手机通知提示" onClick={()=>{ setHidden(true); dismiss?.(); }}/>}
-    </div> : <Button type="button" onClick={()=>setOpen(true)} aria-haspopup="dialog"
-      className="mx-2 mt-2 flex min-h-9 shrink-0 items-center gap-2 rounded-md bg-white/5 px-2 text-xs text-white/85 hover:bg-white/10">
+    </div> : <div className="mx-2 mt-2 flex items-center gap-1"><Button type="button" onClick={()=>setOpen(true)} aria-haspopup="dialog"
+      className="flex min-h-9 grow items-center gap-2 rounded-md px-2 text-xs text-white/85 hover:bg-white/10">
       <Smartphone size={15} aria-hidden/>手机通知
       <span className={'ml-auto inline-flex items-center gap-1 '+(enabled ? 'text-emerald-300' : 'text-cyan-200')}>
         {enabled ? <><Check size={14} aria-hidden/>已开启</> : '去设置'}<ChevronRight size={14} aria-hidden/>
       </span>
-    </Button>}
+    </Button><DispatchPushPreferences accountId={accountId}/></div>}
     {open && <FormDialog titleId={titleId} close={close} className={`${controls.scope} ${modal.panel} ${modal.workspace} w-[min(360px,calc(100%-24px))] text-left`}>
       <FormDialogHeader title="手机通知" titleId={titleId} icon={<Smartphone size={18}/>} close={close} closeLabel="关闭手机通知"/>
       <div className="px-5 py-6 text-center text-sm leading-6">
         {enabled && <p role="status" className="mb-2 text-emerald-300">手机通知已开启</p>}
-        <p>{admin ? '接收加急、临期和订单待办提醒' : '作品和修改稿交付时，手机会收到提醒'}</p>
-        {enabled ? <p className="mt-2 text-xs text-white/65">可在已开启通知的手机上，点铃铛管理通知。</p> : <SetupCode/>}
+        {enabled ? <p className="mt-2 text-xs text-white/65">可在对应手机的通知中心关闭本机通知。</p> : <>
+          <p>{admin ? '接收加急、临期和订单待办提醒' : '作品和修改稿交付时，手机会收到提醒'}</p><SetupCode/>
+        </>}
       </div>
     </FormDialog>}
   </>;

@@ -2,6 +2,7 @@ const hall = '/dispatch?view=hall';
 
 // Recheck allowed buyer and staff routes even when clicking an older notification.
 function dispatchLink(href) {
+  if (typeof href === 'string' && /^\/support\?ticket=[a-zA-Z0-9_-]{1,36}$/.test(href)) return href;
   if (href === '/admin/generations?tab=support-tickets&queue=pending') return href;
   if (typeof href==='string' && /^\/admin\/generations\?tab=support-tickets&queue=pending&ticket=[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(href)) return href;
   if (typeof href !== 'string' || !href.startsWith('/dispatch?') || href.includes('#')) return hall;
@@ -10,8 +11,8 @@ function dispatchLink(href) {
   const id = key => /^[a-zA-Z0-9_-]{1,128}$/.test(query.get(key) || '');
   const fields = [...query.keys()].sort().join(',');
   if (query.get('view') === 'mine' && (fields === 'view' || (fields === 'order,view' && id('order')))) return href;
-  if (query.get('view') !== 'hall') return hall;
-  if (fields === 'job,panel,view' && query.get('panel') === 'reviews' && id('job')) return href;
+  if (!['hall','mine'].includes(query.get('view'))) return hall;
+  if (query.get('view') === 'hall' && fields === 'job,panel,view' && query.get('panel') === 'reviews' && id('job')) return href;
   if (id('order')) {
     if (fields === 'order,view') return href;
     if (query.get('chat') === '1' && (fields === 'chat,order,view' ||

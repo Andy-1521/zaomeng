@@ -84,6 +84,7 @@ try {
     const errors = [], calls = [];
     page.on('pageerror', error => errors.push(error.message));
     const user = { id:'admin', username:'管理员', isAdmin:true };
+    const prefs = { admin:{topics:{}}, buyer:{topics:{}} };
     const pending = { id:'review', key:'review', actionable:true, read:false, kind:'admin-artwork',
       title:'麻将实底', actionLabel:'打开审稿', href:'/dispatch?view=hall', description:'初稿已就绪，等待审稿。' };
     let enabled = true, subscribed = false, refuse = false, taken = false;
@@ -98,6 +99,16 @@ try {
       if (url.pathname === '/api/notifications') return ok({ data:{ userId:user.id, items:user.id === 'buyer' ? [] : [pending], partial:false } });
       if (url.pathname === '/api/admin/dispatch-orders/auto-claim') return ok({ enabled:false });
       if (url.pathname !== '/api/notifications/push') return ok({ data:[], items:[], records:[], stats:{} });
+      if (url.searchParams.has('preferences')) {
+        const preferences = prefs[user.id];
+        if (request.method()==='PATCH') {
+          const change = request.postDataJSON();
+          assert.equal(change.accountId,user.id);
+          if (change.quiet) preferences.quiet = change.quiet;
+          else preferences.topics[change.topic] = change.enabled;
+        }
+        return ok({preferences, accountId:user.id, audience:user.isAdmin?'admin':'buyer'});
+      }
       if (request.method() === 'GET') {
         const summary = url.searchParams.get('summary') === '1';
         calls.push(summary ? 'summary' : 'config');
@@ -126,6 +137,36 @@ try {
       if (reload) await page.reload();
       await page.getByRole('button',{name:/^通知(?:，|$)/}).click();
       await expect(center).toBeVisible();
+    };
+    const preferences = async () => {
+      const gear = center.getByRole('button',{name:'通知偏好'});
+      await gear.click();
+      const dialog = page.getByRole('dialog',{name:'通知偏好'});
+      const option = name => dialog.getByRole('switch',{name,exact:true});
+      await expect(option('客服回复')).toBeChecked();
+      await expect(option('普通新订单')).toHaveCount(user.isAdmin ? 1 : 0);
+      if (user.isAdmin) await expect(option('普通新订单')).not.toBeChecked();
+      const label = user.isAdmin ? '画师提问' : '客服回复';
+      await option(label).click();
+      await expect(option(label)).not.toBeChecked();
+      await option('勿扰时段').click();
+      await expect(option('勿扰时段')).toBeChecked();
+      await dialog.getByLabel('开始').fill('22:30');
+      await expect.poll(()=>prefs[user.id].quiet.start).toBe('22:30');
+      if (user.isAdmin) await option('特急和超时仍提醒').click();
+      await expect(dialog).toBeInViewport({ratio:1});
+      assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await page.screenshot({path:join(out,`${width}-${user.id}-preferences.png`)});
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await open();
+      await gear.click();
+      await expect(option('勿扰时段')).toBeChecked();
+      await expect(dialog.getByLabel('开始')).toHaveValue('22:30');
+      await expect(option(label)).not.toBeChecked();
+      if (user.isAdmin) await expect(option('特急和超时仍提醒')).toBeChecked();
+      await dialog.getByRole('button',{name:'关闭通知偏好'}).click();
+      await expect(gear).toBeFocused();
     };
     await page.goto(origin + manifest.start_url);
     await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/manifest.webmanifest');
@@ -170,6 +211,7 @@ try {
         await modal.getByRole('button',{name:'关闭手机通知'}).click();
         await expect(entry).toContainText('已开启');
         await snapshot('enabled');
+        await preferences();
         enabled = false;
         const previous = calls.length;
         await open();
@@ -248,6 +290,7 @@ try {
     await expect(center).toContainText('测试已排队');
     await expect(test).toBeDisabled();
     await snapshot('queued');
+    await preferences();
     taken = true;
     await open();
     await expect(center).toContainText('账号或订阅已变化');
@@ -281,6 +324,7 @@ try {
     await open();
     await expect(toggle).toBeChecked();
     await snapshot('buyer');
+    await preferences();
     // A server-side detach error still stops this browser's own push subscription.
     await page.evaluate(() => { sessionStorage.pushKey = btoa('stale'.repeat(13)); });
     await page.getByRole('button',{name:/^通知(?:，|$)/}).click();

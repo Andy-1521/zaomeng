@@ -81,6 +81,16 @@ test('deep links cover buyer deliveries, the hall, review, order, after-sale and
   }
 });
 
+test('buyer replies open only a validated order or support conversation', async () => {
+  const sw = worker();
+  for (const href of ['/support?ticket=buyer-123','/dispatch?view=mine&order=abc&chat=1&message=m1']) {
+    await sw.click({href});
+    assert.equal(sw.opened.at(-1),origin+href);
+    await sw.click({href:href+'&next=/home'});
+    assert.equal(sw.opened.at(-1),origin+hall);
+  }
+});
+
 test('online support opens only the pending queue or one validated conversation', async () => {
   const sw = worker();
   const href = '/admin/generations?tab=support-tickets&queue=pending';

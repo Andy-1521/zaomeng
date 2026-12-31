@@ -5,6 +5,7 @@ import { LoaderCircle, Smartphone } from 'lucide-react';
 import Button from '@/components/ui/Button';
 import CloseButton from '@/components/ui/CloseButton';
 import DesktopPushEntry from './DesktopPushEntry';
+import DispatchPushPreferences, { PushSwitch } from './DispatchPushPreferences';
 
 const endpoint = '/api/notifications/push';
 const worker = '/dispatch-push.js';
@@ -203,18 +204,17 @@ function PhoneSettings({ accountId, dismiss, placement }: PushProps) {
         disabled={busy || !!error || !!settings?.notice && !checked} onClick={() => void change(checked ? 'unsubscribe' : 'subscribe')}
         className={'inline-flex min-h-10 items-center gap-2 disabled:opacity-60 '+(receipt && !checked ? 'w-full justify-between' : '')}>
         <span className="inline-flex items-center gap-2">{busy ? <LoaderCircle size={15} aria-hidden="true" className="animate-spin"/> : <Smartphone size={15} aria-hidden="true" />}手机通知</span>
-        <span aria-hidden="true" className={'inline-flex h-4 w-7 items-center rounded-full p-0.5 ' + (checked ? 'justify-end bg-emerald-500/80' : 'bg-white/20')}>
-          <span className="size-3 rounded-full bg-white" />
-        </span>
+        <PushSwitch checked={checked}/>
       </Button>
       {error ? <Button type="button" className="ml-auto min-h-10 text-cyan-200" onClick={refresh}>重新检查</Button>
         : checked && !settings?.notice && <Button type="button" disabled={busy || queued} onClick={() => void change('test')}
           className="ml-auto min-h-10 text-cyan-200 disabled:opacity-55">10 秒后测试</Button>}
+      {placement === 'center' && settings && <div className={checked || error ? '' : 'ml-auto'}><DispatchPushPreferences accountId={accountId}/></div>}
       {dismiss && <CloseButton aria-label="收起手机通知设置" onClick={dismiss}/>}
     </div>
     <p role="status" className={'whitespace-normal leading-5 ' + (error ? 'text-amber-200' : 'text-white/65')}>
       {progress || error || settings?.notice || (queued && checked ? '测试已排队，约 10 秒后发送。' :
-        settings?.admin ? '本机接收加急、临期和订单待办提醒' : '作品和修改稿交付时通知本机')}
+        checked && placement === 'center' ? null : settings?.admin ? '本机接收加急、临期和订单待办提醒' : '作品和修改稿交付时通知本机')}
     </p>
   </div>;
 }

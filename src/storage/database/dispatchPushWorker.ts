@@ -2,7 +2,8 @@ import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import type { PushSubscription } from 'web-push';
 import { deliverPush, digest, pushConfig, type PushConfig, type PushPayload } from '@/lib/dispatchPush';
 import { pushDatabase, pushAccount } from './dispatchPushDevices';
-import { listBuyerDeliveries, listDispatchPushEvents, listDispatchTimeAlerts, listSupportHandoffs, type DispatchPushEvent } from './dispatchPushEvents';
+import { allowsPush } from '@/lib/dispatchPushPreferences';
+import { listBuyerDeliveries, listBuyerReplies, listDispatchPushEvents, listDispatchTimeAlerts, listSupportHandoffs, type DispatchPushEvent } from './dispatchPushEvents';
 
 type Device = RowDataPacket & {
   id: string; user_id: string; subscription: PushSubscription; since_ms: number; seen: string[];
@@ -15,7 +16,7 @@ const pollMs = 15000;
 const retryAfter = (failures: number) => Math.min(300_000, 15000 * 2 ** Math.min(5, failures));
 
 // No transactions or order locks during provider I/O. A short lease serializes workers
-// across Next processes; only accepted events become receipts for this device.
+// across Next processes. Muted events are consumed only for this device.
 export async function dispatchPushTick(config: PushConfig, send = deliverPush) {
   const db = await pushDatabase();
   const now = Date.now();
@@ -25,7 +26,13 @@ export async function dispatchPushTick(config: PushConfig, send = deliverPush) {
     ORDER BY d.test_ms IS NULL,d.user_id=? DESC,d.retry_ms LIMIT ${batchSize}`, [config.scope, now, now, now, config.adminId ?? '']);
   if (!devices.length) return;
   const users = [...new Set(devices.map(device => device.user_id))];
-  const deliveries = await listBuyerDeliveries(users, Math.max(now - 86400000, Math.min(...devices.map(d => d.since_ms))));
+  const since = Math.min(...devices.map(d => d.since_ms));
+  const deliveries = await listBuyerDeliveries(users, Math.max(now - 86400000, since));
+  const replies = await listBuyerReplies(users, Math.max(now - 3600000, since), now).catch(() => {
+    console.warn('[dispatch-push] 客服回复查询失败，下轮重试');
+    return new Map<string, DispatchPushEvent[]>();
+  });
+  for (const [user, events] of replies) deliveries.set(user, [...(deliveries.get(user) ?? []), ...events]);
   // Most buyers have no new delivery. Advance their next check in one statement,
   // without taking a send lease or delaying a test just requested on the phone.
   const idle: string[] = [];
@@ -48,11 +55,13 @@ export async function dispatchPushTick(config: PushConfig, send = deliverPush) {
     const seen = new Set(device.seen);
     let failures = device.failures, tested = false, next = device.retry_ms;
     const current = new Set<string>();
-    const notify = async (payload: PushPayload) => {
-      const [live] = await db.execute<RowDataPacket[]>(`SELECT d.id FROM dispatch_push_devices d JOIN users u ON u.id=d.user_id
+    const notify = async (payload: PushPayload, event?: DispatchPushEvent) => {
+      const [live] = await db.execute<RowDataPacket[]>(`SELECT d.id,p.settings FROM dispatch_push_devices d JOIN users u ON u.id=d.user_id
+        LEFT JOIN dispatch_push_preferences p ON p.user_id=d.user_id AND p.scope_id=d.scope_id
         WHERE d.id=? AND d.user_id=? AND d.lease_ms=? AND u.is_active AND NOT u.is_designer
         AND (? OR u.is_admin)`, [id, user, lease, user !== config.adminId]);
       if (!live.length) return false;
+      if (event && !allowsPush(live[0].settings ?? {}, event, Date.now())) return true;
       const code = await send(config, device.subscription, payload);
       if (code < 200 || code >= 300) throw { statusCode: code };
       return true;
@@ -90,7 +99,7 @@ export async function dispatchPushTick(config: PushConfig, send = deliverPush) {
         }
         for (const event of deliveries.get(user) ?? []) if (event.at >= device.since_ms) consider(event);
         for (const event of pending.slice(0, 5)) {
-          if (!await notify({ title: event.title, href: event.href, tag: 'dispatch-' + digest(event.id).slice(0, 24) })) break;
+          if (!await notify({ title: event.title, href: event.href, tag: 'dispatch-' + digest(event.id).slice(0, 24) }, event)) break;
           seen.add(event.id);
         }
         if (pending.length > 5) next = Date.now() + 5000;
