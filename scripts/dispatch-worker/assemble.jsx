@@ -145,8 +145,20 @@
         // directly, without merging it with the active white-channel preview.
         var direct = ids.length == 1 && nodes[ids[0]].typename == "ArtLayer" &&
             nodes[ids[0]].parent.typename == "Document" && nodes[ids[0]].kind == LayerKind.NORMAL;
-        var art, base;
-        if (ids.length && !direct) {
+        var art, base, retained = {}, names = spec.deliveryLayers || ["元素"];
+        if (spec.deliveryLayers) {
+            // These are the new pixel layers, not samples from the template. The
+            // worker compares both reopened composites before accepting this copy.
+            base = ids.length ? nodes[ids[0]] : source.artLayers.add();
+            unlock(base);
+            if (base.parent.typename != "Document") base.move(source.layers[0], ElementPlacement.PLACEBEFORE);
+            for (var k = 0; k < printIds.length; k++) {
+                art = nodes[printIds[k]];
+                if (!art || art.name != names[k]) throw Error("Missing requested layer");
+                art.move(source.layers[0], ElementPlacement.PLACEBEFORE);
+                retained[art.id] = true;
+            }
+        } else if (ids.length && !direct) {
             var artwork = source.duplicate("Artwork");
             mergeVisible(artwork);
             app.activeDocument = source;
@@ -161,12 +173,12 @@
         }
         unlock(base);
         base.visible = true;
-        art.name = "元素";
+        if (!spec.deliveryLayers) art.name = "元素";
         if (source.layers[0].id != art.id) art.move(source.layers[0], ElementPlacement.PLACEBEFORE);
         base.name = "底色";
         for (var n = source.layers.length - 1; n >= 0; n--) {
             var item = source.layers[n];
-            if (item.id == base.id || item.id == art.id) continue;
+            if (item.id == base.id || item.id == art.id || retained[item.id]) continue;
             unlock(item);
             item.remove();
         }
@@ -177,12 +189,16 @@
         source.saveAs(File(out), save, true, Extension.LOWERCASE);
         source.close(SaveOptions.DONOTSAVECHANGES);
         var proof = opened(out);
-        if (proof.layers.length != 2 || proof.layers[0].name != "元素" || proof.layers[1].name != "底色" ||
-            proof.layers[0].allLocked || proof.layers[1].allLocked || proof.layers[1].isBackgroundLayer)
+        var bottom = proof.layers[names.length];
+        if (proof.layers.length != names.length + 1 || bottom.name != "底色" || bottom.allLocked || bottom.isBackgroundLayer)
             throw Error("Unexpected delivery layers");
-        proof.layers[1].visible = true;
+        for (var j = 0; j < names.length; j++) {
+            var actual = proof.layers[names.length - j - 1];
+            if (actual.name != names[j] || actual.allLocked || !actual.visible) throw Error("Unexpected print layer");
+        }
+        bottom.visible = true;
         png(proof, "two-effect.png");
-        proof.layers[1].visible = false;
+        bottom.visible = false;
         png(proof, "two-ink.png");
         if (spec.hollow) exportWhite(proof, whiteName, "two-white.png");
         return proof;
@@ -191,7 +207,7 @@
     try {
         app.preferences.rulerUnits = Units.PIXELS;
         app.displayDialogs = DialogModes.NO;
-        var doc, initial = null, originals = {}, hideForInk = [];
+        var doc, initial = null, originals = {}, hideForInk = [], printIds = [];
         if (spec.existing) {
             if (spec.replaceBaseRGB || spec.layerEdit) {
                 doc = opened(spec.work + "/prior.psd");
@@ -243,6 +259,11 @@
             // This path is a task-local input copy. Save the artwork to a separate PSD.
             templateStage = "template-open";
             doc = opened(spec.template);
+            if (spec.deliveryPpi) {
+                // Resize only the private template, before placing any order artwork.
+                doc.resizeCanvas(UnitValue(spec.size[0], "px"), UnitValue(spec.size[1], "px"), AnchorPosition.TOPLEFT);
+                doc.resizeImage(undefined, undefined, spec.deliveryPpi, ResampleMethod.NONE);
+            }
             if (Math.round(doc.width.as("px")) != spec.size[0] || Math.round(doc.height.as("px")) != spec.size[1]) throw Error("Template size mismatch");
             if (doc.mode != DocumentMode.RGB && doc.mode != DocumentMode.CMYK) throw Error("Unsupported template color mode");
             templateStage = "template-map";
@@ -319,7 +340,7 @@
             if (s.bg) hideForInk.push(place(doc, s.bg, "底色", group, s.left, s.top).id);
             for (var n = 0; n < s.layers.length; n++) {
                 var layer = s.layers[n];
-                place(doc, layer.path, layer.name, group, layer.x, layer.y);
+                printIds.push(place(doc, layer.path, layer.name, group, layer.x, layer.y).id);
             }
         }
         // The first paste can reuse the transparent document's initial layer.

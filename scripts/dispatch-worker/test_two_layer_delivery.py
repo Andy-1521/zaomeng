@@ -11,6 +11,28 @@ import project_artist as artist
 
 
 class TwoLayerTemplate(unittest.TestCase):
+    def test_explicit_specs_and_units(self):
+        order = dict(material='通用',singleReview=True,note='文字独立，宽8厘米高16厘米')
+        self.assertIsNone(artist.delivery_spec({},order,(1344,2696)))
+        for dims in (dict(cm=[8,16]),dict(mm=[80,160]),dict(size=[945,1890])):
+            spec = dict(basis=order['note'],layers=['主体','文字'],**dims)
+            output = artist.delivery_spec(dict(psdSpec=spec),order,(1344,2696))
+            self.assertEqual(output,dict(size=[945,1890],ppi=300,basis=order['note'],layers=['主体','文字']))
+            locked = dict(psdSpec=output,width=945,height=1890)
+            self.assertEqual(artist.delivery_spec({},order,(1344,2696),locked),output)
+            with self.assertRaises(artist.RevisionNeedsWork):
+                artist.delivery_spec(dict(psdSpec=dict(spec,layers=['合并'])),order,(1344,2696),locked)
+
+    def test_invalid_or_inapplicable_override_is_not_a_default_pair(self):
+        order = dict(material='全屏图',singleReview=True,revision='加一层独立英文')
+        for change in (dict(customTemplate=True),dict(imageOnly=True),dict(singleReview=False)):
+            with self.assertRaises(artist.RevisionNeedsWork):
+                artist.delivery_spec({'psdSpec':dict(basis='分层',layers=['主体','英文'])},order|change,(30,60))
+        for bad in (dict(layers=['底色']),dict(layers=['重复','重复']),dict(layers=[]),dict(size=[100,True]),
+                    dict(size=[50000,50000]),dict(ppi=0),dict(mm=[80,160],cm=[8,16]),dict(cm=[-1,15])):
+            with self.assertRaises(artist.RevisionNeedsWork):
+                artist.delivery_spec({'psdSpec':dict(basis='分层',**bad)},order,(30,60))
+
     def test_only_standard_templates_use_two_layers(self):
         template = Path('standard.psd')
         for material in ('通用', '全屏图'):
@@ -200,6 +222,28 @@ class MergeRounding(unittest.TestCase):
 
 
 class TwoLayerDelivery(unittest.TestCase):
+    def test_only_exact_layer_reconstruction_allows_rounding_at_overlap(self):
+        doc = artist.PSDImage.new('RGBA',(24,24))
+        doc.create_pixel_layer(Image.new('RGBA',doc.size,'white'),name='background').visible=False
+        doc.create_pixel_layer(Image.new('RGBA',doc.size,'red'),name='art')
+        doc.create_pixel_layer(Image.new('RGBA',(10,10),(100,70,20,120)),name='frame')
+        flat = artist.layer_art(doc)
+        ref=self.work/'lock.png'
+        flat.save(ref)
+        for x,delta,alpha,expected in [(1,1,255,1),(1,2,255,1),(1,3,255,0),(1,1,254,0),(15,1,255,0)]:
+            pixels=flat.copy()
+            r,g,b,_=flat.getpixel((x,1))
+            pixels.putpixel((x,1),(r-delta,g,b,alpha))
+            self.assertEqual(artist.verified_layer_rounding(ref,pixels,doc),expected)
+        flat.putpixel((1,1),(2,3,4,255))
+        flat.save(ref)
+        self.assertEqual(artist.verified_layer_rounding(ref,artist.layer_art(doc),doc),0)
+
+    def test_named_layers_reject_merged_result_even_when_ink_matches(self):
+        self.write_delivery(hollow=True)
+        with self.assertRaisesRegex(artist.Manual,'独立图层'):
+            artist.finish_two_layers(self.work,(self.ink,self.effect,{}),True,['主体','镜头框'])
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

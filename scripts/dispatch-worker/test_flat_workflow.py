@@ -1781,7 +1781,7 @@ class FlatWorkflow(unittest.TestCase):
                     image.putpixel((5,8),(0,0,0,0))
                     image.save(directory/'flat.png')
             flat_check.prepare(directory, [[0,0,0,20,25,2,2,22,27]])
-        def render(directory,attempt,action,*unused,locked_ink=None):
+        def render(directory,attempt,action,*unused,locked_ink=None,delivery=None):
             ink = artist.raster(attempt.parent/'design/flatReference.png')
             if mismatch:
                 ink.putpixel((1,1),(255,255,255,255))
@@ -1798,6 +1798,25 @@ class FlatWorkflow(unittest.TestCase):
                                        whiteInkVerified=hollow,mergeRoundingPixels=0)
             return ink,effect,{'photoshopReopened':reopened}
         return self.produce(actions,brief={'singleReview':True,'hollow':hollow,**(order or {})},render=render,paint=inspect,**options)
+
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_order_spec_survives_review_and_restart_without_generation(self):
+        template=self.root/'template.psd'
+        artist.PSDImage.new('RGB',(64,96)).save(template)
+        note='画布 48×64，英文单独一层'
+        spec=dict(size=[48,64],ppi=240,layers=['主体','英文'],basis=note)
+        first,second,render,finish=self.combined_actions()
+        for action in (first,finish):
+            action['inspection']['buyer']=[note]
+        first=dict(first,psdSpec=spec)
+        for steps in ([first,second,render,finish],[render,finish]):
+            checks,renderer,generate,prompts=self.combined_produce(steps,template=template,order=dict(material='通用',note=note))
+            self.assertEqual(renderer.call_args.kwargs['delivery'],spec)
+            self.assertTrue(checks['photoshopReopened'])
+            generate.assert_not_called()
+            self.assertIn('英文',prompts[-2])
+            self.work=self.root/'0123456789abcdef-new'
+            self.work.mkdir(exist_ok=True)
 
     def questioned_preview(self):
         number = 'DP01234567-0123-4123-8123-012345678901'
