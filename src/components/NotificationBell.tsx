@@ -121,8 +121,8 @@ export default function NotificationBell({ onOpen, alertHost, alertView }: { onO
   const urgent = groups.filter(group=>deadlineStage(group.primary,now)).length;
   const chatCount = items.filter(item=>!item.read && item.chat).length;
   const unreadUpdates = items.filter(item=>!item.read && !item.actionable && !item.chat).length;
-  const counts = [urgent && urgent + ' 条临期或超时', tasks && tasks + ' 需我处理', chatCount && chatCount + ' 条对话未读'].filter(Boolean);
-  const label = tasks ? tasks + ' 待办' : '';
+  const counts = [urgent && urgent + ' 条临期或超时', tasks && tasks + ' 需我处理', chatCount && chatCount + ' 条对话未读',
+    unreadUpdates && unreadUpdates + ' 条未读动态'].filter(Boolean);
   let alert: ReturnType<typeof notificationAlert> = null;
   for (const item of items) {
     if (open) break;
@@ -167,10 +167,10 @@ export default function NotificationBell({ onOpen, alertHost, alertView }: { onO
       </div>
     </aside>;
   return <div className="relative" ref={root}>
-    <Button type="button" ref={trigger} aria-label={['通知', ...counts, unreadUpdates && unreadUpdates + ' 条未读动态'].filter(Boolean).join('，')}
-      aria-expanded={open} aria-controls={open ? panelId : undefined} title="通知中心" className={styles.bell} data-urgent={urgent>0}
+    <Button type="button" ref={trigger} aria-label={['通知', ...counts].join('，')}
+      aria-expanded={open} aria-controls={open ? panelId : undefined} title={['通知中心', ...counts].join('，')} className={styles.bell} data-urgent={urgent>0}
       onClick={() => { if (!open) { onOpen(); setSource('全部'); setUrgentOnly(false); refresh(); } setOpen(!open); }}>
-      <Bell size={17} aria-hidden/>{label && <span>{label}</span>}
+      <Bell size={17} aria-hidden/>{tasks > 0 && <span aria-hidden>{tasks > 99 ? '99+' : tasks}</span>}
       <UnreadBadge count={chatCount+unreadUpdates} className="absolute -right-1 -top-1 ring-2 ring-[#1e1e21]"/>
     </Button>
     {alertHost ? createPortal(alertCard, alertHost) : alertHost === undefined && alertCard}

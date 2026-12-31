@@ -105,6 +105,8 @@ try {
     await expect(center.getByRole('button',{name:'图市 0'})).toBeVisible();
     await expect(center.getByRole('region',{name:'未读动态'})).toHaveCount(0);
     await expect(bell).toHaveAccessibleName('通知，2 需我处理');
+    await expect(bell).toHaveText('2');
+    await expect(bell).toHaveAttribute('title','通知中心，2 需我处理');
     await expect(center.getByRole('region',{name:'需要你处理'}).getByText(initial.title)).toBeVisible();
     await page.screenshot({path:out+'/read-pending-'+width+'.png'});
     await center.getByRole('button',{name:'忽略当前通知：' + initial.title}).click();
@@ -114,6 +116,7 @@ try {
     await expect(center.getByText('暂无通知')).toBeVisible();
     await expect(center.getByRole('button',{name:'全部 0',exact:true})).toBeVisible();
     await expect(bell).toHaveAccessibleName('通知');
+    await expect(bell).toHaveText('');
     const repair = event('repair','revision-ready','同一订单的售后和复审',{actionLabel:'复审修改稿',deadline:new Date(Date.now()+180000).toISOString()});
     const intake = event('after-sale-reply-repair','intake',repair.title,{orderId:'repair',actionLabel:'接待买家',href:'/dispatch?view=hall&order=repair&chat=1'});
     const extra = event('extra','new-claim','非临期的订单',{actionLabel:'指派画师'});
