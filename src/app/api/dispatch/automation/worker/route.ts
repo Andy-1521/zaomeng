@@ -36,6 +36,7 @@ const schema = z.discriminatedUnion("action", [
     .refine(input => !(input.singleReview && input.approvedOnly))
     .refine(input => input.expectedFlatVersion === undefined || !!(input.approvedOnly && input.jobId)),
   z.object({ action: z.literal("archivedDeliveries"), jobIds: z.array(z.uuid()).min(1).max(100) }),
+  identity.extend({ action:z.literal('artworkReferences'), jobIds:z.array(z.uuid()).min(1).max(3) }).strict(),
   identity.extend({ action: z.literal("brief"), version:z.number().int(), briefNoteHash, scope: pilotScope }),
   metered.extend({ action: z.literal("renew"), stage: z.enum(workerStages).optional(), scope: pilotScope }),
   metered.extend({ action: z.literal("fail"), reason: z.string().trim().min(1).max(2000),
@@ -128,6 +129,10 @@ export async function POST(request: NextRequest) {
       await recordStation(input);
       if (verified) return reviewJson({ success: true, residentTest: true });
       return reviewJson(input.scope === "trial" ? { success: true, trial: !!readDispatchTrial() } : { success: true });
+    }
+    if (input.action === 'artworkReferences') {
+      if (!windows || request.nextUrl.search) return wrongStation();
+      return reviewJson({references:await dispatchAutomation.artworkReferences(input.jobId,input.lease,input.jobIds)});
     }
     if (input.action === "archivedDeliveries") {
       return reviewJson({ deliveries: await dispatchAutomation.archivedDeliveries(input.jobIds) });

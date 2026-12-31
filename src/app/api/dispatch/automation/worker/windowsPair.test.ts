@@ -15,6 +15,7 @@ test('production pairing separates Windows automatic polling from Mac, developme
   }));
   const claim = t.mock.method(dispatchAutomation,'claim',async () => null);
   const archive = t.mock.method(dispatchAutomation,'archivedDeliveries',async () => []);
+  const history = t.mock.method(dispatchAutomation,'artworkReferences',async () => []);
   const ordinary = {action:'claim',twoStage:true};
   const station = {...ordinary,station:'windows',singleReview:true,slots:20};
   process.env.DISPATCH_WORKER_TOKEN = mac;
@@ -34,6 +35,12 @@ test('production pairing separates Windows automatic polling from Mac, developme
   assert.equal((await send(windows,station)).status,200);
   assert.equal((await send(windows,{action:'archivedDeliveries',jobIds:['1ac12050-c853-48f6-a8b1-715663e0352d']})).status,200);
   assert.equal(archive.mock.callCount(),1);
+  const lookup = {action:'artworkReferences',jobId:crypto.randomUUID(),lease:crypto.randomUUID(),jobIds:[crypto.randomUUID()]};
+  assert.equal((await send(mac,lookup)).status,403);
+  assert.equal((await send(windows,{...lookup,jobIds:Array(4).fill(lookup.jobIds[0])})).status,400);
+  assert.equal((await send(windows,{...lookup,userId:'other'})).status,400);
+  assert.deepEqual(await (await send(windows,lookup)).json(),{references:[]});
+  assert.equal(history.mock.callCount(),1);
   assert.equal(claim.mock.callCount(),3);
   delete process.env.DISPATCH_WINDOWS_TOKEN_SHA256;
   assert.equal((await send(windows,station)).status,401);

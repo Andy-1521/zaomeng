@@ -21,7 +21,7 @@ import { deliveryIsoTime, nextDeliveryVersions } from "@/lib/dispatchDeliveryHis
 import { getDb } from "./client";
 import { marketItems, dispatchRevisionMessages as chat, dispatchOrders as orders, dispatchDeliveryVersions as deliveries, users } from "./shared/schema";
 import { artworkFailures, afterSaleWork, afterSaleStarts, automationSettings, automationJobs as jobs, automationApprovals as approvals, automationReviewMessages as messages, automationDrafts as drafts, type ArtworkIssue, type ReviewScreenshot } from "./shared/dispatchAutomationSchema";
-import { buyerMessages } from "./dispatchOrderManager";
+import { buyerMessages, inAfterSale } from "./dispatchOrderManager";
 import type { ArtistUsage } from '@/lib/dispatchArtistUsage';
 import { saveArtistUsage } from './dispatchArtistUsage';
 
@@ -979,6 +979,30 @@ class DispatchAutomation {
         draft.checks = replacedPsdChecks(draft.checks,versions.get(`${draft.jobId}:${draft.checks?.flatVersion}`));
     }
     return rows;
+  }
+
+  // A local similarity hit is not permission to share a buyer's files. Recheck
+  // the live lease and the exact latest delivered pair in one read, without URLs.
+  async artworkReferences(jobId: string, lease: string, jobIds: string[]) {
+    const db = await getDb();
+    const ordinary = and(eq(orders.workerScope,'normal'),isNull(orders.interventionMessageId),sql`${orders.userId} <> ''`,
+      sql`JSON_EXTRACT(${orders.materialTemplate}, '$.key') IS NULL`);
+    const current = db.select({buyer:orders.userId,hollow:orders.hollow,listing:orders.allowMarketListing}).from(jobs)
+      .innerJoin(orders,eq(orders.id,jobs.orderId))
+      .where(and(ordinary,activeLease(jobId,lease),sql`BINARY ${jobs.lease} = ${lease}`,
+        eq(orders.status,'in_progress'),eq(jobs.mode,'automation'),eq(jobs.attempt,1),eq(jobs.revisionNote,''),
+        isNull(jobs.effectKey),isNull(jobs.psdKey))).as('current_lease');
+    return db.select({jobId:jobs.id,deliveryVersion:approvals.deliveryVersion,psdKey:deliveries.sourceFileKey,effectKey:approvals.effectKey})
+      .from(jobs).innerJoin(orders,eq(orders.id,jobs.orderId))
+      .innerJoin(current,and(sql`BINARY ${orders.userId}=BINARY ${current.buyer}`,eq(orders.hollow,current.hollow)))
+      .innerJoin(approvals,and(eq(approvals.orderId,orders.id),eq(approvals.effectKey,jobs.effectKey)))
+      .innerJoin(deliveries,and(eq(deliveries.orderId,orders.id),eq(deliveries.version,approvals.deliveryVersion)))
+      .where(and(ordinary,inArray(jobs.id,jobIds),eq(jobs.status,'approved'),inArray(orders.status,['delivered','completed']),
+        or(eq(orders.allowMarketListing,true),eq(current.listing,false),sql`${orders.allowMarketListing} <=> ${current.listing}`),
+        sql`COALESCE(JSON_EXTRACT(${jobs.checks}, '$.revisionHollow') = TRUE, ${orders.hollow}) = ${current.hollow}`,
+        sql`NOT ${inAfterSale}`,sql`${deliveries.sourceFileKey} <=> ${orders.sourceFileKey}`,
+        sql`${deliveries.sourceFileKey} <=> ${jobs.psdKey}`,eq(deliveries.comparisonImageUrl,orders.comparisonImageUrl),
+        sql`${deliveries.version}=(SELECT MAX(v.version) FROM dispatch_delivery_versions v WHERE v.order_id=${orders.id})`));
   }
 
   async archivedDeliveries(jobIds: string[]) {

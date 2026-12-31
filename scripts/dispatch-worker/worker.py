@@ -143,8 +143,9 @@ class Site:
         if action in ('claim', 'claimOrder') and values.get('singleReview') is True:
             values['layerRevision'] = True
             values['localRepair'] = True
+        timeout = 8 if action in ('renew', 'station') else self.client.timeout
         response = self.client.post(ENDPOINT, json={"action": action, **values},
-                                    timeout=8 if action in ('renew', 'station') else self.client.timeout)
+                                    timeout=.6 if action == 'artworkReferences' else timeout)
         response.raise_for_status()
         return response.json()
 
@@ -248,6 +249,7 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
     done = threading.Event()
     lost = threading.Event()
     usage = LeaseUsage(work)
+    lookup = None
     report_status = 'localFailure'
 
     stage = None
@@ -400,6 +402,9 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         if not urls or not all(isinstance(u, str) and u for u in urls) or len(urls) > 10:
             raise Manual("请核对原图数量和链接，最多支持 10 张同款原图")
         sources = [site.fetch(url, work / f"photo-{i}", 35*MIB) for i,url in enumerate(urls)]
+        history = vars(site).get('history')
+        if history is not None and not (local_only or record_trial or scoped_trial):
+            lookup = history.start(site, job, sources)
         attachments = []
         for category in ("hollowAttachments", "noteAttachments"):
             for i, item in enumerate((order.get(category) or [])[:3]):
@@ -522,6 +527,8 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
             # Session paths also scope paid receipts. Keep both stable across v6 releases.
             scope = [site.origin.geturl(), str(snapshot.parent) if snapshot else project, str(job["jobId"])]
             session_key = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+            if lookup is not None:
+                options['history_lookup'] = lookup
             options.update(progress=progress, updates=updates, session_file=sessions / session_key, wait=STOP.wait,
                            on_blocked=lambda exc: report_failure(exc, updates))
         with usage.collect() if options else nullcontext():
@@ -583,6 +590,8 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
                               project=project_path, title=order["title"], material=order.get("customMaterial") or order["material"],
                               hollow=brief['hollow'], date=str(order["createdAt"])[:10],
                               effectKey=keys["effectKey"], psdKey=keys.get("psdKey"), imageOnly=image_only)
+                if order.get('customTemplate'):
+                    record['customTemplate'] = True
                 if 'revisionHollow' in brief:
                     record['revisionHollow'] = brief['revisionHollow']
                 write_json(work/"project-archive.json",record)
@@ -645,6 +654,8 @@ def run_job(site, job, root, *, record_trial=False, scoped_trial=False, on_flat_
         return False
     finally:
         done.set()
+        if lookup is not None:
+            lookup.close()
         usage.finish(report_status)
 
 
@@ -798,6 +809,9 @@ def run_queue(site, root, capacity, args, windows_project, station=None):
     if not station:
         signal.signal(signal.SIGTERM, lambda *_: STOP.set())
         signal.signal(signal.SIGINT, lambda *_: STOP.set())
+    if windows_project and os.environ.get('DISPATCH_PRODUCTION_STATION') == '1':
+        from artwork_history import ArtworkHistory
+        site.history = ArtworkHistory()
     with concurrent.futures.ThreadPoolExecutor(max_workers=capacity) as pool:
         active = set()
         next_archive = 0

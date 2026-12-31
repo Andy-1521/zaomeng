@@ -231,6 +231,8 @@ def sync_archives(site, root, project):
 
 def _sync_archives(site, root, project):
     pending = {}
+    history = vars(site).get('history')
+    approved = []
     for path in root.glob("*/project-archive.json"):
         record = json.loads(path.read_text())
         if record["site"] != site.origin.geturl() or record["project"] != str(project):
@@ -259,6 +261,9 @@ def _sync_archives(site, root, project):
                         publish_approved(project,path.parent,record,row["deliveryVersion"])
                         record["published"] = row["deliveryVersion"]
                         write_json(path,record)
+                    if (history is not None and record.get('published') == row['deliveryVersion']
+                            and 'supersededBy' not in record):
+                        approved.append((path.parent, record, row))
                     break
             else:
                 for path,record in pending[row['jobId']]:
@@ -266,3 +271,5 @@ def _sync_archives(site, root, project):
                         mark_superseded(project,record,row['deliveryVersion'])
                         record['supersededBy'] = row['deliveryVersion']
                         write_json(path,record)
+    if history is not None:
+        history.refresh(approved)

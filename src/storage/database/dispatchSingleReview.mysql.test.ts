@@ -130,8 +130,27 @@ test('single review is pinned to each new automated PSD order, not to the server
       const approve=()=>jobs.decide(jobId,second.version+1,'approve',undefined,undefined,'admin');
       assert.deepEqual((await Promise.all([approve(),approve()])).map(r=>r.deliveryVersion),[0,0]);
       assert.deepEqual(await jobs.archivedDeliveries([jobId]),[{jobId,deliveryVersion:0,psdKey:final.psdKey,effectKey:final.effectKey}]);
+      await order('repeat');
+      const repeat=(await scoped('repeat'))!;
+      const lookup=()=>jobs.artworkReferences(repeat.jobId,repeat.lease,[jobId,repeat.jobId]);
+      assert.deepEqual(await lookup(),await jobs.archivedDeliveries([jobId]));
+      assert.deepEqual(await jobs.artworkReferences(repeat.jobId,randomUUID(),[jobId]),[]);
+      await pool.query("UPDATE dispatch_orders SET user_id='admin' WHERE id='repeat'");
+      assert.deepEqual(await lookup(),[]);
+      await pool.query("UPDATE dispatch_orders SET user_id='buyer',hollow=1 WHERE id='repeat'");
+      assert.deepEqual(await lookup(),[]);
+      await pool.query("UPDATE dispatch_orders SET hollow=0,allow_market_listing=1 WHERE id='repeat'");
+      assert.deepEqual(await lookup(),[]);
+      await pool.query("UPDATE dispatch_orders SET allow_market_listing=0 WHERE id='repeat'");
+      await pool.query("UPDATE dispatch_orders SET source_file_key='replacement' WHERE id='fresh'");
+      assert.deepEqual(await lookup(),[]);
+      await pool.query("UPDATE dispatch_orders SET source_file_key=? WHERE id='fresh'",[final.psdKey]);
+      assert.equal((await lookup()).length,1);
       assert.equal((await jobs.reviewHistory([jobId])).get(jobId)?.some(message=>message.kind==='plate'),false);
       await databaseRevisionConversation('fresh',{id:'buyer',username:'买家',isAdmin:false,isDesigner:false},{description:'请调整右下角',attachments:[]});
+      assert.deepEqual(await lookup(),[]);
+      const repeatFiles=files(repeat.jobId);
+      await jobs.submitFlat(repeat.jobId,repeat.lease,repeat.version,repeatFiles.effectKey,repeatFiles.comparisonKey);
       await requestAfterSaleWork('fresh',{id:'admin',username:'审稿',isAdmin:true,isReviewer:false,isDesigner:false},0,'售后修改',
         {clientId:randomUUID(),fingerprint:randomUUID()},async()=>[]);
       assert.equal(await jobs.claim(1,true),null);

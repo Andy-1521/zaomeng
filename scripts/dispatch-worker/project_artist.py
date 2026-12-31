@@ -3536,7 +3536,7 @@ def edit_prior_psd(work, source, template, previous, brief, edit, workflow, leas
     return checks
 
 
-def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None, wait=time.sleep, on_blocked=None, local_only=False):
+def produce(work, sources, attachments, template, previous, brief, lease, revision_images=(), progress=lambda stage: None, updates=lambda: None, session_file=None, wait=time.sleep, on_blocked=None, local_only=False, history_lookup=None):
     single_review = brief.get('singleReview') is True
     layer_revision = brief.get('revisionMode') == 'layers'
     two_layers = two_layer_template(brief, template)
@@ -3959,6 +3959,9 @@ def produce(work, sources, attachments, template, previous, brief, lease, revisi
                                                        or brief.get('revision') or brief.get('roundRevisionNote') or brief.get('revisionAnnotated')
                                                        or brief.get('revisionHollow') is not None or brief.get('templateChanged')
                                                        or (directory/'recovered').is_dir() or session_file.is_file()):
+                    if history_lookup is not None and history_lookup.take(directory):
+                        prompt += ('\nsimilar/ 是同买家相似已交稿，仅供选用。按本单原图、文案、位置、工艺和模板自主判断可复用部分，'
+                                   '不照搬旧字或旧模板，不合适就忽略。仍按本单自检送审。')
                     prompt += ('\n正式新单首稿：快速确认参考、方向、工艺和最新要求。清晰可用的区域可直接提取，模糊或残缺处按印刷尺寸局部重建。'
                                '复杂实拍可直接提交 generate，也可局修或组合制作。按还原需求自主选工具，无固定先后。'
                                '避免不必要的逐元素重绘。回图后对照实拍，保留正确区域，只改不一致处。')

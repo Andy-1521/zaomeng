@@ -31,7 +31,7 @@ class Package(unittest.TestCase):
         for name in (*setup.worker_names('development'), 'windows_acceptance.py', 'windows_guided.py', 'windows_resident.py'):
             (self.code / name).write_bytes(b'fixture')
         (self.code / 'windows_setup.py').write_bytes(Path(setup.__file__).read_bytes())
-        for name in ('print_alignment.py', 'print_alignment.md', 'runninghub_images.py'):
+        for name in ('print_alignment.py', 'print_alignment.md', 'runninghub_images.py', 'artwork_history.py'):
             (self.code / name).write_bytes(Path(setup.__file__).with_name(name).read_bytes())
         self.wheel = self.wheels / 'fixture-1-py3-none-any.whl'
         self.wheel.write_bytes(b'offline')
@@ -122,6 +122,7 @@ class Package(unittest.TestCase):
         self.assertFalse((self.parent / 'development').exists())
         self.assertTrue((root / 'worker/image_channels.py').is_file())
         self.assertTrue((root / 'worker/artist_usage.py').is_file())
+        self.assertTrue((root / 'worker/artwork_history.py').is_file())
         from runninghub_images import TOOLS
         content = (root/'project/.agents/skills/runninghub-images/SKILL.md').read_text(encoding='utf8')
         for name in TOOLS:

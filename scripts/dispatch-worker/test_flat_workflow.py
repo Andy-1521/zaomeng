@@ -2687,6 +2687,18 @@ class FlatWorkflow(unittest.TestCase):
         self.assertNotIn('nano-banana-3', ''.join(prompts))
         generate.assert_not_called()
 
+    @patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'})
+    def test_optional_reference_is_only_offered_on_first_draft(self):
+        lookup = Mock()
+        lookup.take.return_value = True
+        _, renderer, generate, prompts = self.combined_produce(self.combined_actions(), history_lookup=lookup)
+        lookup.take.assert_called_once_with(self.work/'design')
+        self.assertIn('similar/', prompts[0])
+        self.assertNotIn('similar/', ''.join(prompts[1:]))
+        self.assertNotIn('similar', (self.work/'design'/'order.json').read_text())
+        renderer.assert_called_once()
+        generate.assert_not_called()
+
     def test_production_first_draft_leaves_method_to_artist(self):
         with patch.dict(os.environ, {'DISPATCH_PRODUCTION_STATION':'1'}):
             checks, renderer, generate, prompts = self.combined_produce(self.combined_actions())
