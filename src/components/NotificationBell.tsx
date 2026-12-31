@@ -167,11 +167,11 @@ export default function NotificationBell({ onOpen, alertHost, alertView }: { onO
       </div>
     </aside>;
   return <div className="relative" ref={root}>
-    <Button type="button" ref={trigger} aria-label={['通知', ...counts].join('，')}
-      aria-expanded={open} aria-controls={open ? panelId : undefined} title={['通知中心', ...counts].join('，')} className={styles.bell} data-urgent={urgent>0}
+    <Button type="button" variant="icon" ref={trigger} aria-label={['通知', ...counts].join('，')}
+      aria-expanded={open} aria-controls={open ? panelId : undefined} title={['通知中心', ...counts].join('，')} className={styles.bell}
       onClick={() => { if (!open) { onOpen(); setSource('全部'); setUrgentOnly(false); refresh(); } setOpen(!open); }}>
-      <Bell size={17} aria-hidden/>{tasks > 0 && <span aria-hidden>{tasks > 99 ? '99+' : tasks}</span>}
-      <UnreadBadge count={chatCount+unreadUpdates} className="absolute -right-1 -top-1 ring-2 ring-[#1e1e21]"/>
+      <Bell size={20} aria-hidden/>
+      <UnreadBadge count={groups.length} decorative className={styles.badge}/>
     </Button>
     {alertHost ? createPortal(alertCard, alertHost) : alertHost === undefined && alertCard}
     {open && <section id={panelId} aria-label="通知中心" className={getNotificationPanelClassName()+' '+styles.panel}>

@@ -62,6 +62,7 @@ try {
     const close = () => alert.getByRole('button',{name:'收起这条提醒'}).click();
     await go('/dispatch?view=hall');
     if (width === 320) {
+      await expect(bell).toHaveText('99+');
       await bell.click();
       await expect(center.getByRole('button',{name:'全部 135'})).toBeVisible();
       await expect(center.getByRole('button',{name:'订单 135'})).toBeVisible();
@@ -90,6 +91,7 @@ try {
     await expect(center.getByText(seen.title)).toHaveCount(0);
     await expect(center.getByRole('region',{name:'未读动态'}).getByText(update.title)).toBeVisible();
     await expect(bell).toHaveAccessibleName(/2 需我处理，1 条未读动态/);
+    await expect(bell).toHaveText('3');
     await center.getByRole('button',{name:'客服 0'}).click();
     await expect(center.getByText('暂无客服通知')).toBeVisible();
     await center.getByRole('button',{name:'订单 2'}).click();
@@ -124,6 +126,7 @@ try {
     await signal();
     await expect(center.getByRole('button',{name:'全部 2',exact:true})).toBeVisible();
     await expect(center.getByRole('article')).toHaveCount(2);
+    await expect(bell).toHaveText('2');
     await expect(center.getByRole('button',{name:'订单 1',exact:true})).toBeVisible();
     await center.getByRole('button',{name:'售后 1',exact:true}).click();
     await expect(center.getByRole('article')).toHaveCount(1);
