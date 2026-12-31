@@ -30,6 +30,35 @@ function sample(print: Print, count: number): Print {
   return { ...print, points, descriptors };
 }
 
+test('narrow prints require two separated clusters, not a thin line or a single outlier', async () => {
+  const motif = sample(await describePrint(photo, 'photo'), 8);
+  const points = Array.from({ length: 8 }, (_, i) => ({ x: 95 + (i % 4) * 6, y: i < 5 ? 170 + i : 320 + i }));
+  const print = { ...motif, points, width: 220, height: 440 };
+  assert.equal(await printMatchSupport(print, print), 8);
+  const rotated = { ...print, width: 440, height: 220, points: points.map(({ x, y }) => ({ x: 440 - y, y: x })) };
+  assert.equal(await printMatchSupport(print, rotated), 8);
+  const line = { ...print, points: points.map(({ y }) => ({ x: 100, y })) };
+  assert.equal(await printMatchSupport(line, line), 0);
+  const isolated = { ...print, points: points.map(({ x, y }, i) => ({ x, y: i === 7 ? y : 170 + i })) };
+  assert.equal(await printMatchSupport(isolated, isolated), 0);
+});
+
+test('a reverse match must independently clear the threshold and pass the center check', async () => {
+  const query = sample(await describePrint(photo, 'photo'), 9);
+  const artwork = { ...query, descriptors: new Float32Array(10 * query.columns), points: [...query.points, query.points[0]] };
+  artwork.descriptors.set(query.descriptors);
+  artwork.descriptors.set(query.descriptors.subarray(0, query.columns), 9 * query.columns);
+  // One ambiguous descriptor and a displaced point leave seven forward votes.
+  artwork.points[1] = { x: -100, y: -100 };
+  const distractor = { ...artwork, points: artwork.points.slice(0, 9), descriptors: artwork.descriptors.slice(0, 9 * query.columns) };
+  distractor.points[2] = { x: -100, y: -100 };
+  assert.equal(await printMatchSupport(query, distractor), 7);
+  assert.equal(await printMatchSupport(distractor, query), 7);
+  assert.equal(await printMatchSupport(query, artwork), 7);
+  assert.equal(await printMatchSupport(artwork, query), 8);
+  assert.deepEqual(await verifyMarketPatterns(photo, [artwork, distractor, artwork], async i => i !== 2, undefined, query), [8, 7, 7]);
+});
+
 test('dense descriptor filtering preserves the original point indices and the exact L2 ratio boundary', async () => {
   const points = Array.from({ length: 256 }, () => ({ x: 0, y: 0 }));
   const makePrint = (): Print => ({ width: 200, height: 200, columns: 64,

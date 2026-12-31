@@ -71,8 +71,9 @@ export async function describePrintRegions(input: Buffer) {
 
 // Look for several distinct print details that move together under rotation,
 // translation and scale. A single camera cutout or a shared colour is insufficient.
-function consistentPoints(pairs: Pair[], artwork: Landmarks) {
+function consistentPoints(pairs: Pair[], artwork: Landmarks, exact = false) {
   let best = 0;
+  const inliers: Point[] = [];
   for (let i = 0; i < pairs.length; i++) {
     const a = pairs[i];
     for (let j = i + 1; j < pairs.length; j++) {
@@ -94,11 +95,26 @@ function consistentPoints(pairs: Pair[], artwork: Landmarks) {
         const errX = u * x - v * y + a.artwork.x - pair.artwork.x;
         const errY = v * x + u * y + a.artwork.y - pair.artwork.y;
         if (errX * errX + errY * errY > 36) continue;
+        if (exact) inliers[votes] = pair.artwork;
         votes++;
         left = Math.min(left, pair.artwork.x); right = Math.max(right, pair.artwork.x);
         top = Math.min(top, pair.artwork.y); bottom = Math.max(bottom, pair.artwork.y);
       }
-      if (right - left >= artwork.width * 0.12 && bottom - top >= artwork.height * 0.12) best = Math.max(best, votes);
+      const width = (right - left) / artwork.width, height = (bottom - top) / artwork.height;
+      if (width >= 0.12 && height >= 0.12) best = Math.max(best, votes);
+      // A central motif and a distant caption can form a narrow column (or row).
+      // Require two well-supported ends, not a single edge or a stray point.
+      else if (exact && votes >= MIN_PRINT_SUPPORT && votes > best && Math.min(width, height) >= 0.07 &&
+        Math.max(width, height) >= 0.3 && width * height >= 0.025) {
+        let start = 0, end = 0;
+        for (let k = 0; k < votes; k++) {
+          const point = inliers[k];
+          const position = height > width ? (point.y - top) / (bottom - top) : (point.x - left) / (right - left);
+          if (position < 0.25) start++;
+          if (position > 0.75) end++;
+        }
+        if (start >= 2 && end >= 2) best = votes;
+      }
     }
   }
   return best;
@@ -241,7 +257,7 @@ export async function printMatchSupport(photo: Landmarks, artwork: Landmarks) {
       }
     }
     const pairs = [...unique.values()].sort((a, b) => a.ratio - b.ratio).slice(0, 64);
-    return pairs.length >= 8 ? consistentPoints(pairs, artwork) : 0;
+    return pairs.length >= 8 ? consistentPoints(pairs, artwork, true) : 0;
   } finally {
     selected?.delete(); matches.delete(); matcher.delete(); a.delete(); q.delete();
   }
@@ -281,6 +297,17 @@ export async function verifyMarketPatterns(
     if (i + 1 === 32 && best >= MIN_PRINT_SUPPORT) return scores;
   }
   if (best >= MIN_PRINT_SUPPORT) return scores;
+
+  // Repeating details can have ambiguous neighbours in one direction. Only
+  // a complete reverse match can replace a near miss; never add the votes.
+  if (best === MIN_PRINT_SUPPORT - 1) {
+    const near = scores.flatMap((votes, i) => votes === best ? [i] : []);
+    for (const i of near.slice(0, MAX_PRINT_ALTERNATIVES)) {
+      const reverse = await compare(candidates[i], i, query);
+      if (reverse >= MIN_PRINT_SUPPORT) scores[i] = reverse;
+    }
+    if (scores.some(votes => votes >= MIN_PRINT_SUPPORT)) return scores;
+  }
 
   // Re-encoding can erase fine print details. Check a few alternate editions of
   // near misses with the same query and threshold before trying expensive crops.
