@@ -1,7 +1,7 @@
 import type { RowDataPacket } from "mysql2/promise";
 import { getMysqlPool } from "@/storage/database/client";
 import { pendingCancellationSql } from '@/storage/database/dispatchHolds';
-import { needsAnswer, replyTimes } from '@/storage/database/dispatchTicketReplies';
+import { needsAnswer, notReceipt, replyTimes } from '@/storage/database/dispatchTicketReplies';
 import { listPreviewDispatchOrders } from "./localPreviewDispatchOrders";
 import { listLegacyDispatchPreviewTickets } from "./devPreviewSupportTickets";
 import { listPreviewRevisionMessages } from "./localPreviewRevisionMessages";
@@ -104,7 +104,7 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
         (d.view='hall' AND d.intervention_message_id=m.id) AS intervention,
         (${needsAnswer} AND COALESCE(m.ticket_state,'open')='open') AS needsAnswer
       FROM scoped d JOIN dispatch_revision_messages m ON m.order_id = d.id
-      WHERE m.sender_id <> ? AND (m.client_id IS NULL OR m.client_id NOT LIKE 'requirements:%')
+      WHERE m.sender_id <> ? AND ${notReceipt} AND (m.client_id IS NULL OR m.client_id NOT LIKE 'requirements:%')
         AND ((d.view = 'mine' AND m.sender_role IN ('admin','designer')) OR (d.view = 'hall' AND m.sender_role = 'buyer'))
       UNION ALL
       SELECT CONCAT('legacy-', t.id), CONCAT('ticket-', t.id), d.id, d.title, d.view, t.description, t.created_at, FALSE, FALSE,
@@ -132,6 +132,7 @@ export async function listDispatchChatNotifications(actor: Actor, preview = fals
     )
     SELECT c.*,CASE WHEN c.intervention THEN FALSE
       WHEN c.view='mine' THEN o.status='cancelled' OR (o.status='completed' AND c.createdAt<=o.confirmed_at)
+        OR (c.beforeDelivery AND o.status IN ('delivered','completed'))
       WHEN s.intervention_message_id IS NOT NULL THEN FALSE
       WHEN NOT c.needsAnswer OR s.status NOT IN ('in_progress','delivered','completed') THEN TRUE
       ELSE NOT ((c.createdAt>s.answered AND c.createdAt<=s.asked) OR (s.ticketAsked IS NOT NULL AND c.createdAt=s.ticketAsked))

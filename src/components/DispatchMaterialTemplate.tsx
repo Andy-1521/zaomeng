@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import DispatchPositionPreview, { type PositionGuide } from "./DispatchPositionPreview";
 import FileAction from "@/components/ui/FileAction";
 import Button from "@/components/ui/Button";
@@ -32,9 +32,10 @@ export function useTemplateGuide({ material, value, orderId, allowDownload }: Om
     ? "/api/dispatch/templates?preview=1&" + (orderId ? `order=${encodeURIComponent(orderId)}&v=${fileId}` : `file=${fileId}`)
     : null;
   const [attempt, setAttempt] = useState(0);
-  const [custom, setCustom] = useState<{ source: string; guide?: PositionGuide } | null>(null);
+  const request = useMemo(() => ({ customUrl, attempt }), [customUrl, attempt]);
+  const [custom, setCustom] = useState<{ request: typeof request; guide?: PositionGuide } | null>(null);
   useEffect(() => {
-    if (!customUrl) return;
+    if (!request.customUrl) return;
     const controller = new AbortController();
     let objectUrl: string | undefined;
     let retryTimer: number | undefined;
@@ -52,15 +53,15 @@ export function useTemplateGuide({ material, value, orderId, allowDownload }: Om
         const blob = await response.blob();
         if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(blob);
-        setCustom({ source, guide: { url: objectUrl, width, height, label: "原文件预览" } });
+        setCustom({ request, guide: { url: objectUrl, width, height, label: "原文件预览" } });
       } catch {
-        if (!controller.signal.aborted) setCustom({ source });
+        if (!controller.signal.aborted) setCustom({ request });
       }
     }
-    void load(customUrl);
+    void load(request.customUrl);
     return () => { controller.abort(); window.clearTimeout(retryTimer); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [customUrl, attempt]);
-  const loaded = custom && custom.source === customUrl ? custom : null;
+  }, [request]);
+  const loaded = custom?.request === request ? custom : null;
   const guide = preset?.guide ?? loaded?.guide;
   const preview = guide?.url ?? (preset && "/assets/case-templates/" + preset.object.slice(0, 16) + ".jpg");
   const download = preset ? "/api/dispatch/templates?id=" + preset.id :

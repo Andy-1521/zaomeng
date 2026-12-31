@@ -1,6 +1,7 @@
 "use client";
 
 import FileAction from "@/components/ui/FileAction";
+import DispatchBadge from './DispatchBadge';
 import ServiceHandoff from './ServiceHandoff';
 import {servicePhases} from '@/lib/dispatchReception';
 import CloseButton from "@/components/ui/CloseButton";
@@ -39,7 +40,8 @@ type Thread = { reception?:import('@/lib/dispatchReception').ReceptionView; pend
 export type ContactPoint = {text:string; preview?:string; image?:string};
 
 type Props = {
-  initialTab?: "chat" | "progress";
+  selfDesk?: boolean;
+  initialTab?: "chat" | "progress" | "ticket";
   preferResolved?: boolean;
   initialText?:string;
   initialTicketNo?:number|null;
@@ -62,9 +64,8 @@ function ticketStatus(message: RevisionMessage, progress?: TicketProgress | null
 }
 
 function TicketStatus({ message, progress }: { message: RevisionMessage; progress?: TicketProgress | null }) {
-  const tone = message.ticketState === "resolved" ? "bg-emerald-300/10 text-emerald-200"
-    : message.ticketState === "working" ? "bg-indigo-300/15 text-indigo-200" : "bg-amber-300/10 text-amber-200";
-  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${tone}`}>{ticketStatus(message, progress)}</span>;
+  const tone = message.ticketState === 'resolved' ? 'success' : message.ticketState === 'working' ? 'active' : 'attention';
+  return <DispatchBadge tone={tone}>{ticketStatus(message, progress)}</DispatchBadge>;
 }
 
 function EventTime({ value, precise = false }: { value: string; precise?:boolean }) {
@@ -154,7 +155,7 @@ export default function DispatchAfterSaleDialog(props: Props) {
   return <OrderConversation key={props.order.id} {...props} />;
 }
 
-function OrderConversation({ order, close, onSent, onMessagesRendered, messageId, upload, readOnly, embedded, onReview, contactPoints, initialText, initialTicketNo, initialTab = "chat", preferResolved }: Props) {
+function OrderConversation({ order, close, onSent, onMessagesRendered, messageId, upload, readOnly, embedded, onReview, contactPoints, initialText, initialTicketNo, initialTab = "chat", preferResolved, selfDesk }: Props) {
   const dialogId = useId();
   const titleId = dialogId + "-title";
   const messageFieldId = dialogId + "-message";
@@ -162,7 +163,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
   const dialog = useRef<HTMLDialogElement>(null);
   const history = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
-  const [view, setView] = useState<{tab:Tab; messageId?:string|null}>({tab:messageId || embedded ? "chat" : initialTab, messageId});
+  const [view, setView] = useState<{tab:Tab; messageId?:string|null}>({tab:messageId || embedded || initialTab==='ticket' ? "chat" : initialTab, messageId});
   const tab = messageId && messageId !== view.messageId ? "chat" : view.tab;
   function setTab(next: Tab) { setView({tab:next, messageId}); }
   const [selectedTicket, setSelectedTicket] = useState<number>();
@@ -213,7 +214,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
     if (busy.current) return;
     const sequence = ++loadSequence.current;
     try {
-      const data = await readThread(await fetch(readEndpoint, { cache: "no-store", signal }));
+      const data = await readThread(await fetch(readEndpoint, { cache: "no-store", signal, headers:selfDesk ? {'x-dispatch-view':'hall'} : undefined }));
       if (!signal?.aborted && sequence === loadSequence.current) {
         setThread(data);
         setAdopted(current => !current || current.stale || (data.canSend && !data.intervention && !data.cancellationPending &&
@@ -235,7 +236,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
       if (!signal?.aborted && sequence === loadSequence.current)
         setLoadError(error instanceof Error ? error.message : "连接失败，请重试");
     }
-  }, [readEndpoint, setWorkState]);
+  }, [readEndpoint, selfDesk, setWorkState]);
 
   const reception=thread?.reception;
   async function toggleReception(minutes?:number) {
@@ -344,7 +345,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
     const card = document.getElementById(id);
     followLatest.current = false;
     card?.focus({preventScroll:true});
-    card?.scrollIntoView({block:"center"});
+    (card?.querySelector(`.${styles.ticketActions}`) ?? card)?.scrollIntoView({block:"center"});
     if (card) setHighlight(card.dataset.messageId ?? card.id);
   };
   const jump = (no:number|string, kind:'ticket'|'delivery'|'resolution'|'message'='ticket') => {
@@ -383,20 +384,27 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
     return () => observer.disconnect();
   }, [latest, inConversation, messageFieldId]);
 
-  const locateMessage = useCallback((id:string) => {
+  const locateMessage = useCallback((id:string, showActions=false) => {
     const row = Array.from(history.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? [])
       .find(el => el.dataset.messageId === id);
     if (!row) return false;
     followLatest.current = false;
-    row.scrollIntoView({block:"center"});
+    const actions = showActions && row.querySelector(`.${styles.ticketActions}`);
+    (actions || row).scrollIntoView({block:"center"});
     row.focus({preventScroll:true});
     setHighlight(id);
     return true;
   }, []);
+  const requestId = initialTab==='ticket' && thread?.canHandle && !intervention && !readOnly && !initialTicketNo
+    ? (pending.find(m=>m.ticketState==='open') ?? working)?.id : undefined;
   useLayoutEffect(() => {
-    if (!inConversation || !messageId || !latest || located.current === messageId) return;
-    if (locateMessage(messageId)) located.current = messageId;
-  }, [messageId, latest, inConversation, locateMessage]);
+    if (!inConversation || !latest) return;
+    if (messageId) {
+      if (located.current !== messageId && locateMessage(messageId)) located.current = messageId;
+      return;
+    }
+    if (!located.current && requestId && locateMessage(requestId,true)) located.current = requestId;
+  }, [messageId, latest, inConversation, locateMessage, requestId]);
   useEffect(() => {
     if (!highlight) return;
     const timer = window.setTimeout(() => setHighlight(null), 2500);
@@ -500,7 +508,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
     let conflict = false;
     try {
       const response = await fetch(endpoint, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json", ...(selfDesk && {'x-dispatch-view':'hall'}) },
         body: JSON.stringify({ ...body, clientId: retry.current.id }),
       });
       conflict = response.status === 409;
@@ -525,6 +533,11 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
     }
   }
 
+  function reviewLink(message: RevisionMessage) {
+    if (!canSend || intervention || workParked || !thread.canHandle || !task || task.ticketNo!==message.ticketNo || message.ticketState!=='working' || !onReview) return null;
+    if (task.status==='review') return <Button variant="primary" type="button" onClick={()=>onReview(task.jobId)}>去审核</Button>;
+    return task.mode==='automation' ? <Button variant="secondary" type="button" onClick={()=>onReview(task.jobId)}>查看画师进度</Button> : null;
+  }
   function ticketActions(message: RevisionMessage) {
     const no = message.ticketNo;
     if (!no || !canSend) return null;
@@ -536,9 +549,8 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
           {task.status !== "failed" && <Button variant="secondary" type="button" disabled={!!action} onClick={()=>openWork(no,"automation")}>转交自动画师</Button>}
           <Button variant="secondary" type="button" disabled={!!action} onClick={()=>reference(no,true)}>解决工单</Button>
         </>}
-        {onReview && (task.status === "review" ? <Button variant="primary" type="button" onClick={()=>onReview(task.jobId)}>去审核</Button>
-          : task.mode === "automation" && <Button variant="secondary" type="button" onClick={()=>onReview(task.jobId)}>查看画师进度</Button>)}
       </>}
+      {reviewLink(message)}
       {!intervention && !workParked && thread.canHandle && message.ticketState === "open" && <>
         {working?.ticketNo ? <Button variant="secondary" type="button" onClick={()=>jump(working.ticketNo!)}>等待工单 #{working.ticketNo} 返稿</Button>
           : revisionPending && !('workingTask' in thread) ? <span className="text-white/55">等待当前修稿交付</span>
@@ -567,7 +579,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
           {!inLog && <Button type="button" onClick={()=>jump(event.version, 'delivery')}>定位交付记录</Button>}
         </div>
       </div>
-      {event.image && <FileAction action="view" onClick={() => setPreview({url:event.image!, name:title + "效果图"})} />}
+      {event.image && <FileAction action="view" compact onClick={() => setPreview({url:event.image!, name:title + "效果图"})} />}
     </article>;
   }
 
@@ -585,6 +597,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
     const needsCheck = !staffView && ticket.ticketState === 'open' && latestNote && !current && !intervention &&
       !thread.messages.some(m=>m.role!=='buyer' && (!m.quotedTicket || m.quotedTicket===no) && Date.parse(m.createdAt)>Date.parse(latestNote.createdAt));
     const reviews = staffView ? thread.ticketReviews?.filter(event=>event.ticketNo === no).reverse() ?? [] : [];
+    const review = reviewLink(ticket);
     const pendingVersion = current?.stage === 'review' && task?.ticketNo === no ? task.jobVersion : null;
     const pendingDraft = reviews.find(event=>event.kind === 'submitted' && event.version === pendingVersion);
     const laterNotes = notesAfterSubmission(notes,pendingDraft?.at);
@@ -633,7 +646,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
         </ol>
         {delivered?.image && <DispatchEffectThumbnail key={delivered.image} url={delivered.image} name={deliveryName(delivered.version) + '效果图'} onPreview={(url,name)=>setPreview({url,name})}/>}
       </section>
-      {canSend && <footer className={styles.actions}>{ticketActions(ticket)}</footer>}
+      {review && <footer className={styles.actions}>{review}</footer>}
     </>;
   }
 
@@ -653,7 +666,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
     <div className={embedded ? "flex max-h-[90dvh] flex-col" : styles.workspace}>
       {!embedded && <header className={styles.header}>
         <div className={styles.heading}>
-          <h2 id={titleId}>{preDelivery ? "订单沟通" : readOnly ? "买家工单记录" : inChat ? "售后工单" : "申请售后工单"}</h2>
+          <h2 id={titleId}>{preDelivery ? "订单沟通" : readOnly ? "买家工单记录" : selfDesk ? "售后工单 · 管理员处理" : inChat ? "售后工单" : "申请售后工单"}</h2>
           {readOnly && thread?.canHandle && ["delivered", "completed"].includes(order.status) && <Link href={"/dispatch?view=hall&chat=1&order="+encodeURIComponent(order.id)} className="text-xs text-indigo-200">处理工单</Link>}
           {!intervention && !workParked && !readOnly && thread?.canHandle && order.status === "delivered" && !tickets.length && <Button type="button" onClick={() => openWork(undefined,"artist")} variant="secondary">发起修稿</Button>}
           <CloseButton type="button" aria-label="关闭工单窗口" disabled={!!action} onClick={requestClose} title="关闭" />
@@ -773,7 +786,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
                   <Button key={i} type="button" onClick={() => setPreview(item)} aria-label={`查看图片 ${item.name}`}>
                     <Image src={item.url} alt={item.name} width={104} height={96} unoptimized className="h-24 w-24 rounded-lg object-contain" />
                   </Button>)}</div>}
-                {message.ticketNo && canSend && <div className="mt-2 flex flex-wrap items-center gap-1.5">{ticketActions(message)}</div>}
+                {message.ticketNo && canSend && <div className={styles.ticketActions}>{ticketActions(message)}</div>}
               </div>
               <CopyMessage message={message} />
               </div>
@@ -903,7 +916,7 @@ function OrderConversation({ order, close, onSent, onMessagesRendered, messageId
     {conversation}
     {/* Suspend the native dialog and its effects without discarding the selected files or repair brief. */}
     {!readOnly && workState !== 'closed' && <Activity mode={workParked ? 'hidden' : 'visible'}>
-      <DispatchAfterSaleWork onReview={id=>{setWorkState('closed'); onReview?.(id);}} initialMode={workMode} activeTask={workSnapshot} orderId={order.id} ticketNo={workTicket}
+      <DispatchAfterSaleWork selfDesk={selfDesk} onReview={id=>{setWorkState('closed'); onReview?.(id);}} initialMode={workMode} activeTask={workSnapshot} orderId={order.id} ticketNo={workTicket}
       buyerMessages={workTicket ? buyerTicketMessages(thread?.messages ?? [],workTicket) : []}
       onPreview={(url,name)=>setPreview({url,name})} onRefresh={()=>void refresh()} onClose={() => setWorkState('closed')} onSent={() => {
       window.dispatchEvent(new Event("dispatchOrdersChanged")); void refresh();

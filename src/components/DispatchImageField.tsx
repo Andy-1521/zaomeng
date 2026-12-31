@@ -8,7 +8,7 @@ type Attachment = { url: string; name: string; previewUrl?: string | null };
 
 export function PsdAttachment({ file }: { file: Attachment }) {
   return <div className="grid max-w-36 gap-1">
-    <FileAction action="psd" href={file.url} download={file.name} aria-label={`下载 PSD ${file.name}`} />
+    <FileAction action="psd" compact href={file.url} download={file.name} aria-label={`下载 PSD ${file.name}`} />
     <span title={file.name} className="truncate text-xs text-white/65">{file.name}</span>
   </div>;
 }

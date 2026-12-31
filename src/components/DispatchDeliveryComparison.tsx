@@ -131,10 +131,10 @@ function ComparisonDialog({ source, sourcePreview, effect, version, hollow, clos
   </FormDialog>;
 }
 
-export default function DispatchDeliveryComparison(props: ComparisonProps) {
+export default function DispatchDeliveryComparison({iconOnly,...props}: ComparisonProps & {iconOnly?:boolean}) {
   const [open, setOpen] = useState(false);
   return <>
-    <FileAction action={props.hollow ? "hollowComparison" : "effectComparison"} onClick={() => setOpen(true)} />
+    <FileAction action={props.hollow ? "hollowComparison" : "effectComparison"} iconOnly={iconOnly} onClick={() => setOpen(true)} />
     {open && <ComparisonDialog key={props.effect} {...props} close={() => setOpen(false)} />}
   </>;
 }

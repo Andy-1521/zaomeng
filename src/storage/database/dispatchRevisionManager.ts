@@ -243,7 +243,7 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
       throw new RevisionAccessError(409,'该单已有人工沟通');
     const versions = await deliveryArchive(tx,[order],actor);
     const senderIds = revisionSenderIds(order, stored, tickets, submission && actor.id);
-    const reviews = progressRead && role==='admin' && order.userId!==actor.id && stored.some(m=>m.ticketNo)
+    const reviews = progressRead && role==='admin' && (order.userId!==actor.id || actor.afterSaleDesk) && stored.some(m=>m.ticketNo)
       ? await ticketReviewRecords(tx,orderId,!!actor.isAdmin) : undefined;
     for (const {accountId} of reviews ?? []) if (accountId && !senderIds.includes(accountId)) senderIds.push(accountId);
     if (order.status === "completed" && !senderIds.includes(order.userId)) senderIds.push(order.userId);
@@ -353,7 +353,7 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
     }
     // The last message may be our answer on another ticket. Read after the insert so it clears immediately.
     let pendingReplyTickets:number[] | undefined;
-    if (!question && role==='admin' && actor.id!==order.userId && !reviewRead && !intervention && stored.some(m=>(m.ticketNo ?? 0)>1)) {
+    if (!question && role==='admin' && !reviewRead && !intervention && stored.some(m=>(m.ticketNo ?? 0)>1)) {
       const [row]=await tx.select({numbers:sql.raw(pendingReplyTicketsSql())}).from(dispatchOrders).where(eq(dispatchOrders.id,orderId));
       pendingReplyTickets=typeof row.numbers==='string' ? JSON.parse(row.numbers) : row.numbers ?? [];
     }
@@ -372,6 +372,6 @@ async function conversation(orderId: string, actor: DispatchActor, submission: R
         human:!!order.serviceState?.human,canManage:role==='admin' && actor.isAdmin && actor.id!==order.userId && !readOnly,
         revision:order.serviceState?.revision ?? '0',...(role==='admin' && {reason:order.serviceState?.reason})}}),
       ...(readOnly && {canSend:false,canHandle:false}), ...(role==="admin" ? {workingTask:mayClose && added ? null : workingTask} : {}),
-      protectDelivery: role === "buyer" && order.status !== "completed", timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
+      protectDelivery: actor.id === order.userId && order.status !== "completed", timeline: afterSaleTimeline(order, versions, data.messages, senders.get(order.userId)?.name || null) };
   });
 }

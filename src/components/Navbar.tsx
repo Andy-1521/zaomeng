@@ -53,12 +53,6 @@ export default function Navbar({ showUserMenu = true, alertHost, alertView, onHo
   const { user, logout } = useUser();
   const navigate = usePageNavigation();
   const pending = usePendingPath();
-  const [pluginConnection, setPluginConnection] = useState<"checking" | "connected" | "disconnected">("checking");
-  const pluginReady = pluginConnection === "connected";
-  const [pluginVersion, setPluginVersion] = useState<string | null>(null);
-  const [latestPluginVersion, setLatestPluginVersion] = useState<string | null>(
-    null,
-  );
   const [walletDetails, setWalletDetails] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -67,26 +61,6 @@ export default function Navbar({ showUserMenu = true, alertHost, alertView, onHo
   const accountButton = useRef<HTMLButtonElement | null>(null);
   const orderLinks = user ? dispatchWorkLinks(user).filter(link => link.href !== `/dispatch?view=${alertView}`)
     : [{ href: "/dispatch", label: DISPATCH_TITLE }];
-
-  const compareVersions = (left: string, right: string) => {
-    const leftParts = left.split(".").map((part) => Number(part) || 0);
-    const rightParts = right.split(".").map((part) => Number(part) || 0);
-    const maxLength = Math.max(leftParts.length, rightParts.length);
-    for (let index = 0; index < maxLength; index += 1) {
-      const diff = (leftParts[index] || 0) - (rightParts[index] || 0);
-      if (diff !== 0) return diff;
-    }
-    return 0;
-  };
-
-  const pluginNeedsUpdate =
-    pluginReady &&
-    latestPluginVersion &&
-    (!pluginVersion || compareVersions(pluginVersion, latestPluginVersion) < 0);
-
-  const pluginStatus = pluginReady
-    ? (pluginNeedsUpdate ? "已连接 · 可更新" : "已连接")
-    : (pluginConnection === "checking" ? "检测中" : "未连接");
 
   const logoPath = "/market";
 
@@ -115,58 +89,6 @@ export default function Navbar({ showUserMenu = true, alertHost, alertView, onHo
       showToast("退出登录失败，请重试", "error");
     }
   };
-
-  useEffect(() => {
-    let connectionTimer: number;
-    const expireConnection = (delay: number) => {
-      window.clearTimeout(connectionTimer);
-      connectionTimer = window.setTimeout(() => setPluginConnection("disconnected"), delay);
-    };
-    const ping = () => {
-      window.postMessage({ source: "zaomeng-web", type: "ZAOMENG_EXTENSION_PING" }, window.location.origin);
-      expireConnection(2200);
-    };
-    const handler = (event: MessageEvent) => {
-      if (event.source !== window || event.origin !== window.location.origin) return;
-      const data = event.data as {
-        source?: string;
-        type?: string;
-        payload?: { version?: string } | null;
-      };
-      if (
-        data?.source === "zaomeng-extension" &&
-        data.type === "ZAOMENG_EXTENSION_READY"
-      ) {
-        setPluginConnection("connected");
-        // The extension also sends READY heartbeats while the page is open.
-        expireConnection(30000);
-        setPluginVersion(data.payload?.version || null);
-      }
-    };
-
-    const cancelDeferredPluginStatus = scheduleIdleTask(() => {
-      fetch("/api/plugin/version", { credentials: "include" })
-        .then((response) => (response.ok ? response.json() : null))
-        .then((result) => {
-          const version = result?.data?.version;
-          if (typeof version === "string" && version.trim()) {
-            setLatestPluginVersion(version);
-          }
-        })
-        .catch(() => undefined);
-
-    }, 1800);
-
-    window.addEventListener("message", handler);
-    window.addEventListener("focus", ping);
-    ping();
-    return () => {
-      cancelDeferredPluginStatus();
-      window.clearTimeout(connectionTimer);
-      window.removeEventListener("focus", ping);
-      window.removeEventListener("message", handler);
-    };
-  }, []);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -223,20 +145,6 @@ export default function Navbar({ showUserMenu = true, alertHost, alertView, onHo
             </h1>
           </NextLink>
 
-            {!alertView && <div className="group/plugin relative">
-            <Link href="/plugin" prefetch={false} onPointerEnter={() => router.prefetch('/plugin')} onFocus={() => router.prefetch('/plugin')}
-              aria-label={`浏览器插件，${pluginStatus}`} aria-describedby="navbar-plugin-tip"
-              className="relative grid h-8 w-8 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/10 hover:text-white">
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h5a2.5 2.5 0 1 1 5 0h5v5a2.5 2.5 0 1 1 0 5v4h-5a2.5 2.5 0 1 0-5 0H4v-5a2.5 2.5 0 1 0 0-5z"/></svg>
-              <span aria-hidden="true" className={`absolute right-0.5 top-0.5 h-2 w-2 rounded-full ring-2 ring-[#070d16] ${pluginReady ? "bg-emerald-400" : pluginConnection === "checking" ? "bg-slate-400" : "bg-rose-400"}`} />
-            </Link>
-              <div id="navbar-plugin-tip" role="tooltip" className="invisible absolute left-0 top-full z-10 w-44 pt-2 opacity-0 transition-opacity group-hover/plugin:visible group-hover/plugin:opacity-100 group-focus-within/plugin:visible group-focus-within/plugin:opacity-100">
-                <div className="rounded-xl border border-white/12 bg-[#0b1522] px-3 py-2 text-xs leading-5 text-white/75 shadow-lg">
-                  <p className="font-medium text-white">采图插件 · {pluginStatus}</p>
-                  <p>{pluginNeedsUpdate ? "点击更新插件，获取最新版采图功能。" : pluginReady ? "右键网页图片，即可保存到造梦图库。" : "点击查看安装步骤，连接后即可右键采图。"}</p>
-                </div>
-              </div>
-            </div>}
           </div>
 
           {/* 右侧用户菜单 */}
@@ -329,7 +237,6 @@ export default function Navbar({ showUserMenu = true, alertHost, alertView, onHo
                             { href: "/profile", label: "个人信息" },
                             { href: "/profile/security", label: "安全中心" },
                             ...orderLinks,
-                            ...(alertView ? [{ href: '/plugin', label: '浏览器插件' }] : []),
                           ],
                         },
                         {

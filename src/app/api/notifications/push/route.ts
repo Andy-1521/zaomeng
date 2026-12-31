@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { pushConfig, pushDeviceCookie, subscriptionSchema } from '@/lib/dispatchPush';
 import { getCookieUserId } from '@/lib/serverAuth';
-import { pushAccount, updatePushDevice } from '@/storage/database/dispatchPushDevices';
+import { hasPushDevice, pushAccount, updatePushDevice } from '@/storage/database/dispatchPushDevices';
 
 const schema = z.object({
   action: z.enum(['subscribe','unsubscribe','status','test']), accountId: z.string().min(1).max(96),
@@ -26,8 +26,11 @@ export async function GET(request: NextRequest) {
   try {
     const account = await pushAccount(user, config);
     if (!account) return json({}, 403);
-    return json({ enabled: true, publicKey: config.vapidDetails.publicKey, accountId: user,
-      audience: account.isAdmin ? 'admin' : 'buyer' });
+    const info = { enabled: true, accountId: user, audience: account.isAdmin ? 'admin' : 'buyer' };
+    if (request.nextUrl.searchParams.get('summary') === '1') {
+      return json({ ...info, hasDevice: await hasPushDevice(config, user) });
+    }
+    return json({ ...info, publicKey: config.vapidDetails.publicKey });
   } catch { return json({ message: '暂时无法读取推送设置' }, 503); }
 }
 

@@ -13,7 +13,7 @@ export default function ContactAdminCard({ compact = false, guest = false, class
       <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3">
         <span>
           <span className="block text-sm font-semibold text-cyan-50">在线客服</span>
-          <span className="mt-1 block text-xs leading-5 text-cyan-50/48">遇到账号、支付或插件问题时可联系管理员。</span>
+          <span className="mt-1 block text-xs leading-5 text-cyan-50/48">遇到账号、支付或图库问题时可联系管理员。</span>
         </span>
         <span className="rounded-full border border-cyan-200/20 bg-cyan-300/10 px-3 py-1.5 text-xs font-semibold text-cyan-50 transition group-open:bg-cyan-300/16 group-hover:bg-cyan-300/16">
           <span className="group-open:hidden">联系管理员</span>

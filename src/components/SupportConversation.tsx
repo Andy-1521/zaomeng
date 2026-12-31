@@ -203,7 +203,7 @@ export default function SupportConversation({ ticket, staff = false, page, onSen
     <form className={styles.composer} onSubmit={event => { event.preventDefault(); void send(); }}>
       <DispatchImageField pasteFiles label="图片" files={files} limit={MAX_SUPPORT_ATTACHMENTS} busy={sending}
         onUpload={attach} onRemove={remove} onPreview={(url, name) => setPreview({url, name})}
-        footerAction={<div className="flex items-center gap-2">{!ticket && <WorkspaceSelect label="咨询类型" value={topic} onChange={setTopic} disabled={sending} options={[{value:"other",label:"普通咨询"},{value:"payment",label:"支付充值"},{value:"points",label:"积分钻石"},{value:"market",label:"图市素材"},{value:"account",label:"账号登录"},{value:"plugin",label:"插件采图"},{value:"generation",label:"图片生成"}]} />}
+        footerAction={<div className="flex items-center gap-2">{!ticket && <WorkspaceSelect label="咨询类型" value={topic} onChange={setTopic} disabled={sending} options={[{value:"other",label:"普通咨询"},{value:"payment",label:"支付充值"},{value:"points",label:"积分钻石"},{value:"market",label:"图市素材"},{value:"account",label:"账号登录"},{value:"generation",label:"图片生成"}]} />}
           <Button variant="primary" type="submit" disabled={sending || (!text.trim() && !files.length)}>{sending ? "发送中…" : "发送"}</Button></div>}>
         <ChatTextarea aria-label="客服消息" rows={2} maxLength={4000} placeholder="输入消息，粘贴截图或拖入图片…" value={text} disabled={sending}
           onChange={event => { request.current = ""; setText(event.target.value); }} />

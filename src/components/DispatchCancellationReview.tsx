@@ -32,7 +32,7 @@ export default function DispatchCancellationReview({id,history=[],buyer,staff,ac
   return <section aria-label="订单取消" className="mt-4 space-y-2 border-t border-white/10 pt-3 text-xs">
     {entries.map((entry,i)=><p key={i} className="break-words text-white/70"><strong>{cancellationLabels[entry.action]}</strong> · {entry.reason}</p>)}
     {action && choices.includes(action) ? <><label className="block text-white/75">{actions[action]}原因<textarea maxLength={300} value={reason} onChange={e=>setReason(e.target.value)} className="mt-2 block w-full rounded-lg border border-white/15 bg-white/5 p-2 text-white" rows={2}/></label>
-      <div className="flex justify-end gap-2"><Button variant="secondary" disabled={busy} onClick={()=>setAction(null)}>返回</Button><Button disabled={busy || !reason.trim()} onClick={()=>void submit()}>确认{actions[action]}</Button></div></> :
-      <div className="flex flex-wrap justify-end gap-2">{choices.map(choice=><Button variant="secondary" key={choice} className="px-3 py-1.5 text-xs" onClick={()=>{setAction(choice);setReason('');}}>{actions[choice]}</Button>)}</div>}
+      <div className="flex justify-end gap-2"><Button variant="secondary" disabled={busy} onClick={()=>setAction(null)}>返回</Button><Button variant="danger" disabled={busy || !reason.trim()} onClick={()=>void submit()}>确认{actions[action]}</Button></div></> :
+      <div className="flex flex-wrap justify-end gap-2">{choices.map(choice=><Button variant="secondary" key={choice} size="compact" onClick={()=>{setAction(choice);setReason('');}}>{actions[choice]}</Button>)}</div>}
   </section>;
 }

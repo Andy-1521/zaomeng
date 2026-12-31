@@ -1,6 +1,8 @@
 // Browser interaction checks only. Dispatch, reviewer, upload and layer API responses are fixtures.
 import { chromium, expect } from '@playwright/test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { writePsdBuffer } from 'ag-psd';
 import { mkdir, readFile } from 'node:fs/promises';
 import sharp from 'sharp';
 
@@ -202,8 +204,12 @@ async function checkResult(detail, label, draft) {
 }
 
 async function checkReviewDialog(panel) {
-  const frame = await panel.boundingBox();
-  const close = await panel.getByRole('button', {name:'关闭审稿'}).boundingBox();
+  // Loading a linked order may replace the initial dialog while the list refreshes.
+  const [frame,close] = await panel.page().waitForFunction(()=>{
+    const button = document.querySelector('dialog[open] [aria-label="关闭审稿"]');
+    const dialog = button?.closest('dialog');
+    if (dialog?.offsetWidth && button.offsetWidth) return [dialog,button].map(el=>el.getBoundingClientRect().toJSON());
+  },undefined,{timeout:5000}).then(handle=>handle.jsonValue());
   const {width,height} = panel.page().viewportSize();
   const inset = width >= 1000 ? 24 : 6;
   assert.ok(frame.x >= inset && frame.y >= inset, '审稿弹窗四周应留出背景');
@@ -655,7 +661,7 @@ async function checkReviewQueue(browser,width) {
     const panel = page.getByRole('dialog',{name:'彩绘审稿'});
     const choose = panel.getByRole('button',{name:'选择交付版本',exact:true});
     const confirm = panel.getByRole('button',{name:'确认交付 · V3',exact:true});
-    const open = () => page.getByRole('article').filter({hasText:start.title}).getByRole('button',{name:'待审核',exact:true}).click();
+    const open = () => page.getByRole('article').filter({hasText:start.title}).getByRole('button',{name:/^审核(交付|修改)稿$/}).click();
     await page.goto(new URL(queue,origin).href);
     await open();
     await choose.click();
@@ -1106,7 +1112,13 @@ async function checkRevisionScope(browser,width) {
 
 async function checkSingleReview(browser,width) {
   const context = await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
+  const psdBytes = writePsdBuffer({width:1,height:1});
+  const files = createServer((req,res)=>{
+    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="final.psd"'});
+    res.end(psdBytes);
+  });
   try {
+    await new Promise((resolve,reject)=>files.once('error',reject).listen(0,'127.0.0.1',resolve));
     const page = await context.newPage();
     const {items:[item],sent,errors} = await createFixtures(context,page);
     const checks = {...item.checks,singleReview:true,photoshopReopened:true,templateApplied:true,visualPassed:true,
@@ -1131,15 +1143,34 @@ async function checkSingleReview(browser,width) {
 
     Object.assign(item,{status:'review',version:3,stage:null,worker:null,checks,
       effectUrl:'/fixture/final.png',effectDownload:{url:'/fixture/final.png',name:'效果图.png'},
-      psdUrl:'/fixture/final.psd',comparisonUrl:'/fixture/comparison.jpg'});
+      psdUrl:`http://127.0.0.1:${files.address().port}/final.psd`,comparisonUrl:'/fixture/comparison.jpg'});
     addDraft(item,'worker');
     const [draft] = item.drafts;
     await page.goto(new URL(orderQuery,origin).href);
-    await page.getByRole('button',{name:'待审核',exact:true}).click();
+    await page.getByRole('button',{name:/^审核(交付|修改)稿$/}).click();
     await checkResult(panel,'最新待审',draft);
     await expect(panel).not.toContainText(split);
     await expect(choose).toBeEnabled();
+    await expect(panel.getByRole('img',{name:'订单原照',exact:true})).toBeInViewport({ratio:.99});
+    await expect(panel.getByRole('img',{name:'独立效果图',exact:true})).toBeInViewport({ratio:.99});
+    const toolbar = filesFor(panel);
+    const tools = toolbar.locator('[data-file-action]');
+    await expect(tools).toHaveCount(4);
+    const sizes = await tools.evaluateAll(nodes=>nodes.map(el=>({
+      action:el.dataset.fileAction, title:el.title, icon:!!el.querySelector('svg'),
+      width:el.offsetWidth, height:el.offsetHeight, radius:getComputedStyle(el).borderRadius,
+    })));
+    for (const tool of sizes) {
+      assert.ok(tool.icon && tool.title,JSON.stringify(tool));
+      assert.equal(tool.height,32);
+      assert.equal(tool.radius,sizes[0].radius);
+      if (tool.action==='psd') assert.ok(tool.width>32 && tool.width<=70);
+      else assert.equal(tool.width,32);
+    }
     await page.screenshot({path:`${output}/single-review-${width}.png`});
+    const [download] = await Promise.all([page.waitForEvent('download'),filesFor(panel).getByRole('link',{name:'下载 PSD',exact:true}).click()]);
+    assert.equal(download.suggestedFilename(),'final.psd');
+    assert.deepEqual(await readFile(await download.path()),psdBytes);
     await checkFileReport(filesFor(panel),3);
     await filesFor(panel).getByRole('button',{name:'PSD 图层',exact:true}).click();
     const layers = page.getByRole('dialog',{name:'PSD 图层',exact:true});
@@ -1275,7 +1306,7 @@ async function checkSingleReview(browser,width) {
     await expect(panel).not.toContainText(split);
     assert.deepEqual(sent.map(m=>m.action),['approve','replace']);
     assert.deepEqual(errors,[]);
-  } finally {await context.close();}
+  } finally {files.close();await context.close();}
 }
 
 async function checkReviews(browser) {
@@ -1303,14 +1334,18 @@ async function checkReviews(browser) {
   for (const width of [1110,390]) await checkReviewQueue(browser,width);
   for (const width of [1110,390]) await checkSelfReview(browser,width);
   await checkReviewOutsideList(browser);
-  for (const width of [1360, 390]) {
+  await checkWorkspace(browser);
+}
+
+async function checkWorkspace(browser, widths=[1360,390]) {
+  for (const width of widths) {
     await firstDeliveryFeedback(browser,width);
     await reviewFeedback(browser,width);
     const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
     const page = await context.newPage();
     const { items: [item, failed], sent, errors } = await createFixtures(context, page);
     await page.goto(new URL(orderQuery, origin).href);
-    const open = page.getByRole('button', { name: '待审核', exact: true });
+    const open = page.getByRole('button', { name: /^审核(交付|修改)稿$/ });
     const panel = page.getByRole('dialog', { name: '彩绘审稿' });
     await open.focus();
     await open.click();
@@ -1325,6 +1360,10 @@ async function checkReviews(browser) {
     assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await page.screenshot({ path: output + '/review-' + width + '.png' });
     const measurements = ()=>panes.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().width));
+    if (width<=610) {
+      await expect(compare.getByRole('button',{name:'并排'})).toHaveAttribute('aria-pressed','true');
+      await expect.poll(async()=>Math.max(...await measurements())).toBeLessThan(width/2);
+    }
     const originalWidths = await measurements();
     await checkOrderDisclosure(panel,item,width);
     await expect.poll(measurements).toEqual(originalWidths);
@@ -1347,7 +1386,7 @@ async function checkReviews(browser) {
     const slider = compare.getByRole('slider',{name:'对比分界线'});
     await slider.press('ArrowRight');
     await expect(slider).toHaveAttribute('aria-valuenow','55');
-    await compare.getByRole('button',{name:'单图',exact:true}).click();
+    await compare.getByRole('button',{name:width<=610?'单图':'成稿',exact:true}).click();
     await expect(slider).toHaveCount(0);
     await expect(panes.first()).toBeHidden();
     await expect(panes.last()).toBeVisible();
@@ -1391,7 +1430,8 @@ async function checkReviews(browser) {
       assert.deepEqual(await readFile(await file.path()),await readFile(photo));
     }
     const sheetButton = panel.getByRole('button',{name:'内部对比图',exact:true});
-    await expect(sheetButton).toHaveText('内部对比图');
+    await expect(sheetButton).toHaveAttribute('title','内部对比图');
+    await expect(sheetButton.locator('svg')).toBeVisible();
     const pendingSheet = Promise.withResolvers();
     await page.route('**/fixture/comparison.jpg', route => pendingSheet.resolve(route), {times:1});
     await sheetButton.click();
@@ -1575,7 +1615,7 @@ async function checkReviews(browser) {
     await expect(panel).toHaveCount(0);
     await expect(page).toHaveURL(reviewListUrl);
     await page.reload();
-    await page.getByRole('button',{name:'待审核',exact:true}).click();
+    await page.getByRole('button',{name:/^审核(交付|修改)稿$/}).click();
     await expect(approve).toBeEnabled();
     await compare.getByLabel('对照来源').selectOption({label:'已退回 · V1'});
     await expect(panes.first()).toHaveAttribute('src','/fixture/effect.jpg');
@@ -1753,6 +1793,7 @@ async function checkReviews(browser) {
       await expect(page.getByRole('link',{name:'审核工作台'})).toHaveCount(0);
       await page.getByRole('button',{name:/打开个人菜单/}).click();
       await expect(page.getByRole('menuitem',{name:'审核工作台'})).toBeVisible();
+      await expect(page.getByRole('menuitem',{name:'浏览器插件'})).toHaveCount(0);
       await page.goto(new URL('/dispatch?view=hall&order=order-a',origin).href);
       await expect(page).toHaveURL(new URL('/dispatch?view=hall&order=order-a',origin).href);
       const details = page.getByRole('dialog',{name:item.title});
@@ -1783,7 +1824,7 @@ async function checkReviews(browser) {
         assert.ok(await progress.evaluate(el=>el.scrollWidth<=el.clientWidth && document.documentElement.scrollWidth<=innerWidth));
       }
       item.stage = null;
-      for(const [state,label,action] of [['queued','等待画师返修','查看制作进度'],['failed','生图未完成','查看中断原因'],['review','修改稿待审核','去审核']]) {
+      for(const [state,label,action] of [['queued','等待画师返修','查看制作进度'],['failed','生图未完成','查看中断原因'],['review','修改稿待审核','处理工单']]) {
         item.workStatus=state;
         await page.reload();
         await expect(progress).toContainText(label);
@@ -1836,11 +1877,12 @@ async function checkReviews(browser) {
     assert.deepEqual(errors,[]);
     await context.close();
   }
-  console.log('PASS desktop and mobile hall review dialog, deep links, layer selection, annotated ticket, re-review, replacement and retry (mock APIs)');
+  console.log('PASS',widths,'hall review dialog, deep links, layer selection, annotated ticket, re-review, replacement and retry (mock APIs)');
 }
 
 const browser = await chromium.launch();
 try {
   if (process.env.QUEUE_ONLY) for (const width of [1110,390]) await checkReviewQueue(browser,width);
+  else if (process.argv[2]==='--mobile-workspace') await checkWorkspace(browser,[390]);
   else await checkReviews(browser);
 } finally { await browser.close(); }

@@ -323,7 +323,7 @@ async function runMarketChecks(seller: SmokeUser, buyer: SmokeUser, admin: Smoke
   push('图市 existing approved list available', list.ok, { approvedCount: Array.isArray(list.body?.data) ? list.body.data.length : null });
 }
 
-async function runMaterialAndPluginChecks(user: SmokeUser, imageUrl: string) {
+async function runMaterialChecks(user: SmokeUser) {
   await request('素材库 list', '/api/plugin/captured-images?limit=10', {
     headers: { Cookie: user.cookie },
   }, (result) => result.ok && result.body?.success === true && Array.isArray(result.body?.data));
@@ -338,19 +338,6 @@ async function runMaterialAndPluginChecks(user: SmokeUser, imageUrl: string) {
       folder: 'uploads',
     }),
   }, (result) => result.ok && result.body?.success === true && Boolean(result.body?.data?.key));
-
-  await request('插件采集 server fallback', '/api/plugin/capture-image', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: user.cookie },
-    body: JSON.stringify({
-      imageUrl,
-      pageUrl: absoluteUrl('/market'),
-      pageTitle: `${marker} plugin smoke`,
-      sourceHost: 'zaomengai.icu',
-      imageType: 'main',
-      capturedAt: Date.now(),
-    }),
-  }, (result) => result.ok && result.body?.success === true && Boolean(result.body?.data?.material?.id));
 }
 
 async function cleanupUsers() {
@@ -438,7 +425,6 @@ async function main() {
     buyer = await ensureUser('buyer', { points: startingPoints });
     admin = await ensureUser('admin', { points: startingPoints, isAdmin: true });
 
-    await request('plugin version', '/api/plugin/version', undefined, (result) => result.ok && result.body?.success === true);
     await request('profile current user', '/api/user/profile', {
       headers: { Cookie: buyer.cookie },
     }, (result) => result.ok && result.body?.success !== false);
@@ -448,7 +434,7 @@ async function main() {
 
     const upload = await uploadTestImage(buyer.cookie, 'core-source');
     const sourceSize = { width: upload.width, height: upload.height };
-    await runMaterialAndPluginChecks(buyer, upload.imageUrl);
+    await runMaterialChecks(buyer);
     await runMarketChecks(seller, buyer, admin, upload.buffer);
     await runImmediatePaidChecks(buyer, upload.imageUrl, sourceSize);
 

@@ -139,7 +139,7 @@ ssh_cmd "set -Eeuo pipefail
   sudo systemctl start '${SERVICE_NAME}'
   ready=0
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if curl -fsS 'http://127.0.0.1:5000/api/plugin/version' >/dev/null && curl -fsSI 'http://127.0.0.1:5000/dispatch' >/dev/null; then ready=1; break; fi
+    if curl -fsS 'http://127.0.0.1:5000/manifest.webmanifest' >/dev/null && curl -fsSI 'http://127.0.0.1:5000/dispatch' >/dev/null; then ready=1; break; fi
     sleep 2
   done
   if [ \"\$ready\" != 1 ]; then
@@ -155,7 +155,7 @@ ssh_cmd "set -Eeuo pipefail
 echo "[deploy] public smoke"
 for attempt in 1 2 3 4 5 6; do
   if curl --connect-timeout 10 -fsSI "${PUBLIC_BASE_URL}/login" >/dev/null \
-    && curl --connect-timeout 10 -fsS "${PUBLIC_BASE_URL}/api/plugin/version" >/dev/null; then
+    && curl --connect-timeout 10 -fsS "${PUBLIC_BASE_URL}/manifest.webmanifest" >/dev/null; then
     break
   fi
   if [ "$attempt" = 6 ]; then

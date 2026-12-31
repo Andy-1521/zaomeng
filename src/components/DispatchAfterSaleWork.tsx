@@ -17,7 +17,8 @@ type Handoff = {jobVersion:number|null; ticketNo:number|null} & (
 );
 type WorkStatus = { imageOnly:boolean; hollow:boolean; checkArtist?: {id:string;name:string}|null; jobId:string|null; automationHandoff?: Handoff | null; eligible: boolean; deliveryVersion: number; route: "manual" | "automation"; reason: string | null; afterSaleRevision?:string|null; afterSaleArtist?:string|null };
 
-export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode = "artist", activeTask, buyerMessages, onPreview, onRefresh, onClose, onSent, onReview }: {
+export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode = "artist", activeTask, buyerMessages, onPreview, onRefresh, onClose, onSent, onReview, selfDesk }: {
+  selfDesk?:boolean;
   onReview:(id:string)=>void; initialMode?:Method; activeTask?:{jobVersion:number;mode:string;status:string}|null;
   buyerMessages:RevisionMessage[]; onPreview:(url:string,name:string)=>void; onRefresh:()=>void;
   orderId:string; ticketNo?:number; onClose:()=>void; onSent:()=>void;
@@ -55,7 +56,7 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
     async function read() {
       setError("");
       try {
-        const response = await fetch(endpoint, { signal: abort.signal, cache: "no-store" });
+        const response = await fetch(endpoint, { signal: abort.signal, cache: "no-store", headers:selfDesk ? {'x-dispatch-view':'hall'} : undefined });
         const result = await response.json();
         if (!response.ok || !result.data) throw new Error(result.message || "修稿状态读取失败");
         if (!abort.signal.aborted) setStatus(result.data);
@@ -63,7 +64,7 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
     }
     void read();
     return () => abort.abort();
-  }, [endpoint, retry]);
+  }, [endpoint, retry, selfDesk]);
 
   const resumeManual = activeTask?.mode === "manual" && ["queued","processing","failed"].includes(activeTask.status);
   const handoff = status?.automationHandoff;
@@ -111,11 +112,11 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
         data.set("jobVersion",String(handoff.jobVersion ?? ""));
       }
       const response = method === "automation" && queuedHandoff
-        ? await fetch(endpoint,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+        ? await fetch(endpoint,{method:"PATCH",headers:{"Content-Type":"application/json",...(selfDesk && {'x-dispatch-view':'hall'})},body:JSON.stringify({
           deliveryVersion:status.deliveryVersion,jobVersion:handoff.jobVersion,ticketNo:handoff.ticketNo,buyerMessageId,
           ...(additionalNote && {additionalNote}),
         })})
-        : await fetch(direct ? endpoint + (resumeManual ? "/manual-draft" : "/staff-draft") : endpoint,{method:"POST",body:data});
+        : await fetch(direct ? endpoint + (resumeManual ? "/manual-draft" : "/staff-draft") : endpoint,{method:"POST",body:data,headers:selfDesk ? {'x-dispatch-view':'hall'} : undefined});
       const result = await response.json();
       if (!response.ok || !result.success) {
         if (response.status === 409 && result.code === 'BUYER_MESSAGE_CHANGED' && ticketNo) {
@@ -160,9 +161,9 @@ export default function DispatchAfterSaleWork({ orderId, ticketNo, initialMode =
           </div>}
         </section>}
         {activeTask?.status === 'processing' && <p className="mb-2 text-xs text-amber-200">画师已接手，上传手改稿或转交后，原画师将无法再提交本轮稿件。</p>}
-        <div className="mb-3 flex flex-wrap gap-2 text-xs" role="group" aria-label="修稿方式">
+        <div className="mb-3 flex w-fit max-w-full flex-wrap gap-1 rounded-lg bg-[var(--zm-control)] p-1" role="group" aria-label="修稿方式">
           {available.map(choice => <Button key={choice} type="button" aria-pressed={method === choice} disabled={sending || needsReview}
-            variant="secondary"
+            variant="segment" className="max-w-full whitespace-normal break-all"
             onClick={()=>{setMethod(choice);setError("");}}>{{upload:"上传手改稿",artist:status.afterSaleArtist ? `交给${status.afterSaleArtist}` : status.route === "automation" ? "交给画师修改" : "交给接单画师",automation:"转交自动画师"}[choice]}</Button>)}
         </div>
         {transfer ? <section aria-label="转交给画师的内容" className="space-y-3 text-sm">

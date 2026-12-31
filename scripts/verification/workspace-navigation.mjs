@@ -108,7 +108,7 @@ const logo = page => page.getByRole('link',{name:'造梦AI，返回首页'});
 const activate = (locator, mobile) => mobile ? locator.tap() : locator.click();
 const options = width => ({viewport:{width,height:844}, isMobile:width < 600, hasTouch:width < 600, serviceWorkers:'block'});
 const privateReads = requests => requests.filter(r => r.type === 'api' &&
-  !['/api/user/profile', '/api/auth/refresh', '/api/plugin/version', lists['/market']].includes(r.path));
+  !['/api/user/profile', '/api/auth/refresh', lists['/market']].includes(r.path));
 
 // Block requests before the first document so even idle or pointer prefetch cannot warm the destination.
 async function hold(page, matches) {
@@ -130,9 +130,10 @@ async function earlyNavigation(page, width, step) {
   const preHydration = step === 'before-hydration';
   const gate = await hold(page, preHydration ? /\/_next\/static\/chunks\/app\/market\/page[^/]*\.js/ : '**/api/user/profile');
   try {
-    const source = preHydration || step === 'held-sidebar' ? '/market' : '/plugin';
+    const source = preHydration || step === 'held-sidebar' ? '/market' : '/support';
     await page.goto(new URL(source,origin).href,{waitUntil:'commit'});
     await expect.poll(gate.blocked).toBe(true);
+    if (source === '/support') await page.getByRole('button',{name:'关闭在线客服'}).click();
     if (preHydration) {
       const dispatch = entry(page,'临摹画图');
       await expect(dispatch).toBeInViewport();

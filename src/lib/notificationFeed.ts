@@ -35,6 +35,22 @@ export function isActiveNotification(item: InboxItem) {
   return !item.handled && (!item.read || item.actionable === true);
 }
 
+// A buyer who also reviews the order can receive both the acceptance event
+// and the next production task. Only the latter still needs attention.
+export function retireEarlierProgress<T extends NotificationItem>(items: T[]): T[] {
+  const latest = new Map<string, number>();
+  for (const item of items) {
+    if (!item.orderId || !item.actionable || item.handled || item.chat) continue;
+    const at = notificationTime(item.createdAt);
+    if (at > (latest.get(item.orderId) ?? 0)) latest.set(item.orderId, at);
+  }
+  return items.map(item => {
+    if (item.kind !== 'dispatch' || item.actionable || !item.orderId || item.id !== `dispatch-${item.orderId}` || item.status !== '制作中') return item;
+    const at = notificationTime(item.createdAt);
+    return at && at <= (latest.get(item.orderId) ?? 0) ? { ...item, handled:true } : item;
+  });
+}
+
 export function artworkReviewNotification(job: {
   failureReason?:string|null; failureStage?:string|null; flatStage?:string|null;
   jobId: string; orderId?: string; deadline?: string; isRevision?: boolean; awaitingReply?:boolean; round?: number | null; fileVersion?: number | null; orderNumber: string; title: string; status: string; version: number; updatedAt: string;

@@ -61,7 +61,7 @@ const supportTicketTypeLabels: Record<string, string> = {
   points: "积分异常",
   account: "账号登录",
   generation: "AI功能",
-  plugin: "插件采图",
+  plugin: "历史采图",
   market: "图市素材",
   other: "其他问题",
 };

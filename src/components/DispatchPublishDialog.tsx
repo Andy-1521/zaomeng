@@ -30,7 +30,7 @@ function titleFor(name:string) {
 
 export default function DispatchPublishDialog({open, close, onPublished, initialImage, initialName, upload}: Props) {
   const {user, refreshUser} = useUser();
-  const template = usePublishTemplate();
+  const template = usePublishTemplate(undefined, open && !!user);
   const [photo,setPhoto] = useState<Attachment>();
   const [sourceError,setSourceError] = useState('');
   const [title,setTitle] = useState('');
@@ -66,9 +66,10 @@ export default function DispatchPublishDialog({open, close, onPublished, initial
   const savings = Math.abs(quoteFor(alternate).payable-quote.payable);
   const invalidTitle = !!photo && title.trim().length < 2;
   const disabled = busy || template.blocked || !photo || !!sourceError || invalidTitle || (!uncertain && (!walletReady || !quote.affordable));
-  const dirty = photo || sourceError || note || attachments.length || hours !== 24 || hollow || !listing || !template.enabled || template.custom || template.error || template.format !== '通用';
-  function reset() {
-    template.reset(); setTitle(''); setPhoto(undefined); setSourceError(''); setAttachments([]); setNote(''); setHours(24); setHollow(false);
+  const changedTemplate = (template.custom?.key ?? null) !== (template.library?.defaultKey ?? null);
+  const dirty = photo || sourceError || note || attachments.length || hours !== 24 || hollow || !listing || !template.enabled || changedTemplate || template.error || template.format !== '通用';
+  function reset(newOrder = false) {
+    template.reset(newOrder); setTitle(''); setPhoto(undefined); setSourceError(''); setAttachments([]); setNote(''); setHours(24); setHollow(false);
     setListing(true); setError(''); setConfirmReset(false); setRetryAmount(undefined); pending.current='';
   }
   function dismiss() { if (!busy) { setPreview(undefined); setConfirmReset(false); close(); } }
@@ -111,7 +112,7 @@ export default function DispatchPublishDialog({open, close, onPublished, initial
         return setError(toUserFacingErrorMessage(result?.message || '', '请核对订单后重试'));
       }
       if (!response.ok || !result?.success) throw new Error();
-      reset(); void refreshUser(); window.dispatchEvent(new Event('dispatchOrdersChanged'));
+      reset(true); void refreshUser(); window.dispatchEvent(new Event('dispatchOrdersChanged'));
       close(); onPublished(); showToast('需求已提交','success');
     } catch { setRetryAmount(payable); setError('提交结果待核实，请查看订单或重试原单'); }
     finally { inFlight.current=false; setSending(false); }
@@ -122,8 +123,8 @@ export default function DispatchPublishDialog({open, close, onPublished, initial
   return <FormDialog titleId="dispatch-publish-title" close={dismiss} className={`${modal.panel} ${modal.publish} flex w-[528px] flex-col text-sm`}>
     <FormDialogHeader title="发布临摹需求" titleId="dispatch-publish-title" close={dismiss} closeLabel="关闭发布需求窗口" disabled={busy}
       actions={dirty && !locked && (confirmReset ? <>
-        <Button type="button" className="p-2 text-xs text-rose-200" onClick={reset}>确认清空</Button>
-        <Button type="button" className="p-2 text-xs" onClick={()=>setConfirmReset(false)}>取消</Button>
+        <Button type="button" variant="danger" size="compact" onClick={()=>reset()}>确认清空</Button>
+        <Button type="button" variant="secondary" size="compact" onClick={()=>setConfirmReset(false)}>取消</Button>
       </> : <Button type="button" variant="icon" className="size-9 text-white/65" title="清空草稿" aria-label="清空草稿" onClick={()=>setConfirmReset(true)}><RotateCcw size={17}/></Button>)}/>
     <div className={modal.body}>
       <fieldset disabled={locked} className={styles.fields}>

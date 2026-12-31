@@ -143,7 +143,7 @@ dialog a[aria-busy="true"] {
   outline: 2px solid var(--zm-focus);
   outline-offset: 2px;
 }
-[data-ui-button="primary"], [data-ui-button="secondary"], .zaomeng-primary-button, .zaomeng-ghost-button {
+:is([data-ui-button="primary"], [data-ui-button="secondary"], [data-ui-button="danger"], [data-ui-button="accent"]), .zaomeng-primary-button, .zaomeng-ghost-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -156,7 +156,27 @@ dialog a[aria-busy="true"] {
   box-shadow: none;
   transition: background-color .15s, border-color .15s;
 }
-:where([data-ui-button="primary"], [data-ui-button="secondary"]) { min-height: 32px; padding: 5px 12px; font-size: 13px; }
+:where([data-ui-button="primary"], [data-ui-button="secondary"], [data-ui-button="danger"], [data-ui-button="accent"]) {
+  min-height: var(--button-height, 32px); padding: 5px 12px; font-size: 13px;
+}
+[data-ui-size="compact"] { min-height: 32px; padding: 4px 9px; font-size: 12px; }
+[data-ui-size="standard"] { min-height: 36px; padding: 5px 12px; font-size: 13px; }
+[data-ui-size="large"] { min-height: 42px; padding: 7px 16px; font-size: 14px; }
+[data-ui-button="accent"] { color: #dacfff; border-color: #b295ff42; background: #af8cff17; }
+[data-ui-button="accent"]:hover:enabled { border-color: #b295ff85; background: #af8cff2b; }
+[data-ui-button="danger"] { color: #ffb3b9; border-color: #ff89943d; background: #ff899411; }
+[data-ui-button="danger"]:hover:enabled { border-color: #ff899480; background: #ff899423; }
+[data-ui-button="segment"] {
+  display: inline-flex; justify-content: center; align-items: center; gap: 5px;
+  min-height: 30px; padding: 0 10px; border-radius: 5px; color: #b8b7c3;
+  font-size: 13px; white-space: nowrap; transition: color .15s, background-color .15s;
+}
+[data-ui-button="segment"]:enabled:hover { color: white; background: #ffffff0d; }
+[data-ui-button="segment"][aria-pressed="true"] { color: white; background: #414149; box-shadow: inset 0 0 0 1px #ffffff12; }
+@media(max-width:639px) {
+  [data-ui-size="large"] { min-height: 44px; padding-inline: 8px; font-size: 13px; }
+  [data-ui-button="segment"] { min-height: 32px; padding-inline: 7px; }
+}
 .zaomeng-ghost-button:hover:not(:disabled), [data-ui-button="secondary"]:hover:enabled { background: var(--zm-control-hover); }
 .zaomeng-primary-button, [data-ui-button="primary"] {
   border-color: transparent;

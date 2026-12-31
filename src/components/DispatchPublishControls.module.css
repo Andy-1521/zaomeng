@@ -22,7 +22,7 @@
 }
 .template { min-width:0; font-size:14px; container-type:inline-size; }
 .layout { display:grid; grid-template-columns:minmax(0,1fr); }
-.hint { padding-left:23px; color:var(--muted); font-size:12px; line-height:1.6; }
+.hint { display:flex; flex-wrap:wrap; padding-left:23px; color:var(--muted); font-size:12px; line-height:1.6; }
 @container (min-width:600px) {
   .layout { grid-template-columns:118px minmax(0,1fr) auto; align-items:center; }
   .layout .toolbar { display:contents; }
@@ -45,7 +45,17 @@
 .custom, .presets { padding-left:23px; color:var(--muted); }
 .custom > span { overflow-wrap:anywhere; min-width:0; }
 .custom > svg { flex:none; }
-.custom button { margin-left:auto; color:var(--accent); }
+.custom button { flex:none; justify-content:center; color:var(--accent); }
+.custom button:last-child { margin-left:auto; }
+.custom .filename { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:var(--foreground); }
+.tools .libraryButton { min-width:32px; justify-content:center; }
+@container (max-width:345px) {
+  .libraryButton span { display:none; }
+}
+@container (max-width:439px) {
+  .layout .tools { gap:5px; }
+  .layout .custom { padding-left:0; }
+}
 .presets { gap:24px; flex-wrap:wrap; row-gap:0; }
 .presets label:has(:checked) { color:var(--foreground); }
 .tiers { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border-bottom:1px solid var(--dialog-edge); }

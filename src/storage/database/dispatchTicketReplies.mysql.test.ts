@@ -126,6 +126,17 @@ test('reply queue and intake keep other tickets pending independently of read re
     await check('legacy later follow-up without an after-receipt flag',true,0);
     const sent=await databaseRevisionConversation('o',staff,{description:'已回复第一张。',attachments:[],quotedTicket:1,clientId:randomUUID()});
     assert.deepEqual(sent.pendingReplyTickets,[]);
+    await pool.query('DELETE FROM dispatch_revision_messages WHERE order_id=\'o\'');
+    await pool.query(`UPDATE dispatch_orders SET status='delivered',confirmed_at=NULL WHERE id='o'`);
+    await say(1,'buyer',undefined,1);
+    await say(9,'buyer');
+    await say(11,'buyer',undefined,2);
+    await pool.query(`UPDATE dispatch_revision_messages SET ticket_state='resolved',ticket_delivery=ticket_no WHERE ticket_no IS NOT NULL`);
+    await check('the next delivered ticket covers intervening unquoted chat',false,0);
+    assert.deepEqual(await pending(),[]);
+    await pool.query(`UPDATE dispatch_revision_messages SET quoted_ticket=1 WHERE id='m9'`);
+    await check('an explicit follow-up on the previous ticket is independent',true,0);
+    assert.deepEqual(await pending(),[1]);
   } finally {
     if (process.env.MYSQL_URL!==previous) await (await getMysqlPool()).end();
     if (previous===undefined) delete process.env.MYSQL_URL; else process.env.MYSQL_URL=previous;

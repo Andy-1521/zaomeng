@@ -18,7 +18,7 @@ import type { SupportTicket } from '@/storage/database/shared/schema';
 
 import { getDispatchGroup } from "@/lib/dispatchOrderGroup";
 import { formatDiamonds } from "@/lib/diamondWallet";
-import { isActiveNotification, renderedChatKeys, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
+import { isActiveNotification, renderedChatKeys, retireEarlierProgress, sortFeed, type NotificationItem } from '@/lib/notificationFeed';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -109,7 +109,7 @@ function toDispatchNotification(order: DispatchNotificationSource, designer: boo
     status: label, tone: dispatchTone(status), createdAt: (status === 'completed' && order.confirmedAt) || order.updatedAt || order.createdAt || null,
     alertType: designer && status === 'in_progress' ? 'design-due' : !designer && group === 'review' ? 'delivery-ready' : undefined,
     deadline: designer && status === 'in_progress' ? orderDeadline(order.createdAt, order.deliveryHours) : undefined,
-    ...(group==='completed' && {handled:true}),
+    ...((group==='completed' || group==='aftersale') && {handled:true}),
     actionable: Boolean(actionLabel), actionLabel, reviewDelivery: !designer && group === 'review', deliveryVersion: history?.revisionCount,
   };
 }
@@ -209,6 +209,7 @@ async function listUserDispatchNotifications(request: NextRequest, userId: strin
         if (entry.action === 'request') return;
         items.push({id:`dispatch-cancellation-${order.id}-${index}`,kind:'dispatch',orderId:order.id,orderTitle:order.title,title:cancellationLabels[entry.action],
           description:entry.reason,status:cancellationLabels[entry.action],tone:entry.action === 'reject' ? 'warning' : 'info',createdAt:entry.at,
+          handled:order.status==='completed' || order.status==='delivered' || index < (order.cancellationHistory?.length ?? 0)-1,
           href:`/dispatch?view=mine&order=${encodeURIComponent(order.id)}`});
       });
       return items;
@@ -415,7 +416,7 @@ async function collectFeed(request: NextRequest, userId: string, orderId?: strin
     currentDelivery.actionLabel = item.actionLabel;
     return false;
   });
-  return { partial, items: items.map(withReceiptKey) };
+  return { partial, items: retireEarlierProgress(items).map(withReceiptKey) };
 }
 
 // Receipt keys identify an observed version. A later status change remains unread.

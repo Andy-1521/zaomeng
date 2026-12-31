@@ -20,7 +20,7 @@ type Line = Omit<BatchItem,'hollow'> & { hollow?: boolean; included: boolean; wa
 type BatchDraft = {
   rows: Line[]; hours: number; listing: boolean;
   sharedNote: string; sharedHollow: boolean; historyIncomplete: boolean;
-  template: Pick<ReturnType<typeof usePublishTemplate>, 'enabled' | 'format' | 'custom' | 'error'>;
+  template: Pick<ReturnType<typeof usePublishTemplate>, 'enabled' | 'format' | 'custom' | 'error' | 'pendingDefault'>;
 };
 // Account key: current gallery selection. Ordered photo key: editable draft or exact retry.
 export type BatchRetries = Map<string, { photos: Photo[]; draft?: BatchDraft; pending?: {body:string; total:number} }>;
@@ -52,7 +52,7 @@ export default function DispatchBatchDialog({photos, retries, onClose}: {
   const [sharedHollow, setSharedHollow] = useState(initial?.sharedHollow ?? false);
   const template = usePublishTemplate(initial?.template);
   const {uploading} = template;
-  const {custom:templateCustom, enabled:templateEnabled, error:templateError, format:templateFormat} = template;
+  const {custom:templateCustom, enabled:templateEnabled, error:templateError, format:templateFormat, pendingDefault} = template;
   const [message, setMessage] = useState(retry ? unknownMessage : '');
   const [submittedTotal, setSubmittedTotal] = useState<number | undefined>(retry?.total);
   const [check, setCheck] = useState(0);
@@ -76,8 +76,8 @@ export default function DispatchBatchDialog({photos, retries, onClose}: {
 
   const snapshot = useCallback((): BatchDraft => {
     return {rows:rows.length ? rows : restoreRows ?? [], hours, listing, sharedNote, sharedHollow, historyIncomplete,
-      template:{enabled:templateEnabled, format:templateFormat, custom:templateCustom, error:templateError}};
-  }, [historyIncomplete, hours, listing, restoreRows, rows, sharedHollow, sharedNote, templateCustom, templateEnabled, templateError, templateFormat]);
+      template:{enabled:templateEnabled, format:templateFormat, custom:templateCustom, error:templateError, pendingDefault}};
+  }, [historyIncomplete, hours, listing, restoreRows, rows, sharedHollow, sharedNote, templateCustom, templateEnabled, templateError, templateFormat, pendingDefault]);
   useEffect(() => {
     if (stage === 'editing' && (rows.length || hours !== 24 || listing || sharedNote || sharedHollow || templateCustom || templateError)) discarded.current = false;
   }, [hours, listing, rows, sharedHollow, sharedNote, stage, templateCustom, templateError]);
@@ -180,12 +180,12 @@ export default function DispatchBatchDialog({photos, retries, onClose}: {
   return <FormDialog titleId="batch-title" close={close} className={`${modal.panel} ${modal.publish} flex w-[calc(100%-1.5rem)] max-w-3xl flex-col text-sm`}>
       <FormDialogHeader title="图库批量下单" titleId="batch-title" close={close}
         closeLabel="关闭批量下单" disabled={stage === 'sending' || uploading} actions={!locked && (confirmReset ? <>
-          <Button type="button" className="p-2 text-xs text-rose-200" onClick={reset}>确认清空</Button>
-          <Button type="button" className="p-2 text-xs" onClick={()=>setConfirmReset(false)}>取消</Button>
+          <Button type="button" variant="danger" size="compact" onClick={reset}>确认清空</Button>
+          <Button type="button" variant="secondary" size="compact" onClick={()=>setConfirmReset(false)}>取消</Button>
         </> : <Button type="button" variant="icon" className="size-9 text-white/65" title="清空草稿" aria-label="清空草稿" onClick={()=>setConfirmReset(true)}><RotateCcw size={17}/></Button>)}/>
       {stage === 'done' ? <section className="space-y-5 p-8 text-center">
         <p className="text-base">已发布 {selected.length} 笔订单，实付 <DiamondAmount cents={payable} /></p>
-        {user && <DispatchPushSettings key={user.id} accountId={user.id}/>}
+        {user && <DispatchPushSettings key={user.id} accountId={user.id} placement="order"/>}
         <Link href="/dispatch?view=mine" className={`${modal.primary} zaomeng-primary-button`}>查看我的订单</Link>
       </section> : <>
         <div className={`${modal.body} px-[var(--dialog-inset)]`}>

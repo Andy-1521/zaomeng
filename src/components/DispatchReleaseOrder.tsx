@@ -31,7 +31,7 @@ export default function DispatchReleaseOrder({id, onReleased}: {id: string; onRe
     <p className="text-sm">放弃后，此单将回到待接单列表，其他画师可继续制作。</p>
     <input aria-label="放弃原因" className="zaomeng-input w-full px-3 py-2 text-sm" placeholder="放弃原因（选填）"
       maxLength={300} value={reason} disabled={busy} onChange={event => setReason(event.target.value)}/>
-    <div className="flex justify-end gap-2"><Button type="button" disabled={busy} onClick={() => setOpen(false)}>继续制作</Button>
-      <Button type="submit" variant="secondary" disabled={busy}>{busy ? "提交中…" : "确认放弃"}</Button></div>
+    <div className="flex justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => setOpen(false)}>继续制作</Button>
+      <Button type="submit" variant="danger" disabled={busy}>{busy ? "提交中…" : "确认放弃"}</Button></div>
   </form>;
 }

@@ -191,7 +191,7 @@ export async function GET(request: NextRequest) {
       },
     })
   } catch (error) {
-    console.error('[插件图库] 加载失败:', error)
+    console.error('[图库] 加载失败:', error)
     if (process.env.NODE_ENV !== 'production' || isLocalPreviewRequest(request)) {
       const preview = await loadLocalMaterialPreview(limit, offset, filters, isLocalPreviewRequest(request))
       if (preview) {

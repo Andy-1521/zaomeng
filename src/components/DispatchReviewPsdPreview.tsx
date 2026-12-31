@@ -298,8 +298,8 @@ function ReviewLayers({item,version,close}:ReviewProps & {close:()=>void}) {
       </div>
       <aside className={styles.inspector}>
         <div className={styles.tabs} role="group" aria-label="图层文件">
-          {source.endpoint && <Button type="button" aria-pressed={left} onClick={()=>setLeft(true)}>{source.label}</Button>}
-          <Button type="button" aria-pressed={!left} onClick={()=>setLeft(false)}><Layers size={15}/>V{version} 图层</Button>
+          {source.endpoint && <Button variant="segment" type="button" aria-pressed={left} onClick={()=>setLeft(true)}>{source.label}</Button>}
+          <Button variant="segment" type="button" aria-pressed={!left} onClick={()=>setLeft(false)}><Layers size={15}/>V{version} 图层</Button>
         </div>
         {unmatched.length > 0 && <details className={styles.groupDiff}>
           <summary>客户模板有 {unmatched.length} 组未匹配</summary>
@@ -316,7 +316,7 @@ function ReviewLayers({item,version,close}:ReviewProps & {close:()=>void}) {
 
 export default function DispatchReviewPsdPreview(props:ReviewProps & { contextLabel?: string }) {
   const [open,setOpen]=useState(false);
-  return <><FileAction action="layers" title={props.contextLabel} onClick={()=>setOpen(true)} aria-haspopup="dialog"/>
+  return <><FileAction action="layers" compact title={props.contextLabel} onClick={()=>setOpen(true)} aria-haspopup="dialog"/>
     {open && <ReviewLayers key={`${props.version}:${props.item.version}`} {...props} close={()=>setOpen(false)}/>}
   </>;
 }
@@ -325,7 +325,7 @@ export function DispatchPsdPreview({ endpoint, compact = false, children }: { en
   const [open, setOpen] = useState(false);
   const id = useId();
   return <div className={compact ? "contents" : "my-3 flex flex-wrap items-center gap-x-4"}>
-    <FileAction action="layers" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id} />
+    <FileAction action="layers" compact onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id} />
     {children}
     <div id={id} hidden={!open} className="w-full min-w-0">{open && <PsdLayerInspector key={endpoint} endpoint={endpoint} />}</div>
   </div>;

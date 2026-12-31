@@ -99,8 +99,9 @@ try {
       if (url.pathname === '/api/admin/dispatch-orders/auto-claim') return ok({ enabled:false });
       if (url.pathname !== '/api/notifications/push') return ok({ data:[], items:[], records:[], stats:{} });
       if (request.method() === 'GET') {
-        calls.push('config');
-        return ok(enabled ? { enabled, publicKey, accountId:user.id, audience:user.isAdmin?'admin':'buyer' } : { enabled });
+        const summary = url.searchParams.get('summary') === '1';
+        calls.push(summary ? 'summary' : 'config');
+        return ok(enabled ? { enabled, ...(summary ? {hasDevice:subscribed} : {publicKey}), accountId:user.id, audience:user.isAdmin?'admin':'buyer' } : { enabled });
       }
       const { action, accountId, subscription } = request.postDataJSON();
       if (request.method() !== 'POST' || accountId !== user.id || subscription?.endpoint !== 'https://test.invalid/device') errors.push('invalid push request');
@@ -133,11 +134,61 @@ try {
       await expect(center).toContainText('打开审稿');
       await expect(toggle).toHaveCount(0);
       await expect(test).toHaveCount(0);
-      await snapshot(device);
-      assert.deepEqual(calls, [], 'non-phone browsers must not request notification enrollment');
+      const entry = center.getByRole('button',{name:/手机通知/});
+      if (device === 'ipad') {
+        await expect(entry).toHaveCount(0);
+        assert.deepEqual(calls, []);
+        await snapshot(device);
+      } else {
+        await expect(entry).toContainText('去设置');
+        await snapshot(device);
+        await entry.click();
+        const modal = page.getByRole('dialog',{name:'手机通知'});
+        await expect(modal).toContainText('加急、临期和订单待办');
+        await expect(modal).toBeInViewport({ratio:1});
+        const code = modal.getByRole('img',{name:'手机通知设置二维码'});
+        await expect.poll(()=>code.evaluate(c=>{
+          const pixels = c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+          return pixels.filter((v,i)=>i%4===0 && v===255).length;
+        })).toBeGreaterThan(15000);
+        await page.screenshot({path:join(out,`${width}-qr.png`)});
+        await page.keyboard.press('Escape');
+        await expect(modal).toHaveCount(0);
+        await expect(entry).toBeFocused();
+        const loaded = page.waitForResponse(r=>r.url().endsWith('/push?summary=1'));
+        await entry.click();
+        await (await loaded).finished();
+        await expect(modal).toBeVisible();
+        subscribed = true;
+        const beforeRefresh = calls.length;
+        await expect.poll(async ()=>{
+          await page.clock.fastForward(5100);
+          return calls.length;
+        }).toBeGreaterThan(beforeRefresh);
+        await expect(modal).toContainText('手机通知已开启');
+        await expect(code).toHaveCount(0);
+        await modal.getByRole('button',{name:'关闭手机通知'}).click();
+        await expect(entry).toContainText('已开启');
+        await snapshot('enabled');
+        enabled = false;
+        const previous = calls.length;
+        await open();
+        await expect.poll(()=>calls.length).toBeGreaterThan(previous);
+        await expect(entry).toHaveCount(0);
+        assert.ok(calls.every(action=>action==='summary'));
+        assert.equal(await page.evaluate(()=>sessionStorage.prompts || sessionStorage.registered),undefined);
+      }
+      assert.deepEqual(errors, []);
       await context.close();
       continue;
     }
+    await page.goto(origin+'/dispatch?view=mine&phoneNotify=1');
+    await expect(page.getByRole('switch',{name:'手机通知'})).toBeVisible();
+    if (iphone) await expect(page.getByText(/添加到主屏幕/)).toBeVisible();
+    await page.screenshot({path:join(out,`${width}-setup.png`)});
+    await page.getByRole('button',{name:'收起手机通知设置'}).click();
+    await expect(page).toHaveURL(origin+'/dispatch?view=mine');
+    await open(false);
     if (iphone) {
       await expect(center).toContainText('添加到主屏幕');
       await expect(toggle).toBeDisabled();
@@ -239,7 +290,7 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
-  console.log('PASS desktop, narrow desktop, iPad hidden; Android landscape + iPhone push UI (mock APIs, permission and subscription), screenshots:', out);
+  console.log('PASS desktop QR, narrow desktop, iPad hidden; Android landscape + iPhone setup and push UI (mock APIs, permission and subscription), screenshots:', out);
 } finally {
   await browser?.close();
   server.close();

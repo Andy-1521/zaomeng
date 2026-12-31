@@ -25,10 +25,9 @@ function DateDialog({value, onChange, close}: Props & {close: () => void}) {
     className={`${modal.panel} ${modal.publish} flex w-[min(94vw,24rem)] flex-col text-sm`}>
     <FormDialogHeader title="筛选日期" titleId="dispatch-dates" close={close} closeLabel="关闭日期筛选"/>
     <div className={`${modal.body} space-y-4 px-[var(--dialog-inset)] py-4`}>
-      <div className="grid grid-cols-2 border-b border-white/10" role="group" aria-label="日期类型">
-        {(['order','delivery'] as const).map(by => <Button type="button" key={by} aria-pressed={range.by === by}
-          onClick={() => setRange({...range, by})}
-          className="min-h-10 border-b-2 border-transparent text-white/65 aria-pressed:border-[var(--zm-action)] aria-pressed:text-[var(--zm-action)]">{fields[by]}</Button>)}
+      <div className="grid grid-cols-2 rounded-lg bg-[var(--zm-control)] p-1" role="group" aria-label="日期类型">
+        {(['order','delivery'] as const).map(by => <Button type="button" variant="segment" key={by} aria-pressed={range.by === by}
+          onClick={() => setRange({...range, by})}>{fields[by]}</Button>)}
       </div>
       <div className="grid grid-cols-4 gap-1.5 max-[360px]:grid-cols-2">
         {periods.map(([text, start, end]) => {
@@ -83,7 +82,7 @@ export default function DispatchOrderFilters({value, onChange, staff, completed}
     </label>
     <Button type="button" variant="secondary" className="h-10 shrink-0" aria-label="筛选日期" aria-haspopup="dialog"
       title={hint} aria-pressed={!!value.from} onClick={() => setOpen(true)}><CalendarDays size={16} aria-hidden />
-      {value.from ? <span className="flex flex-col text-xs"><span>{fields[value.by]}</span><small className="text-[11px]">{span}</small></span> : '日期'}
+      {value.from && <span className="flex flex-col text-xs"><span>{fields[value.by]}</span><small className="text-[11px]">{span}</small></span>}
     </Button>
     {open && <DateDialog value={value.from ? value : {...value, by: completed ? 'delivery' : 'order'}} close={() => setOpen(false)}
       onChange={next => {window.clearTimeout(timer.current); setOpen(false); onChange({...next, q:query.trim()});}}/>}

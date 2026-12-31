@@ -8,20 +8,23 @@
   gap: 5px;
   width: max-content;
   min-height: 32px;
-  padding: 0;
+  padding: 0 var(--file-inset, 0);
   border: 0;
-  border-radius: 0;
+  border-radius: var(--zm-control-radius);
   background: transparent;
-  color: #c8bbdf;
+  color: var(--file-color, #c8bbdf);
+  transition: color .15s, background-color .15s;
   font: 400 13px/18px var(--font-geist-sans, system-ui), "PingFang SC", "Hiragino Sans GB", sans-serif;
   letter-spacing: normal;
   white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
 }
-:is(button, a).action:hover:not(:disabled) { color: #e6daf7; }
+:is(button, a).action:is(:hover, :focus-visible, [aria-expanded=true]):not(:disabled) { color: #f3efff; background: var(--file-hover, transparent); }
 :is(button, a).action:focus-visible { outline: 2px solid var(--zm-focus); outline-offset: 3px; }
-.action[aria-expanded=true] svg { transform: rotate(180deg); }
+.action:not(.iconOnly)[aria-expanded=true] svg { transform: rotate(180deg); }
+.action[aria-expanded=true] { box-shadow: inset 0 0 0 1px var(--zm-control-line); }
+.action:not([data-file-action=layers]) span { order:var(--file-text-order,-1); }
 .action:disabled { opacity: .5; cursor: default; }
 .action svg { flex: none; }
-:is(button, a).iconOnly { width: 32px; border-radius: var(--zm-control-radius); background: #191925e8; }
+:is(button, a).iconOnly { width: 32px; padding: 0; background: var(--file-bg, #191925e8); }

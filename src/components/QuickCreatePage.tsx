@@ -56,16 +56,6 @@ import {
   toUserFacingErrorMessage,
 } from "@/lib/userFacingError";
 
-type PluginCapturePayload = {
-  imageUrl: string;
-  pageUrl?: string;
-  pageTitle?: string;
-  sourceHost?: string;
-  capturedAt?: number;
-  imageType?: "main" | "detail";
-  captureMethod?: string;
-};
-
 type CapturedImageRecord = {
   id: string;
   imageUrl: string;
@@ -195,19 +185,6 @@ type DirectUploadPolicyResponse = {
     successActionStatus: string;
     expiresAt: string;
   };
-};
-
-type PluginCaptureSavedPayload = PluginCapturePayload & {
-  id?: string;
-  uploadedUrl?: string;
-  material?: CapturedImageRecord | null;
-};
-
-type PluginCaptureResponse = {
-  success?: boolean;
-  error?: string;
-  message?: string;
-  data?: PluginCaptureSavedPayload | null;
 };
 
 type MaterialUploadResult =
@@ -725,37 +702,6 @@ function readStoredUserId() {
   } catch {
     return null;
   }
-}
-
-function getMaterialFromPluginPayload(
-  payload?: PluginCaptureSavedPayload | null,
-): CapturedImageRecord | null {
-  if (!payload) return null;
-
-  if (
-    payload.material?.id &&
-    payload.material.imageUrl &&
-    payload.material.createdAt
-  ) {
-    return payload.material;
-  }
-
-  if (!payload.id || !payload.uploadedUrl) {
-    return null;
-  }
-
-  return {
-    id: payload.id,
-    imageUrl: payload.uploadedUrl,
-    originalUrl: payload.imageUrl || null,
-    pageUrl: payload.pageUrl || null,
-    pageTitle: payload.pageTitle || null,
-    sourceHost: payload.sourceHost || null,
-    imageType: payload.imageType || "main",
-    folderId: null,
-    isFavorite: false,
-    createdAt: new Date(payload.capturedAt || Date.now()).toISOString(),
-  };
 }
 
 function getCompressedFileName(fileName: string, mimeType: string) {
@@ -1483,7 +1429,6 @@ export default function QuickCreatePage() {
     Map<string, CapturedImagesPagination>
   >(new Map());
   const locallyInsertedMaterialIdsRef = useRef<Set<string>>(new Set());
-  const requestedLatestCaptureRef = useRef(false);
   const isPageLeavingRef = useRef(false);
   const orderResultsInFlightRef = useRef<Promise<void> | null>(null);
   const lastOrderResultsLoadedAtRef = useRef(0);
@@ -3764,47 +3709,6 @@ export default function QuickCreatePage() {
     };
   }, [previewImage]);
 
-  const handlePluginCapture = useCallback(
-    async (payload: PluginCapturePayload | null) => {
-      if (!payload?.imageUrl) return;
-      try {
-        const response = await fetch("/api/plugin/capture-image", {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-
-        const data = (await response.json()) as PluginCaptureResponse;
-        const material = getMaterialFromPluginPayload(data.data);
-        if (
-          !response.ok ||
-          !data.success ||
-          (!data.data?.uploadedUrl && !material?.imageUrl)
-        ) {
-          throw new Error(
-            toUserFacingErrorMessage(
-              data.error || data.message,
-              "插件采图失败，请重试",
-            ),
-          );
-        }
-
-        if (material) {
-          prependUploadedMaterials([material]);
-        }
-        void loadCapturedImages({ preserveCurrent: true });
-        showToast("插件采图成功，图片已加入素材库", "success");
-      } catch (error) {
-        showToast(
-          toUserFacingErrorFromUnknown(error, "插件采图失败，请重试"),
-          "error",
-        );
-      }
-    },
-    [loadCapturedImages, prependUploadedMaterials],
-  );
-
   const ensureUserReady = useCallback(() => {
     if (!user?.id) {
       showToast("请先登录后再执行功能", "error");
@@ -4468,66 +4372,7 @@ export default function QuickCreatePage() {
   );
 
   useEffect(() => {
-    const handlePluginMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
-      const data = event.data as {
-        source?: string;
-        type?: string;
-        payload?: (PluginCaptureSavedPayload & { error?: string }) | null;
-      };
-      if (data?.source !== "zaomeng-extension") return;
-      if (
-        data.type === "ZAOMENG_EXTENSION_READY" &&
-        !requestedLatestCaptureRef.current
-      ) {
-        requestedLatestCaptureRef.current = true;
-        window.postMessage(
-          { source: "zaomeng-web", type: "ZAOMENG_REQUEST_LATEST_CAPTURE" },
-          window.location.origin,
-        );
-        return;
-      }
-
-      if (data.type === "ZAOMENG_CAPTURE_IMAGE" && data.payload) {
-        void handlePluginCapture(data.payload);
-        return;
-      }
-
-      if (
-        data.type === "ZAOMENG_CAPTURE_IMAGE_SAVED" ||
-        data.type === "ZAOMENG_LATEST_CAPTURE"
-      ) {
-        const material = getMaterialFromPluginPayload(data.payload);
-        if (material) {
-          prependUploadedMaterials([material]);
-          if (data.type === "ZAOMENG_CAPTURE_IMAGE_SAVED") {
-            showToast("插件采图成功，图片已加入素材库", "success");
-          }
-        }
-        void loadCapturedImages({ preserveCurrent: true });
-        return;
-      }
-
-      if (data.type === "ZAOMENG_CAPTURE_IMAGE_FAILED") {
-        const message =
-          data.payload?.error || "插件采图失败，请确认已登录后重试";
-        showToast(
-          toUserFacingErrorMessage(message, "插件采图失败，请重试"),
-          "error",
-        );
-      }
-    };
-
-    window.addEventListener("message", handlePluginMessage);
-    return () => window.removeEventListener("message", handlePluginMessage);
-  }, [handlePluginCapture, loadCapturedImages, prependUploadedMaterials]);
-
-  useEffect(() => {
     const cancelDeferredHomeSetup = scheduleIdleTask(() => {
-      window.postMessage(
-        { source: "zaomeng-web", type: "ZAOMENG_EXTENSION_PING" },
-        window.location.origin,
-      );
       void loadMaterialFolders();
     }, 900);
     return cancelDeferredHomeSetup;
@@ -5647,7 +5492,7 @@ export default function QuickCreatePage() {
                   ? galleryTotalCount === 0 &&
                     materialScope === "all" &&
                     materialFilter === "all"
-                    ? "可以通过浏览器插件采集图片，也可以上传本地图片开始整理。"
+                    ? "上传本地图片开始整理。"
                     : "试试切换文件夹、收藏或日期筛选，或者清空当前筛选条件。"
                   : "可以切换筛选条件，或点击右上角刷新订单记录。"}
             </p>

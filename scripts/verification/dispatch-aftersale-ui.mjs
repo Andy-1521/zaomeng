@@ -214,6 +214,19 @@ async function run(browser,width) {
   async function open() {
     await visit('aftersale');
     await button(page,'处理工单').click();
+    const request = ticket.locator('[data-message-id="m2"]');
+    await expect(button(ticket,'沟通记录')).toHaveAttribute('aria-pressed','true');
+    await expect(button(request,'引用工单')).toBeInViewport();
+    if (!order.revisionInProgress) {
+      await expect(button(request,'安排修稿')).toBeInViewport();
+      await expect(button(request,'解决工单')).toBeInViewport();
+    }
+  }
+  async function openProgressOnly() {
+    await visit('resolved');
+    await button(page,'查看工单').click();
+    await ticket.getByRole('combobox',{name:'切换售后工单'}).selectOption('2');
+    await expect(button(ticket,'解决工单')).toHaveCount(0);
     await expect(panel).toContainText('针对第 1 次返稿');
     await expect(panel).toContainText(thread.messages.find(message=>message.ticketNo===2).text);
   }
@@ -312,6 +325,7 @@ async function run(browser,width) {
     await capture('已解决与新申请并存');
     await solved.getByRole('combobox',{name:'切换售后工单'}).selectOption('2');
     await expect(panel).toContainText(current.text);
+    await button(panel,'查看沟通').click();
     await expect(button(ticket,'安排修稿')).toBeVisible();
     await button(ticket,'安排修稿').click();
     const brief = editor.getByRole('textbox',{name:'修改要求'});
@@ -321,7 +335,7 @@ async function run(browser,width) {
     const past = minutes => new Date(Date.parse(now)-minutes*60000).toISOString();
     thread.messages = [
       {...tickets[0],createdAt:past(5)}, {...current,ticketState:'resolved',createdAt:past(4)},
-      {id:'close2',role:'admin',sender:{name:admin.username},attachments:[],resolvesTicket:2,text:'工单二已说明',createdAt:past(3)},
+      {id:'close2',role:'admin',isOwn:true,sender:{name:admin.username},attachments:[],resolvesTicket:2,text:'工单二已说明',createdAt:past(3)},
       {...current,id:'m3-new',ticketNo:3,text:'请调整线条'},
     ];
     thread.timeline = [{...delivery(0),at:past(6)},...['m1','m2','close2'].map(id=>({kind:'message',id,version:0})),
@@ -337,7 +351,8 @@ async function run(browser,width) {
     await expect(button(panel,'查看解决说明')).toBeVisible();
     await visit('aftersale');
     await button(page,'处理工单').click();
-    await expect(ticket.getByRole('region',{name:'工单 #3 进度'})).toContainText('请调整线条');
+    await expect(ticket.locator('[data-message-id="m3-new"]')).toContainText('请调整线条');
+    await expect(ticket.locator('[data-message-id="m3-new"]')).toBeInViewport();
     await button(ticket,'关闭工单窗口').click();
     Object.assign(thread,{messages:tickets,timeline});
     const originalRequest=current.text;
@@ -360,14 +375,22 @@ async function run(browser,width) {
         order.materialTemplate = null;
         progress('manual',state,7,state === 'failed' ? 'paused' : 'working');
       }
+      if (state==='processing') missReceipt = true;
       await open();
+      if (state==='processing') {
+        await expect.poll(()=>missReceipt).toBe(false);
+        await refresh();
+        await expect.poll(()=>readIds.has('m2')).toBe(true);
+      }
       if (manual) {
         const format = ticket.getByText('全屏图（菲林壳）',{exact:true});
         await expect(format).toBeVisible();
         assert.ok(await format.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'工单模板名不应截断');
       }
       if (state === 'failed') {
+        await button(ticket,'售后进度').click();
         await expect(panel).toContainText('待平台跟进');
+        await button(panel,'查看沟通').click();
         await expect(button(ticket,'转交自动画师')).toHaveCount(0);
       }
       await button(ticket,manual ? '上传手改稿' : '安排修稿').click();
@@ -389,11 +412,6 @@ async function run(browser,width) {
       if (manual) {
         await button(editor,'关闭内部修稿').click();
         if (state === 'processing') {
-          missReceipt = true;
-          await button(ticket,'沟通记录').click();
-          await expect.poll(()=>missReceipt).toBe(false);
-          await refresh();
-          await expect.poll(()=>readIds.has('m2')).toBe(true);
           await ticket.getByRole('textbox').fill('正在核对左侧花纹。');
           await button(ticket,'售后进度').click();
         }
@@ -433,6 +451,7 @@ async function run(browser,width) {
       await capture(manual ? '工单打开审稿' : '提审后打开审稿',review);
       await button(review,'关闭审稿').click();
       await expect(review).toBeHidden();
+      await button(ticket,'售后进度').click();
       await expect(panel.getByRole('combobox',{name:'切换售后工单'}).locator('option:checked')).toHaveText('工单 #2 · 修改稿待审核');
       await expect(panel.getByRole('listitem').filter({hasText:'提审记录'})).toContainText(`已提审 ${count} 次 · 待审 V8 · 手改稿`);
       await expect(panel).not.toContainText('当前进度');
@@ -475,7 +494,9 @@ async function run(browser,width) {
     await expect(button(editor,'确认转交')).toHaveCount(0);
     await capture('版本冲突',editor);
     await button(editor,'返回工单查看最新状态').click();
+    await button(ticket,'售后进度').click();
     await expect(panel).toContainText('画师已接手');
+    await button(panel,'查看沟通').click();
     approvedPlate = false;
     await button(ticket,'转交自动画师').click();
     await expect(editor).toContainText('原画师将无法再提交本轮稿件');
@@ -496,6 +517,7 @@ async function run(browser,width) {
     await button(editor,'确认转交').click();
     await expect(editor).toContainText('修稿任务已提交至制作队列');
     await button(editor,'关闭内部修稿').click();
+    await button(ticket,'售后进度').click();
     await expect(panel).toContainText('待画师接手');
     await expect(button(ticket,'查看画师进度')).toBeVisible();
     await expect(button(ticket,'转交自动画师')).toHaveCount(0);
@@ -531,8 +553,9 @@ async function run(browser,width) {
     timeline.pop();
     current.ticketDelivery = null;
     progress('manual','processing',13,'working');
-    await open();
+    await openProgressOnly();
     assert.equal(readIds.size,0,'仅查看售后进度和稿件不标记聊天已读');
+    await button(panel,'查看沟通').click();
     await button(ticket,'解决工单').click();
     const reply = ticket.getByPlaceholder('填写解决说明给买家…');
     const close = button(ticket,'回复并解决 #2');
@@ -558,6 +581,7 @@ async function run(browser,width) {
     thread.messages.find(m=>m.id==='m3').attachments = [{url:photo,name:'边缘.jpg'}];
     thread.messages.find(m=>m.id==='m4').attachments = [{url:'/fixture/buyer.psd',name:'文字.psd',kind:'psd'}];
     await open();
+    await button(ticket,'售后进度').click();
     await expect(panel).toContainText('文字要保留');
     await expect(panel).not.toContainText('上一张已确认');
     await expect(panel).not.toContainText('提审后新增');
@@ -566,7 +590,6 @@ async function run(browser,width) {
     await expect(ticket.locator('summary').filter({hasText:'工单记录'})).toHaveText('工单记录 · 共 2 张 · 1 张未结');
     await expect(ticket.locator('[data-message-id="m4"]')).toBeFocused();
     await expect(ticket.locator('[data-message-id="m4"]')).toBeInViewport();
-    await button(ticket,'售后进度').click();
     await button(ticket,'安排修稿').click();
     const notes = editor.getByRole('region',{name:'本工单买家留言'});
     await expect(notes).toContainText(current.text);
@@ -600,6 +623,7 @@ async function run(browser,width) {
     assert.deepEqual(dispatches.map(d=>[d.last,d.note]),[['m4',draft],['m7',edited]]);
     assert.notEqual(dispatches[0].id,dispatches[1].id);
     await button(editor,'关闭内部修稿').click();
+    await button(ticket,'售后进度').click();
     await expect(panel).toContainText('待画师接手');
 
     // Two tickets share one job. Only a later buyer note on the pending draft's ticket should prompt review.
@@ -632,7 +656,7 @@ async function run(browser,width) {
       assert.ok(await region.evaluate(el=>el.scrollWidth<=el.clientWidth+1 && document.documentElement.scrollWidth<=innerWidth+1),
         `${width}px 工单进度横向溢出`);
     }
-    await open();
+    await openProgressOnly();
     await checkProgress(panel,['发起派修','第 1 次提审 · V6','退回修改 · V6','第 2 次提审 · V8','手改稿','待审 V8']);
     await expect(panel.locator('time').first()).toHaveText(/\d+:\d\d:\d\d$/);
     await expect(panel).toContainText('底色保留浅蓝。');
@@ -688,6 +712,7 @@ async function run(browser,width) {
       {ticketNo:2,kind:'started',version:6,at:ago(20),by:{name:order.designerName},plate:true});
     thread.ticketProgress.reviewCount=3;
     await open();
+    await button(ticket,'售后进度').click();
     await expect(panel.getByText('第 3 次提审 · V8')).toBeInViewport();
     await capture('长留言第三次提审');
     const earlier = panel.getByText('第 1 次提审 · V5');
@@ -780,7 +805,7 @@ async function run(browser,width) {
     await expect(button(row,'处理留言')).toBeVisible();
     await row.locator('time').first().click();
     await expect(ticket.getByRole('log')).toBeVisible();
-    await expect(ticket).toContainText('已暂停，等待人工处理');
+    await expect(ticket).toContainText('已暂停，等待处理');
     await expect(ticket.getByRole('checkbox',{name:/解除暂停/})).toHaveCount(0);
     await expect(ticket.getByRole('button',{name:/安排修稿|上传手改稿|解决工单|转交自动画师/})).toHaveCount(0);
     await capture('售后暂停优先沟通');
@@ -821,14 +846,14 @@ async function run(browser,width) {
       return route.fulfill({json:{success:true,data:thread}});
     });
     await visit('intervention');
-    await expect(row).toContainText('待人工处理');
+    await expect(row).toContainText('待跟进');
     await button(row,'处理留言').click();
     const chat = page.getByRole('dialog',{name:'订单沟通',exact:true});
     const field = chat.getByRole('textbox',{name:'消息'});
     const resume = chat.getByRole('checkbox',{name:/解除暂停/});
     const confirm = button(chat,'回复并解除暂停');
     const acknowledge = button(chat,'核对新留言');
-    await expect(chat).toContainText('已暂停，等待人工处理');
+    await expect(chat).toContainText('已暂停，等待处理');
     await expect(chat.getByRole('combobox',{name:'等待买家回复'})).toHaveCount(0);
     await button(chat,'查看原留言').click();
     await expect(chat.locator('[data-message-id="hold"]')).toBeFocused();
@@ -836,7 +861,7 @@ async function run(browser,width) {
     await field.fill('您想保留原来的底色吗？');
     await button(chat,'发送').click();
     await expect(chat.getByRole('log')).toContainText('您想保留原来的底色吗？');
-    await expect(chat).toContainText('已暂停，等待人工处理');
+    await expect(chat).toContainText('已暂停，等待处理');
     assert.equal(replies.length,1);
     assert.equal(replies[0].resumeIntervention,undefined);
     assert.equal(replies[0].buyerMessageId,undefined);
@@ -887,7 +912,7 @@ async function run(browser,width) {
     await capture('重新核对后解除暂停',chat);
     await confirm.click();
     await expect(chat.getByRole('log')).toContainText(revised);
-    await expect(chat).not.toContainText('已暂停，等待人工处理');
+    await expect(chat).not.toContainText('已暂停，等待处理');
     await expect(resume).toHaveCount(0);
     await expect(field).toHaveValue('');
     await expect(remove).toHaveCount(0);

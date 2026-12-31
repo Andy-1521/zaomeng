@@ -122,8 +122,8 @@ function RevisionTask({orderId, status, onSubmitted}: Props) {
     {task && <>
       {(feedback || task.effectUrl || task.psdUrl) && <div role="group" aria-label="上版文件" className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
         {feedback && <strong className="text-sm font-medium text-amber-200">V{feedback.version} 已退回</strong>}
-        {task.effectUrl && <FileAction action="view" onClick={()=>setPreview({url:task.effectUrl!,name:feedback ? `已退回 · V${feedback.version} 效果图` : '上版效果图'})} />}
-        {task.psdUrl && <FileAction action="psd" href={task.psdUrl} />}
+        {task.effectUrl && <FileAction action="view" compact onClick={()=>setPreview({url:task.effectUrl!,name:feedback ? `已退回 · V${feedback.version} 效果图` : '上版效果图'})} />}
+        {task.psdUrl && <FileAction action="psd" compact href={task.psdUrl} />}
       </div>}
       {feedback && <p aria-label="退回意见" className="mt-1 whitespace-pre-wrap break-words text-sm text-amber-100">{feedback.note || '请查看退回标注。'}</p>}
       {brief && <div className="my-2 text-sm">
@@ -134,7 +134,7 @@ function RevisionTask({orderId, status, onSubmitted}: Props) {
       {task.canSubmit ? <form aria-label="提交稿件审核" onSubmit={submit} className="mt-3 space-y-3">
         <DispatchDraftFiles effect={effect} psd={psd} errors={fileErrors} setErrors={setFileErrors} disabled={busy} imageOnly={task.imageOnly}
           setEffect={file => {clientId.current=""; setEffect(file);}} setPsd={file => {clientId.current=""; setPsd(file);}}/>
-        <Button variant="primary" type="submit" disabled={busy || !filesReady} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-40">{action === "submit" ? "正在提交…" : "提交稿件审核"}</Button>
+        <Button variant="primary" type="submit" disabled={busy || !filesReady}>{action === "submit" ? "正在提交…" : "提交稿件审核"}</Button>
       </form> : <p role="status" className="mt-3 text-xs text-violet-200">稿件已提交，等待审核。</p>}
     </>}
     {preview && <FeedbackImagePreview image={preview} zoomable close={() => setPreview(null)} />}

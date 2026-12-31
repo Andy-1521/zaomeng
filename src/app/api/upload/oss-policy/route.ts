@@ -4,7 +4,7 @@ import { createAliyunOSSPostPolicy } from '@/lib/aliyunOSS';
 import { normalizeFileExtension, normalizeFolder } from '@/lib/localUploadStorage';
 
 const DIRECT_UPLOAD_MAX_BYTES = 40 * 1024 * 1024;
-const DIRECT_UPLOAD_FOLDERS = new Set(['uploads', 'plugin-capture']);
+const DIRECT_UPLOAD_FOLDERS = new Set(['uploads']);
 
 type DirectUploadPolicyRequest = {
   fileName?: string;

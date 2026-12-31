@@ -1,0 +1,14 @@
+.badge {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0;
+  min-height: 22px; padding: 2px 7px; border-radius: 5px; vertical-align: middle;
+  font-size: 12px; font-weight: 500; line-height: 18px; color: #c4c3cd;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.badge > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.badge::before { content: ''; width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; }
+.badge[data-tone=active] { color: #95ccff; }
+.badge[data-tone=attention] { color: #ffcf85; }
+.badge[data-tone=success] { color: #8edec2; }
+.badge[data-tone=info] { color: #8adce6; }
+.badge[data-tone=service] { color: #cbb8ff; }
+.badge[data-tone=danger] { color: #ffa4af; }

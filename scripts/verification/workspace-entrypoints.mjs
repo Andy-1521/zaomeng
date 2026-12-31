@@ -30,7 +30,7 @@ async function exercise(browser, width, guest) {
     const reply = (data,extra) => route.fulfill({json:{success:true,data,...extra}});
     if (path === '/api/user/profile' || path === '/api/auth/refresh') return guest ? route.fulfill({status:401,json:{success:false}}) : reply(user);
     if (path === '/api/market/listings') return reply([item],{total:100});
-    if (guest && path !== '/api/plugin/version') errors.push(`guest read ${path}`);
+    if (guest) errors.push(`guest read ${path}`);
     if (path === '/api/notifications') return reply({items:[],userId:user.id});
     if (path === '/api/plugin/captured-images') return reply(images,{pagination:{total:2,nextOffset:2,hasMore:false}});
     if (path === '/api/market/image-search') {
@@ -115,29 +115,31 @@ async function exercise(browser, width, guest) {
     const popup = page.waitForEvent('popup');
     await activate(link(page,'查看我的订单'));
     const orders = await popup;
-    await expect(orders).toHaveURL(origin+'/dispatch?view=hall');
-    await expect(orders.locator('main article')).toContainText(`${views.hall} all`);
+    await expect(orders).toHaveURL(origin+'/dispatch?view=mine');
+    await expect(orders.locator('main article')).toContainText(`${views.mine} all`);
     await orders.close();
     await expect(page).toHaveURL(origin+'/home');
     await activate(page.getByRole('button',{name:/重试原批次/}));
     await activate(link(page,'查看我的订单'));
-    await expect(page).toHaveURL(origin+'/dispatch?view=hall');
+    await expect(page).toHaveURL(origin+'/dispatch?view=mine');
     assert.equal(batches.length,2);
     assert.deepEqual(batches[1],batches[0]);
     console.log(width, 'sidebar labels, single dispatch, gallery batch, market image search, retry and orders passed');
 
     const article = page.locator('main article');
-    await expect(article).toContainText(`${views.hall} all`);
+    await expect(article).toContainText(`${views.mine} all`);
     await expect(button(page,'批量下单')).toHaveCount(0);
     await page.goto(origin+'/dispatch?view=hall&batch=1');
     await expect(page.getByRole('dialog',{name:'图库批量下单'})).toBeVisible();
     await activate(button(page,'关闭图库选图'));
-    await expect(page).toHaveURL(origin+'/dispatch?view=hall');
+    await expect(page).toHaveURL(origin+'/dispatch?view=mine');
     await activate(button(page,'发布需求'));
     await expect(page.getByRole('dialog',{name:'发布临摹需求'})).toBeVisible();
     assert.equal(new URL(page.url()).searchParams.get('compose'),'1');
     await activate(button(page,'关闭发布需求窗口'));
-    await expect(page).toHaveURL(origin+'/dispatch?view=hall');
+    await expect(page).toHaveURL(origin+'/dispatch?view=mine');
+    await activate(page.getByRole('button',{name:/打开个人菜单/}));
+    await activate(page.getByRole('menuitem',{name:'审核工作台'}));
     for (const role of ['admin','designer','buyer']) {
       const view = role === 'buyer' ? 'mine' : 'hall', name = views[view];
       const hall = view === 'hall', key = hall ? 'status' : 'group';
@@ -148,8 +150,9 @@ async function exercise(browser, width, guest) {
         await page.goto(role === 'designer' ? origin+'/dispatch?view=accepted' : base);
       }
       await expect(page).toHaveURL(base);
-      await expect(page.getByRole('region',{name:'临摹画图',exact:true})).toBeVisible();
-      await expect(page.locator('main h1')).toHaveText('临摹画图');
+      const title = user.isAdmin ? '审核工作台' : '临摹画图';
+      await expect(page.getByRole('region',{name:title,exact:true})).toBeVisible();
+      await expect(page.locator('main h1')).toHaveText(title);
       await expect(workspace.getByRole('link',{name:'临摹画图'})).toBeVisible();
       await expect(button(page,'批量下单')).toHaveCount(0);
       await expect(article.getByText(`${name} all`,{exact:true})).toBeVisible();
@@ -158,10 +161,10 @@ async function exercise(browser, width, guest) {
         await expect(button(article,'查看需求')).toHaveCount(1);
         await expect(button(article,'查看制作任务')).toHaveCount(1);
       }
-      const filters = user.isAdmin ? ['all','pending_assignment','producing','artwork','aftersale'] :
+      const filters = user.isAdmin ? ['all','pending_assignment','producing','artwork','delivered','aftersale'] :
         user.isDesigner ? ['all','pending_assignment','in_progress','delivered','aftersale'] :
         ['all','processing','review','aftersale','completed','cancelled'];
-      const more = hall ? [...(user.isAdmin?['delivered']:[]),'completed','cancelled'] : [];
+      const more = hall ? ['completed','cancelled'] : [];
       const controls = group.getByRole('button');
       await expect(controls).toHaveCount(filters.length);
       for (const [index,filter] of [...filters,...more].entries()) {

@@ -9,7 +9,7 @@ const out = process.env.SCREENSHOT_DIR || '.cache/homepage-links';
 await mkdir(out,{recursive:true});
 const image = '/assets/market-hero/thumbs/dev-market-01.webp';
 const admin = {id:'admin', username:'测试管理员', isAdmin:true, points:0, ordinaryCents:1000};
-const pages = ['/home','/dispatch','/plugin','/profile','/profile/recharge','/profile/security',
+const pages = ['/home','/dispatch','/profile','/profile/recharge','/profile/security',
   '/profile/transactions','/support','/admin/generations','/market'];
 const publicPages = ['/login','/terms','/privacy','/services/extraction','/services/psd','/services/tracing'];
 const item = {id:'print', title:'首页素材', status:'approved', thumbnailUrl:image, previewImageUrl:image,
@@ -189,7 +189,7 @@ async function run(browser,width) {
     await expect(card('筛选结果')).toBeVisible();
     notices = [];
     guest = true;
-    for (const path of [...publicPages,'/plugin','/market']) {
+    for (const path of [...publicPages,'/market']) {
       await visit(path);
       await home(path);
       await expect(page.getByRole('link',{name:'登录/注册'})).toBeVisible();

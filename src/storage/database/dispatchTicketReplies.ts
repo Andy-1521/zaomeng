@@ -7,8 +7,8 @@ export function currentQuestionSql(table:'d'|'dispatch_orders') {
 
 type Orders = 'd'|'dispatch_orders';
 
-// Confirming receipt is visible to the buyer but does not resolve the staff task.
-const notReceipt = `NOT (m.sender_id='system:dispatch-service' AND COALESCE(m.client_id,'') LIKE 'service:ack:%')`;
+// An automatic acknowledgement stays in the conversation, not in either inbox.
+export const notReceipt = `NOT (m.sender_id='system:dispatch-service' AND COALESCE(m.client_id,'') LIKE 'service:ack:%')`;
 
 // Only standalone acknowledgements after delivery are silent. An image, a new
 // ticket, a production confirmation or a message with more text needs attention.
@@ -51,13 +51,23 @@ export function pendingReplyTicketsSql() {
 }
 
 function unansweredTickets(table:'d'|'dispatch_orders', aggregate:'MAX(thread.asked)'|'JSON_ARRAYAGG(thread.ticket)') {
+  // A buyer can describe the next repair in chat before opening its ticket.
+  // Retire that gap only between two delivered tickets, never an explicit quote.
+  const coveredGap = `m.quoted_ticket IS NULL AND m.ticket_no IS NULL AND EXISTS (
+    SELECT 1 FROM dispatch_revision_messages prior
+    JOIN dispatch_delivery_versions pv ON pv.order_id=prior.order_id AND pv.version=prior.ticket_delivery
+    JOIN dispatch_revision_messages following ON following.order_id=prior.order_id AND following.ticket_no=prior.ticket_no+1
+    JOIN dispatch_delivery_versions fv ON fv.order_id=following.order_id AND fv.version=following.ticket_delivery
+    WHERE prior.order_id=m.order_id AND prior.ticket_state='resolved' AND following.ticket_state='resolved'
+      AND pv.delivered_at<m.created_at AND m.created_at<following.created_at AND following.created_at<=fv.delivered_at)`;
   return `(SELECT ${aggregate} FROM (
       SELECT order_id, ticket,
         MAX(IF(sender_role='buyer' AND current_question AND COALESCE(ticket_state,'open')='open',created_at,NULL)) AS asked,
         MAX(IF(sender_role<>'buyer' OR ticket_state IN ('working','resolved'),created_at,NULL)) AS answered,
         MAX(ticket_delivery) AS delivery
       FROM (
-        SELECT m.order_id,m.sender_role,m.created_at,m.ticket_state,m.ticket_delivery,(${currentQuestionSql(table)} AND ${needsAnswer}) AS current_question,
+        SELECT m.order_id,m.sender_role,m.created_at,m.ticket_state,m.ticket_delivery,
+          (${currentQuestionSql(table)} AND ${needsAnswer} AND NOT (${coveredGap})) AS current_question,
           COALESCE(m.resolves_ticket,m.quoted_ticket,
             IF(m.sender_role<>'buyer',LAG(IF(m.sender_role='buyer',m.quoted_ticket,NULL)) OVER history,NULL),
             MAX(m.ticket_no) OVER history) AS ticket

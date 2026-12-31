@@ -32,6 +32,13 @@ export async function pushAccount(id: string, config: PushConfig) {
   return { id, isAdmin: !!actor.is_admin && config.adminId === id };
 }
 
+export async function hasPushDevice(config: PushConfig, user: string) {
+  const db = await pushDatabase();
+  const [rows] = await db.execute<RowDataPacket[]>(
+    'SELECT 1 FROM dispatch_push_devices WHERE scope_id=? AND user_id=? LIMIT 1', [config.scope, user]);
+  return rows.length > 0;
+}
+
 type Action = 'subscribe' | 'unsubscribe' | 'status' | 'test';
 export async function updatePushDevice(config: PushConfig, user: string, sub: PushSubscription, action: Action, previous?: string) {
   const db = await pushDatabase();

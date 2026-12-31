@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
-import { Eye, Layers, RotateCcw, Upload } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Bookmark, Eye, FolderOpen, Layers, RotateCcw, Upload } from 'lucide-react';
 import { formatDiamonds } from "@/lib/diamondWallet";
 import { formatLabel, maxTemplateBytes, orderFormats, standardMaterialTemplate, templateSizeLimit, type MaterialTemplate } from "@/lib/dispatchTemplates";
 import { uploadDispatchTemplate, useTemplateGuide } from './DispatchMaterialTemplate';
@@ -10,18 +10,32 @@ import styles from './DispatchPublishControls.module.css';
 import Button from "./ui/Button";
 import FormDialog from './FormDialog';
 import modal from './FormDialog.module.css';
+import TemplateLibraryDialog, { useTemplateLibrary } from './TemplateLibraryDialog';
+import { orderTemplateFile, type TemplateFile, type TemplateLibrary } from '@/lib/dispatchTemplateLibrary';
 
 type TemplateChoice = {
   enabled: boolean;
   format: typeof orderFormats[number];
   custom?: Awaited<ReturnType<typeof uploadDispatchTemplate>>;
   error?: string;
+  pendingDefault?: boolean;
 };
 
-export function usePublishTemplate(initial?: TemplateChoice) {
+function defaultFile(library: TemplateLibrary) {
+  const item = library.items.find(entry => entry.key === library.defaultKey);
+  return item ? orderTemplateFile(item) : null;
+}
+
+export function usePublishTemplate(initial?: TemplateChoice, active = true) {
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
-  const [format, setFormat] = useState<TemplateChoice['format']>(initial?.format ?? orderFormats[0]);
-  const [custom, setCustom] = useState<TemplateChoice['custom']>(initial?.custom);
+  const [format, changeFormat] = useState<TemplateChoice['format']>(initial?.format ?? orderFormats[0]);
+  // undefined waits for the account default; null explicitly keeps the standard format.
+  const [choice, setChoice] = useState<TemplateFile | null | undefined>(initial && !initial.pendingDefault ? initial.custom ?? null : undefined);
+  const initialize = useCallback((library: TemplateLibrary) => {
+    setChoice(previous => previous === undefined ? defaultFile(library) : previous);
+  }, []);
+  const store = useTemplateLibrary(active, initialize);
+  const custom = choice ?? undefined;
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState(initial?.error ?? '');
   const [oversized, setOversized] = useState(false);
@@ -38,19 +52,29 @@ export function usePublishTemplate(initial?: TemplateChoice) {
     ? {material:'自定义', materialTemplate, customMaterial:custom.name.slice(0,60)}
     : {material:format, materialTemplate};
   const preview = useTemplateGuide({material:selection.material, value:custom ?? materialTemplate});
-  function restore() { setCustom(undefined); setError(''); }
-  function reset() { restore(); setEnabled(true); setFormat(orderFormats[0]); }
+  function select(file?: TemplateFile) {
+    setChoice(file ? orderTemplateFile(file) : null);
+    setError('');
+  }
+  function restore() { select(); }
+  function setFormat(value: TemplateChoice['format']) { restore(); changeFormat(value); }
+  function reset(newOrder = false) {
+    setChoice(!newOrder && store.library ? defaultFile(store.library) : undefined);
+    setError('');
+    setEnabled(true); changeFormat(orderFormats[0]);
+  }
   async function upload(file: File, onStart?: () => void) {
     if (file.size > maxTemplateBytes) { setOversized(true); return; }
     onStart?.();
     setUploading(true);
     restore();
-    try { setCustom(await uploadDispatchTemplate(file)); }
+    try { setChoice(await uploadDispatchTemplate(file)); }
     catch (err) { setError(err instanceof Error ? err.message : '模板上传失败，请重新上传'); }
     finally { setUploading(false); }
   }
-  return {enabled, setEnabled, format, setFormat, custom, uploading, error, upload, restore, reset, selection, preview, limitDialog,
-    blocked: uploading || (enabled && (Boolean(error) || preview.loading || preview.failed))};
+  const pendingDefault = choice === undefined;
+  return {...store, enabled, setEnabled, format, setFormat, custom, uploading, error, upload, restore, select, reset, selection, preview, limitDialog,
+    pendingDefault, blocked: uploading || (enabled && (pendingDefault || Boolean(error) || preview.loading || preview.failed))};
 }
 
 export function TemplateField({ template, images, disabled }: {
@@ -59,34 +83,49 @@ export function TemplateField({ template, images, disabled }: {
   const {enabled, format, custom, error, uploading} = template;
   const {guide, loading, failed, retry, download} = template.preview;
   const [open, setOpen] = useState(false);
+  const [libraryView, setLibraryView] = useState<'list'|'save'>();
   const group = useId();
-  const name = custom?.name ?? formatLabel(format);
+  const saved = template.library?.items.find(item => item.key === custom?.key);
+  const firstTemplate = template.library?.items.length === 0 && !template.libraryError;
+  const name = saved?.label ?? custom?.name ?? formatLabel(format);
   return <fieldset className={styles.template} disabled={disabled || uploading}>
     <div className={styles.layout}>
     <div className={styles.toolbar}>
       <label className={styles.toggle}><input type="checkbox" checked={enabled} onChange={e=>template.setEnabled(e.target.checked)}/>分层 PSD</label>
       {enabled && <div className={styles.tools}>
-        <Button type="button" disabled={loading || !!error || (!guide && !failed)} onClick={failed ? retry : () => setOpen(true)}
+        {!!template.library?.items.length && <Button type="button" disabled={template.loadingLibrary} className={styles.libraryButton} aria-label="我的模板" title="我的模板"
+          onClick={()=>setLibraryView('list')}><FolderOpen size={16}/><span>我的模板</span></Button>}
+        <Button type="button" disabled={template.pendingDefault || loading || !!error || (!guide && !failed)} onClick={failed ? retry : () => setOpen(true)}
           aria-label={failed ? '重试预览' : `预览${custom ? '客户' : '通用'}模板 · ${name}`} title={name}>
-          <Eye size={16}/>{loading ? '读取中…' : failed ? '重试预览' : '预览模板'}
+          <Eye size={16}/>{loading || (template.loadingLibrary && template.pendingDefault) ? '读取中…' : failed ? '重试预览' : '预览模板'}
         </Button>
-        <label><Upload size={16}/>{uploading ? '上传中…' : '替换模板'}
+        <label><Upload size={16}/>{uploading ? '上传中…' : custom ? '替换模板' : '上传模板'}
           <input type="file" accept=".psd" aria-label="上传 PSD 模板" onChange={e=>{
             const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(file) void template.upload(file);
           }}/>
         </label>
       </div>}
     </div>
+    {enabled && template.libraryError && <p className="text-xs text-amber-200" role="alert">{template.libraryError}
+      <Button type="button" className="ml-2 underline" onClick={template.reloadLibrary}>重试</Button>
+      {template.pendingDefault && <Button type="button" className="ml-2 underline" onClick={template.restore}>本单使用通用模板</Button>}</p>}
     {enabled && failed && <p role="alert" className="text-xs text-rose-200">无法读取模板，请重试预览或替换文件</p>}
     {enabled && (custom || error ? <div className={styles.custom}>
-      {error ? <span role="alert" className="text-rose-200">{error}</span> : <><Layers size={16}/><span title={name}>{name}</span></>}
-      <Button type="button" onClick={template.restore}><RotateCcw size={15}/>恢复通用模板</Button>
+      {error ? <span role="alert" className="text-rose-200">{error}</span> : <><Layers size={16}/><span className={styles.filename} title={custom?.name}>{name}</span></>}
+      {custom && !saved && template.library && <Button type="button" variant={firstTemplate ? 'plain' : 'icon'} className={firstTemplate ? undefined : 'size-9'} disabled={!guide || loading || template.loadingLibrary}
+        aria-label="保存为我的模板" title="保存为我的模板" onClick={()=>setLibraryView('save')}><Bookmark size={16}/>{firstTemplate && '保存模板'}</Button>}
+      <Button type="button" onClick={template.restore} title="恢复通用模板" aria-label="恢复通用模板"><RotateCcw size={15}/>通用模板</Button>
     </div> : <div className={styles.presets} role="radiogroup" aria-label="通用模板">
       {orderFormats.map(value=><label key={value}><input type="radio" name={group} value={value} checked={format===value}
-        onChange={()=>template.setFormat(value)}/>{formatLabel(value)}</label>)}
+        onClick={()=>template.setFormat(value)} readOnly/>{formatLabel(value)}</label>)}
     </div>)}
-    {enabled && !custom && !error && !uploading && <p className={styles.hint}>通用模板交付 2 层 PSD，底色、元素各一层</p>}
+    {enabled && !custom && !error && !uploading && <p className={styles.hint}>
+      <span>通用模板：底色、元素各一层。</span>
+      {firstTemplate && <span>上传自己的 PSD 模板，保存后可重复使用。</span>}
+    </p>}
     </div>
+    {enabled && libraryView && template.library && <TemplateLibraryDialog library={template.library} current={custom}
+      save={libraryView==='save'} update={template.updateLibrary} select={template.select} close={()=>setLibraryView(undefined)}/>}
     {template.limitDialog}
     {open && guide && <DispatchPositionPreview guide={guide} images={images} title={name} download={download} close={()=>setOpen(false)}/>}
   </fieldset>;

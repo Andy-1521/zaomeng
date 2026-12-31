@@ -63,6 +63,7 @@ export function getRevisionRole(order: RevisionOrder, actor: DispatchActor, revi
     if (!actor.isAdmin) throw new RevisionAccessError(403, '没有审稿权限');
     return 'admin';
   }
+  if (actor.isAdmin && actor.afterSaleDesk && ['delivered','completed'].includes(order.status)) return 'admin';
   if (order.userId === actor.id) return "buyer";
   if (actor.isAdmin) return "admin";
   throw new RevisionAccessError(403, "没有权限查看此订单的对话");
@@ -105,6 +106,7 @@ export function revisionConversation(
     if (submission.resumeIntervention && (role !== 'admin' || actor.id === order.userId)) throw new RevisionAccessError(403,'仅接待人可解除暂停');
     if (submission.waitMinutes && (role !== 'admin' || !beforeDelivery)) throw new RevisionAccessError(403,'仅接待人可在制作中等待买家确认');
     const existing = submission.clientId && stored.find(message => message.senderId === actor.id && message.clientId === submission.clientId);
+    if (existing && existing.role !== role) throw new RevisionAccessError(409,'操作身份已改变，请重新提交');
     if (beforeDelivery && (submission.newTicket || submission.quotedTicket || submission.resolvesTicket))
       throw new RevisionAccessError(409, "订单交付后才可操作售后工单");
     if (submission.newTicket && role !== "buyer" || submission.resolvesTicket && role !== "admin")
@@ -151,7 +153,7 @@ export function revisionConversation(
   const showStaff = role !== "buyer" && actor.isAdmin;
   const messages: RevisionMessage[] = [];
   for (const ticket of tickets) {
-    messages.push({ id: "ticket-" + ticket.id, role: "buyer", isOwn: order.userId === actor.id, sender: sender(order.userId, "买家"), text: ticket.description,
+    messages.push({ id: "ticket-" + ticket.id, role: "buyer", isOwn: role === 'buyer', sender: sender(order.userId, "买家"), text: ticket.description,
       attachments: ticket.attachments ?? [], createdAt: utcTimestamp(ticket.createdAt) });
     if (ticket.adminNote?.trim()) {
       messages.push({ id: "note-" + ticket.id, role: "admin", isOwn: ticket.handledBy === actor.id, sender: showStaff ? sender(ticket.handledBy, "客服") : serviceSender, text: ticket.adminNote, attachments: [],
@@ -165,7 +167,7 @@ export function revisionConversation(
     const author = showStaff && senderRole === 'admin' && senderId==='system:dispatch-service' && message.clientId?.startsWith('service:')
       ? {...serviceSender,name:'订单助手'}
       : !showStaff && (senderRole === "admin" || (role === "buyer" && senderRole !== "buyer")) ? serviceSender : sender(senderId, fallbackName);
-    messages.push({ id, ...(reviewNote && {reviewNote:true}), ...(beforeDelivery && {beforeDelivery:true}), ...(afterReceipt ? {afterReceipt:true} : {}), ...(quotedTicket ? {quotedTicket} : {}), ...(ticketNo ? {ticketNo, ticketDelivery, ticketState:added?.resolvesTicket === ticketNo ? "resolved" : ticketState} : {}), ...(resolvesTicket ? {resolvesTicket} : {}), role: senderRole, isOwn: senderId === actor.id, sender: author, text, attachments, createdAt: utcTimestamp(createdAt) });
+    messages.push({ id, ...(reviewNote && {reviewNote:true}), ...(beforeDelivery && {beforeDelivery:true}), ...(afterReceipt ? {afterReceipt:true} : {}), ...(quotedTicket ? {quotedTicket} : {}), ...(ticketNo ? {ticketNo, ticketDelivery, ticketState:added?.resolvesTicket === ticketNo ? "resolved" : ticketState} : {}), ...(resolvesTicket ? {resolvesTicket} : {}), role: senderRole, isOwn: senderId === actor.id && senderRole === role, sender: author, text, attachments, createdAt: utcTimestamp(createdAt) });
   }
   messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   if (submission?.replyToMessageId) {

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { LoaderCircle, Smartphone } from 'lucide-react';
 import Button from '@/components/ui/Button';
 import CloseButton from '@/components/ui/CloseButton';
+import DesktopPushEntry from './DesktopPushEntry';
 
 const endpoint = '/api/notifications/push';
 const worker = '/dispatch-push.js';
@@ -25,7 +26,7 @@ function matchesKey(subscription: PushSubscription, publicKey: string) {
 function deviceNotice() {
   if (!window.isSecureContext) return '本机推送需要 HTTPS 安全连接。';
   if (/iPhone/i.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches && !(navigator as Navigator & { standalone?: boolean }).standalone) {
-    return '请在 Safari 中添加到主屏幕，再从主屏幕打开造梦并开启通知（iOS 16.4 及以上）。';
+    return '请在 Safari 中添加到主屏幕，再从主屏幕打开造梦，点右上角铃铛开启通知（iOS 16.4 及以上）。';
   }
   if (!navigator.serviceWorker || typeof window.Notification?.requestPermission !== 'function' || !window.PushManager) return '当前浏览器不支持推送，请换用系统浏览器。';
 }
@@ -117,7 +118,22 @@ async function enable(accountId: string, { publicKey, admin }: Settings, progres
   return { publicKey, admin, subscription, subscribed: true };
 }
 
-export default function DispatchPushSettings({ accountId, dismiss }: { accountId: string; dismiss?: () => void }) {
+type PushProps = { accountId: string; dismiss?: () => void; placement?: 'center' | 'order' | 'setup' };
+
+export default function DispatchPushSettings({ accountId, dismiss, placement = 'center' }: PushProps) {
+  const [device, setDevice] = useState<'phone' | 'desktop'>();
+  useEffect(() => {
+    // A narrow desktop window is not a phone; a phone in landscape still is.
+    const ua = navigator.userAgent;
+    if (/\biPhone\b|\bAndroid\b.*\bMobile\b/i.test(ua)) setDevice('phone');
+    else if (!/iPad|Android/i.test(ua) && !(/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) setDevice('desktop');
+  }, []);
+  if (device === 'phone') return <PhoneSettings accountId={accountId} dismiss={dismiss} placement={placement}/>;
+  if (device !== 'desktop' || placement === 'setup') return null;
+  return <DesktopPushEntry accountId={accountId} afterOrder={placement === 'order'} dismiss={dismiss}/>;
+}
+
+function PhoneSettings({ accountId, dismiss, placement }: PushProps) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState('');
   const [progress, setProgress] = useState('');
@@ -129,14 +145,15 @@ export default function DispatchPushSettings({ accountId, dismiss }: { accountId
     if (writing.current) return;
     const id = ++sequence.current;
     void readSettings(accountId).then(current => {
-      if (id === sequence.current) { setSettings(current); setError(''); }
+      if (id === sequence.current) {
+        setSettings(current);
+        setError(!current && placement === 'setup' ? '当前账号暂不可用，请检查登录账号或稍后再试。' : '');
+      }
     }, e => {
       if (id === sequence.current) setError(e instanceof PushError ? e.message : '无法读取手机通知设置。');
     });
-  }, [accountId]);
+  }, [accountId, placement]);
   useEffect(() => {
-    // A narrow desktop window is not a phone; a phone in landscape still is.
-    if (!/\biPhone\b|\bAndroid\b.*\bMobile\b/i.test(navigator.userAgent)) return;
     refresh();
     window.addEventListener('focus', refresh);
     window.addEventListener('dispatchPushChanged', refresh);

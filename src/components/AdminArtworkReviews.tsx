@@ -2,6 +2,7 @@
 
 import { useUser } from '@/contexts/UserContext';
 import FileAction from "@/components/ui/FileAction";
+import DispatchBadge, { type DispatchTone } from './DispatchBadge';
 import type { ReviewOwnership } from "@/lib/dispatchReviewer";
 import DispatchAccount from './DispatchAccount';
 import DispatchArtistPicker from './DispatchArtistPicker';
@@ -18,7 +19,7 @@ import { DeliveryTimeBadge } from './DispatchPublishControls';
 import { formatLabel } from '@/lib/dispatchTemplates';
 import DispatchDraftFiles, { type DraftErrors } from "./DispatchDraftFiles";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type FormEvent } from 'react';
-import { Check, ChevronDown, FileCheck2, MessageSquareText, Replace, Undo2 } from 'lucide-react';
+import { Check, ChevronDown, MessageSquareText, Replace, Undo2 } from 'lucide-react';
 import { useDispatchChatUnread, useNotificationInbox } from '@/lib/useDispatchChatUnread';
 import DispatchAfterSaleDialog, { type ContactPoint } from './DispatchAfterSaleDialog';
 import FeedbackImagePreview from './FeedbackImagePreview';
@@ -222,9 +223,7 @@ function FileChecks({files, version, imageOnly}: {files: ReviewFiles; version?: 
   if (!records.length && !flatReview && !fullReview && !buyerReview.length) return null;
   const close = () => setOpen(false);
   return <>
-    <Button type="button" aria-haspopup="dialog" className={styles.checkButton} onClick={()=>setOpen(true)}>
-      <FileCheck2 size={15} aria-hidden/>文件核验详情
-    </Button>
+    <FileAction action="checks" compact aria-haspopup="dialog" onClick={()=>setOpen(true)} />
     {open && <FormDialog className={`${modal.panel} ${modal.workspace} ${styles.report}`} titleId={id} close={close}>
       <FormDialogHeader titleId={id} title={'文件核验详情' + (version ? ` · V${version}` : '')} close={close} closeLabel="关闭文件核验"/>
       <div className={modal.body}>
@@ -268,10 +267,10 @@ function ArtistStatus({item, disconnected, showAccount=true, onPreview}: {item:A
   const worker = item.mode !== 'manual' && item.status === 'processing' ? item.worker : null;
   const retrying = worker?.stage === 'reconnecting' || worker?.stage === 'capacity_wait';
   let label = statusLabel[item.status];
-  let tone = {closed:'done',intervention:'error', review:'review', processing:'active', queued:'neutral', delivered:'done'}[item.status];
+  let tone: DispatchTone = ({closed:'success',intervention:'danger', review:'attention', processing:'active', queued:'neutral', delivered:'success'} as const)[item.status];
   if (item.status==='closed') {
     if (item.orderStatus==='cancelled') { label='订单已取消'; tone='neutral'; }
-    else if (item.orderStatus==='pending_assignment') { label='画师已退单，待重新指派'; tone='waiting'; }
+    else if (item.orderStatus==='pending_assignment') { label='画师已退单，待重新指派'; tone='attention'; }
     else if (awaitingReissue(item)) { label='自动派修已撤回'; tone='neutral'; }
   }
   const manualRevision = item.mode === 'manual' && !!item.workHistory?.at(-1)?.ticketNo;
@@ -289,13 +288,13 @@ function ArtistStatus({item, disconnected, showAccount=true, onPreview}: {item:A
   if (manualRevision && item.status === 'processing') label = '画师已接手 · 修稿中';
   if (worker) {
     label = worker.stale ? '画师联系中断 · 等待重新连接' : worker.stage ? workerStageLabel[worker.stage] : '已接单，等待画师上报制作阶段';
-    tone = worker.stale ? 'error' : retrying ? 'waiting' : 'active';
+    tone = worker.stale ? 'danger' : retrying ? 'attention' : 'active';
   }
-  if (item.replyUntil) { label='等买家回复'; tone='waiting'; }
-  if (disconnected) { label='网站连接中断，画师状态待更新'; tone='waiting'; }
+  if (item.replyUntil) { label='等买家回复'; tone='attention'; }
+  if (disconnected) { label='网站连接中断，画师状态待更新'; tone='attention'; }
   const contact = worker?.contactAt;
   return <div className={styles.artistStatus} aria-label="画师状态">
-    <div><div className={styles.statusLine}>{showAccount && item.artist?.name && <DispatchAccount profile={item.artist}/>}<span data-tone={tone} aria-live="polite">{label}</span></div>
+    <div><div className={styles.statusLine}>{showAccount && item.artist?.name && <DispatchAccount profile={item.artist}/>}<DispatchBadge tone={tone} live>{label}</DispatchBadge></div>
       {contact && <small>最近联系 {reviewDate.format(new Date(contact))}
         {worker?.progressAt && <>　{retrying ? '最近重试' : '最近制作进展'} {reviewDate.format(new Date(worker.progressAt))}</>}</small>}
       {worker?.stale && worker.stage && <small>上次上报 · {workerStageLabel[worker.stage]}</small>}
@@ -474,16 +473,16 @@ function ReviewTimeline({ item, busy, open, onOpen, onPreview, archive, activeVe
         {draft ? <>
           <strong><span>{event.title}</span><small> · {draftHollow(item,draft) ? '镂空' : '实底'}</small></strong>
           <div className={styles.draftLinks}>
-            {draft.effectUrl && <FileAction action="view" disabled={busy} onClick={() => onPreview(draft.effectUrl!, previewTitle, draftHollow(item,draft))} />}
-            {archive && draft.effectDownload && <FileAction action="effect" href={draft.effectDownload.url} download={draft.effectDownload.name} />}
-            {archive && draft.comparisonUrl && <FileAction action="comparison" onClick={() => onPreview(draft.comparisonUrl!, `${previewTitle} · 内部对比图`)} />}
-            {archive && draft.psdUrl && <FileAction action="psd" href={draft.psdUrl} download />}
+            {draft.effectUrl && <FileAction action="view" compact disabled={busy} onClick={() => onPreview(draft.effectUrl!, previewTitle, draftHollow(item,draft))} />}
+            {archive && draft.effectDownload && <FileAction action="effect" compact href={draft.effectDownload.url} download={draft.effectDownload.name} />}
+            {archive && draft.comparisonUrl && <FileAction action="comparison" compact onClick={() => onPreview(draft.comparisonUrl!, `${previewTitle} · 内部对比图`)} />}
+            {archive && draft.psdUrl && <FileAction action="psd" compact href={draft.psdUrl} download />}
             {draft.psdUrl && !item.imageOnly && draft.version !== activeVersion &&
               <DispatchReviewPsdPreview item={item} version={draft.version} contextLabel={`查看 V${draft.version} PSD 图层`} />}
             {(archive || !current) && draft.effectUrl && <FileChecks files={draft} version={draft.version} imageOnly={item.imageOnly}/>}
           </div>
         </> : event.title && <strong>{(event.kind === 'reassign' || event.kind === 'start') && ticketNo ? `工单 #${ticketNo} · ` : ''}{event.title}</strong>}
-        {publishedUrl && <FileAction action="view" disabled={busy} onClick={()=>onPreview(publishedUrl,event.title,item.originalHollow)} />}
+        {publishedUrl && <FileAction action="view" compact disabled={busy} onClick={()=>onPreview(publishedUrl,event.title,item.originalHollow)} />}
         {draft?.submittedBy ? <p className={styles.byline}><DispatchAccount profile={draft.submittedBy}/> · {draft.source === 'replacement' ? '手改稿' : '返稿'}</p> : draft && (draft.source === 'worker' || draft.source === 'artist') ?
           <p className={styles.byline}>{earlierArtist ? '原接单画师' : item.artist?.name ? <DispatchAccount profile={item.artist}/> : '画师'} · 返稿</p> :
           event.detail && <p>{event.detail}</p>}
@@ -798,28 +797,32 @@ function ReviewDetail({item, order, upload, locked, busy, disconnected, historyO
     (order?.afterSaleOnly && assigned ? <DispatchAccount profile={assigned}/> : artist);
   const format = item.imageOnly ? '仅高清成稿' : `${item.customMaterial || formatLabel(item.material)} · 分层 PSD`;
   const decision = canAct && <div className={`${styles.actions} ${styles.decision}`}>
-    {canReplace && <Button variant="secondary" type="button" className={styles.replaceFile} aria-label={replaceLabel} title={replaceLabel} disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>{
+    {canReplace && <Button size="large" variant="secondary" type="button" className={styles.replaceFile} aria-label={replaceLabel} title={replaceLabel} disabled={disabled || selecting} aria-expanded={mode === 'replace'} onClick={()=>{
       setMode(mode === 'replace' ? null : {replaceVersion:item.version});
       if (mode!=='replace') requestAnimationFrame(()=>replacement.current?.scrollIntoView({block:'nearest'}));
     }}><Replace size={16}/><span>{replaceLabel}</span></Button>}
-    {reviewing && mode !== 'replace' && <Button variant="secondary" type="button" disabled={disabled || selecting} aria-expanded={mode==='revise'} onClick={()=>{
+    {reviewing && mode !== 'replace' && <Button size="large" variant="secondary" type="button" disabled={disabled || selecting} aria-expanded={mode==='revise'} onClick={()=>{
       setMode(mode==='revise' ? null : 'revise');
       if (mode!=='revise') requestAnimationFrame(()=>composer.current?.querySelector('textarea')?.focus());
     }}><Undo2 size={16}/>{mode==='revise' ? '收起修改' : '退回修改'}</Button>}
-    {flatReview && !mode && <Button variant="primary" type="button" aria-describedby={proposal !== undefined ? proposalId : undefined} disabled={disabled || missingBrief || !pairReady || !files.comparisonUrl} onClick={()=>void submit(item,'plate',undefined,buyerMessageId)}><Check size={16}/>确认画面，开始 PSD 分层</Button>}
-    {!flatReview && !mode && reviewing && draft?.status === 'review' && draft.version === item.currentDraftVersion && <Button variant="primary" type="button" disabled={disabled || missingBrief || !pairReady || !eligible.includes(draft)} aria-expanded={selecting} onClick={()=>chooseVersion(selecting ? undefined : draft.version)}><Check size={16}/>选择交付版本</Button>}
+    {flatReview && !mode && <Button size="large" variant="primary" type="button" aria-describedby={proposal !== undefined ? proposalId : undefined} disabled={disabled || missingBrief || !pairReady || !files.comparisonUrl} onClick={()=>void submit(item,'plate',undefined,buyerMessageId)}><Check size={16}/>确认画面，开始 PSD 分层</Button>}
+    {!flatReview && !mode && reviewing && draft?.status === 'review' && draft.version === item.currentDraftVersion && <Button size="large" variant="primary" type="button" disabled={disabled || missingBrief || !pairReady || !eligible.includes(draft)} aria-expanded={selecting} onClick={()=>chooseVersion(selecting ? undefined : draft.version)}><Check size={16}/>选择交付版本</Button>}
   </div>;
   const fileTools = <section className={styles.files} aria-label="文件核验">
       <div className={styles.fileLinks}>
-        {reviewing && reviewStage && <span className={styles.stageStatus}>{reviewStage}</span>}
-        {submission && <span>第 {submission} 次提审</span>}
-        {files.psdUrl && !item.imageOnly && <DispatchReviewPsdPreview item={item} version={shownVersion ?? item.version}
-          contextLabel={`查看 ${resultLabel} PSD 图层`} />}
-        {files.psdUrl && !item.imageOnly && <FileAction iconOnly action="psd" href={files.psdUrl} download />}
-        {files.comparisonUrl && (typeof files.checks?.revisionRegions === 'number'
-          ? <Button type="button" variant="secondary" onClick={()=>setPreview({url:files.comparisonUrl!,name:`${resultLabel} · 上版、本版和改动位置`})}>对照改动 · {files.checks.revisionRegions} 处</Button>
-          : <FileAction action="comparison" aria-haspopup="dialog" onClick={() => setPreview({ url: files.comparisonUrl!, name: `${resultLabel} · 内部对比图` })} />)}
-        {files.effectUrl && !showManualBase && <FileChecks key={shownVersion} files={files} version={shownVersion} imageOnly={item.imageOnly}/>}
+        <div className={styles.checksRow}>
+          {reviewing && reviewStage && <span className={styles.stageStatus}>{reviewStage}</span>}
+          {submission && <span>第 {submission} 次提审</span>}
+          {files.effectUrl && !showManualBase && <FileChecks key={shownVersion} files={files} version={shownVersion} imageOnly={item.imageOnly}/>}
+        </div>
+        <div className={styles.fileActions}>
+          {files.psdUrl && !item.imageOnly && <DispatchReviewPsdPreview item={item} version={shownVersion ?? item.version}
+            contextLabel={`查看 ${resultLabel} PSD 图层`} />}
+          {files.psdUrl && !item.imageOnly && <FileAction action="psd" compact href={files.psdUrl} download />}
+          {files.comparisonUrl && (typeof files.checks?.revisionRegions === 'number'
+            ? <FileAction action="comparison" shortLabel={`${files.checks.revisionRegions} 处`} title="对照改动" aria-label={`对照改动 · ${files.checks.revisionRegions} 处`} aria-haspopup="dialog" onClick={()=>setPreview({url:files.comparisonUrl!,name:`${resultLabel} · 上版、本版和改动位置`})}/>
+            : <FileAction action="comparison" compact aria-haspopup="dialog" onClick={() => setPreview({ url: files.comparisonUrl!, name: `${resultLabel} · 内部对比图` })} />)}
+        </div>
       </div>
     </section>;
   const notices = <>
@@ -887,7 +890,8 @@ function ReviewDetail({item, order, upload, locked, busy, disconnected, historyO
           return sent;
         }}/></div>}
     </section>
-    {ticketOpen && <DispatchAfterSaleDialog initialTicketNo={ticketNo} messageId={typeof ticketOpen === 'string' ? ticketOpen : undefined} initialText={contactText} onMessagesRendered={markRendered} {...(mayWrite && upload && ["in_progress","delivered","completed"].includes(item.orderStatus) ?
+    {ticketOpen && <DispatchAfterSaleDialog selfDesk={mayWrite && !!user?.isAdmin && order?.userId===user.id && ['delivered','completed'].includes(item.orderStatus)}
+      initialTicketNo={ticketNo} messageId={typeof ticketOpen === 'string' ? ticketOpen : undefined} initialText={contactText} onMessagesRendered={markRendered} {...(mayWrite && upload && ["in_progress","delivered","completed"].includes(item.orderStatus) ?
       { readOnly:false as const, upload, contactPoints, onSent:()=>window.dispatchEvent(new Event("dispatchOrdersChanged")), onReview:returnToReview } : {readOnly:true as const})} order={{
       ...order, id:item.orderId, title:item.title, orderNumber:item.orderNumber, status:item.orderStatus, material:item.material,
       materialTemplate:item.imageOnly ? {imageOnly:true} : order?.materialTemplate, assignmentArtist:assigned,
@@ -1122,10 +1126,10 @@ function ReviewSession({jobId, upload, order, archive = false, onOrderResolved, 
       <ArtistStatus item={item} disconnected={!!retryRead} onPreview={(url,name) => setPreview({url,name})}/>
       {(item.effectUrl || item.psdUrl || item.comparisonUrl) && !item.drafts.some(draft => draft.version === item.currentDraftVersion) &&
         <section className={styles.files} aria-label={archiveFiles}><div className={styles.filesHead}><h3>{archiveFiles}</h3><div>
-          {item.effectUrl && <FileAction action="view" onClick={() => setPreview({url:item.effectUrl!, name:"效果图", inspectTransparency:proposedHollow(item.checks) ?? item.hollow})} />}
-          {item.effectDownload && <FileAction action="effect" href={item.effectDownload.url} download={item.effectDownload.name} />}
-          {item.comparisonUrl && <FileAction action="comparison" onClick={() => setPreview({url:item.comparisonUrl!, name:"内部对比图"})} />}
-          {item.psdUrl && <FileAction action="psd" href={item.psdUrl} download />}
+          {item.effectUrl && <FileAction action="view" compact onClick={() => setPreview({url:item.effectUrl!, name:"效果图", inspectTransparency:proposedHollow(item.checks) ?? item.hollow})} />}
+          {item.effectDownload && <FileAction action="effect" compact href={item.effectDownload.url} download={item.effectDownload.name} />}
+          {item.comparisonUrl && <FileAction action="comparison" compact onClick={() => setPreview({url:item.comparisonUrl!, name:"内部对比图"})} />}
+          {item.psdUrl && <FileAction action="psd" compact href={item.psdUrl} download />}
         </div></div>{item.psdUrl && item.currentDraftVersion != null && <DispatchReviewPsdPreview item={item} version={item.currentDraftVersion}/>}</section>}
       <ReviewTimeline item={item} archive open={historyOpen} activeVersion={null} onOpen={setHistoryOpen} busy={false}
         onPreview={(url,name,inspectTransparency) => setPreview({url,name,inspectTransparency})}/>

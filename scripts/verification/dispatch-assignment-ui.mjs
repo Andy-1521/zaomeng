@@ -182,6 +182,8 @@ async function capture(browser, width) {
     await page.getByRole('button',{name:'查看制作任务',exact:true}).click({timeout:25000});
     const form = page.getByRole('form',{name:'提交稿件审核'});
     await expect(form).toBeVisible();
+    await expect(page.getByRole('dialog').getByText(order.note,{exact:true})).toBeHidden();
+    await page.getByRole('dialog').getByText('需求与订单信息',{exact:true}).click();
     await expect(page.getByRole('dialog').getByText(order.note,{exact:true})).toBeVisible();
     const release = page.getByRole('button',{name:'放弃接单',exact:true});
     await expect(release).toHaveCount(1);
@@ -204,11 +206,12 @@ async function capture(browser, width) {
     const refreshStation = () => page.evaluate(()=>window.dispatchEvent(new Event('focus')));
     station = {platform:'windows',state:'review',capacity:10,active:0,ageMs:1000};
     await refreshStation();
-    await expect(page.getByText('暂停取单：订单或费用待核对')).toBeVisible();
     const details = page.getByRole('button',{name:'取单详情'});
+    await expect(details).toHaveAttribute('title',/暂停取单：订单或费用待核对/);
     await expect(details).toHaveAttribute('aria-expanded','false');
     await expect(page.getByRole('button',{name:'停止取单'})).toHaveCount(0);
     await details.click();
+    await expect(page.getByText('暂停取单：订单或费用待核对')).toBeVisible();
     await expect(control).toContainText('取单端：原画师');
     const stop = control.getByRole('button',{name:'停止取单'});
     const resume = control.getByRole('button',{name:'Windows 接管'});
@@ -397,7 +400,7 @@ async function capture(browser, width) {
     for (const caption of width>=1000 ? [true,false] : [false]) {
       order.artworkReview = {id:'job-self',status:'review',round:0};
       await page.goto(origin+'/dispatch?view=hall');
-      await page.getByRole('button',{name:'待审核',exact:true}).click();
+      await page.getByRole('button',{name:'审核交付稿',exact:true}).click();
       await expect(toggle).toBeVisible();
       const text = review.locator('figcaption').last();
       if (!caption) await toggle.click();
@@ -437,6 +440,9 @@ async function capture(browser, width) {
         canAssign:true,reviewOwnership:{canReassign:false,canWrite:true,canClaim:false,reviewer:historical ? {name:'旧单审核人'} : null}});
       await page.goto(origin+'/dispatch?view=hall&status=aftersale');
       await page.getByRole('button',{name:'处理工单',exact:true}).click();
+      await expect(ticket.getByRole('button',{name:'沟通记录'})).toHaveAttribute('aria-pressed','true');
+      await expect(ticket.locator('[data-message-id="buyer-1"]')).toBeInViewport();
+      await ticket.getByRole('button',{name:'售后进度'}).click();
       await expect(ticket.getByRole('button',{name:'售后进度'})).toHaveAttribute('aria-pressed','true');
       await ticket.getByRole('button',{name:'沟通记录'}).click();
       await expect(claimButton).toHaveCount(0);
@@ -453,6 +459,8 @@ async function capture(browser, width) {
     order.artworkReview = {id:'job-self',status:'review',round:1};
     await page.goto(origin+'/dispatch?view=hall&status=aftersale');
     await page.getByRole('button',{name:'处理工单',exact:true}).click();
+    await expect(ticket.locator('[data-message-id="buyer-1"]').getByRole('button',{name:'去审核'})).toBeInViewport();
+    await ticket.getByRole('button',{name:'售后进度'}).click();
     const progress = ticket.getByRole('region',{name:'工单 #1 进度'});
     await expect(progress).toContainText('手改稿');
     await expect(artistButton(ticket)).toContainText('接单画师');

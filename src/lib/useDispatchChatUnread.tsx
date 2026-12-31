@@ -30,7 +30,7 @@ function NotificationProvider({ userId, children }: { userId?: string; children:
   const receipts = useRef(new Set<string>());
   const notifier = useRef<BroadcastChannel | null>(null);
   const { refreshUser } = useUser();
-  const quietPage = /^\/(home|market|profile|plugin)\/?$/.test(usePathname());
+  const quietPage = /^\/(home|market|profile)\/?$/.test(usePathname());
   const quiet = useRef(quietPage);
   const reschedule = useRef<() => void>(() => {});
   useEffect(() => {

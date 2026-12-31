@@ -73,6 +73,14 @@ async function checkReviewTools(browser, width) {
   const result = compare.getByRole('img',{name:'独立效果图',exact:true});
   const left = compare.locator('figure').first().locator('div > img');
   await expect(result).toBeVisible();
+  await expect(left).toBeVisible();
+  await expect(byName('并排')).toHaveAttribute('aria-pressed','true');
+  if (width<=610) {
+    await expect(compare.getByRole('group',{name:'看图方式'}).getByRole('button')).toHaveText(['并排','滑动','单图']);
+    await expect(left).toBeInViewport({ratio:.99});
+    await expect(result).toBeInViewport({ratio:.99});
+    await expect.poll(async()=> (await result.boundingBox()).x-(await left.boundingBox()).x).toBeGreaterThan(width*.45);
+  }
   const originalCanvas = await left.locator('..').evaluate(el=>getComputedStyle(el).backgroundColor);
   await byName('翠绿底').click();
   const fitted = await result.boundingBox();
@@ -81,10 +89,17 @@ async function checkReviewTools(browser, width) {
   assert.deepEqual(pixel(5,5),[0,190,136]);
   assert.deepEqual(pixel(Math.floor(info.width/2),Math.floor(info.height/2)),[255,204,17]);
   const y = fitted.y+fitted.height*0.35;
-  await page.mouse.dblclick(fitted.x+fitted.width/2,y);
+  await expect(result.locator('..')).toHaveCSS('cursor','default');
+  await expect(left.locator('..')).toHaveCSS('cursor','default');
+  await page.mouse.click(fitted.x+fitted.width/2,y);
+  assert.equal((await result.boundingBox()).height,fitted.height);
+  await byName('成稿原始像素').click();
   await expect.poll(async()=> (await result.boundingBox()).height).toBeGreaterThan(fitted.height*1.5);
+  // A square reference can still fit vertically when a tall draft is at 1:1.
+  if (width<=610) await byName('同步放大').click();
   const enlarged = await result.boundingBox();
-  assert.ok(Math.abs(enlarged.y+enlarged.height*0.35-y)<2,'双击应在所选细节处放大');
+  await expect(left.locator('..')).toHaveCSS('cursor','grab');
+  await expect(result.locator('..')).toHaveCSS('cursor','grab');
   const drag = async (image,dy,dx=0) => {
     const box=await image.locator('..').boundingBox();
     const x=box.x+box.width/2, y=box.y+box.height/2;
@@ -98,7 +113,8 @@ async function checkReviewTools(browser, width) {
   await expect.poll(async()=> (await left.boundingBox()).y-before.y).toBeCloseTo(-36,0);
   assert.equal((await result.boundingBox()).y,enlarged.y,'对齐原照时，成稿应留在原处');
   await drag(result,-18);
-  await expect.poll(async()=> (await result.boundingBox()).y-enlarged.y).toBeCloseTo(-18,0);
+  // Each translate3d is snapped to whole pixels; opposite half-pixel ties can differ by one.
+  await expect.poll(async()=> Math.abs((await result.boundingBox()).y-enlarged.y+18)).toBeLessThanOrEqual(1);
   assert.ok(Math.abs((await left.boundingBox()).y-before.y+54)<2,'成稿带动已对齐的原照');
   await byName('同步放大').click();
   const photoStart = await left.boundingBox(), draftStart = await result.boundingBox();
@@ -132,7 +148,7 @@ async function checkReviewTools(browser, width) {
   const old=await result.boundingBox();
   await drag(left,-26);
   await expect.poll(async()=> (await result.boundingBox()).y-old.y).toBeCloseTo(-26,0);
-  await byName('单图').click();
+  await byName(width<=610?'单图':'成稿').click();
   await expect(left).toBeHidden();
   await byName('成稿原始像素').click();
   await expect.poll(async()=> (await result.boundingBox()).width).toBeCloseTo(480,0);
@@ -149,7 +165,7 @@ async function checkReviewTools(browser, width) {
   await expect(byName('成稿原始像素')).toBeDisabled();
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log(width,'PASS review color pixels, focal zoom, failed reference retry, history, single view and no draft');
+  console.log(width,'PASS review color pixels, cursor, toolbar zoom, failed reference retry, history, layouts and no draft');
 }
 const browser = await chromium.launch();
 try {

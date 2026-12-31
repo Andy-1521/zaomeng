@@ -35,7 +35,7 @@ try {
       }
       if (path === '/api/user/profile' || path === '/api/auth/refresh') return signedIn ? reply(user) : route.fulfill({status:401,json:{success:false}});
       if (path === '/api/notifications') return reply({items:[alert],userId:user.id});
-      if (path === '/api/notifications/push') return route.fulfill({json:{success:true,enabled:true,accountId:user.id,audience:'buyer',publicKey:'preview'}});
+      if (path === '/api/notifications/push') return route.fulfill({json:{success:true,enabled:true,hasDevice:false,accountId:user.id,audience:'buyer',publicKey:'preview'}});
       if (path === '/api/dispatch/orders' && request.method()==='GET') {
         const target = new URL(request.url()).searchParams.get('order');
         if (target === 'offline') return route.fulfill({status:503,json:{success:false}});
@@ -47,6 +47,7 @@ try {
         orders.push(request.postDataJSON()); return reply({});
       }
       if (path === '/api/upload/file') return reply({url:photo});
+      if (path === '/api/dispatch/templates/library') return reply({version:0,items:[],defaultKey:null});
       if (path === '/api/dispatch/templates' && request.method()==='POST') {
         uploadCount++;
         return route.fulfill({json:{success:true,key:`dispatch-templates/users/buyer/test-${uploadCount}.psd`,name:uploadCount===3?'四区定制.psd':'图层参考.psd'}});
@@ -202,8 +203,15 @@ try {
     await confirm(4.4).click();
     await expect.poll(()=>orders.length).toBe(1);
     await expect(page.getByRole('switch',{name:'手机通知'})).toHaveCount(width===390 ? 1 : 0);
+    if (width===1280) await expect(button('扫码开启')).toBeVisible();
     await capture('下单后手机通知');
     if (width===390) await button('收起手机通知设置').click();
+    else {
+      await button('扫码开启').click();
+      await expect(page.getByRole('dialog',{name:'手机通知'})).toContainText('作品和修改稿交付');
+      await button('关闭手机通知').click();
+      await button('收起手机通知提示').click();
+    }
     assert.deepEqual(orders[0].sourceImageUrls,[replacement]);
     assert.equal(orders[0].hollow,true); assert.equal(orders[0].allowMarketListing,false);
     assert.equal(orders[0].material,'通用'); assert.match(orders[0].materialTemplate.id,/^format-/);
@@ -225,6 +233,7 @@ try {
     await capture('替换与备注');
     await confirm(3.9).click();
     await expect.poll(()=>orders.length).toBe(2);
+    await expect(button('扫码开启')).toHaveCount(0);
     assert.equal(orders[1].note,note);
     assert.equal(orders[1].customMaterial,'四区定制.psd');assert.equal(orders[1].materialTemplate.key,'dispatch-templates/users/buyer/test-3.psd');
     await publish.click(); await mainFile.setInputFiles('public/assets/phone-case-demo.jpg');
@@ -346,6 +355,12 @@ try {
     await expect(rows.last()).toContainText('首次交付');
     await expect(rows.nth(1).locator('[data-file-action=psd]')).toHaveAttribute('href','/api/dispatch/orders/sample/source?version=1');
     await expect(rows.last().locator('[data-file-action=psd]')).toHaveAttribute('href','/api/dispatch/orders/sample/source?version=0');
+    const historicalTools = rows.last().locator('[data-file-action]');
+    await expect(historicalTools).toHaveCount(5);
+    const bounds = await historicalTools.evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().toJSON()));
+    assert.ok(bounds.every(rect=>rect.height===32 && Math.abs(rect.y-bounds[0].y)<1),'历史文件工具应同行等高');
+    await expect(rows.last().getByRole('link',{name:'下载 PSD'})).toHaveText('PSD');
+    await expect(rows.last().getByRole('button',{name:'下载效果图'})).toHaveText('效果图');
     await capture('修稿未交付');
     await rows.last().scrollIntoViewIfNeeded(); await capture('历史文件');
     const latest='/assets/market-hero/thumbs/dev-market-03.webp';

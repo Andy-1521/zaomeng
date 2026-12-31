@@ -2,7 +2,7 @@
 
 import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { reviewImageIdentity } from '@/lib/reviewImageIdentity';
-import { Columns2, Image as ImageIcon, MoveHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
+import { Columns2, Image as ImageIcon, MoveHorizontal, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import Button from './ui/Button';
 import FileAction from './ui/FileAction';
 import WorkspaceSelect from './WorkspaceSelect';
@@ -53,7 +53,8 @@ function ComparisonImage({src, ...props}:ComponentProps<'img'>) {
 
 export default function ArtworkComparison({sources, result, onView, onReady, review, renew}:Props) {
   const [index,setIndex] = useState(0);
-  const [mode,setMode] = useState<'pair'|'wipe'|'single'>('pair');
+  const [selectedMode,setMode] = useState<'pair'|'wipe'|'single'|'source'>('pair');
+  const [compact,setCompact] = useState(false);
   const [split,setSplit] = useState(50);
   const [color,setColor] = useState('');
   const [view,setView] = useState(initial);
@@ -65,25 +66,34 @@ export default function ArtworkComparison({sources, result, onView, onReady, rev
   const pair = [sources[index] ?? sources[0] ?? {label:'订单原照'}, result];
   const sizes = pair.map(p => p.canvas?.size ?? (p.url ? dimensions[reviewImageIdentity(p.url)] : null));
   const ready = !!sizes[0] && !!sizes[1];
+  const isReview = !!review;
+  const mobile = isReview && compact;
+  const mode = mobile && selectedMode==='source' ? 'pair' : selectedMode;
+  const solo = mode==='source' || mode==='single';
   // A clipped pane can hide the retry button when switching to a missing reference.
   const wipe = mode === 'wipe' && ready;
-  const hasArtwork = pair.some((image,i)=>image.effect && (image.canvas || image.url) && (i===1 || mode!=='single'));
+  const hasArtwork = pair.some((image,i)=>image.effect && (image.canvas || image.url) && (i ? mode!=='source' : mode!=='single'));
   // Product photos include margins. Align the reference once, then pan both from the draft.
   const alignPhoto = !!review && mode==='pair' && !pair[0].effect && !pair[0].canvas && !result.canvas;
   const frames = sizes.map((size,i) => size && bounds.width ? frame(size,bounds,
     alignPhoto && !i ? {...view,x:view.x+photoShift.x,y:view.y+photoShift.y} : view) : null);
-  const gutter = mode==='single' ? frames[1]?.top : Math.min(frames[0]?.top ?? 0,frames[1]?.top ?? 0);
-  const fit = frames[1]?.fit || frames[0]?.fit || 1;
+  const gutter = solo ? frames[Number(mode==='single')]?.top : Math.min(frames[0]?.top ?? 0,frames[1]?.top ?? 0);
+  const fit = (mode==='source' ? frames[0]?.fit : frames[1]?.fit) || frames[0]?.fit || 1;
   const pixelZoom = 1/fit;
   const maxZoom = Math.max(12, pixelZoom);
   const scale = Math.round(view.zoom*fit*100);
   useLayoutEffect(() => onReady?.(ready), [onReady, ready]);
   useLayoutEffect(() => {
     const pane = port.current!;
-    const observer = new ResizeObserver(([entry]) => setBounds(entry.contentRect));
+    const workspace = pane.closest('section')!;
+    const observer = new ResizeObserver(entries => {
+      for (const entry of entries) if (entry.target===pane) setBounds(entry.contentRect);
+      setCompact(workspace.clientWidth <= 610);
+    });
     observer.observe(pane);
+    if (isReview) observer.observe(workspace);
     return () => observer.disconnect();
-  }, []);
+  }, [isReview]);
 
   function zoom(next:number, side=1, at?:Point) {
     const target = clamp(next,1,maxZoom);
@@ -146,18 +156,20 @@ export default function ArtworkComparison({sources, result, onView, onReady, rev
   const sourcePicker = sources.length > 1 && <WorkspaceSelect label="对照来源" value={String(index)} onChange={value=>{setIndex(Number(value));reset();}}
     options={sources.map(({label},i)=>({label,value:String(i)}))}/>;
   const modes = <div className={styles.switch} role="group" aria-label="看图方式">
-    <Button type="button" aria-pressed={!wipe && mode!=='single'} onClick={()=>{setMode('pair');reset();}}><Columns2 size={15}/>并排</Button>
-    <Button type="button" disabled={!ready} aria-pressed={wipe} onClick={()=>{setMode('wipe');reset();}}><MoveHorizontal size={15}/>滑动</Button>
-    {review && <Button type="button" disabled={!sizes[1]} aria-pressed={mode==='single'} onClick={()=>{setMode('single');reset();}}><ImageIcon size={15}/>单图</Button>}
+    {review && !mobile && <Button variant="segment" type="button" disabled={!pair[0].url && !pair[0].canvas} aria-pressed={mode==='source'} onClick={()=>{setMode('source');reset();}}><ImageIcon size={15}/>{pair[0].effect ? '对照稿' : '原图'}</Button>}
+    {review && !mobile && <Button variant="segment" type="button" disabled={!result.url && !result.canvas} aria-pressed={mode==='single'} onClick={()=>{setMode('single');reset();}}><ImageIcon size={15}/>成稿</Button>}
+    <Button variant="segment" type="button" aria-pressed={!wipe && !solo} onClick={()=>{setMode('pair');reset();}}><Columns2 size={15}/>并排</Button>
+    <Button variant="segment" type="button" disabled={!ready} aria-pressed={wipe} onClick={()=>{setMode('wipe');reset();}}><MoveHorizontal size={15}/>滑动</Button>
+    {mobile && <Button variant="segment" type="button" disabled={!sizes[1]} aria-pressed={mode==='single'} onClick={()=>{setMode('single');reset();}}><ImageIcon size={15}/>单图</Button>}
   </div>;
   const controls = <div className={styles.controls}>
       {!review && sourcePicker}
       {!review && modes}
       <div className={styles.zoom} role="group" aria-label="同步缩放">
         <Button type="button" disabled={view.zoom===1} aria-label="同步缩小" title="同步缩小" onClick={()=>zoom(view.zoom/1.4)}><ZoomOut size={17}/></Button>
-        <Button type="button" aria-label="适应画面" title="适应画面" onClick={reset}>{view.zoom===1 ? '适应' : `${scale}%`}</Button>
+        <Button type="button" aria-label="适应画面" title="适应画面" onClick={reset}>{view.zoom===1 ? <Scan size={16}/> : `${scale}%`}</Button>
         <Button type="button" disabled={!frames.some(Boolean) || view.zoom>=maxZoom} aria-label="同步放大" title="同步放大" onClick={()=>zoom(view.zoom*1.4)}><ZoomIn size={17}/></Button>
-        <Button type="button" disabled={!frames[1]} aria-label="成稿原始像素" title="成稿原始像素" aria-pressed={!!frames[1] && view.zoom===pixelZoom} onClick={()=>zoom(pixelZoom)}>1:1</Button>
+        <Button type="button" disabled={!frames[mode==='source'?0:1]} aria-label={mode==='source'?'原图原始像素':'成稿原始像素'} title="原始像素" aria-pressed={view.zoom===pixelZoom} onClick={()=>zoom(pixelZoom)}>1:1</Button>
       </div>
       {hasArtwork && <div className={styles.colors} role="group" aria-label="检查底色">
         {colors.map(([label,value])=><Button key={label} type="button" aria-label={label} title={label} aria-pressed={color===value} onClick={()=>setColor(value)}>
@@ -167,7 +179,7 @@ export default function ArtworkComparison({sources, result, onView, onReady, rev
     </div>;
   return <section className={`${styles.compare} ${review ? styles.workspace : ''}`} aria-label={result.canvas ? 'PSD 画面对比' : '原图与成稿对比'}>
     {review ? <div className={styles.modeBar}>{modes}{review.files}</div> : controls}
-    <div className={styles.stage} data-wipe={wipe} data-single={mode==='single'}
+    <div className={styles.stage} data-wipe={wipe} data-single={solo} data-source={mode==='source'}
       style={review ? { '--image-gutter': `${Math.max(0,Math.floor(gutter ?? 0))}px` } as CSSProperties : undefined}>
       {pair.map((image,i)=>{
         const alt = result.canvas ? image.label : i===1 ? '独立效果图' : image.effect ? image.label : '订单原照';
@@ -180,11 +192,10 @@ export default function ArtworkComparison({sources, result, onView, onReady, rev
             {i===1 && review?.artist && <small className={styles.artist}>{review.artist}</small>}
             {size && <small>{size.width} × {size.height}</small>}
           </figcaption>
-          <div ref={i===0 ? port : undefined} className={styles.port} data-enlarged={panel ? view.zoom>1 : undefined}
+          <div ref={i===0 ? port : undefined} className={styles.port} data-enlarged={panel ? view.zoom>1 && (panel.width>bounds.width || panel.height>bounds.height) : undefined}
             title={alignPhoto && panel && view.zoom>1 ? (i ? '同步移动原照与成稿' : '单独移动原照') : undefined}
             style={{clipPath:wipe && i===1 ? `inset(0 0 0 ${split}%)` : undefined,
               backgroundColor:image.effect && panel && color ? `color-mix(in srgb, ${color} 16%, #101012)` : undefined}}
-            onDoubleClick={e=>{if(panel && !(e.target as Element).closest('button')) zoom(view.zoom>1 ? 1 : Math.max(2,pixelZoom),i,local(e));}}
             onPointerDown={e=>{
               if (e.button!==0 || !panel || points.current.size>=2 || (e.target as Element).closest('button')) return;
               e.currentTarget.setPointerCapture(e.pointerId); points.current.set(e.pointerId,local(e));
@@ -198,8 +209,8 @@ export default function ArtworkComparison({sources, result, onView, onReady, rev
             </>}
           </div>
           {url && onView && <div className={styles.links} role="group" aria-label={alt+'操作'}>
-            <FileAction iconOnly={!!review} action="view" onClick={()=>onView({url,name:image.tone ? image.label : alt,inspectTransparency:image.hollow})}/>
-            {image.download && <FileAction iconOnly={!!review} action={image.effect ? 'effect' : 'original'} download={image.download.name} href={image.download.url}/>}
+            <FileAction iconOnly action="view" onClick={()=>onView({url,name:image.tone ? image.label : alt,inspectTransparency:image.hollow})}/>
+            {image.download && <FileAction iconOnly action={image.effect ? 'effect' : 'original'} download={image.download.name} href={image.download.url}/>}
           </div>}
         </figure>;
       })}

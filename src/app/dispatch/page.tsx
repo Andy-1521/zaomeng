@@ -22,7 +22,7 @@ import { DispatchPsdPreview } from "@/components/DispatchReviewPsdPreview";
 import FormDialog from "@/components/FormDialog";
 import modal from "@/components/FormDialog.module.css";
 import dispatchStyle from "./Dispatch.module.css";
-import reviewStyle from "@/components/AdminArtworkReviews.module.css";
+import DispatchBadge from '@/components/DispatchBadge';
 
 import { Activity, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import Image from "next/image";
@@ -34,7 +34,7 @@ import type { BatchRetries } from '@/components/DispatchBatchDialog';
 import { DeliveryTimeBadge } from '@/components/DispatchPublishControls';
 import DispatchOrderFilters from '@/components/DispatchOrderFilters';
 import { dispatchDay, readDispatchFilters, writeDispatchFilters, type DispatchFilters } from '@/lib/dispatchOrderFilters';
-import { ChevronLeft, ChevronRight, Clock3, Plus, ImageIcon, MessageCircle, Upload } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ClipboardCheck, Clock3, History, Plus, ImageIcon, MessageCircle, Upload } from 'lucide-react';
 import OrderImageActions from "@/components/OrderImageActions";
 import DispatchReleaseOrder from "@/components/DispatchReleaseOrder";
 import DispatchCancelOrder from "@/components/DispatchCancelOrder";
@@ -207,7 +207,7 @@ function TicketProgress({order, now, staff}: {order: DispatchOrder; now: number;
   const job = order.artworkReview;
   const ticket = order.ticketProgress;
   if (!staff && ticket) return <div role="group" aria-label="售后进度" className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-    <span className={dispatchStyle.statusBadge} data-tone="active">{ticketProgressLabel(ticket,true)}</span>
+    <DispatchBadge tone="active">{ticketProgressLabel(ticket,true)}</DispatchBadge>
     <span className={dispatchStyle.statusMeta}>工单 #{ticket.ticketNo}</span>
   </div>;
   const active = job && job.status !== 'approved' ? job : undefined;
@@ -223,7 +223,7 @@ function TicketProgress({order, now, staff}: {order: DispatchOrder; now: number;
     ? ticketProgressLabel(ticket)
     : !ticket && active?.round != null ? `第 ${active.round} 次修改 · ${status}` : status;
   return <div role="group" aria-label="售后进度" className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5">
-    <span className={dispatchStyle.statusBadge} data-tone={tone} title={label}>{label}</span>
+    <DispatchBadge tone={tone}>{label}</DispatchBadge>
     {ticket && <span className={dispatchStyle.statusMeta}>工单 #{ticket.ticketNo}{ticket.reviewCount > 0
       ? ` · ${ticket.stage === 'review' ? `第 ${ticket.reviewCount} 次提审` : `已提审 ${ticket.reviewCount} 次`}` : ''}</span>}
     {active?.progressAt && Number.isFinite(minutes) && <time className="text-white/60" dateTime={active.progressAt} title={formatDate(active.progressAt)}>
@@ -233,17 +233,18 @@ function TicketProgress({order, now, staff}: {order: DispatchOrder; now: number;
 }
 
 function HallReviewButton({job, open, records = false, compact = false}: {records?: boolean; compact?: boolean; job: NonNullable<DispatchOrder["artworkReview"]>; open: (id: string) => void}) {
-  const labels = { approved: "查看审稿记录", review: "待审核", failed: job.awaitingReply ? "待回复画师" : job.failureLabel || "查看中断原因", queued: job.isRevision ? "等待返修" : "等待制作", processing: job.isRevision ? "正在返修" : "查看制作进度" };
-  if (job.flatStage === 'preview') labels.review = '待审效果图';
+  const labels = { approved: "查看审稿记录", review: job.isRevision ? '审核修改稿' : '审核交付稿', failed: job.awaitingReply ? "待回复画师" : job.failureLabel || "查看中断原因", queued: job.isRevision ? "等待返修" : "等待制作", processing: job.isRevision ? "正在返修" : "查看制作进度" };
+  if (job.flatStage === 'preview') labels.review = '分层前审图';
   if (job.flatStage === 'approved') {
     labels.queued = '等待 PSD 分层';
     labels.processing = '正在制作 PSD';
-    labels.review = '待审 PSD';
+    labels.review = '审核分层 PSD';
   }
   const action = job.connectionWarning ? 'error' : job.status === 'review' ? 'review'
     : job.status === 'failed' ? (job.awaitingReply ? 'active' : 'error') : undefined;
-  return <Button variant="secondary" type="button" className={reviewStyle.statusAction} data-tone={records ? undefined : action} aria-haspopup="dialog" onClick={() => open(job.id)}>
-    {records ? "审核记录" : job.waitingForBuyer ? '等买家回复' : compact ? (job.status === 'failed' ? (job.awaitingReply ? '回复画师' : '查看中断原因') : job.status === 'review' ? '去审核' : '查看制作进度') : <>
+  if (records) return <Button variant="secondary" type="button" aria-label="审核记录" title="审核记录" aria-haspopup="dialog" onClick={()=>open(job.id)}><ClipboardCheck size={16}/></Button>;
+  return <Button variant={action === 'error' ? 'danger' : action ? 'accent' : 'secondary'} size="compact" type="button" aria-haspopup="dialog" onClick={() => open(job.id)}>
+    {job.waitingForBuyer ? '等买家回复' : compact ? (job.status === 'failed' ? (job.awaitingReply ? '回复画师' : '查看中断原因') : job.status === 'review' ? '去审核' : '查看制作进度') : <>
     {job.round != null && job.round > 0 && job.status !== "approved" && job.status !== "review" ? `第 ${job.round} 次修改 · ` : ""}{job.connectionWarning || (job.stage && workerStageLabel[job.stage]) || labels[job.status]}</>}
   </Button>;
 }
@@ -262,12 +263,12 @@ function OrderImage({ url, preview, label, caption, onView, onDownload, effect }
   </figure>;
 }
 
-function OrderInformation({initiallyOpen, paired, children}: {initiallyOpen:boolean; paired:boolean; children:React.ReactNode}) {
+function OrderInformation({children}: {children:React.ReactNode}) {
   // A collapsed delivery must not fetch the customer's PSD until the first expansion.
-  const [visited, setVisited] = useState(initiallyOpen);
-  return <details open={initiallyOpen || undefined} className={paired ? 'col-span-2 min-w-0' : 'min-w-0'}
+  const [visited, setVisited] = useState(false);
+  return <details className={dispatchStyle.information}
     onToggle={event=>{if (event.currentTarget.open) setVisited(true);}}>
-    <summary className="cursor-pointer py-2 text-xs font-medium text-white/65">需求与订单信息</summary>
+    <summary className="cursor-pointer py-3 text-sm font-medium text-white/80">需求与订单信息</summary>
     {visited && children}
   </details>;
 }
@@ -415,7 +416,7 @@ function DispatchStatusBadge({ status, afterSale = false, revisionAwaitingReview
   else if (status === 'completed') tone = 'success';
   else if (status === 'delivered') tone = 'info';
   else if (status === 'pending_assignment') tone = 'attention';
-  return <span className={dispatchStyle.statusBadge} data-tone={tone} title={label}>{label}</span>;
+  return <DispatchBadge tone={tone}>{label}</DispatchBadge>;
 }
 
 function clearOrderLink(params: URLSearchParams) {
@@ -511,7 +512,7 @@ function DispatchPageContent() {
   const deliveryFilesButton = (order: DispatchOrder) => {
     if (!user || !(order.hasSourceFile || order.comparisonImageUrl) || !dispatchDeliveryAccess(order, user)) return null;
     return <Button variant="secondary" type="button" onClick={() => openOverlay("order", { order: order.id, files: "1" })}
-      className="shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold">查看交付文件</Button>;
+      size="compact">查看交付文件</Button>;
   };
 
   const downloadOrderImage = async (rawUrl: string, fileStem: string) => {
@@ -762,15 +763,15 @@ function DispatchPageContent() {
     if (trigger.isConnected) trigger.focus({ preventScroll: true });
   }, [revisionFor]);
 
-  function chatAction(order: DispatchOrder, label?: string, compact = false) {
+  function chatAction(order: DispatchOrder, label?: string, placement: 'row' | 'icon' | 'detail' = 'row') {
     if (order.userId !== user?.id && !reviewStaff) return null;
+    const compact = placement === 'icon';
     const unread = view==='hall' && hallStatus==='resolved' ? 0 : unreadByOrder[order.id] || 0;
-    return <Button variant="secondary" type="button" data-tone={unread ? 'active' : 'done'} title={compact ? label : undefined} data-chat={compact || undefined} onClick={event => {
+    return <Button variant={unread ? 'accent' : 'secondary'} size={placement === 'detail' ? 'standard' : 'compact'} type="button" title={compact ? label : undefined} data-chat={compact || undefined} onClick={event => {
       ticketTrigger.current = event.currentTarget;
       openOverlay("ticket", selectedOrderId === order.id ? { order: order.id, chat: "1", detail: "1" } : { order: order.id, chat: "1" });
-    }}
-      className={view === 'hall' ? reviewStyle.statusAction : undefined}>
-      {compact && <MessageCircle size={17} aria-hidden/>}
+    }}>
+      {placement !== 'row' && <MessageCircle size={16} aria-hidden/>}
       {unread ? <span className="inline-flex items-center gap-1.5"><span className={compact ? 'sr-only' : undefined}>{order.intervention && label ? label : order.status === "in_progress" ? "订单新消息" : "售后新消息"}</span><UnreadBadge count={unread} /></span> : <span className={compact ? 'sr-only' : undefined}>{label ?? (order.hasAfterSale ? "售后工单" : reviewStaff && order.userId !== user?.id ? "订单工单" : "申请售后工单")}</span>}
     </Button>;
   }
@@ -890,8 +891,8 @@ function DispatchPageContent() {
       </div>
       {deliveryErrors[order.id] && <p role="alert" className="mt-3 text-xs text-rose-200">{deliveryErrors[order.id]}</p>}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
-        {showCancel && <Button variant="secondary" type="button" disabled={busy} onClick={() => closeDelivery()} className="rounded-full px-4 py-2 text-xs">取消</Button>}
-        <Button variant="primary" type="button" disabled={busy || !ready} onClick={() => void submitHallDelivery(order)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40">{sendingDelivery && busyOrderId === order.id ? "提交中…" : order.status === "delivered" ? "提交修改稿" : "提交交付"}</Button>
+        {showCancel && <Button variant="secondary" type="button" disabled={busy} onClick={() => closeDelivery()}>取消</Button>}
+        <Button variant="primary" type="button" disabled={busy || !ready} onClick={() => void submitHallDelivery(order)}>{sendingDelivery && busyOrderId === order.id ? "提交中…" : order.status === "delivered" ? "提交修改稿" : "提交交付"}</Button>
       </div>
     </>;
   }
@@ -929,7 +930,7 @@ function DispatchPageContent() {
   };
   function hallAction(order: DispatchOrder) {
     const job = order.artworkReview;
-    if (cancellationPending(order.cancellationHistory)) return <Button variant="secondary" onClick={()=>openOrder(order.id)}>取消申请</Button>;
+    if (cancellationPending(order.cancellationHistory)) return <Button variant="secondary" size="compact" onClick={()=>openOrder(order.id)}>取消申请</Button>;
     if (order.intervention) return chatAction(order, '处理留言');
     if (hallStatus==='reply') return chatAction(order, '回复买家');
     if (hallStatus==='resolved') return chatAction(order, '查看工单');
@@ -947,15 +948,15 @@ function DispatchPageContent() {
     if (job && job.status !== "approved") return <HallReviewButton job={job} open={setReviewJob}/>;
     if (user && isAssignedDispatchArtist(order, user) && order.status === 'in_progress' && !order.managedProduction)
       return deliveryButton(order);
-    return deliveryFilesButton(order) ?? <Button type="button" onClick={()=>openOrder(order.id)}>查看详情</Button>;
+    return deliveryFilesButton(order) ?? <Button variant="secondary" size="compact" type="button" onClick={()=>openOrder(order.id)}>查看详情</Button>;
   }
 
   function deliveryButton(order: DispatchOrder) {
-    return <Button variant="primary" aria-label={`提交交付 ${order.orderNumber}`} onClick={()=>openOverlay('delivery',{delivery:order.id})}>交付</Button>;
+    return <Button variant="accent" size="compact" aria-label={`提交交付 ${order.orderNumber}`} onClick={()=>openOverlay('delivery',{delivery:order.id})}>交付</Button>;
   }
 
   function artistAction(order: DispatchOrder) {
-    const detail = (label: string) => <Button type="button" onClick={()=>openOrder(order.id)}>{label}</Button>;
+    const detail = (label: string) => <Button variant="secondary" size="compact" type="button" onClick={()=>openOrder(order.id)}>{label}</Button>;
     if (!user || !isAssignedDispatchArtist(order, user)) return detail('查看需求');
     if (order.intervention) return detail('查看详情');
     if (order.manualRevision) return detail(order.manualRevision==='review' ? '稿件待审' : order.manualRevision==='processing' && order.deliveredAt ? '修稿中' : '查看制作任务');
@@ -986,11 +987,13 @@ function DispatchPageContent() {
               </div>}
             </div>
             {view === 'mine' && <div className={dispatchStyle.publishActions}>
-              <Button variant="primary" type="button" onClick={()=>openOverlay("publish",{compose:"1"})} className="min-h-9 px-3 text-sm"><Plus size={16}/>发布需求</Button>
+              <Button variant="primary" type="button" onClick={()=>openOverlay("publish",{compose:"1"})}><Plus size={16}/>发布需求</Button>
             </div>}
           </div>
           <div ref={setAlertHost}/>
-          {view === 'mine' && notifyBuyer === user.id && <DispatchPushSettings accountId={user.id} dismiss={()=>setNotifyBuyer(undefined)}/>}
+          {view === 'mine' && (searchParams.get('phoneNotify') === '1'
+            ? <DispatchPushSettings key={'setup:'+user.id} accountId={user.id} placement="setup" dismiss={()=>closeOverlay('phoneNotify',['phoneNotify'])}/>
+            : notifyBuyer === user.id && <DispatchPushSettings key={user.id} accountId={user.id} placement="order" dismiss={()=>setNotifyBuyer(undefined)}/>)}
           {missingOrder && <div role="alert" className="mb-2 flex items-center justify-between gap-2 border-b border-white/10 pb-2 text-sm text-amber-200">
             订单不存在或当前账号无权查看
             <CloseButton aria-label="关闭订单提示" onClick={dismissMissingOrder}/>
@@ -1008,7 +1011,7 @@ function DispatchPageContent() {
             </div>}
             </div>
             {service && <div className={dispatchStyle.service} role="group" aria-label="售后进度筛选">
-              {serviceFilters.map(([key,name])=><Button key={key} type="button" aria-pressed={filter===key} onClick={()=>changeGroup(key)}>{name} {counts?.[key]}</Button>)}
+              {serviceFilters.map(([key,name])=><Button variant="segment" key={key} type="button" aria-pressed={filter===key} onClick={()=>changeGroup(key)}>{name} {counts?.[key]}</Button>)}
             </div>}
             {loadingOrders ? <p role="status" className={dispatchStyle.empty}>正在加载订单…</p> : ordersError ?
               <div role="alert" className={dispatchStyle.empty}>{ordersError}<Button variant="secondary" type="button" onClick={refreshOrders}>重新加载</Button></div> :
@@ -1071,11 +1074,11 @@ function DispatchPageContent() {
                     <div className={dispatchStyle.actions}>
                       {staff && hallAction(order)}
                       {view==='hall' && !staff && artistAction(order)}
-                      {view==="mine" && order.status==="in_progress" && chatAction(order,"订单沟通",true)}
-                      {view==="mine" && !delivered && <Button type="button" onClick={()=>openOrder(order.id)}>{order.status==="cancelled" ? "查看详情" : "查看进度"}</Button>}
+                      {view==="mine" && order.status==="in_progress" && chatAction(order,"订单沟通",'icon')}
+                      {view==="mine" && !delivered && <Button variant="secondary" size="compact" type="button" onClick={()=>openOrder(order.id)}>{order.status==="cancelled" ? "查看详情" : "查看进度"}</Button>}
                       {view==="mine" && delivered && order.userId===user.id && <>
-                        {chatAction(order,order.hasAfterSale ? '售后工单' : '申请售后',true)}
-                        <Button type="button" variant="primary" aria-label={pendingRevision(order) ? '查看上次交付' : order.status==="completed" ? "下载文件" : order.comparisonImageUrl ? "查看交付效果图和原图对比" : "查看交付文件"}
+                        {chatAction(order,order.hasAfterSale ? '售后工单' : '申请售后','icon')}
+                        <Button type="button" variant="accent" size="compact" aria-label={pendingRevision(order) ? '查看上次交付' : order.status==="completed" ? "下载文件" : order.comparisonImageUrl ? "查看交付效果图和原图对比" : "查看交付文件"}
                           onClick={()=>openOrder(order.id)}>{pendingRevision(order) ? '查看上次交付' : order.status==="completed" ? "下载文件" : order.revisionAwaitingReview ? "查看修改稿" : "查看交付"}</Button>
                       </>}
                     </div>
@@ -1109,7 +1112,7 @@ function DispatchPageContent() {
                   value:String(i), label:deliveryTitle(v.version ?? i) + (v.deliveredAt ? ` · ${formatDate(v.deliveredAt)}` : ""),
                 }] : [])]} />
             </label>}
-            <div className={compareImages ? "grid grid-cols-2 gap-2 sm:gap-3" : "grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(290px,0.9fr)]"}>
+            <div className={compareImages ? "grid grid-cols-2 gap-2 sm:gap-3" : "grid grid-cols-1"}>
               <div className="min-w-0">
                 <OrderImage effect={Boolean(previousImage)} url={previousImage || sourceImages[sourceIndex]} preview={previousImage ? deliveryThumbnail(previousImage) : selectedOrder.sourcePreviewUrls?.[sourceIndex] ?? (sourceIndex === 0 ? selectedOrder.sourceThumbnailUrl : undefined)} label={previousImage ? previousTitle : sourceLabel} onView={openImagePreview}
                   caption={previousImage ? `历史 · ${deliveryTitle(previousVersion)}` : undefined}
@@ -1135,7 +1138,8 @@ function DispatchPageContent() {
                   sourcePreview={selectedOrder.sourcePreviewUrls?.[sourceIndex]} effect={effectUrl} version={deliveryVersion} />}
               </div>}
 
-              <OrderInformation key={selectedOrder.id} initiallyOpen={!reviewDelivery} paired={!!compareImages}>
+            </div>
+              <OrderInformation key={selectedOrder.id}>
                 <div className="space-y-2">
                   <OrderNumber orderNumber={selectedOrder.orderNumber} onCopy={(value) => void copyOrderNumber(value)} />
                 <dl className="rounded-xl border border-white/[0.08] bg-white/[0.025] px-3.5 divide-y divide-white/[0.06] [&>div]:grid [&>div]:grid-cols-[5rem_minmax(0,1fr)] [&>div]:items-center [&>div]:gap-3 [&>div]:py-2 [&_dt]:text-xs [&_dt]:text-white/50 [&_dd]:text-sm [&_dd]:text-white/85 [&_dd]:break-words">
@@ -1158,8 +1162,6 @@ function DispatchPageContent() {
                 {(selectedOrder.note || selectedOrder.noteAttachments?.length) ? <div className="rounded-xl border border-white/[0.08] px-3 py-2.5"><p className="text-[10px] font-medium text-white/38">需求备注</p><p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-white/72">{selectedOrder.note}</p>{selectedOrder.noteAttachments?.length ? <div className="mt-2 flex flex-wrap gap-2"><DispatchThumbnails files={selectedOrder.noteAttachments} onPreview={openImagePreview} /></div> : null}</div> : null}
                 </div>
               </OrderInformation>
-            </div>
-
             {!selectedOrder.intervention && (isDesigner || isAdmin) && selectedOrder.status === "in_progress" && selectedOrderIsClaimedByMe &&
               <DispatchReleaseOrder key={selectedOrder.id+'-release'} id={selectedOrder.id} onReleased={() => {
                 closeOrderDetail(); window.dispatchEvent(new Event("dispatchOrdersChanged"));
@@ -1179,42 +1181,45 @@ function DispatchPageContent() {
 
             {!selectedOrder.intervention && selectedOrder.manualRevision && selectedOrderIsClaimedByMe &&
               <DispatchManualRevision key={selectedOrder.id+'-manual-'+selectedOrder.requirementsRevision} orderId={selectedOrder.id} status={selectedOrder.manualRevision} onSubmitted={refreshOrders} />}
-            {!selectedOrder.intervention && reviewDelivery && selectedOrder.allowMarketListing !== false && selectedOrderIsClaimedByMe && !selectedOrder.revisionInProgress &&
-              <DispatchMarketSubmission key={selectedOrder.id + "-" + selectedOrder.revisionCount} orderId={selectedOrder.id}
-                orderTitle={selectedOrder.title} version={selectedOrder.revisionCount ?? 0} confirmed={selectedOrder.status === "completed"} />}
-            {fileAccess && awaitingRevision && <p className="text-xs text-amber-200">本次修改尚未交付</p>}
-            {fileAccess && latestPsd &&
+            {fileAccess && <section className={dispatchStyle.deliveryTools} aria-label="交付文件与状态">
+              <div className="min-w-0 text-xs leading-5 text-white/65">
+                {awaitingRevision && <p className="text-amber-200">本次修改尚未交付</p>}
+                {selectedOrderIsClaimedByMe && selectedOrder.status === 'delivered' && !awaitingRevision && !selectedOrder.hasOpenTickets && <p>等待买家确认收货</p>}
+                {latestPsd ? (fileAccess === 'preview' ? '确认收货后可下载 PSD 源文件' : `${latestLabel} · PSD 源文件`) :
+                  !selectedOrderIsClaimedByMe || selectedOrder.status !== 'delivered' ? '已交付效果图' : null}
+              </div>
+              {latestPsd &&
               <DispatchPsdPreview key={`${selectedOrder.id}-${selectedOrder.revisionCount ?? 0}-${selectedOrder.deliveredAt ?? ""}`}
                 endpoint={`/api/dispatch/orders/${encodeURIComponent(selectedOrder.id)}/psd-preview${versionQuery}`}>
-                {fileAccess === "original" && <FileAction action="psd" href={`/api/dispatch/orders/${selectedOrder.id}/source${versionQuery}`} />}
+                {fileAccess === "original" && <FileAction action="psd" compact href={`/api/dispatch/orders/${selectedOrder.id}/source${versionQuery}`} />}
               </DispatchPsdPreview>}
-              {fileAccess && (!awaitingRevision || latestPsd) && <p className="text-xs text-white/60">
-                  {latestPsd ? (fileAccess === "preview" ? "确认收货后可下载 PSD 源文件" : `${latestLabel} · PSD 源文件`) :
-                    (selectedOrderIsClaimedByMe && selectedOrder.status === "delivered" ? "等待买家确认收货" : "已交付效果图")}
-                </p>}
+              {!selectedOrder.intervention && reviewDelivery && selectedOrder.allowMarketListing !== false && selectedOrderIsClaimedByMe && !selectedOrder.revisionInProgress &&
+                <DispatchMarketSubmission key={selectedOrder.id + "-" + selectedOrder.revisionCount} orderId={selectedOrder.id}
+                  orderTitle={selectedOrder.title} version={selectedOrder.revisionCount ?? 0} confirmed={selectedOrder.status === "completed"} />}
+            </section>}
             <nav aria-label="本单操作与记录" className={dispatchStyle.recordNav}>
-              {fileAccess && !!selectedOrder.deliveryVersions?.length && <Button variant="secondary" type="button" aria-expanded={showDeliveryHistory}
+              {fileAccess && !!selectedOrder.deliveryVersions?.length && <Button variant="secondary" type="button" aria-label={`交付记录 ${selectedOrder.deliveryVersions.length} 版`} title="交付记录" aria-expanded={showDeliveryHistory}
                 onClick={() => {
                   const url = new URL(window.location.href);
                   if (showDeliveryHistory) url.searchParams.delete("files");
                   else url.searchParams.set("files", "1");
                   window.history.replaceState({ dispatchOverlay: window.history.state?.dispatchOverlay }, "", url);
-                }}>交付记录 <span>{selectedOrder.deliveryVersions.length} 版</span></Button>}
+                }}><History size={16}/><span>{selectedOrder.deliveryVersions.length} 版</span></Button>}
               {reviewStaff && view === "hall" && !selectedOrder.intervention && selectedOrder.artworkReview && <HallReviewButton records job={selectedOrder.artworkReview} open={setReviewJob}/>}
-              {selectedOrder.status === "in_progress" && chatAction(selectedOrder,selectedOrder.intervention && !selectedOrderIsMine ? "处理留言" : "订单沟通")}
-              {reviewDelivery && chatAction(selectedOrder, !selectedOrderIsMine && selectedOrder.intervention ? "处理留言" : !selectedOrderIsMine && selectedOrder.hasAfterSale ? "买家工单" : undefined)}
+              {selectedOrder.status === "in_progress" && chatAction(selectedOrder,selectedOrder.intervention && !selectedOrderIsMine ? "处理留言" : "订单沟通",'detail')}
+              {reviewDelivery && chatAction(selectedOrder, !selectedOrderIsMine && selectedOrder.intervention ? "处理留言" : !selectedOrderIsMine && selectedOrder.hasAfterSale ? "买家工单" : undefined,'detail')}
                   {fileAccess && selectedOrderIsMine && selectedOrder.status === "delivered" &&
-                    <Button variant="primary" type="button" disabled={Boolean(confirmingId) || selectedOrder.intervention || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => setReceiptOrder(selectedOrder)} className="rounded-full px-4 py-2 text-xs font-semibold disabled:opacity-55">{selectedOrder.intervention ? "已暂停" : selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
+                    <Button variant="primary" type="button" disabled={Boolean(confirmingId) || selectedOrder.intervention || selectedOrder.revisionInProgress || selectedOrder.hasOpenTickets} onClick={() => setReceiptOrder(selectedOrder)}>{selectedOrder.intervention ? "已暂停" : selectedOrder.revisionInProgress ? "修稿处理中" : selectedOrder.hasOpenTickets ? "工单处理中" : "确认收货"}</Button>}
             </nav>
-            {showDeliveryHistory && fileAccess && !!selectedOrder.deliveryVersions?.length && <section aria-label="交付版本记录" className="mt-3 rounded-xl border border-white/10 px-3 py-2">
+            {showDeliveryHistory && fileAccess && !!selectedOrder.deliveryVersions?.length && <section aria-label="交付版本记录" className="mt-3 border-t border-white/10">
               <ol className="divide-y divide-white/10">{[...selectedOrder.deliveryVersions].reverse().map((row,index,rows) => {
                 const title = deliveryTitle(row.version);
                 const inherited = !!row.comparisonImageUrl && row.comparisonImageUrl === rows[index+1]?.comparisonImageUrl;
                 const showHistoricalPsd = index > 0 && row.hasSourceFile && !isImageOnly(selectedOrder.materialTemplate);
                 const base = "/api/dispatch/orders/" + encodeURIComponent(selectedOrder.id);
                 const query = "?version=" + row.version;
-                return <li key={row.version} aria-current={index === 0 ? 'true' : undefined} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2 text-xs">
-                  <div className="mr-auto flex flex-wrap items-baseline gap-x-2 gap-y-1 leading-5">
+                return <li key={row.version} aria-current={index === 0 ? 'true' : undefined} className="flex flex-wrap items-center gap-x-1 gap-y-1 py-2 text-xs">
+                  <div className="flex min-w-0 basis-full flex-wrap items-baseline gap-x-2 gap-y-1 leading-5 md:flex-1">
                     <span className={index ? 'text-white/50' : awaitingRevision ? 'text-amber-200' : 'text-emerald-200'}>{index ? '历史' : latestLabel}</span>
                     <strong>{title}</strong>{row.ticketNo && <span>工单 #{row.ticketNo}</span>}
                     {row.handEdited && <span>手改稿</span>}
@@ -1223,12 +1228,13 @@ function DispatchPageContent() {
                     {inherited && <span className="text-white/65">沿用上一版效果图</span>}
                     {row.deliveredAt && <time className="text-white/55">{formatDate(row.deliveredAt)}</time>}
                   </div>
-                  {row.comparisonImageUrl && <DispatchDeliveryComparison hollow={row.hollow ?? selectedOrder.hollow} source={sourceImages[sourceIndex]}
+                  {row.comparisonImageUrl && <DispatchDeliveryComparison iconOnly hollow={row.hollow ?? selectedOrder.hollow} source={sourceImages[sourceIndex]}
                     sourcePreview={selectedOrder.sourcePreviewUrls?.[sourceIndex]} effect={row.comparisonImageUrl} version={row.version} />}
-                  {row.comparisonImageUrl && <FileAction action="view" onClick={() => openImagePreview(row.comparisonImageUrl!, title+"效果图")} />}
-                  {row.comparisonImageUrl && fileAccess === "original" && <FileAction action="effect" onClick={() => void downloadOrderImage(row.comparisonImageUrl!, selectedOrder.orderNumber+"-"+title)} />}
-                  {showHistoricalPsd && fileAccess === "original" && <FileAction action="psd" href={base+"/source"+query} />}
-                  {showHistoricalPsd && <div className="w-full"><DispatchPsdPreview endpoint={base+"/psd-preview"+query} compact /></div>}
+                  {row.comparisonImageUrl && <FileAction action="view" compact onClick={() => openImagePreview(row.comparisonImageUrl!, title+"效果图")} />}
+                  {row.comparisonImageUrl && fileAccess === "original" && <FileAction action="effect" compact onClick={() => void downloadOrderImage(row.comparisonImageUrl!, selectedOrder.orderNumber+"-"+title)} />}
+                  {showHistoricalPsd && <DispatchPsdPreview endpoint={base+"/psd-preview"+query} compact>
+                    {fileAccess === "original" && <FileAction action="psd" compact href={base+"/source"+query} />}
+                  </DispatchPsdPreview>}
                 </li>;
               })}</ol>
             </section>}
@@ -1251,8 +1257,10 @@ function DispatchPageContent() {
 
         {/* Keep the draft, but stop the underlying ticket's polling and read receipts during review. */}
         {revisionOrder && <Activity mode={reviewJob ? 'hidden' : 'visible'}>
-          <DispatchAfterSaleDialog onReview={desk ? setReviewJob : undefined} key={revisionOrder.id} order={revisionOrder}
-            initialTab={service && !revisionOrder.intervention && !searchParams.get('message') ? 'progress' : 'chat'}
+          <DispatchAfterSaleDialog onReview={desk ? setReviewJob : undefined} key={`${view}:${revisionOrder.id}`} order={revisionOrder}
+            selfDesk={desk && revisionOrder.userId===user.id && ['delivered','completed'].includes(revisionOrder.status)}
+            initialTab={!desk || revisionOrder.intervention || hallStatus==='reply' || searchParams.get('message') ? 'chat'
+              : hallStatus==='resolved' ? 'progress' : hasActiveTicket(revisionOrder) ? 'ticket' : 'chat'}
             preferResolved={service && hallStatus==='resolved' && !searchParams.get('message')}
             messageId={linkedChat && linkedOrder === revisionOrder.id ? searchParams.get("message") : null}
             onMessagesRendered={markRendered} close={closeTicket} upload={uploadImage}

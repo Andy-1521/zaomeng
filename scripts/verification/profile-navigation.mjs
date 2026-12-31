@@ -127,15 +127,16 @@ try {
     await expect(page).toHaveURL(url => url.pathname === '/login' && url.searchParams.get('next') === '/profile/security');
     await expect(heading('安全中心')).toHaveCount(0);
 
-    // /plugin shows the current account without triggering its own profile revalidation.
+    // Support shows the current account without triggering its own profile revalidation.
     const beforeLogin = reads;
     const initial = delayNextProfile();
-    await visit('/login?next=/plugin');
+    await visit('/login?next=/support');
     await initial.started();
     await page.locator('input[name="email"]').fill('fixture@example.test');
     await page.locator('input[name="password"]').fill('local-fixture');
     await page.locator('button[data-ui-button="primary"]').filter({ hasText: /^登录$/ }).click();
-    await expect(page).toHaveURL(url => url.pathname === '/plugin', { timeout: 15000 });
+    await expect(page).toHaveURL(url => url.pathname === '/support', { timeout: 15000 });
+    await page.getByRole('button',{name:'关闭在线客服'}).click();
     await expect(accountMenu).toBeVisible();
     assert.equal(reads - beforeLogin, 1);
     await initial.respond(null);

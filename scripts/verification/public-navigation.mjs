@@ -1,4 +1,4 @@
-// Local build only. Mock sessions and downloads, including navigations in new tabs.
+// Local build only. Mock sessions and block external requests.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { chromium, expect } from '@playwright/test';
@@ -19,7 +19,7 @@ async function run(browser, width, role) {
   const context = await browser.newContext({viewport:{width,height:844},hasTouch:mobile,isMobile:mobile,serviceWorkers:'block'});
   context.setDefaultTimeout(8000);
   const errors = [], external = [];
-  let clicks = 0, downloads = 0;
+  let clicks = 0;
   context.on('page', p => p.on('pageerror', e => errors.push(e.message)));
   await context.route('**/*', route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
@@ -33,11 +33,8 @@ async function run(browser, width, role) {
     if (path === '/api/user/profile' || path === '/api/auth/refresh') return guest ? route.fulfill({status:401,json:{success:false}})
       : reply({id:role,username:'测试账号',isAdmin:role === 'admin'});
     if (request.method() !== 'GET') { errors.push(`unexpected write ${path}`); return route.abort(); }
-    if (guest && !['/api/plugin/version','/api/plugin/download','/api/market/listings'].includes(path)) errors.push(`guest read ${path}`);
-    if (path === '/api/plugin/download' && url.searchParams.get('browser') === 'chromium') {
-      downloads++;
-      return route.fulfill({headers:{'content-disposition':'attachment; filename=fixture.zip'},body:'local fixture'});
-    }
+    if (guest && path !== '/api/market/listings') errors.push(`guest read ${path}`);
+    if (path.startsWith('/api/plugin/') && path !== '/api/plugin/captured-images') errors.push(`retired request ${path}`);
     if (path === '/api/notifications') return reply({items:[],userId:role});
     return reply([],{total:0,hasMore:false});
   });
@@ -66,7 +63,7 @@ async function run(browser, width, role) {
       await landed('/admin/generations?tab=dispatch','临摹画图');
       await expect(page.getByLabel('搜索派单')).toBeVisible();
       await visit('/admin/generations?tab=dispatch-reviews');
-      await landed('/dispatch?view=hall','临摹画图');
+      await landed('/dispatch?view=hall&status=artwork','审核工作台');
       await visit('/admin/generations?tab=dispatch-reviews&job=test-1');
       await landed('/dispatch?view=hall&panel=reviews&job=test-1');
       await expect(page.getByRole('dialog')).toBeVisible();
@@ -128,47 +125,18 @@ async function run(browser, width, role) {
       await visit('/market');
     }
 
-    await click(page.getByRole('link',{name:/浏览器插件/}));
-    await landed('/plugin','安装造梦AI采图插件');
-    const contact = link('联系在线客服');
-    for (const expanded of [false,true]) {
-      if (expanded) await click(button('展开安装步骤'));
-      await expect(contact).toHaveCount(expanded ? 2 : 1);
-      await click(contact.first());
-      await landed('/support');
-      const dialog = page.getByRole('dialog',{name:'在线客服'});
-      await expect(dialog).toBeVisible();
-      if (guest) {
-        await click(dialog.getByText('联系管理员',{exact:true}));
-        await expect(dialog.getByText('微信',{exact:true})).toBeVisible();
-        await click(dialog.getByRole('link',{name:'登录/注册'}));
-        await login('/support');
-      } else await expect(dialog.getByRole('log')).toBeVisible();
-      await visit('/plugin');
-    }
+    await expect(page.locator('a[href="/plugin"]')).toHaveCount(0);
+    await visit('/support');
+    await landed('/support');
+    const dialog = page.getByRole('dialog',{name:'在线客服'});
+    await expect(dialog).toBeVisible();
     if (guest) {
-      for (const name of [/安装插件：下载并展开指引/,'重新下载',...(mobile?['下载插件包']:[])]) {
-        const download = page.waitForEvent('download');
-        await click(button(name));
-        assert.equal((await download).suggestedFilename(),'fixture.zip');
-        await expect(button('收起安装步骤')).toBeVisible();
-        await expect(page.getByText(/插件包已开始下载/)).toHaveCount(1);
-      }
-      assert.equal(downloads,mobile?3:2);
-      await click(button('收起安装步骤'));
-      await expect(contact).toHaveCount(1);
-      for (const entry of await page.locator('main a[href^="https://"]').all()) {
-        const href = await entry.getAttribute('href');
-        const popup = page.waitForEvent('popup');
-        await click(entry);
-        const tab = await popup;
-        await expect(tab).toHaveURL(href);
-        assert.equal(external.at(-1),href);
-        await tab.close();
-      }
-      await shot('plugin');
-    }
-    console.log({width,role,clicks,downloads,external:external.length});
+      await click(dialog.getByText('联系管理员',{exact:true}));
+      await expect(dialog.getByText('微信',{exact:true})).toBeVisible();
+      await click(dialog.getByRole('link',{name:'登录/注册'}));
+      await login('/support');
+    } else await expect(dialog.getByRole('log')).toBeVisible();
+    console.log({width,role,clicks,external:external.length});
   } finally {
     await context.close();
     assert.deepEqual(errors,[]);

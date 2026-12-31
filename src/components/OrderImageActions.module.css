@@ -8,8 +8,7 @@
 }
 
 @media (hover: none), (max-width: 639px) {
-  .actions > [data-file-action] { min-height: 40px; font-size: 12px; }
-  .actions > [data-file-action=view] { min-width: 40px; }
+  .actions > [data-file-action] { min-height: 40px; min-width: 40px; }
 }
 
 @media (hover: hover) and (min-width: 640px) {

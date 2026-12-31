@@ -132,7 +132,8 @@ try {
       items = deferNotice ? [] : events;
       receipts.length = 0;
       await page.goto(new URL(source,origin).href,{waitUntil:'domcontentloaded'});
-      await expect(bell).toHaveAccessibleName(items.length ? new RegExp(`${items.length} 条未读`) : '通知');
+      await expect(bell).toHaveAccessibleName(!items.length ? '通知' : items.some(item=>item.actionable)
+        ? /需我处理/ : items.some(item=>item.chat) ? /条对话未读/ : /条未读动态/);
     }
     async function follow(link,item,label) {
       const before = documents;
@@ -181,7 +182,7 @@ try {
         }
       }
       for (const [channel,item] of channels) {
-        await start([item],item.kind.includes('market')?'/market':'/dispatch');
+        await start([item],item.kind.includes('market')?'/market':item.href.includes('view=hall')?'/dispatch?view=hall':'/dispatch');
         if (item.key==='before-delivery') {
           await expect(alert).toContainText('订单沟通');
           await expect(alert).not.toContainText(/工单|售后/);

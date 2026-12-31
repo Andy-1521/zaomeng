@@ -36,7 +36,7 @@ async function context(tx:Transaction,orderId:string,actor:DispatchActor,write:b
   const query = tx.select().from(orders).where(eq(orders.id,orderId));
   const [order] = write ? await query.for("update") : await query;
   if (!order) throw new DispatchAutomationError(404,"订单不存在");
-  const staff = actor.id !== order.userId && actor.isAdmin;
+  const staff = actor.isAdmin && (actor.id !== order.userId || (actor.afterSaleDesk === true && ['delivered','completed'].includes(order.status)));
   const artist = actor.id !== order.userId && (actor.isDesigner || actor.isAdmin) && (order.designerUserId ? order.designerUserId===actor.id : actor.isDesigner && order.designerName===actor.username);
   if (!staff && !artist) throw new DispatchAutomationError(403,"没有权限处理此售后工单");
   if (staff && write) await requireReviewOwner(tx,order,actor.id);

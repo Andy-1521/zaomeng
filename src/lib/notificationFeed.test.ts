@@ -1,11 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { artworkReviewNotification, deadlineLabel, deadlineStage, groupNotifications, isActiveNotification, type InboxItem } from "./notificationFeed";
+import { artworkReviewNotification, deadlineLabel, deadlineStage, groupNotifications, isActiveNotification, retireEarlierProgress, type InboxItem } from "./notificationFeed";
 
 const row = (id: string, extra: Partial<InboxItem> = {}): InboxItem => ({
   id, key: id, kind: "dispatch", title: id, description: id, tone: "info",
   href: "/dispatch?view=mine&order=A", createdAt: "2026-10-01", read: false,
   orderId: "A", ...extra,
+});
+
+test('review replaces an older acceptance on the same order without acknowledging other events', () => {
+  const progress = row('dispatch-A', {status:'制作中'});
+  const review = row('review', {actionable:true, kind:'admin-artwork', createdAt:'2026-10-02'});
+  const other = row('dispatch-B', {status:'制作中', orderId:'B'});
+  const chat = row('reply', {chat:{orderId:'A',messageId:'m'}});
+  const active = retireEarlierProgress([progress,review,other,chat]).filter(isActiveNotification);
+  assert.deepEqual(active, [review,other,chat]);
+  assert.equal(progress.handled,undefined);
+  for (const change of [{handled:true},{createdAt:'2026-09-30'},{orderId:'B'},{actionable:false}]) {
+    assert.ok(isActiveNotification(retireEarlierProgress([progress,{...review,...change}])[0]));
+  }
 });
 
 test("active inbox hides acknowledged updates and finished tasks while keeping pending actions", () => {

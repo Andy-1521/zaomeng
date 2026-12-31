@@ -14,9 +14,9 @@ export default function OrderImageActions({ label, effect, onView, onDownload, d
   const [busy, setBusy] = useState(false);
   const action = effect ? "effect" : "original";
   return <div role="group" aria-label={label + "操作"} className={styles.actions}>
-    <FileAction action="view" iconOnly={!!(onDownload || download)} onClick={onView} />
-    {download ? <FileAction action={action} href={download.url} download={download.name} /> :
-      onDownload && <FileAction action={action} disabled={busy} onClick={async () => {
+    <FileAction action="view" iconOnly onClick={onView} />
+    {download ? <FileAction action={action} iconOnly href={download.url} download={download.name} /> :
+      onDownload && <FileAction action={action} iconOnly disabled={busy} onClick={async () => {
         setBusy(true);
         try { await onDownload(); } finally { setBusy(false); }
       }} />}
