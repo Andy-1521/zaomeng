@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { readLocalPreviewMarketItems, type LocalPreviewMarketItem } from './localPreviewMarket';
 import {
   describePrintCenter, describeProductPhoto, distinctFirst, nearCopy, scoreMarketArtwork, scoreMarketGlobal,
   scorePrintDetail, scoreSmoothPrint, SPARSE_PRINT_POINTS,
 } from './marketImageSimilarity';
-import { MAX_PRINT_ALTERNATIVES, MAX_PRINT_CANDIDATES, MIN_PRINT_SUPPORT, STRONG_PRINT_SUPPORT, verifyMarketPatterns } from './marketPatternMatch';
+import { describePrint, localPrintProbe, MAX_PRINT_ALTERNATIVES, MAX_PRINT_CANDIDATES, MIN_PRINT_SUPPORT, STRONG_PRINT_SUPPORT, verifyMarketPatterns } from './marketPatternMatch';
 import { readMarketFeature, readMarketGlobal, type Feature } from './marketSearchFeatures';
 import { marketListingView } from './marketListingView';
 import { marketManager, type MarketSearchSource } from '@/storage/database/marketManager';
@@ -19,12 +20,13 @@ const TTL = 15 * 60_000;
 type Match = { id: string; similarityScore: number; support: number; bought: boolean; own: boolean };
 type Candidate = {
   match: Match; source: MarketSearchSource; copies: Match[]; global: Float32Array; fingerprint: string;
-  editions: Match[];
+  editions: Match[]; localSupport: number;
 };
 type Scan = {
   query: Awaited<ReturnType<typeof describeProductPhoto>>; photo: Buffer; after: string;
   scanned: number; complete: boolean; shortlist: Map<string, Candidate>;
   refined: Candidate[];
+  print?: Feature['print']; probe?: ReturnType<typeof localPrintProbe>;
 };
 type Search = {
   id: string; viewer: string | null; local: boolean; keyword: string; expires: number; startedAt: Date;
@@ -73,7 +75,7 @@ async function shortlistCandidates(search: Search, scan: Scan, deadline: number)
         search.results.push(match);
         // Identical descriptors share a slot, never the seller or purchase metadata.
         if (existing) existing.copies.push(match);
-        else scan.shortlist.set(fingerprint, { match, source, copies: [], editions: [], global, fingerprint });
+        else scan.shortlist.set(fingerprint, { match, source, copies: [], editions: [], global, fingerprint, localSupport: 0 });
       }
       if (performance.now() >= deadline) break;
     }
@@ -100,6 +102,13 @@ async function rankPrints(scan: Scan, local: boolean) {
   scan.refined.sort(candidateOrder);
   const diverse = scan.scanned > RERANK_LIMIT;
   const ranked = diverse ? distinctFirst(scan.refined, MAX_PRINT_CANDIDATES) : scan.refined;
+  // Reserve up to four early verification slots for geometrically coherent motifs.
+  const localHits = ranked.filter(row => row.localSupport >= MIN_PRINT_SUPPORT)
+    .sort((a, b) => b.localSupport - a.localSupport).slice(0, MAX_PRINT_ALTERNATIVES);
+  for (const hit of localHits.reverse()) {
+    ranked.splice(ranked.indexOf(hit), 1);
+    ranked.unshift(hit);
+  }
   const top = ranked.splice(0, MAX_PRINT_CANDIDATES);
   const prints: { candidate: Candidate; feature: Feature }[] = [];
   for (const candidate of top) {
@@ -125,7 +134,7 @@ async function rankPrints(scan: Scan, local: boolean) {
     const { candidate: { match }, feature } = prints[i];
     const detail = scoreMarketArtwork([center], feature.appearance);
     return detail >= 0.3 || match.similarityScore - detail <= 0.3;
-  }, diverse ? alternatives : undefined);
+  }, diverse ? alternatives : undefined, scan.print);
   prints.forEach(({ candidate }, i) => { candidate.match.support = scores[i]; });
   const best = Math.max(0, ...scores);
   if (prints.length > 1 && best < MIN_PRINT_SUPPORT) {
@@ -136,6 +145,10 @@ async function rankPrints(scan: Scan, local: boolean) {
       match.similarityScore = (match.similarityScore + scoreMarketArtwork([center], feature.appearance)) / 2;
       if (smooth && feature.print.points.length < SPARSE_PRINT_POINTS) {
         match.similarityScore = Math.max(match.similarityScore, scoreSmoothPrint(smooth, feature.appearance));
+      }
+      // Weak geometric support only affects recommendations, never the match badge.
+      if (match.support >= MIN_PRINT_SUPPORT - 2) {
+        match.similarityScore = Math.min(1, match.similarityScore + (match.support === MIN_PRINT_SUPPORT - 1 ? .12 : .10));
       }
     }
   }
@@ -192,6 +205,10 @@ async function advance(search: Search) {
   const deadline = performance.now() + SCAN_BUDGET_MS;
   await shortlistCandidates(search, scan, deadline);
   if (!scan.complete || performance.now() >= deadline) return;
+  if (!scan.print && scan.shortlist.size > MAX_PRINT_CANDIDATES) {
+    scan.print = await describePrint(scan.photo, 'photo');
+    scan.probe = localPrintProbe(scan.print);
+  }
   // Only the shortlist needs the 16 region vectors and full print descriptors.
   for (const [key, candidate] of scan.shortlist) {
     const { match, source } = candidate;
@@ -199,6 +216,11 @@ async function advance(search: Search) {
     scan.shortlist.delete(key);
     if (feature) {
       match.similarityScore = scoreMarketArtwork(scan.query, feature.appearance);
+      if (scan.probe) {
+        // Hot feature reads resolve immediately, so explicitly let other requests run.
+        if (scan.refined.length && scan.refined.length % 8 === 0) await yieldToEventLoop();
+        candidate.localSupport = scan.probe(feature.print);
+      }
       scan.refined.push(candidate);
     }
     if (performance.now() >= deadline) return;

@@ -4,10 +4,49 @@ import { readFile } from 'node:fs/promises';
 import { NextRequest } from 'next/server';
 import sharp from 'sharp';
 import { GET } from '@/app/api/market/preview/route';
-import { renderMarketPreviewImage } from '@/lib/marketPreviewImage';
+import { metadataFromRange, renderMarketPreviewImage } from '@/lib/marketPreviewImage';
 import { marketPreviewImageUrl } from '@/lib/marketPreviewImageUrl';
 import { createAuthCookieValue } from '@/lib/serverAuth';
 import { marketManager, userManager } from '@/storage/database';
+
+test('original specs use the bounded OSS header, including density and EXIF rotation', async () => {
+  for (const format of ['png','jpeg'] as const) {
+    const file = await sharp('public/assets/market-hero/thumbs/dev-market-01.webp').resize(1200).withMetadata({density:300,orientation:6})
+      .toFormat(format).toBuffer();
+    const range = (size:number) => new Response(new Uint8Array(file.subarray(0,size)), { status:206,
+      headers:{'content-type':'image/'+format, 'content-range':`bytes 0-${size-1}/${file.length}`} });
+    const expected = await sharp(file).metadata();
+    let reads = 0;
+    async function original() { reads++; return file; }
+    const header = await metadataFromRange(range(32768), original);
+    assert.deepEqual(header.autoOrient, expected.autoOrient);
+    assert.equal(header.density, expected.density);
+    assert.equal(header.space, expected.space);
+    assert.equal(reads,0);
+    assert.deepEqual((await metadataFromRange(range(8),original)).autoOrient,expected.autoOrient);
+    assert.equal(reads,1);
+  }
+});
+
+test('OSS small images, long PNG headers, invalid ranges and size limits', async () => {
+  const file = await sharp('public/assets/market-hero/thumbs/dev-market-01.webp').resize(1200)
+    .withMetadata({ density: 300 }).withXmp(`<x:xmpmeta xmlns:x="adobe:ns:meta/">${' '.repeat(86000)}</x:xmpmeta>`)
+    .png().toBuffer();
+  const header = file.subarray(0, 128 * 1024);
+  assert.ok(file.length > header.length);
+  const response = (range: string) => new Response(new Uint8Array(header), { status: 206,
+    headers: { 'content-type': 'image/png', 'content-range': range } });
+  const unexpected = async (): Promise<Buffer> => assert.fail('should not fetch the original again');
+  const info = await metadataFromRange(response(`bytes 0-${header.length - 1}/${file.length}`), unexpected);
+  assert.equal(info.density, 300);
+  assert.equal(info.width, 1200);
+  const small = await sharp(file).resize(80).png().toBuffer();
+  assert.equal((await metadataFromRange(new Response(new Uint8Array(small), {
+    headers: { 'content-type': 'image/png' },
+  }), unexpected)).width, 80);
+  assert.equal((await metadataFromRange(response(''), async () => small)).width, 80);
+  await assert.rejects(metadataFromRange(response('bytes 0-131071/30000000'), unexpected), /大小无效/);
+});
 
 test('only whole-image previews carry visible marks; thumbnails and layer previews are bounded and clean', async () => {
   const source = await sharp({ create: { width: 1600, height: 1200, channels: 3, background: '#353535' } }).png().toBuffer();

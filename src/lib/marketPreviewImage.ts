@@ -5,7 +5,7 @@ import sharp from 'sharp';
 import { getAliyunOSSKeyFromUrl, getAliyunOSSProcessedUrl, getAliyunOSSUrl, getAliyunOSSThumbnailUrlFromUrl } from '@/lib/aliyunOSS';
 import { localUploadRoots } from '@/lib/localUploadStorage';
 import { marketWatermarkVersion, type MarketPreviewKind } from '@/lib/marketPreviewImageUrl';
-import { downloadSafeRemoteImage } from '@/lib/safeRemoteImage';
+import { assertSafeRemoteImageUrl, downloadSafeRemoteImage, readLimitedResponseBuffer } from '@/lib/safeRemoteImage';
 
 const historicalBuckets = new Set([
   'zaomengai-hk-20260527.oss-cn-hongkong.aliyuncs.com',
@@ -122,9 +122,52 @@ export async function getMarketFileInfo(source: string, version: string, local: 
   return request;
 }
 
+// Some exported PNGs carry ~86 KB of text metadata before the first IDAT.
+const HEADER_BYTES = 128 * 1024;
+
+// The preview is resized, so its dimensions cannot describe the original. Only
+// request the beginning of managed PNG/JPEG objects, not a second full image.
+async function readOriginalMetadata(source: string, local: boolean) {
+  const key = dispatchMarketFileKey(source) || (source.startsWith('https://') && getAliyunOSSKeyFromUrl(source));
+  if (key && /\.(png|jpe?g)$/i.test(key)) {
+    const url = await getAliyunOSSUrl(key, 90);
+    await assertSafeRemoteImageUrl(url);
+    const response = await fetch(url, {
+      headers: { Range: `bytes=0-${HEADER_BYTES - 1}` }, cache: 'no-store',
+      signal: AbortSignal.timeout(12_000), redirect: 'error',
+    });
+    if (response.status === 206 || response.status === 200) {
+      return metadataFromRange(response, () => readMarketPreviewSource(source, null, local));
+    }
+    await response.body?.cancel();
+    if (response.status !== 416) throw new Error('原图信息读取失败');
+  }
+  return sharp(await readMarketPreviewSource(source, null, local)).metadata();
+}
+
+export async function metadataFromRange(response: Response, original: () => Promise<Buffer>) {
+  const partial = response.status === 206;
+  const range = partial && /^bytes 0-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
+  const total = range ? Number(range[2]) : Number(response.headers.get('content-length'));
+  if (!response.headers.get('content-type')?.toLowerCase().startsWith('image/') || total > MAX_SOURCE_BYTES) {
+    await response.body?.cancel();
+    throw new Error('原图格式或大小无效');
+  }
+  if (partial && (!range || Number(range[1]) >= total)) {
+    await response.body?.cancel();
+    return sharp(await original()).metadata();
+  }
+  const bytes = await readLimitedResponseBuffer(response, partial ? HEADER_BYTES : MAX_SOURCE_BYTES);
+  if (range && bytes.length !== Number(range[1]) + 1) return sharp(await original()).metadata();
+  if (!partial || bytes.length === total) return sharp(bytes).metadata();
+  const info = await sharp(bytes).metadata().catch(() => null);
+  if (info && (info.format === 'png' || info.format === 'jpeg')) return info;
+  // Large ICC or EXIF blocks can push the image header past the first range.
+  return sharp(await original()).metadata();
+}
+
 async function readInfo(source:string,local:boolean,key:string) {
-  const buffer = await readMarketPreviewSource(source, null, local);
-  const info = await sharp(buffer).metadata();
+  const info = await readOriginalMetadata(source,local);
   const space = info.space.toLowerCase();
   const color = ['srgb', 'rgb', 'rgb16', 'scrgb'].includes(space) ? 'RGB'
     : ['b-w', 'grey16'].includes(space) ? '灰度' : space.toUpperCase();

@@ -75,7 +75,8 @@ function consistentPoints(pairs: Pair[], artwork: Landmarks) {
   let best = 0;
   for (let i = 0; i < pairs.length; i++) {
     const a = pairs[i];
-    for (const b of pairs.slice(i + 1)) {
+    for (let j = i + 1; j < pairs.length; j++) {
+      const b = pairs[j];
       const dx = b.photo.x - a.photo.x;
       const dy = b.photo.y - a.photo.y;
       const distance = dx * dx + dy * dy;
@@ -104,6 +105,69 @@ function consistentPoints(pairs: Pair[], artwork: Landmarks) {
 }
 
 const MATCH_RATIO = 0.78;
+
+// Each KAZE cell has signed dx/dy followed by their absolute responses.
+// Four short direction signatures let us find local print candidates even
+// when the phone, packaging or background dominates the global embedding.
+function directions(print: Landmarks) {
+  const keys = new Uint16Array(print.points.length * 4);
+  for (let i = 0; i < print.points.length; i++) {
+    let a = 0, b = 0, c = 0, d = 0;
+    for (let k = i * 64; k < (i + 1) * 64; k += 4) {
+      const x = print.descriptors[k], y = print.descriptors[k + 1];
+      a = (a << 1) | Number(x > 0);
+      b = (b << 1) | Number(y > 0);
+      c = (c << 1) | Number(x + y > 0);
+      d = (d << 1) | Number(x > y);
+    }
+    keys[4 * i] = a;
+    keys[4 * i + 1] = b;
+    keys[4 * i + 2] = c;
+    keys[4 * i + 3] = d;
+  }
+  return keys;
+}
+
+// Approximate pairs can nominate a print but must never count as verified votes.
+export function localPrintProbe(photo: Landmarks) {
+  if (photo.columns !== 64 || photo.points.length < MIN_PRINT_SUPPORT) return () => 0;
+  const keys = directions(photo);
+  const heads = new Uint16Array(4 * 65536), next = new Uint16Array(keys.length);
+  for (let j = 0; j < keys.length; j++) {
+    const slot = (j % 4) * 65536 + keys[j];
+    next[j] = heads[slot];
+    heads[slot] = j + 1;
+  }
+  const distance = new Float32Array(photo.points.length), nearest = new Uint16Array(photo.points.length);
+  return (artwork: Landmarks) => {
+    if (artwork.columns !== 64 || artwork.points.length < MIN_PRINT_SUPPORT) return 0;
+    const codes = directions(artwork);
+    distance.fill(.36);
+    for (let j = 0; j < codes.length; j++) {
+      const offset = (j >> 2) * 64;
+      // Repeated checks and stripes can have many identical signatures.
+      let budget = 8;
+      for (let p = heads[(j % 4) * 65536 + codes[j]]; p && budget--; p = next[p - 1]) {
+        const index = (p - 1) >> 2;
+        let sum = 0;
+        for (let k = 0; k < 64 && sum < distance[index]; k++) {
+          sum += (photo.descriptors[index * 64 + k] - artwork.descriptors[offset + k]) ** 2;
+        }
+        if (sum < distance[index]) {
+          distance[index] = sum;
+          nearest[index] = j >> 2;
+        }
+      }
+    }
+    const pairs: Pair[] = [];
+    for (let i = 0; i < distance.length; i++) {
+      if (distance[i] < .36) pairs.push({ photo: photo.points[i], artwork: artwork.points[nearest[i]], ratio: distance[i] });
+    }
+    if (pairs.length < MIN_PRINT_SUPPORT) return 0;
+    pairs.sort((a, b) => a.ratio - b.ratio);
+    return consistentPoints(pairs.slice(0, 32), artwork);
+  };
+}
 
 function unitDescriptors(matrix: Mat) {
   const data = matrix.data32F, width = matrix.cols;
@@ -191,6 +255,7 @@ export const MAX_PRINT_ALTERNATIVES = 4;
 export async function verifyMarketPatterns(
   photo: Buffer, candidates: Landmarks[], acceptWeak?: (index: number) => Promise<boolean>,
   alternatives?: (nearMisses: number[]) => Promise<Landmarks[]>,
+  prepared?: Landmarks,
 ): Promise<number[]> {
   const scores = Array<number>(candidates.length).fill(0);
   const limit = Math.min(candidates.length, MAX_PRINT_CANDIDATES);
@@ -207,7 +272,7 @@ export async function verifyMarketPatterns(
   }
 
   // Finish each batch before stopping so different editions can match together.
-  const query = await describePrint(photo, 'photo');
+  const query = prepared ?? await describePrint(photo, 'photo');
   let best = 0;
   for (let i = 0; i < limit; i++) {
     scores[i] = await compare(query, i);

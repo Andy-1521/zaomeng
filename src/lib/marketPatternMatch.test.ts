@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { describePrint, describePrintRegions, printMatchSupport, verifyMarketPatterns } from './marketPatternMatch';
+import { describePrint, describePrintRegions, localPrintProbe, printMatchSupport, verifyMarketPatterns } from './marketPatternMatch';
 
 const photo = readFileSync('public/assets/market-hero/thumbs/dev-market-01.webp');
 type Print = Awaited<ReturnType<typeof describePrint>>;
+
+test('local print probe keeps a small rotated motif despite distracting product details', async () => {
+  const query = await describePrint(photo, 'photo');
+  const motif = sample(query,20);
+  const rotated = {...motif, width: motif.height, height: motif.width,
+    points:motif.points.map(({x,y})=>({x:motif.height-y,y:x}))};
+  const probe = localPrintProbe(query);
+  assert.ok(probe(rotated)>=8);
+  assert.equal(probe({...rotated,points:rotated.points.map(()=>({x:50,y:50}))}),0);
+  assert.equal(probe(sample(query,7)),0);
+  assert.equal(probe({...motif,columns:32}),0);
+  assert.ok(probe(rotated)>=8);
+});
 
 // Spread exact descriptors across the image to control the number of geometric votes.
 function sample(print: Print, count: number): Print {
