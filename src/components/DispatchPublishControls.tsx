@@ -7,6 +7,7 @@ import { formatLabel, maxTemplateBytes, orderFormats, standardMaterialTemplate, 
 import { uploadDispatchTemplate, useTemplateGuide } from './DispatchMaterialTemplate';
 import DispatchPositionPreview from './DispatchPositionPreview';
 import styles from './DispatchPublishControls.module.css';
+import badges from './DispatchBadge.module.css';
 import Button from "./ui/Button";
 import FormDialog from './FormDialog';
 import modal from './FormDialog.module.css';
@@ -132,14 +133,14 @@ export function TemplateField({ template, images, disabled }: {
 }
 
 export const deliveryTiers = [
-  { hours: 24, name: "标准", color: "border-sky-300/30 bg-sky-400/12 text-sky-100" },
-  { hours: 9, name: "加急", color: "border-amber-300/40 bg-amber-400/16 text-amber-100" },
-  { hours: 3, name: "特急", color: "border-rose-300/40 bg-rose-400/18 text-rose-100" },
+  { hours: 24, name: "标准" },
+  { hours: 9, name: "加急" },
+  { hours: 3, name: "特急" },
 ];
 
-export function DeliveryTimeBadge({ hours }: { hours: number }) {
+export function DeliveryTimeBadge({ hours, muted }: { hours: number; muted?: boolean }) {
   const tier = deliveryTiers.find(tier => tier.hours === hours) ?? deliveryTiers[0];
-  return <span data-hours={hours} className={`inline-flex items-center whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-semibold ${tier.color}`} title={`下单时效：${hours} 小时`}>{tier.name} {hours} 小时</span>;
+  return <span data-hours={hours} data-muted={muted} className={badges.badge} title={`下单时效：${hours} 小时`}>{tier.name} {hours} 小时</span>;
 }
 
 export function DeliveryTierField({ hours, onChange }: { hours: number; onChange: (hours: number) => void }) {

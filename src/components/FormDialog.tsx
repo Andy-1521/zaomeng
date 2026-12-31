@@ -33,7 +33,7 @@ export function FormDialogHeader({ title, titleId, icon, actions, close, closeLa
 }) {
   return <header className={styles.header + " border-b border-white/10"}>
     {icon && <span className={styles.icon} aria-hidden="true">{icon}</span>}
-    <h2 id={titleId}>{title}</h2>
+    <h2 id={titleId} title={title}>{title}</h2>
     {actions && <div className="ml-auto flex shrink-0 items-center">{actions}</div>}
     <CloseButton aria-label={closeLabel} onClick={close} disabled={disabled} className={actions ? 'shrink-0' : 'ml-auto'}/>
   </header>;

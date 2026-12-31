@@ -9,8 +9,6 @@
 .title svg { flex:none; color:var(--muted); }
 .photo { position:relative; width:80px; height:106px; border-radius:6px; overflow:hidden; flex:none; background:#101012; }
 .photo svg { position:absolute; right:4px; bottom:4px; background:#15141bcd; border-radius:4px; padding:3px; }
-.note > div:nth-child(2) { border-radius:var(--zm-control-radius); background:var(--dialog-field); border-color:var(--dialog-edge); }
-.note > div:nth-child(2):focus-within { border-color:var(--accent); }
 .fields .note textarea:focus { box-shadow:none; }
 .note textarea { font-size:14px; }
 .note .toggle { font-size:13px; }

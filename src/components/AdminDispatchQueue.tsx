@@ -2,6 +2,8 @@
 
 import Pagination from "@/components/ui/Pagination";
 import Button from "@/components/ui/Button";
+import { Search } from 'lucide-react';
+import controls from './DispatchControls.module.css';
 import { useEffect, useState } from "react";
 import { adminDispatchPageSize, dispatchPages, type DispatchCounts } from "@/lib/dispatchOrderGroup";
 import { hallStatuses, type HallStatus } from "@/lib/dispatchPermissions";
@@ -53,16 +55,18 @@ export default function AdminDispatchQueue() {
     void load();
     return () => controller.abort();
   }, [status, page, search, attempt]);
-  return <section aria-label="临摹画图" className="min-h-0 overflow-y-auto">
-    <form className="mb-3 flex flex-wrap gap-2 rounded-xl border border-white/10 bg-white/[.025] p-3" onSubmit={e => { e.preventDefault(); setSearch(keyword.trim()); setPage(1); }}>
-      <input type="search" aria-label="搜索派单" placeholder="订单号、图案名称、买家或画师" value={keyword} onChange={e => setKeyword(e.target.value)} className="zaomeng-input min-w-44 flex-1 rounded-lg px-3 py-2 text-sm" />
-      <Button variant="secondary">搜索</Button>
+  return <section aria-label="临摹画图" className={`${controls.scope} min-h-0 overflow-y-auto`}>
+    <form className={`${controls.filters} mb-3 flex-wrap p-1`} onSubmit={e => { e.preventDefault(); setSearch(keyword.trim()); setPage(1); }}>
+      <div className="relative min-w-36 flex-1">
+        <input type="search" aria-label="搜索派单" placeholder="搜索订单" title="订单号、图案名称、买家或画师" value={keyword} onChange={e => setKeyword(e.target.value)} className="zaomeng-input w-full pl-9 pr-2" />
+        <Button type="submit" variant="icon" aria-label="搜索" title="搜索" className="absolute top-1/2 left-0 size-9 -translate-y-1/2 text-white/65"><Search size={16} aria-hidden/></Button>
+      </div>
       <WorkspaceSelect label="派单状态" value={status} onChange={value => {setStatus(value as HallStatus); setPage(1);}}
-        options={hallStatuses.map(value => ({value, label: counts ? statusLabels[value] + "（" + counts[value] + "）" : statusLabels[value]}))} />
+        options={hallStatuses.map(value => ({value, label: counts?.[value] ? `${statusLabels[value]} ${counts[value]}` : statusLabels[value]}))} />
     </form>
     {state === "error" ? <Button onClick={()=>setAttempt(n=>n+1)}>订单加载失败，点此重试</Button> : state === "loading" ? <p role="status">正在加载订单…</p> : <>
       {!rows.length && <p className="p-5 text-center text-sm text-white/60">没有符合条件的订单</p>}
-      {rows.map(order => <article key={order.id} className="mb-2 rounded-xl border border-white/10 bg-[#181820] p-4 text-sm">
+      {rows.map(order => <article key={order.id} className="border-t border-white/10 px-2 py-4 text-sm hover:bg-white/[.025]">
         <div className="flex items-start justify-between gap-3">
           <h3 className="min-w-0 break-words font-semibold"><Button type="button" className="text-left hover:text-violet-200" onClick={() => setSelected(order)}>{order.title}</Button></h3>
           <OrderStatus order={order}/>
@@ -74,9 +78,9 @@ export default function AdminDispatchQueue() {
             {order.payment.savedCents > 0 && <span className="text-amber-200">VIP 已省 <DiamondAmount cents={order.payment.savedCents}/></span>}</> : <span>暂无扣款记录</span>}
           {order.revisionCount > 0 && <span>已交付 {order.revisionCount} 次修改稿</span>}
         </p>
-        <OrderNumber orderNumber={order.orderNumber} onCopy={copyOrderNumber}/>
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-white/10 pt-2 text-xs text-violet-200">
-          <Button type="button" onClick={() => setSelected(order)} variant="secondary">查看订单档案</Button>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <OrderNumber compact orderNumber={order.orderNumber} onCopy={copyOrderNumber}/>
+          <Button type="button" onClick={() => setSelected(order)} variant="secondary" size="compact">查看订单档案</Button>
         </div>
       </article>)}
       {(rows.length > 0 || page > 1 || more) && <Pagination label="临摹画图分页" page={page} pages={pages} hasNext={pages ? page < pages : more} onPage={setPage}/>}

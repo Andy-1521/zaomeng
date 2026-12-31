@@ -15,6 +15,7 @@ import DiamondAmount from "@/components/DiamondAmount";
 import AdminArtworkReviews from "./AdminArtworkReviews";
 import AdminArtistUsage from './AdminArtistUsage';
 import DispatchAccount, { type DispatchProfile } from "./DispatchAccount";
+import DispatchBadge, { type DispatchTone } from './DispatchBadge';
 import DispatchAfterSaleDialog from "./DispatchAfterSaleDialog";
 import { DispatchThumbnails } from "./DispatchImageField";
 import { marketSubmissionLabels } from "./DispatchMarketSubmission";
@@ -45,16 +46,15 @@ export type AdminOrder = ArtistAssignment & {
   deliveryVersions: { version: number; submittedBy?: DispatchProfile; handEdited?: boolean; hollow?: boolean; hasSourceFile: boolean; comparisonImageUrl: string | null; deliveredAt: string | null }[];
 };
 
-const statusColors = {
-  pending_assignment: "bg-amber-300/10 text-amber-200", in_progress: "bg-sky-300/10 text-sky-200",
-  delivered: "bg-indigo-300/10 text-indigo-200", aftersale: "bg-orange-300/10 text-orange-200",
-  completed: "bg-emerald-300/10 text-emerald-200", cancelled: "bg-white/6 text-white/55",
+const statusTones: Record<Exclude<HallStatus, 'all'>, DispatchTone> = {
+  pending_assignment: 'attention', in_progress: 'active', delivered: 'info', aftersale: 'service',
+  completed: 'success', cancelled: 'neutral',
 };
 export function OrderStatus({order}: {order: AdminOrder}) {
   const group = getDispatchGroup(order.status, order.hasOpenTickets ?? order.hasAfterSale, order.revisionAwaitingReview);
   const status = group === "aftersale" ? group : order.status;
   const label = order.status === "delivered" && order.revisionAwaitingReview ? "修改稿待确认" : statusLabels[status];
-  return <span className={"shrink-0 rounded-md px-2 py-1 text-xs " + statusColors[status]}>{label}</span>;
+  return <DispatchBadge tone={statusTones[status]}>{label}</DispatchBadge>;
 }
 
 const dateFormat = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });

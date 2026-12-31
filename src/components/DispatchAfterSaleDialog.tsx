@@ -1,6 +1,7 @@
 "use client";
 
 import FileAction from "@/components/ui/FileAction";
+import { Copy } from 'lucide-react';
 import DispatchBadge from './DispatchBadge';
 import ServiceHandoff from './ServiceHandoff';
 import {servicePhases} from '@/lib/dispatchReception';
@@ -133,11 +134,9 @@ function CopyMessage({ message }: { message: RevisionMessage }) {
     timeout.current = setTimeout(() => setFeedback(""), 2200);
   }
   return <span className="relative mb-0.5 inline-flex shrink-0 items-center">
-    <Button type="button" onClick={copy} title={label} aria-label={label}
-      className="grid size-7 place-items-center rounded-md text-white/60 hover:bg-white/10 hover:text-white focus-visible:outline-indigo-300">
-      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="size-4">
-        <rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>
-      </svg>
+    <Button variant="icon" type="button" onClick={copy} title={label} aria-label={label}
+      className="size-7 shrink-0 text-white/60 hover:text-white">
+      <Copy size={15} aria-hidden/>
     </Button>
     <span role="status" className="pointer-events-none absolute bottom-full right-0 z-10 whitespace-nowrap rounded bg-slate-800 px-1.5 text-xs text-indigo-100 empty:hidden">{feedback}</span>
   </span>;

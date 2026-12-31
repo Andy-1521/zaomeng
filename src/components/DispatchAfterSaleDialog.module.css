@@ -1,5 +1,5 @@
 .workspace {
-  --inset: 22px;
+  --inset: var(--dialog-inset);
   display: flex;
   flex-direction: column;
   height: min(712px, calc(100dvh - 42px));
@@ -10,7 +10,7 @@
 .header { flex: none; padding: 12px var(--inset) 0; border-bottom: 1px solid var(--zm-border); }
 .heading, .people, .tabs, .progressTop, .links, .delivery, .actions { display: flex; align-items: center; }
 .heading { gap: 12px; margin-bottom: 12px; }
-.heading h2 { margin-right: auto; font-size: 15px; font-weight: 650; }
+.heading h2 { margin-right:auto; font-size:var(--dialog-title-size,17px); font-weight:650; }
 .identity { display: grid; grid-template-columns: 48px minmax(0, 1fr) minmax(90px, 32%); align-items: center; gap: 14px; }
 .identity > img { width: 48px; height: 52px; }
 .identity h3 { font-size: 16px; }

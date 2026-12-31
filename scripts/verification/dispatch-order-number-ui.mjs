@@ -16,6 +16,8 @@ try {
     const user = view === 'mine' ? {id:'buyer', username:'测试买家'} : {id:'staff', username:'测试管理员', isAdmin:true};
     const context = await browser.newContext({serviceWorkers:'block', permissions:['clipboard-read','clipboard-write']});
     const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
     await context.route('**/api/**', route => {
       const url = new URL(route.request().url());
       const data = ['/api/user/profile','/api/auth/refresh'].includes(url.pathname) ? user :
@@ -40,12 +42,20 @@ try {
       await expect(page.locator('main article')).toHaveCount(1);
       await page.getByRole('button',{name:order.title, exact:true}).click();
       const details = page.getByRole('dialog',{name:order.title});
+      const information = details.getByText('需求与订单信息',{exact:true});
+      await information.click();
       const full = details.getByText(order.orderNumber,{exact:true});
       await expect(full).toBeVisible();
-      assert.ok(await full.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
+      await expect(information).toHaveCount(1);
+      await information.click();
+      await expect(full).toBeHidden();
+      await information.click();
+      await expect(full).toBeVisible();
       await details.screenshot({path:`${out}/${view}-${width}-detail.png`});
+      assert.ok(await full.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
       console.log('PASS', view, width, 'batch index, copy, search and full detail');
     }
+    assert.deepEqual(errors, []);
     await context.close();
   }
 } finally { await browser.close(); }

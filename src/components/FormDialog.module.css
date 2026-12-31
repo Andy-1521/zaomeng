@@ -35,14 +35,14 @@
   background:#222226; border-radius:var(--zm-control-radius);
 }
 :is(.publish, .reviewPanel, .workspace) .header { padding-block:12px; }
-:is(.publish, .reviewPanel, .workspace) .header h2 { font-size:17px; }
+:is(.publish, .reviewPanel, .workspace) .header h2 { font-size:var(--dialog-title-size,17px); }
 :is(.publish, .reviewPanel, .workspace) .footer { background:transparent; border-color:var(--zm-border); }
 .publish :is(input:not([type]), textarea:global(.zaomeng-input)) {
   background: var(--dialog-field);
   border-color: var(--dialog-edge);
   border-radius: var(--zm-control-radius);
 }
-.publish :is(input:not([type]), textarea):focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--zm-focus); }
+.publish :is(input:not([type]), textarea):focus { border-color: var(--accent); box-shadow: var(--field-focus,0 0 0 2px var(--zm-focus)); }
 .publish input[aria-invalid=true] { border-color: #ed9d9d; }
 .publish input[type=checkbox] {
   appearance: none;

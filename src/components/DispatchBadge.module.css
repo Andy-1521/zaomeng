@@ -5,7 +5,11 @@
   background: color-mix(in srgb, currentColor 9%, transparent);
 }
 .badge > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.badge::before { content: ''; width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; }
+.badge[data-tone]::before { content: ''; width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; }
+.badge[data-hours] { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.badge[data-hours='9'] { color:#ffbf78; }
+.badge[data-hours='3'] { color:#ffa4af; }
+.badge[data-muted=true] { color:#aaa9b6; background:transparent; padding-inline:0; }
 .badge[data-tone=active] { color: #95ccff; }
 .badge[data-tone=attention] { color: #ffcf85; }
 .badge[data-tone=success] { color: #8edec2; }

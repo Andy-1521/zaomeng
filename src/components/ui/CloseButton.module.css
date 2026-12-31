@@ -5,12 +5,12 @@ button.close {
   width: 36px;
   height: 36px;
   padding: 0;
-  border: 1px solid #ffffff29;
-  border-radius: 50%;
-  background: #252833;
+  border: 1px solid var(--close-border,#ffffff29);
+  border-radius: var(--close-radius,50%);
+  background: var(--close-bg,#252833);
   color: #d1d5df;
   cursor: pointer;
 }
-button.close:hover:enabled { border-color: #ffffff50; background: #343845; color: white; }
+button.close:hover:enabled { border-color: var(--close-border,#ffffff50); background: var(--zm-control-hover); color: white; }
 button.close:focus-visible { outline: 2px solid #c8b7ed; outline-offset: 2px; }
 button.close:disabled { opacity: .45; cursor: default; }

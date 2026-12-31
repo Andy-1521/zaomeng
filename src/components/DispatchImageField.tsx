@@ -120,7 +120,7 @@ export default function DispatchImageField({ label, files, limit, busy, onUpload
     </div>
   );
   return <>
-  <div className={`rounded-xl border px-3 py-2.5 transition focus-within:border-violet-300/45 ${dragging ? "border-violet-300 bg-violet-400/10" : "border-white/12 bg-white/[0.03]"}`}
+  <div data-image-field={dragging ? 'dragging' : 'idle'} className={`rounded-lg border px-3 py-2.5 transition focus-within:border-violet-300/45 ${dragging ? "border-violet-300 bg-violet-400/10" : "border-white/12 bg-white/[0.03]"}`}
     onPaste={event => {
       if (!pasteFiles) return;
       const data = event.clipboardData;

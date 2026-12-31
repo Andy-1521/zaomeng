@@ -49,7 +49,11 @@ try {
       await expect(page.getByRole('tablist',{name:'派单视图'})).toHaveCount(0);
       const workspace = page.getByRole('navigation',{name:'工作区'});
       await expect(workspace).toBeInViewport();
-      await expect(workspace.getByRole('link',{name:'临摹画图'})).toHaveAttribute('aria-current','page');
+      const dispatch = workspace.getByRole('link',{name:'临摹画图'});
+      if (user.isAdmin) {
+        await expect(dispatch).toHaveAttribute('href','/dispatch?view=mine');
+        await expect(page.getByRole('heading',{name:'审核工作台'})).toBeVisible();
+      } else await expect(dispatch).toHaveAttribute('aria-current','page');
       await expect(page.locator('nav nav[aria-label="工作区"]')).toHaveCount(0);
       const area = await workspace.boundingBox();
       const first = await cards.first().boundingBox();
@@ -119,12 +123,12 @@ try {
     await expect(cards).toHaveCount(1);
     await expect(nav.getByText('下一页')).toBeDisabled();
     user.isAdmin = true;
-    await page.goto(new URL('/dispatch', origin).href);
-    await expect(page).toHaveURL(new URL('/dispatch', origin).href);
+    await page.goto(new URL('/dispatch?view=hall', origin).href);
+    await expect(page).toHaveURL(new URL('/dispatch?view=hall', origin).href);
     await expect(cards).toHaveCount(20);
     if (!baseline) await checkFilters('大厅订单状态');
     const statuses = page.getByRole('group',{name:'大厅订单状态'});
-    await expect(statuses.getByRole('button')).toHaveText(['全部订单125','待接单19','制作中0','待审稿22','售后0']);
+    await expect(statuses.getByRole('button')).toHaveText(['全部订单125','待接单19','制作中','待审稿22','待确认','售后']);
     await expect(statuses.getByRole('button',{name:/全部订单/})).toHaveAttribute('aria-pressed','true');
     await expect(page.getByRole('group',{name:'订单提醒'}).getByRole('button')).toHaveText(['待回复 1','异常 2']);
     await statuses.getByRole('button',{name:/待审稿/}).click();

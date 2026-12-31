@@ -1,0 +1,43 @@
+.scope {
+  --zm-action:#c4b2ff;
+  --zm-control:#26262b;
+  --zm-control-hover:#34343c;
+  --zm-control-line:#ffffff21;
+  --zm-control-radius:7px;
+  --button-height:36px;
+  --close-radius:var(--zm-control-radius);
+  --close-border:transparent;
+  --close-bg:transparent;
+  --file-inset:6px;
+  --file-text-order:1;
+  --file-color:#cdcbd8;
+  --file-bg:transparent;
+  --file-hover:#ffffff12;
+  --field-focus:0 0 0 3px #c4b2ff1c;
+  --dialog-title-size:17px;
+}
+.scope [data-ui-button]:enabled:active { filter:brightness(.9); }
+.scope [data-ui-button]:focus-visible { outline:2px solid var(--zm-action); outline-offset:2px; }
+.scope [data-ui-button=icon] { border-radius:var(--zm-control-radius); transition:background-color .15s,color .15s; }
+.scope :is(:global(.zaomeng-input),select,[data-image-field=idle]) {
+  background-color:var(--dialog-field,#212124); color:#e3e2ea;
+  border-color:var(--zm-control-line); border-radius:var(--zm-control-radius);
+}
+.scope :global(.zaomeng-input)::placeholder { color:#9695a1; }
+.scope :is(:global(.zaomeng-input),select):hover:enabled { border-color:#ffffff40; }
+.scope :is(:global(.zaomeng-input),select):focus:enabled, .scope [data-image-field=idle]:focus-within {
+  outline:none; border-color:var(--zm-action); box-shadow:var(--field-focus);
+}
+.scope :global(.zaomeng-input)[aria-invalid=true]:enabled { border-color:#ed9d9d; }
+.filters { display:flex; align-items:center; gap:8px; min-width:0; }
+.filters :is(input[type=search], select, button[aria-label='筛选日期']) {
+  height:36px; min-height:36px; font-size:13px; padding-block:4px;
+}
+@media(max-width:639px) {
+  .scope { --dialog-title-size:16px; }
+  .filters :is(input[type=search], select, button[aria-label='筛选日期']) { height:38px; }
+  .filters input[type=search] { font-size:14px; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .scope [data-ui-button] { transition:none; }
+}
