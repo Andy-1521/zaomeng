@@ -5,11 +5,12 @@ import { Check, ChevronRight, QrCode, Smartphone } from 'lucide-react';
 import { siteOrigin } from '@/lib/publicPages';
 import FormDialog, { FormDialogHeader } from './FormDialog';
 import modal from './FormDialog.module.css';
+import controls from './DispatchControls.module.css';
 import Button from './ui/Button';
 import CloseButton from './ui/CloseButton';
 
 type Summary = { admin: boolean; enabled: boolean };
-type Props = { accountId: string; afterOrder: boolean; dismiss?: () => void };
+type Props = { accountId: string; placement: 'center' | 'order' | 'receipt'; dismiss?: () => void };
 
 function SetupCode() {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -31,7 +32,9 @@ function SetupCode() {
   </>;
 }
 
-export default function DesktopPushEntry({ accountId, afterOrder, dismiss }: Props) {
+export default function DesktopPushEntry({ accountId, placement, dismiss }: Props) {
+  const afterOrder = placement !== 'center';
+  const receipt = placement === 'receipt';
   const titleId = useId();
   const [summary, setSummary] = useState<Summary>();
   const [open, setOpen] = useState(false);
@@ -82,10 +85,10 @@ export default function DesktopPushEntry({ accountId, afterOrder, dismiss }: Pro
   const { admin, enabled } = summary;
   const close = () => setOpen(false);
   return <>
-    {afterOrder ? <div className="mb-2 flex flex-wrap items-center gap-x-3 text-xs leading-5 text-white/70">
-      <span className="inline-flex items-center gap-2"><Smartphone size={15} aria-hidden/>{admin ? '加急、临期和订单待办可通过手机提醒。' : '作品交付后，可通过手机接收提醒。'}</span>
-      <Button type="button" onClick={()=>setOpen(true)} className="inline-flex min-h-9 items-center gap-1 text-cyan-200 hover:text-white"><QrCode size={14} aria-hidden/>扫码开启</Button>
-      <CloseButton aria-label="收起手机通知提示" onClick={()=>{ setHidden(true); dismiss?.(); }}/>
+    {afterOrder ? <div className={'flex flex-wrap items-center gap-x-3 text-xs leading-5 text-white/65 '+(receipt ? 'justify-center border-t border-white/10 px-3 py-2' : 'mb-2')}>
+      <span className="inline-flex items-center gap-1.5"><Smartphone size={15} aria-hidden/>{admin ? '加急和待办手机提醒' : '作品交付时手机提醒'}</span>
+      <Button type="button" aria-haspopup="dialog" onClick={()=>setOpen(true)} className="inline-flex min-h-9 items-center gap-1 text-[var(--zm-action)] hover:text-white"><QrCode size={14} aria-hidden/>扫码开启</Button>
+      {!receipt && <CloseButton aria-label="收起手机通知提示" onClick={()=>{ setHidden(true); dismiss?.(); }}/>}
     </div> : <Button type="button" onClick={()=>setOpen(true)} aria-haspopup="dialog"
       className="mx-2 mt-2 flex min-h-9 shrink-0 items-center gap-2 rounded-md bg-white/5 px-2 text-xs text-white/85 hover:bg-white/10">
       <Smartphone size={15} aria-hidden/>手机通知
@@ -93,7 +96,7 @@ export default function DesktopPushEntry({ accountId, afterOrder, dismiss }: Pro
         {enabled ? <><Check size={14} aria-hidden/>已开启</> : '去设置'}<ChevronRight size={14} aria-hidden/>
       </span>
     </Button>}
-    {open && <FormDialog titleId={titleId} close={close} className={`${modal.panel} ${modal.workspace} w-[min(360px,calc(100%-24px))] text-left`}>
+    {open && <FormDialog titleId={titleId} close={close} className={`${controls.scope} ${modal.panel} ${modal.workspace} w-[min(360px,calc(100%-24px))] text-left`}>
       <FormDialogHeader title="手机通知" titleId={titleId} icon={<Smartphone size={18}/>} close={close} closeLabel="关闭手机通知"/>
       <div className="px-5 py-6 text-center text-sm leading-6">
         {enabled && <p role="status" className="mb-2 text-emerald-300">手机通知已开启</p>}

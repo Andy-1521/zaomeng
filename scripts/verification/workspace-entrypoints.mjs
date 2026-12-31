@@ -32,6 +32,7 @@ async function exercise(browser, width, guest) {
     if (path === '/api/market/listings') return reply([item],{total:100});
     if (guest) errors.push(`guest read ${path}`);
     if (path === '/api/notifications') return reply({items:[],userId:user.id});
+    if (path === '/api/dispatch/templates/library') return reply({version:0,items:[],defaultKey:null});
     if (path === '/api/plugin/captured-images') return reply(images,{pagination:{total:2,nextOffset:2,hasMore:false}});
     if (path === '/api/market/image-search') {
       searches.push(request.postData());

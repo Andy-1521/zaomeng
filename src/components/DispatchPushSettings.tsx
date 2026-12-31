@@ -118,7 +118,7 @@ async function enable(accountId: string, { publicKey, admin }: Settings, progres
   return { publicKey, admin, subscription, subscribed: true };
 }
 
-type PushProps = { accountId: string; dismiss?: () => void; placement?: 'center' | 'order' | 'setup' };
+type PushProps = { accountId: string; dismiss?: () => void; placement?: 'center' | 'order' | 'receipt' | 'setup' };
 
 export default function DispatchPushSettings({ accountId, dismiss, placement = 'center' }: PushProps) {
   const [device, setDevice] = useState<'phone' | 'desktop'>();
@@ -130,7 +130,7 @@ export default function DispatchPushSettings({ accountId, dismiss, placement = '
   }, []);
   if (device === 'phone') return <PhoneSettings accountId={accountId} dismiss={dismiss} placement={placement}/>;
   if (device !== 'desktop' || placement === 'setup') return null;
-  return <DesktopPushEntry accountId={accountId} afterOrder={placement === 'order'} dismiss={dismiss}/>;
+  return <DesktopPushEntry accountId={accountId} placement={placement} dismiss={dismiss}/>;
 }
 
 function PhoneSettings({ accountId, dismiss, placement }: PushProps) {
@@ -196,12 +196,13 @@ function PhoneSettings({ accountId, dismiss, placement }: PushProps) {
 
   if (!settings && !error) return null;
   const checked = settings?.subscribed === true;
-  return <div className={'shrink-0 text-left text-xs text-white/80 '+(dismiss ? 'mb-3 border-b border-white/10 pb-2' : 'px-4 pt-1')}>
+  const receipt = placement === 'receipt';
+  return <div className={'shrink-0 text-left text-xs text-white/80 '+(receipt ? 'border-t border-white/10 px-5 pt-1 pb-3' : dismiss ? 'mb-3 border-b border-white/10 pb-2' : 'px-4 pt-1')}>
     <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-2">
       <Button type="button" role="switch" aria-label="手机通知" aria-checked={checked} aria-busy={busy}
         disabled={busy || !!error || !!settings?.notice && !checked} onClick={() => void change(checked ? 'unsubscribe' : 'subscribe')}
-        className="inline-flex min-h-10 items-center gap-2 disabled:opacity-60">
-        {busy ? <LoaderCircle size={15} aria-hidden="true" className="animate-spin"/> : <Smartphone size={15} aria-hidden="true" />}手机通知
+        className={'inline-flex min-h-10 items-center gap-2 disabled:opacity-60 '+(receipt && !checked ? 'w-full justify-between' : '')}>
+        <span className="inline-flex items-center gap-2">{busy ? <LoaderCircle size={15} aria-hidden="true" className="animate-spin"/> : <Smartphone size={15} aria-hidden="true" />}手机通知</span>
         <span aria-hidden="true" className={'inline-flex h-4 w-7 items-center rounded-full p-0.5 ' + (checked ? 'justify-end bg-emerald-500/80' : 'bg-white/20')}>
           <span className="size-3 rounded-full bg-white" />
         </span>

@@ -22,7 +22,7 @@ try {
       if (path==='/api/user/profile'||path==='/api/auth/refresh') return send({data:buyer});
       if (path==='/api/dispatch/templates/library') return send({data:{version:0,items:[],defaultKey:null}});
       if (path==='/api/notifications/push') return send({enabled:true,hasDevice:false,accountId:buyer.id,audience:'buyer',publicKey:'preview'});
-      if (path==='/api/plugin/captured-images') return send({data:items,pagination:{total:2,hasMore:false,nextOffset:2}});
+      if (path==='/api/plugin/captured-images') return send({data:items,pagination:{total:items.length,hasMore:false,nextOffset:items.length}});
       if (path==='/api/dispatch/templates' && request.method()==='POST') {
         uploads.push(request.postDataBuffer().length);
         if (uploads.length===2) return route.fulfill({status:400,json:{message:'模板格式错误'}});
@@ -36,7 +36,7 @@ try {
           return send({duplicates:data.items.map(()=>-1),previous:data.items.map(()=>false)});
         }
         orders.push(data);
-        if (orders.length%2===1) return route.fulfill({status:503,json:{success:false}});
+        if (data.items.length!==8 && orders.length%2===1) return route.fulfill({status:503,json:{success:false}});
         return send({count:data.items.length});
       }
       return send({data:[]});
@@ -57,6 +57,18 @@ try {
     const note=page.getByLabel('备注 1',{exact:true});
     const retry=page.getByRole('button',{name:/重试原批次/});
     const close=page.getByRole('button',{name:'关闭批量下单'});
+    const receipt = async count => {
+      const dialog = page.getByRole('dialog',{name:`已发布 ${count} 笔订单`});
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole('button',{name:/关闭|收起/})).toHaveCount(1);
+      const link = dialog.getByRole('link',{name:'查看我的订单'});
+      await expect(link).toHaveAttribute('href','/dispatch?view=mine');
+      const box = await dialog.boundingBox(), action = await link.boundingBox();
+      assert.ok(box.width<=380 && box.width<=width-24);
+      assert.ok(Math.abs(box.x+box.width/2-action.x-action.width/2)<1);
+      assert.ok(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth));
+      return dialog;
+    };
     await note.fill('保留图案外围描边');
     await page.getByRole('checkbox',{name:'分层 PSD'}).uncheck();
     // Closing the editor is a normal pause: the selected images remain and the form is restored.
@@ -79,12 +91,13 @@ try {
     await expect(page.getByRole('switch',{name:'手机通知'})).toHaveCount(width===390 ? 1 : 0);
     const hint = page.getByRole('button',{name:'扫码开启'});
     if (width===1280) await expect(hint).toBeVisible();
+    await receipt(1);
     await page.screenshot({path:`${out}/批量下单后手机通知-${width}.png`});
     if (width===1280) {
       await hint.click();
       await expect(page.getByRole('dialog',{name:'手机通知'})).toBeVisible();
       await page.keyboard.press('Escape');
-      await page.getByRole('button',{name:'收起手机通知提示'}).click();
+      await expect(hint).toBeFocused();
     }
     assert.deepEqual(orders[0],orders[1]);
 
@@ -140,6 +153,7 @@ try {
     await expect(page.getByText(/已发布 2 笔订单/)).toBeVisible();
     await expect(hint).toHaveCount(0);
     await expect(page.getByRole('switch',{name:'手机通知'})).toHaveCount(width===390 ? 1 : 0);
+    await receipt(2);
     assert.equal(orders.length,4);
     const order=orders[2];
     assert.deepEqual(order,orders[3]);
@@ -169,6 +183,26 @@ try {
     await expect(note).toHaveValue('');
     await expect(retry).toHaveCount(0);
     await expect(confirm).toBeEnabled();
+    // A first successful batch from the gallery must include the phone prompt in the receipt layout.
+    buyer.ordinaryCents=5000;
+    for (let i=3;i<=8;i++) items.push({...items[0],id:String(i),imageUrl:'/assets/phone-case-demo.jpg?id='+i});
+    await page.goto(home);
+    for (let i=0;i<8;i++) await cards.nth(i).click();
+    await bar.getByRole('button',{name:'批量下单'}).click();
+    await page.getByRole('checkbox',{name:/允许平台使用成品/}).check();
+    await page.getByRole('button',{name:/确认下单 8 单/}).click();
+    const prompt = width===390 ? page.getByRole('switch',{name:'手机通知'}) : hint;
+    await expect(prompt).toBeVisible();
+    const result = await receipt(8);
+    await expect(result).toContainText('31.2');
+    const cta = await result.getByRole('link').boundingBox();
+    assert.ok((await prompt.boundingBox()).y>cta.y+cta.height);
+    await result.screenshot({path:`${out}/gallery-receipt-${width}.png`});
+    await page.setViewportSize({width:320,height:568});
+    await receipt(8);
+    await result.screenshot({path:`${out}/narrow-receipt-${width}.png`});
+    await result.getByRole('link').click();
+    await expect(page).toHaveURL(dispatch);
     assert.deepEqual(errors,[]);
     console.log(width,'PASS',uploads,order.materialTemplate.name);
     await page.close();

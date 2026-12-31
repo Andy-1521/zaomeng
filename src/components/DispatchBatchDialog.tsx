@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { PageLink as Link } from '@/components/PageNavigation';
-import { RotateCcw, ZoomIn } from 'lucide-react';
+import { CircleCheck, RotateCcw, ZoomIn } from 'lucide-react';
 import { useUser } from '@/contexts/UserContext';
 import { quoteBatch, type BatchItem } from '@/lib/dispatchBatch';
 import { dispatchPricing, formatDiamonds } from '@/lib/diamondWallet';
@@ -10,7 +10,9 @@ import { DeliveryTierField, ListingField, TemplateField, usePublishTemplate } fr
 import DispatchPushSettings from './DispatchPushSettings';
 import FormDialog, { FormDialogHeader } from './FormDialog';
 import modal from './FormDialog.module.css';
+import controls from './DispatchControls.module.css';
 import Button from './ui/Button';
+import CloseButton from './ui/CloseButton';
 import DiamondAmount from './DiamondAmount';
 import DiamondPaymentButton from './DiamondPaymentButton';
 import DispatchThumbnail from './DispatchThumbnail';
@@ -61,6 +63,10 @@ export default function DispatchBatchDialog({photos, retries, onClose}: {
   const [historyIncomplete, setHistoryIncomplete] = useState(initial?.historyIncomplete ?? false);
   const [zoom, setZoom] = useState<Photo>();
   const [stage, setStage] = useState<'editing'|'sending'|'unknown'|'done'>(retry ? 'unknown' : 'editing');
+  const receiptTitle = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (stage === 'done') receiptTitle.current?.focus();
+  }, [stage]);
   const selected = rows.filter(row => row.included);
   const balance = {ordinaryCents: user?.ordinaryCents ?? 0, vipCents: user?.vipCents ?? 0};
   const quote = quoteBatch(selected.length, hours, listing, balance);
@@ -177,17 +183,24 @@ export default function DispatchBatchDialog({photos, retries, onClose}: {
   const action = stage === 'unknown' ? '重试原批次' : `确认下单 ${selected.length} 单`;
   const payable = submittedTotal ?? quote.total;
   const status = message || (invalid ? '图案名称至少需要两个字' : !quote.affordable ? '钻石余额不足' : '');
-  return <FormDialog titleId="batch-title" close={close} className={`${modal.panel} ${modal.publish} flex w-[calc(100%-1.5rem)] max-w-3xl flex-col text-sm`}>
+  if (stage === 'done') return <FormDialog titleId="batch-title" close={close}
+    className={`${controls.scope} ${modal.panel} ${modal.workspace} w-[min(380px,calc(100%-24px))] text-sm`}>
+    <CloseButton className="absolute right-2 top-2" aria-label="关闭批量下单" onClick={close}/>
+    <div className="flex flex-col items-center px-5 py-6 text-center">
+      <CircleCheck size={34} strokeWidth={1.7} className="text-emerald-300" aria-hidden/>
+      <h2 id="batch-title" ref={receiptTitle} tabIndex={-1} className="mt-3 text-lg font-semibold outline-none">已发布 {selected.length} 笔订单</h2>
+      <p className="mt-1 flex items-center gap-1.5 text-sm tabular-nums"><span className="text-white/60">实付</span><DiamondAmount cents={payable}/></p>
+      <Link href="/dispatch?view=mine" className="zaomeng-primary-button mt-5 min-h-9 px-5 text-[13px]">查看我的订单</Link>
+    </div>
+    {user && <DispatchPushSettings key={user.id} accountId={user.id} placement="receipt"/>}
+  </FormDialog>;
+
+  return <FormDialog titleId="batch-title" close={close} className={`${controls.scope} ${modal.panel} ${modal.publish} flex w-[calc(100%-1.5rem)] max-w-3xl flex-col text-sm`}>
       <FormDialogHeader title="图库批量下单" titleId="batch-title" close={close}
         closeLabel="关闭批量下单" disabled={stage === 'sending' || uploading} actions={!locked && (confirmReset ? <>
           <Button type="button" variant="danger" size="compact" onClick={reset}>确认清空</Button>
           <Button type="button" variant="secondary" size="compact" onClick={()=>setConfirmReset(false)}>取消</Button>
         </> : <Button type="button" variant="icon" className="size-9 text-white/65" title="清空草稿" aria-label="清空草稿" onClick={()=>setConfirmReset(true)}><RotateCcw size={17}/></Button>)}/>
-      {stage === 'done' ? <section className="space-y-5 p-8 text-center">
-        <p className="text-base">已发布 {selected.length} 笔订单，实付 <DiamondAmount cents={payable} /></p>
-        {user && <DispatchPushSettings key={user.id} accountId={user.id} placement="order"/>}
-        <Link href="/dispatch?view=mine" className={`${modal.primary} zaomeng-primary-button`}>查看我的订单</Link>
-      </section> : <>
         <div className={`${modal.body} px-[var(--dialog-inset)]`}>
           <fieldset disabled={locked} className="min-w-0">
             <div className="grid min-w-0 grid-cols-1 items-start gap-2 border-b border-white/10 py-3">
@@ -251,8 +264,7 @@ export default function DispatchBatchDialog({photos, retries, onClose}: {
             pendingLabel={stage === 'sending' ? '提交中…' : undefined} onClick={submit}
             disabled={!selected.length || invalid || (stage !== 'unknown' && (template.blocked || !quote.affordable))} />
         </footer>
-      </>}
-      {zoom && <FormDialog titleId="batch-image-title" close={close} className={`${modal.panel} flex w-[min(95vw,900px)] flex-col`}>
+      {zoom && <FormDialog titleId="batch-image-title" close={close} className={`${modal.panel} ${modal.workspace} flex w-[min(95vw,900px)] flex-col`}>
         <FormDialogHeader title="原图预览" titleId="batch-image-title" close={close} closeLabel="关闭原图" />
         <DispatchThumbnail className="min-h-0 object-contain" alt="原图预览" original={zoom.imageUrl} />
       </FormDialog>}
