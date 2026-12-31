@@ -93,6 +93,7 @@ type DispatchOrder = ArtistAssignment & {
   reviewJobId?: string | null;
   artworkReview?: { id: string; status: "queued" | "processing" | "review" | "failed" | "approved"; waitingForBuyer?:boolean; progressAt?: string; failureLabel?:string; flatStage?: 'preview' | 'approved'; connectionWarning?: string | null; stage?: WorkerStage | null; isRevision?: boolean; awaitingReply?:boolean; round?: number | null };
   intervention?: boolean;
+  needsBuyerReply?: boolean;
   revisionInProgress?: boolean;
   managedProduction?: boolean;
   productionProgress?: string;
@@ -933,7 +934,13 @@ function DispatchPageContent() {
     const job = order.artworkReview;
     if (cancellationPending(order.cancellationHistory)) return <Button variant="secondary" size="compact" onClick={()=>openOrder(order.id)}>取消申请</Button>;
     if (order.intervention) return chatAction(order, '处理留言');
-    if (hallStatus==='reply') return chatAction(order, '回复买家');
+    if (hallStatus==='reply') {
+      if (job?.awaitingReply && !job.waitingForBuyer) return <>
+        <HallReviewButton job={job} compact open={setReviewJob}/>
+        {order.needsBuyerReply && chatAction(order, '回复买家')}
+      </>;
+      return chatAction(order, '回复买家');
+    }
     if (hallStatus==='resolved') return chatAction(order, '查看工单');
     if (job?.status==='review' && reviewing) return <HallReviewButton job={job} open={setReviewJob}/>;
     if (order.manualRevision && order.manualRevision !== 'review' && user && isAssignedDispatchArtist(order, user))
@@ -1033,6 +1040,7 @@ function DispatchPageContent() {
                   const openRow = () => {
                     if (cancellationPending(order.cancellationHistory)) return openOrder(order.id);
                     if (order.intervention && (staff || order.userId === user.id)) return openOverlay('ticket',{order:order.id,chat:'1'});
+                    if (staff && hallStatus==='reply' && order.artworkReview?.awaitingReply && !order.artworkReview.waitingForBuyer) return setReviewJob(order.artworkReview.id);
                     if (staff && (hallStatus==='reply' || service)) return openOverlay('ticket',{order:order.id,chat:'1'});
                     if (staff && ((reviewing && order.artworkReview?.status==='review') || order.artworkReview?.status==='failed')) return setReviewJob(order.artworkReview.id);
                     if (staff && hasActiveTicket(order)) return openOverlay('ticket',{order:order.id,chat:'1'});

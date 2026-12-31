@@ -161,6 +161,7 @@ export async function GET(request: NextRequest) {
         canAssign:!!assignments?.get(order.id)?.canAssign && mayReviewOrder(order,actor),
         canClaimAndAssign:false}),
       ...(adminHall && hallStatus === 'resolved' && order.id !== detailOnlyId && {resolvedTicketCount:order.resolvedTicketCount, resolvedTicketNo:order.resolvedTicketNo}),
+      ...(adminHall && hallStatus === 'reply' && order.id !== detailOnlyId && {needsBuyerReply:order.needsBuyerReply}),
       artworkReview: reviewLinks.get(order.id), revisionInProgress: ["delivered","completed"].includes(order.status) && revisions.has(order.id), managedProduction: revisions.has(order.id),
       ...deliveryPreviewFields(order, histories.get(order.id)),
       ...(!mayViewConversation && {hasOrderConversation:undefined}), designerAccount: order.designerUserId ? names.get(order.designerUserId) : undefined, buyerAccount: staff ? names.get(order.userId) : undefined, buyerName: staff ? names.get(order.userId)?.name : undefined, hasAfterSale: afterSale.has(order.id),

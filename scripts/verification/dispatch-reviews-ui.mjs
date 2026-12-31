@@ -1880,9 +1880,64 @@ async function checkWorkspace(browser, widths=[1360,390]) {
   console.log('PASS',widths,'hall review dialog, deep links, layer selection, annotated ticket, re-review, replacement and retry (mock APIs)');
 }
 
+async function checkArtistReply(browser, width) {
+  const context = await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
+  try {
+    const page = await context.newPage();
+    const {items,errors}=await createFixtures(context,page);
+    const [job]=items;
+    Object.assign(job,{status:'intervention',orderStatus:'in_progress',mode:'automation',round:1,
+      title:'手机壳图案修改',reason:'请确认颜色',issue:{nextStep:'请确认颜色',images:[]}});
+    let artist=true, buyer=false;
+    await page.route('**/api/dispatch/orders?*',route=>{
+      const filter=new URL(route.request().url()).searchParams.get('status');
+      const pending=artist||buyer;
+      const row={id:job.orderId,title:job.title,orderNumber:job.orderNumber,userId:'buyer',buyerName:'测试买家',
+        material:'通用',designerUserId:'art-user',designerName:'测试画师',hollow:true,
+        status:'in_progress',deliveryHours:24,createdAt:new Date().toISOString(),sourceImageUrl:job.sourceImageUrl,
+        needsBuyerReply:buyer,artworkReview:{id:job.jobId,round:1,status:artist?'failed':'processing',awaitingReply:artist}};
+      return route.fulfill({json:{success:true,data:filter==='reply'&&!pending?[]:[row],counts:{all:1,producing:1,reply:Number(pending),intervention:0}}});
+    });
+    await page.goto(new URL('/dispatch?view=hall&status=producing',origin).href);
+    const button=name=>page.getByRole('button',{name,exact:true});
+    await expect(button('第 1 次修改 · 待回复画师')).toBeVisible();
+    await page.locator('main article img').first().evaluate(image=>image.decode());
+    await page.screenshot({path:`${output}/producing-reply-${width}.png`});
+    await button('待回复 1').click();
+    await expect(button('回复画师')).toBeVisible();
+    await expect(button('回复买家')).toHaveCount(0);
+    await page.locator('main article img').first().evaluate(image=>image.decode());
+    await page.screenshot({path:`${output}/reply-${width}.png`});
+    await button('回复画师').click();
+    await expect(page.getByRole('form',{name:'画师对话'})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    buyer=true;
+    await page.reload();
+    await expect(button('待回复 1')).toBeVisible();
+    await expect(button('回复买家')).toBeVisible();
+    await expect(button('回复画师')).toBeVisible();
+    await page.locator('article time').first().click();
+    await expect(page.getByRole('form',{name:'画师对话'})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    artist=false;
+    await page.reload();
+    await expect(button('回复买家')).toBeVisible();
+    await expect(button('回复画师')).toHaveCount(0);
+    buyer=false;
+    await page.reload();
+    await expect(button('待回复')).toHaveAttribute('data-active','false');
+    await expect(page.locator('main article')).toHaveCount(0);
+    assert.deepEqual(errors,[]);
+    console.log('PASS',width,'artist and buyer reply actions');
+  } finally { await context.close(); }
+}
+
 const browser = await chromium.launch();
 try {
-  if (process.env.QUEUE_ONLY) for (const width of [1110,390]) await checkReviewQueue(browser,width);
+  if (process.argv[2]==='--artist-reply') for (const width of [390,1280]) await checkArtistReply(browser,width);
+  else if (process.env.QUEUE_ONLY) for (const width of [1110,390]) await checkReviewQueue(browser,width);
   else if (process.argv[2]==='--mobile-workspace') await checkWorkspace(browser,[390]);
   else await checkReviews(browser);
 } finally { await browser.close(); }

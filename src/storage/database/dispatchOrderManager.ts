@@ -9,6 +9,7 @@ import { dispatchPricing } from "@/lib/diamondWallet";
 import { canCancelPendingOrder, cancellationPending, checkCancellationChange, DispatchCancellationError, type CancellationChange, type CancellationEntry } from "@/lib/dispatchCancellation";
 import { dispatchHeld } from './dispatchHolds';
 import { replyTimes } from './dispatchTicketReplies';
+import { workerInterruptionPattern } from '@/lib/dispatchFailure';
 import type { DispatchActor } from "@/lib/dispatchActor";
 import { postDiamonds, payDiamonds, walletBalance } from "./diamondWallet";
 import type { PoolConnection, RowDataPacket } from "mysql2/promise";
@@ -197,6 +198,8 @@ type OrderScope = {
 // Use the order-wide timestamps for ordinary chat, then check for parallel tickets.
 const {asked,handled,ticketAsked} = replyTimes('dispatch_orders');
 const pendingReply = sql.raw(`${asked} > ${handled} OR ${ticketAsked} IS NOT NULL`);
+const buyerReply = (staffId: string) => sql`(dispatch_orders.user_id<>${staffId} AND (${pendingReply}))`;
+const artistQuestion = sql`(j.issue_json IS NOT NULL AND NOT REGEXP_LIKE(COALESCE(j.error,''),${workerInterruptionPattern.source},'c'))`;
 
 function taskPredicates(staff: NonNullable<OrderScope['desk']>, { reviewJobJoined = false } = {}) {
   const visible = sql`(${staff.isAdmin})`;
@@ -210,8 +213,10 @@ function taskPredicates(staff: NonNullable<OrderScope['desk']>, { reviewJobJoine
     producing: sql`dispatch_orders.status='in_progress' AND ${visible} AND NOT (${artwork})`,
     artwork,
     intervention: sql`${active} AND (${dispatchHeld} OR EXISTS (SELECT 1 FROM dispatch_automation_jobs j WHERE j.order_id=dispatch_orders.id
-      AND (j.status='failed' OR (j.status='processing' AND j.lease_round>=3 AND j.lease_expires_at<=UTC_TIMESTAMP(3)))))`,
-    reply: sql`${active} AND NOT ${dispatchHeld} AND dispatch_orders.user_id<>${staff.id} AND (${pendingReply})`,
+      AND ((j.status='failed' AND NOT ${artistQuestion}) OR (j.status='processing' AND j.lease_round>=3 AND j.lease_expires_at<=UTC_TIMESTAMP(3)))))`,
+    reply: sql`${active} AND NOT ${dispatchHeld} AND (${buyerReply(staff.id)} OR EXISTS (
+      SELECT 1 FROM dispatch_automation_jobs j WHERE j.order_id=dispatch_orders.id AND j.status='failed'
+      AND (j.reply_until IS NULL OR j.reply_until<=UTC_TIMESTAMP(3)) AND ${artistQuestion}))`,
     // Archive a resolved ticket even when a later ticket is still open.
     resolved: sql`dispatch_orders.status IN ('delivered','completed') AND ${visible} AND
       EXISTS (SELECT 1 FROM dispatch_revision_messages m
@@ -269,7 +274,7 @@ const orderFields = {
   createdAt: sql`UNIX_TIMESTAMP(${dispatchOrders.createdAt})`.mapWith(epoch => new Date(Number(epoch) * 1000).toISOString()),
 };
 
-type ListedOrder = DispatchOrder & {resolvedTicketCount?: number; resolvedTicketNo?: number | null};
+type ListedOrder = DispatchOrder & {resolvedTicketCount?: number; resolvedTicketNo?: number | null; needsBuyerReply?: boolean};
 
 async function insertPaidOrder(connection: PoolConnection, userId: string, id: string, orderNumber: string, input: NormalizedDispatchOrderInput, expectedCents: number) {
   const price = dispatchPricing(input.deliveryHours, input.allowMarketListing);
@@ -461,7 +466,9 @@ export class DispatchOrderManager {
         .innerJoin(sql`review_queue AS slot`, sql`slot.timed = review_queue.timed AND slot.arrival_rank = review_queue.priority_rank`)
         .orderBy(sql`slot.updated_at, slot.id DESC`).limit(limit).offset(offset);
     }
-    const query = db.select(orderFields).from(dispatchOrders);
+    const query = db.select({...orderFields, ...(options.task === 'reply' && options.desk && {
+      needsBuyerReply: buyerReply(options.desk.id).mapWith(Boolean),
+    })}).from(dispatchOrders);
     const sort = options.recentUpdates ? desc(sql`COALESCE(${dispatchOrders.updatedAt},${dispatchOrders.createdAt})`) : desc(dispatchOrders.createdAt);
     return (filters.length ? query.where(and(...filters)) : query)
       .orderBy(sort, desc(dispatchOrders.id)).limit(limit).offset(offset);

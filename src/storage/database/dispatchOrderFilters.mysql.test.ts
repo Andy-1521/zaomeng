@@ -61,6 +61,35 @@ test('dispatch filters precede pagination, count only matching tasks, and preser
     await db.query(`INSERT INTO dispatch_automation_drafts(job_id,review_version,source,effect_key,created_at)
       VALUES ('jb',1,'worker','proof','2026-12-19 17:11:00')`);
     assert.equal((await list('admin','view=hall&status=reply')).counts.reply,0);
+    await t.test('artist questions and buyer messages share one reply queue without masking interruptions',async()=>{
+      const replies = () => list('admin','view=hall&status=reply');
+      const question = `UPDATE dispatch_automation_jobs SET status='failed',issue_json=JSON_OBJECT('nextStep','请确认颜色'),error=NULL WHERE id='ja'`;
+      await db.query(question);
+      const artist = await replies();
+      assert.deepEqual([artist.counts.reply,artist.counts.intervention,artist.data.map((r:{id:string})=>r.id)],[1,1,['a']]);
+      assert.equal(artist.data[0].artworkReview.awaitingReply,true);
+      assert.equal(artist.data[0].needsBuyerReply,false);
+      const producing=await list('admin','view=hall&status=producing&q=DP001');
+      assert.deepEqual([producing.counts.reply,producing.counts.intervention,producing.data[0].id],[1,0,'a']);
+      await db.query(`INSERT INTO dispatch_revision_messages(id,order_id,sender_id,sender_role,message_text,attachments,before_delivery,created_at)
+        VALUES ('qa','a','buyer','buyer','改成红色','[]',1,UTC_TIMESTAMP(3))`);
+      const both=await replies();
+      assert.deepEqual([both.counts.reply,both.data.length,both.data[0].needsBuyerReply],[1,1,true]);
+      await db.query(`DELETE FROM dispatch_revision_messages WHERE id='qa'`);
+      await db.query(`UPDATE dispatch_orders SET user_id='admin' WHERE id='a'`);
+      assert.equal((await replies()).counts.reply,1);
+      await db.query(`UPDATE dispatch_orders SET user_id='buyer',intervention_message_id='hold' WHERE id='a'`);
+      assert.equal((await replies()).counts.reply,0);
+      await db.query(`UPDATE dispatch_orders SET intervention_message_id=NULL WHERE id='a'`);
+      for(const error of ['制作端失联','Windows 系统盘 C: 仅余 1.2 GiB','Photoshop 暂存盘已满']) {
+        await db.query(`UPDATE dispatch_automation_jobs SET error=? WHERE id='ja'`,[error]);
+        const interrupted=await list('admin','view=hall&status=intervention&q=DP001');
+        assert.deepEqual([interrupted.counts.reply,interrupted.counts.intervention,interrupted.data[0].artworkReview.awaitingReply],[0,1,false]);
+      }
+      await db.query(`UPDATE dispatch_automation_jobs SET status='queued',issue_json=NULL,error=NULL WHERE id='ja'`);
+      assert.equal((await replies()).counts.reply,0);
+      await db.query(`UPDATE dispatch_automation_jobs SET status='review' WHERE id='ja'`);
+    });
     await db.query(`UPDATE dispatch_orders SET requirements_revision=SHA2('m1',256) WHERE id='b'`);
     assert.equal((await list('admin','view=hall&status=reply')).counts.reply,1);
     await list('review','view=hall&status=artwork',403);

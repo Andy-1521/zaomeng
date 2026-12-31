@@ -1,24 +1,36 @@
 // Only return known labels and advice. Worker logs can contain provider or order details.
 const result = (label:string, advice:string, retry='处理后按原要求重试') => ({label, advice, retry});
 
+const storageErrors = {
+  directory: /^制作端无法(?:创建工作目录|写入跟单状态)，本轮未开始制作/,
+  scratch: /暂存盘已满/,
+  production: /制作盘仅余/,
+  drive: /Windows (系统盘|应用数据盘|用户目录盘|临时盘) [A-Z]: 仅余 [\d.]+ GiB/,
+  unchecked: /无法检查 Windows (系统盘|应用数据盘|用户目录盘|临时盘)，请核对可用空间/,
+  local: /本机磁盘空间不足/,
+};
+
+// The SQL task filters and the job card must agree when a failure retains an older question.
+export const workerInterruptionPattern = new RegExp([
+  ...Object.values(storageErrors),
+  /^(?:画师制作进程未完成|画师启动配置无效|制作端无法启动 Codex|制作端(?:连续三次)?失联)(?:[，：。]|$)/,
+].map(pattern => pattern.source).join('|'));
+
 function storageFailure(text: string) {
-  if (/^制作端无法(?:创建工作目录|写入跟单状态)，本轮未开始制作/.test(text))
+  if (storageErrors.directory.test(text))
     return result('画师工作目录不可写','请检查制作电脑磁盘空间、目录权限和文件占用，确认可写后重试。','恢复写入后重试');
-  if (/暂存盘已满/.test(text)) return result('Photoshop 暂存盘已满','请在制作电脑上释放 Photoshop 暂存盘空间，确认可以重开 PSD 后再继续。');
-  if (/制作盘仅余/.test(text)) return result('制作盘空间不足','请先释放制作盘空间，再检查 Photoshop 暂存盘和文件能否打开。');
-  const drive = /Windows (系统盘|应用数据盘|用户目录盘|临时盘) [A-Z]: 仅余 [\d.]+ GiB/.exec(text)?.[1];
+  if (storageErrors.scratch.test(text)) return result('Photoshop 暂存盘已满','请在制作电脑上释放 Photoshop 暂存盘空间，确认可以重开 PSD 后再继续。');
+  if (storageErrors.production.test(text)) return result('制作盘空间不足','请先释放制作盘空间，再检查 Photoshop 暂存盘和文件能否打开。');
+  const drive = storageErrors.drive.exec(text)?.[1];
   if (drive) return result(`${drive}空间不足`, `请在制作电脑上释放${drive}空间，确保至少剩余 2 GiB，再重新自检。`, '自检通过后重试');
-  const unchecked = /无法检查 Windows (系统盘|应用数据盘|用户目录盘|临时盘)，请核对可用空间/.exec(text)?.[1];
+  const unchecked = storageErrors.unchecked.exec(text)?.[1];
   if (unchecked) return result(`${unchecked}空间无法核实`, `请在制作电脑上检查${unchecked}的访问权限和可用空间，再重新自检。`, '自检通过后重试');
-  if (/本机磁盘空间不足/.test(text)) return result('制作电脑磁盘空间不足','请在制作电脑上检查各磁盘的可用空间，释放空间后重新自检。','自检通过后重试');
+  if (storageErrors.local.test(text)) return result('制作电脑磁盘空间不足','请在制作电脑上检查各磁盘的可用空间，释放空间后重新自检。','自检通过后重试');
   return null;
 }
 
 export function isWorkerInterruption(reason?: string | null) {
-  const text = reason ?? '';
-  // Only explicit worker failures override a saved artist question.
-  return storageFailure(text) !== null ||
-    /^(?:画师制作进程未完成|画师启动配置无效|制作端无法启动 Codex|制作端(?:连续三次)?失联)(?:[，：。]|$)/.test(text);
+  return workerInterruptionPattern.test(reason ?? '');
 }
 
 export function dispatchFailure(reason?: string | null, stage?: string | null) {
